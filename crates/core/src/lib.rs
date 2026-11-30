@@ -8,6 +8,7 @@ mod download;
 pub mod tickets;
 pub mod engine;
 pub mod lyrics;
+pub mod season_follow;
 pub mod state;
 pub mod wire;
 

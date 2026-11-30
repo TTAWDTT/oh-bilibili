@@ -7,6 +7,16 @@ import { bool, num, sleep, str } from './mockArgs'
 import { emit, ensureClock, fail, playlistOf, previewPages, setDuration, snapshot, state, trackOf } from './mockEngine'
 import { playerCommand } from './mockPlayer'
 import { mockDirectAck, mockDirectHistory, mockDirectSessions, mockDirectUnread, mockSendDirect } from './mockDirect'
+import {
+  mockSeasonDownloadKeys,
+  mockSeasonFollow,
+  mockSeasonFollowAck,
+  mockSeasonFollowList,
+  mockSeasonFollowOpen,
+  mockSeasonFollowRefreshAll,
+  mockSeasonFollowRemove,
+  mockSeasonOf,
+} from './mockSeasonFollow'
 
 export { mockSubscribe } from './mockEngine'
 
@@ -606,9 +616,14 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'history_position':
       return null
     case 'history_positions': {
-      // 预览：把前两条推荐当成看过一半，用来验右栏进度条。
       const keys = Array.isArray(args.keys) ? (args.keys as unknown[]).map(String) : []
-      return keys.slice(0, 2).map((key) => [key, 12_000] as [string, number])
+      if (!new URLSearchParams(window.location.search).has('seasonProgress')) {
+        return keys.slice(0, 2).map((key) => [key, 12_000] as [string, number])
+      }
+      return keys.flatMap((key) => {
+        const position = state.historyPositions.get(key)
+        return position === undefined ? [] : [[key, position] as [string, number]]
+      })
     }
     case 'fav_tracks': {
       // `?favError` 让第一页失败，用来验「失败」与「空夹」没有混在一起。
@@ -1448,31 +1463,30 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       }
     }
     case 'season_of': {
-      const key = str(args, 'key')
-      // 首页列表项不在 CATALOG 里，按传入的 key 现造一条，保证「打开的那一稿」在目录里。
-      const track =
-        CATALOG.find((t) => t.key === key) ?? {
-          key,
-          title: `预览：${key}`,
-          artist: '预览 UP',
-          duration_ms: 30_000,
-          cover: CATALOG[0]?.cover ?? null,
-        }
-      // 预览：每稿都挂同一个三集合集，用来验「所属合集」入口。
-      return {
-        id: 1,
-        title: '预览合集 · 精选现场',
-        work_count: 3,
-        episodes: [track, ...CATALOG.filter((t) => t.key !== track.key).slice(0, 2)].map((t) => ({
-          key: t.key,
-          title: t.title,
-          cover: t.cover ?? null,
-          duration_ms: t.duration_ms ?? 30_000,
-          views: t.views ?? null,
-          current: t.key === track.key,
-        })),
-      }
+      return mockSeasonOf(str(args, 'key'))
     }
+    case 'season_follow_list':
+      return mockSeasonFollowList()
+    case 'season_follow':
+      return mockSeasonFollow(str(args, 'key'))
+    case 'season_follow_remove':
+      return mockSeasonFollowRemove(num(args, 'id'))
+    case 'season_follow_refresh_all':
+      return {
+        items: mockSeasonFollowRefreshAll(),
+        failed: new URLSearchParams(window.location.search).has('seasonFollowRefreshFail') ? [1] : [],
+      }
+    case 'season_follow_open':
+      return mockSeasonFollowOpen(num(args, 'id'))
+    case 'season_follow_ack':
+      return mockSeasonFollowAck(num(args, 'id'), args.episode_keys as string[] | undefined)
+    case 'season_follow_download_remaining': {
+      const keys = mockSeasonDownloadKeys(num(args, 'id'))
+      for (const key of keys) await mockInvoke('download_enqueue', { key })
+      return keys.length
+    }
+    case 'season_follow_download_active':
+      return false
     case 'danmaku_heat':
       return []
     case 'mv_port':

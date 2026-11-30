@@ -30,6 +30,8 @@ export type View =
   /** `page`/`atMs` 用于从弹幕引文直接落到那一分 P 的那一刻。 */
   | { kind: 'watch'; track: Track; page?: number; atMs?: number; audioPaused?: boolean }
   | { kind: 'watchLater' }
+  | { kind: 'seasonFollows' }
+  | { kind: 'seasonFollow'; id: number }
   | { kind: 'following' }
   /** 搜索结果作为一页放进正文；顶栏输入框仍是唯一的入口。 */
   | { kind: 'search'; query: string }

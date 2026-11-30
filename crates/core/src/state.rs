@@ -12,6 +12,8 @@ pub struct QueueEntry {
     pub track: Track,
     /// 观看转入的条目还要接着播分 P，关闭自动连播仍可手动切 P。
     pub watch_autoplay: Option<WatchAutoplay>,
+    /// 离线队列只读取已下载音频，普通在线队列关闭此标记。
+    pub offline: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +103,7 @@ impl Queue {
             id,
             track,
             watch_autoplay: None,
+            offline: false,
         });
         if let Some(PlayOrder::Shuffle { perm, .. }) = self.order.as_mut() {
             perm.push(id);
@@ -122,6 +125,7 @@ impl Queue {
                 id,
                 track,
                 watch_autoplay: None,
+                offline: false,
             },
         );
         if let Some(PlayOrder::Shuffle { perm, .. }) = self.order.as_mut() {
@@ -220,6 +224,12 @@ impl Queue {
             return self.jump(id);
         }
         false
+    }
+
+    pub fn jump_index(&mut self, index: usize) -> Option<&TrackKey> {
+        let id = self.entries.get(index)?.id;
+        self.jump(id);
+        Some(&self.entries[index].track.key)
     }
 
     pub fn set_shuffle(&mut self, on: bool) {
@@ -331,6 +341,23 @@ impl Queue {
         let generation = self.generation + 1;
         *self = Queue::from_tracks(tracks, start_at);
         self.generation = generation;
+    }
+
+    pub fn set_offline(&mut self, offline: bool) {
+        for entry in &mut self.entries {
+            entry.offline = offline;
+        }
+        self.bump();
+    }
+
+    pub fn restore_offline_flags(&mut self, flags: &[bool]) {
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            entry.offline = flags.get(index).copied().unwrap_or(false);
+        }
+    }
+
+    pub fn offline_flags(&self) -> Vec<bool> {
+        self.entries.iter().map(|entry| entry.offline).collect()
     }
 }
 
@@ -649,6 +676,22 @@ mod tests {
         let mut q = Queue::from_tracks(&[track(1), track(2)], 1);
         assert!(q.advance(false).is_none());
         assert!(q.advance(true).is_some(), "循环模式应该回到开头");
+    }
+
+    #[test]
+    fn 离线队列保留本地播放标记() {
+        let mut q = Queue::from_tracks(&[track(1), track(2), track(3)], 0);
+        assert_eq!(q.offline_flags(), [false, false, false]);
+        q.set_offline(true);
+        assert_eq!(q.offline_flags(), [true, true, true]);
+        assert!(q.advance(false).unwrap().offline);
+
+        q.push_back(track(4));
+        assert_eq!(q.offline_flags(), [true, true, true, false]);
+
+        let saved = q.take_clear_snapshot().unwrap();
+        q.restore_from_snapshot(saved);
+        assert_eq!(q.offline_flags(), [true, true, true, false]);
     }
 
     #[test]

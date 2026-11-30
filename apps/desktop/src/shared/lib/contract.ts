@@ -178,6 +178,47 @@ export type SeasonEpisodeView = {
   current: boolean
 }
 
+export type SeasonNextEpisode = {
+  key: string
+  title: string
+  cover: string | null
+  duration_ms: number
+  resume_ms: number | null
+}
+
+export type SeasonFollowSummary = {
+  id: number
+  title: string
+  cover: string | null
+  owner: string
+  work_count: number | null
+  episode_count: number
+  watched_count: number
+  new_count: number
+  next: SeasonNextEpisode | null
+}
+
+export type SeasonFollowDetail = {
+  season: SeasonView
+  owner: string
+  anchor_key: string
+  new_count: number
+  new_keys: string[]
+  next_key: string | null
+  added_at: number
+  checked_at: number
+}
+
+export type SeasonFollowRefresh = {
+  items: SeasonFollowSummary[]
+  failed: number[]
+}
+
+export type SeasonFollowOpen = {
+  detail: SeasonFollowDetail
+  refreshed: boolean
+}
+
 export type PreciousView = {
   title: string
   /** B 站的官方文案，原样展示。 */

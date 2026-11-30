@@ -13,6 +13,10 @@ import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchView,
   PreciousView,
   RepeatMode,
   SearchPage,
+  SeasonFollowDetail,
+  SeasonFollowOpen,
+  SeasonFollowRefresh,
+  SeasonFollowSummary,
   SeasonView,
   Track,
 } from './contract'
@@ -74,6 +78,14 @@ export type PlaybackResume = { page: number; position_ms: number }
 
 export function playerPlayContext(keys: string[], index: number, resume?: PlaybackResume): Promise<PlayerSnapshot> {
   return call<PlayerSnapshot>('player_play_context', { keys, index, resume })
+}
+
+export function playerPlayQueueIndex(index: number): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('player_play_queue_index', { index })
+}
+
+export function playerPlayLocalContext(keys: string[], index: number): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('player_play_local_context', { keys, index })
 }
 
 /** 只暂停；已经在暂停时什么也不做。离开观看页用它收声音。 */
@@ -603,6 +615,38 @@ export function videoBrief(key: string): Promise<Track> {
 /** 这一稿所属的合集目录；没有合集时为 null。 */
 export function seasonOf(key: string): Promise<SeasonView | null> {
   return call<SeasonView | null>('season_of', { key })
+}
+
+export function seasonFollowList(): Promise<SeasonFollowSummary[]> {
+  return call<SeasonFollowSummary[]>('season_follow_list', {})
+}
+
+export function seasonFollow(key: string): Promise<SeasonFollowDetail> {
+  return call<SeasonFollowDetail>('season_follow', { key })
+}
+
+export function seasonFollowRemove(id: number): Promise<SeasonFollowSummary[]> {
+  return call<SeasonFollowSummary[]>('season_follow_remove', { id })
+}
+
+export function seasonFollowRefreshAll(): Promise<SeasonFollowRefresh> {
+  return call<SeasonFollowRefresh>('season_follow_refresh_all', {})
+}
+
+export function seasonFollowOpen(id: number): Promise<SeasonFollowOpen> {
+  return call<SeasonFollowOpen>('season_follow_open', { id })
+}
+
+export function seasonFollowAck(id: number, episodeKeys: string[]): Promise<SeasonFollowSummary[]> {
+  return call<SeasonFollowSummary[]>('season_follow_ack', { id, episode_keys: episodeKeys })
+}
+
+export function seasonFollowDownloadRemaining(id: number): Promise<number> {
+  return call<number>('season_follow_download_remaining', { id })
+}
+
+export function seasonFollowDownloadActive(id: number): Promise<boolean> {
+  return call<boolean>('season_follow_download_active', { id })
 }
 
 /** 相关推荐。 */
