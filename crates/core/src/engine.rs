@@ -4,7 +4,7 @@
 //! 1. 扛锁绝不跨 await，所以每个锁都在 await 之前释放。
 //! 2. 后台变化发事件，命令成功直接返回结果，UI 不用猜。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +37,13 @@ pub struct DownloadView {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn unix_time_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// 观看页打开的代际门。详情查询可能比后来的打开慢，旧请求不能改队列、
@@ -290,6 +297,176 @@ mod download_restore_tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn 合集批量下载在异步入口按顺序完成() {
+        use crate::season_follow;
+
+        let dir = temp_dir("season-download-batch");
+        let db = dir.join("library.sqlite");
+        let helper = dir.join("yt-dlp");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nset -e\nsleep 1\n[ -f audio ] || cp source audio\nprintf '%s\\n' '\"audio\"'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &helper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(dir.join("source"), include_bytes!("../tests/fixtures/local-playback.m4a"))
+            .unwrap();
+        let first = track("BV1BATCH");
+        let second = track("BV2BATCH");
+        let season = crate::wire::SeasonView {
+            id: 7,
+            title: "批量下载测试".into(),
+            work_count: Some(2),
+            episodes: [first.clone(), second.clone()]
+                .iter()
+                .map(|track| crate::wire::SeasonEpisodeView {
+                    key: track.key.as_opaque().into(),
+                    title: track.title.clone(),
+                    cover: None,
+                    duration_ms: 60_000,
+                    views: None,
+                    current: false,
+                })
+                .collect(),
+        };
+        let mut follows = Vec::new();
+        season_follow::upsert(
+            &mut follows,
+            &season,
+            "UP",
+            None,
+            first.key.as_opaque(),
+            1_000,
+        )
+        .unwrap();
+        season_follow::save(&Library::open(&db).unwrap(), &follows).unwrap();
+
+        let engine = Engine::open(&db).unwrap();
+        let first_batch = engine.season_follow_download_remaining_in(7, helper.clone(), dir.clone());
+        let second_batch = engine.season_follow_download_remaining_in(7, helper, dir.clone());
+        let (first, second) = tokio::join!(first_batch, second_batch);
+        assert_eq!(first.unwrap(), 2);
+        assert_eq!(second.unwrap(), 0, "同一合集不能重复启动下载任务");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let downloads = engine.downloads();
+                if downloads.len() == 2
+                    && downloads
+                        .iter()
+                        .all(|download| download.state == "done")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("两条合集音频都应下载完成");
+        assert_eq!(engine.library.downloads().unwrap().len(), 2);
+        drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 删除进行中的下载不会卡住合集后续任务() {
+        use crate::season_follow;
+
+        let dir = temp_dir("season-download-remove-running");
+        let db = dir.join("library.sqlite");
+        let helper = dir.join("yt-dlp");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nset -e\ncase \"$*\" in *BV1SLOW*) sleep 2;; esac\n[ -f audio ] || cp source audio\nprintf '%s\\n' '\"audio\"'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &helper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(dir.join("source"), include_bytes!("../tests/fixtures/local-playback.m4a"))
+            .unwrap();
+        let first = track("BV1SLOW");
+        let second = track("BV2FAST");
+        let season = crate::wire::SeasonView {
+            id: 8,
+            title: "删除下载测试".into(),
+            work_count: Some(2),
+            episodes: [first.clone(), second.clone()]
+                .iter()
+                .map(|track| crate::wire::SeasonEpisodeView {
+                    key: track.key.as_opaque().into(),
+                    title: track.title.clone(),
+                    cover: None,
+                    duration_ms: 60_000,
+                    views: None,
+                    current: false,
+                })
+                .collect(),
+        };
+        let mut follows = Vec::new();
+        season_follow::upsert(
+            &mut follows,
+            &season,
+            "UP",
+            None,
+            first.key.as_opaque(),
+            1_000,
+        )
+        .unwrap();
+        season_follow::save(&Library::open(&db).unwrap(), &follows).unwrap();
+
+        let engine = Engine::open(&db).unwrap();
+        let batch_engine = engine.clone();
+        let batch_dir = dir.clone();
+        let batch = tokio::spawn(async move {
+            batch_engine
+                .season_follow_download_remaining_in(8, helper, batch_dir)
+                .await
+        });
+        wait_for(|| {
+            engine
+                .downloads()
+                .iter()
+                .any(|download| download.key == first.key.as_opaque() && download.state == "running")
+        })
+        .await;
+        engine
+            .download_remove_record(first.key.as_opaque())
+            .unwrap();
+        let count = tokio::time::timeout(Duration::from_secs(8), batch)
+            .await
+            .expect("删除运行中的记录后，后续下载不能卡住")
+            .unwrap()
+            .unwrap();
+        assert_eq!(count, 2);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !engine.downloads().iter().any(|download| {
+                download.key == second.key.as_opaque() && download.state == "done"
+            }) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("后续视频应在后台继续下载完成");
+        assert!(
+            engine
+                .downloads()
+                .iter()
+                .any(|download| download.key == second.key.as_opaque() && download.state == "done")
+        );
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn 重试无法解码的下载会替换损坏文件() {
         use crate::wire::AppEvent;
 
@@ -407,7 +584,7 @@ mod download_restore_tests {
         std::fs::write(&path, include_bytes!("../tests/fixtures/local-playback.m4a")).unwrap();
         let local = track("BV1LOCAL");
         let queued = [local.clone(), track("BV2QUEUE")];
-        let saved_position = 123_000;
+        let saved_position = 1_200;
         {
             let library = Library::open(&db).unwrap();
             library
@@ -440,6 +617,7 @@ mod download_restore_tests {
         let playing = engine.snapshot();
         assert!(engine.lyrics_get(&local.key).await.is_ok());
         assert_eq!(playing.phase, "playing");
+        assert!((saved_position..saved_position + 500).contains(&playing.position_ms));
         assert!(lock(&engine.player).is_started());
         assert!((4_000..=4_200).contains(&playing.duration_ms));
         assert_eq!(playing.track.unwrap().duration, None);
@@ -480,16 +658,22 @@ mod download_restore_tests {
             .unwrap();
         let saved_queue: serde_json::Value =
             serde_json::from_str(&engine.library.load_queue().unwrap().unwrap()).unwrap();
-        assert_eq!(saved_queue["position_ms"], saved_position);
+        assert!(saved_queue["position_ms"].as_u64().unwrap() > 0);
         assert_eq!(saved_queue["index"], 1);
-        assert_eq!(
-            engine.history_position(local.key.as_opaque()).unwrap(),
-            Some(saved_position)
-        );
+        assert!(engine.history_position(local.key.as_opaque()).unwrap().unwrap() > 0);
 
         wait_for(|| engine.reached_track_end()).await;
+        engine
+            .library
+            .set_history_position(local.key.as_opaque(), 0, None)
+            .unwrap();
         engine.finish_track().await;
         assert_eq!(engine.snapshot().phase, "ended");
+        assert!(
+            engine.history_position(local.key.as_opaque()).unwrap().unwrap()
+                >= playing.duration_ms - 1_000,
+            "自然播完必须写入最终进度"
+        );
         assert_eq!(engine.queue_view().items, [queued[1].clone(), local.clone()]);
         assert_eq!(engine.queue_view().index, Some(1));
 
@@ -528,6 +712,99 @@ mod download_restore_tests {
             matches!(event, crate::wire::AppEvent::Download { view } if view["state"] == "failed")
         }));
         drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "需要声卡输出"]
+    async fn 离线队列按顺序连播并在重启后继续() {
+        let dir = temp_dir("offline-queue-playback");
+        let db = dir.join("library.sqlite");
+        let first = track("BV1LOCAL");
+        let second = track("BV2LOCAL");
+        let first_path = dir.join("第一集.m4a");
+        let second_path = dir.join("第二集.m4a");
+        let bytes = include_bytes!("../tests/fixtures/local-playback.m4a");
+        std::fs::write(&first_path, bytes).unwrap();
+        std::fs::write(&second_path, bytes).unwrap();
+        Library::open(&db)
+            .unwrap()
+            .save_download(&first, first_path.to_str(), "done", None)
+            .unwrap();
+        Library::open(&db)
+            .unwrap()
+            .save_download(&second, second_path.to_str(), "done", None)
+            .unwrap();
+
+        let engine = Engine::open(&db).unwrap();
+        engine.restore_downloads();
+        engine.set_volume(0.0);
+        engine.remember(&first);
+        engine.remember(&second);
+        let keys = [first.key.as_opaque(), second.key.as_opaque()].map(str::to_string);
+        engine.play_local_context(&keys, 0).await.unwrap();
+        wait_for(|| engine.promote_loading()).await;
+        assert_eq!(engine.snapshot().track.unwrap().key, first.key);
+        assert!(engine.snapshot().local);
+
+        let duration = engine.snapshot().duration_ms;
+        engine.pause();
+        engine.seek(duration);
+        engine.toggle_or_load().await.unwrap();
+        wait_for(|| engine.reached_track_end()).await;
+        engine.finish_track().await;
+        wait_for(|| engine.promote_loading()).await;
+        let next = engine.snapshot();
+        assert_eq!(next.phase, "playing");
+        assert_eq!(next.track.unwrap().key, second.key);
+        assert!(next.local, "下一条也必须读取本地文件");
+
+        engine.pause();
+        engine.persist_history_progress();
+        engine.persist_queue();
+        drop(engine);
+
+        let restarted = Engine::open(&db).unwrap();
+        restarted.restore_queue();
+        restarted.restore_downloads();
+        restarted.set_volume(0.0);
+        restarted.toggle_or_load().await.unwrap();
+        assert!(
+            lock(&restarted.pending_prepared).is_some(),
+            "恢复后缺少待就绪音频，状态为 {:?}",
+            restarted.snapshot()
+        );
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !restarted.promote_loading() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("恢复后的音频就绪超时");
+        let restored = restarted.snapshot();
+        assert_eq!(restored.phase, "playing");
+        assert_eq!(restored.track.unwrap().key, second.key);
+        assert!(restored.local, "重启后仍从本地文件继续");
+        restarted.pause();
+        restarted.play_queue_index(0).await.unwrap();
+        wait_for(|| restarted.promote_loading()).await;
+        let selected = restarted.snapshot();
+        assert_eq!(selected.track.unwrap().key, first.key);
+        assert!(selected.local, "队列点选后仍读本地文件");
+        assert_eq!(lock(&restarted.queue).offline_flags(), [true, true]);
+        restarted.play_local(&first.key).unwrap();
+        assert_eq!(
+            lock(&restarted.queue).offline_flags(),
+            [true, true],
+            "点击当前本地曲目不能清掉合集连播"
+        );
+        restarted.play_local(&second.key).unwrap();
+        assert_eq!(
+            lock(&restarted.queue).offline_flags(),
+            [false, false],
+            "播放另一首本地单曲不能继承合集自动连播"
+        );
+        drop(restarted);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1124,6 +1401,149 @@ mod queue_restore_tests {
     }
 
     #[test]
+    fn 队列快照保存离线标记并兼容旧格式() {
+        use super::lock;
+
+        let a = track("BV1OFFLINE");
+        let b = track("BV2ONLINE");
+        let saved = SavedQueue::new(&[a.clone(), b.clone()]);
+        let engine = Engine::new(&saved.db()).unwrap();
+        lock(&engine.queue).set_offline(true);
+        engine.persist_queue();
+
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&engine.library.load_queue().unwrap().unwrap()).unwrap();
+        assert_eq!(snapshot["offline"], serde_json::json!([true, true]));
+
+        drop(engine);
+        let restarted = Engine::new(&saved.db()).unwrap();
+        restarted.restore_queue();
+        assert_eq!(lock(&restarted.queue).offline_flags(), [true, true]);
+
+        restarted
+            .library
+            .save_queue(
+                &serde_json::json!({
+                    "tracks": [a, b],
+                    "index": 0,
+                    "position_ms": 0
+                })
+                .to_string(),
+            )
+            .unwrap();
+        restarted.restore_queue();
+        assert_eq!(lock(&restarted.queue).offline_flags(), [false, false]);
+
+        restarted
+            .library
+            .save_queue(
+                &serde_json::json!({
+                    "tracks": [a, b],
+                    "index": 0,
+                    "position_ms": 0,
+                    "offline": ["x", true]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        restarted.restore_queue();
+        assert_eq!(
+            lock(&restarted.queue).offline_flags(),
+            [false, true],
+            "异常快照值不能让后续标记错位"
+        );
+    }
+
+    #[tokio::test]
+    async fn 追更列表读取真实历史_取消后保留历史和下载() {
+        use crate::season_follow;
+        use super::lock;
+        let dir = std::env::temp_dir().join(format!(
+            "bilimusic-season-follow-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("library.sqlite");
+        let first = track("BV1FOLLOW");
+        let second = track("BV2FOLLOW");
+        let season = crate::wire::SeasonView {
+            id: 7,
+            title: "追更测试".into(),
+            work_count: Some(2),
+            episodes: vec![
+                crate::wire::SeasonEpisodeView {
+                    key: first.key.as_opaque().into(),
+                    title: first.title.clone(),
+                    cover: None,
+                    duration_ms: 60_000,
+                    views: None,
+                    current: false,
+                },
+                crate::wire::SeasonEpisodeView {
+                    key: second.key.as_opaque().into(),
+                    title: second.title.clone(),
+                    cover: None,
+                    duration_ms: 60_000,
+                    views: None,
+                    current: false,
+                },
+            ],
+        };
+        let mut follows = Vec::new();
+        season_follow::upsert(
+            &mut follows,
+            &season,
+            "UP",
+            None,
+            first.key.as_opaque(),
+            1_000,
+        )
+        .unwrap();
+        let library = Library::open(&db).unwrap();
+        season_follow::save(&library, &follows).unwrap();
+        let audio = dir.join("保留音频.m4a");
+        std::fs::write(&audio, b"audio").unwrap();
+        let first_id = library.upsert_track(&first).unwrap();
+        let second_id = library.upsert_track(&second).unwrap();
+        library.push_history(first_id, 60_000, None).unwrap();
+        library.push_history(second_id, 30_000, None).unwrap();
+        library
+            .save_download(&first, audio.to_str(), "done", None)
+            .unwrap();
+
+        let engine = Engine::new(&db).unwrap();
+        let mut rich = first.clone();
+        rich.pages = Some(3);
+        engine.remember(&rich);
+        let summaries = engine.season_follow_list().await.unwrap();
+        assert_eq!(
+            lock(&engine.known).get(first.key.as_opaque()).unwrap().pages,
+            Some(3),
+            "追更目录不能覆盖已有多 P 信息"
+        );
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].watched_count, 1);
+        assert_eq!(summaries[0].next.as_ref().unwrap().key, second.key.as_opaque());
+        assert_eq!(summaries[0].next.as_ref().unwrap().resume_ms, Some(30_000));
+
+        assert!(engine.season_follow_remove(7).await.unwrap().is_empty());
+        assert!(season_follow::load(&engine.library).unwrap().is_empty());
+        assert_eq!(
+            engine
+                .history_positions(&[first.key.as_opaque(), second.key.as_opaque()].map(str::to_string))
+                .unwrap(),
+            vec![(first.key.as_opaque().to_string(), 60_000), (second.key.as_opaque().to_string(), 30_000)]
+        );
+        assert_eq!(engine.downloads()[0].state, "done");
+        drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn 移除当前曲目后新曲目从头开始() {
         let a = track("BV1");
         let b = track("BV2");
@@ -1393,6 +1813,17 @@ impl DecoderSeek {
     }
 }
 
+struct SeasonDownloadGuard {
+    engine: Arc<Engine>,
+    id: u64,
+}
+
+impl Drop for SeasonDownloadGuard {
+    fn drop(&mut self) {
+        lock(&self.engine.season_downloads).remove(&self.id);
+    }
+}
+
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
@@ -1419,6 +1850,8 @@ pub struct Engine {
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
     downloads: Mutex<Vec<DownloadView>>,
+    season_follow_gate: tokio::sync::Mutex<()>,
+    season_downloads: Mutex<HashSet<u64>>,
     /// 会话当前的渲染目标。看与听共用位置，只有画面这一项不同。
     mode: Mutex<crate::wire::PlayMode>,
     /// 本机代理的票据表。谁能被代理转发的唯一决定处。
@@ -1483,6 +1916,8 @@ impl Engine {
             events,
             http: reqwest::Client::new(),
             downloads: Mutex::new(Vec::new()),
+            season_follow_gate: tokio::sync::Mutex::new(()),
+            season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
             cleared_queue: Mutex::new(None),
             mode: Mutex::new(crate::wire::PlayMode::Listen),
@@ -1700,8 +2135,31 @@ impl Engine {
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         self.restore_queue_bookmark();
-        lock(&self.queue).jump_by_key(key);
+        if !lock(&self.queue).jump_by_key(key) {
+            let mut queue = lock(&self.queue);
+            queue.set_offline(false);
+            let id = queue.insert_next(track.clone());
+            queue.jump(id);
+        }
+        if lock(&self.queue).current().is_some_and(|entry| entry.offline) {
+            let snapshot = self.start_local(key, true)?;
+            self.persist_queue();
+            return Ok(snapshot);
+        }
         self.start_playback(&track, false, None, resume).await
+    }
+
+    pub async fn play_queue_index(
+        self: &Arc<Self>,
+        index: usize,
+    ) -> Result<PlayerSnapshot, WireError> {
+        let key = lock(&self.queue)
+            .jump_index(index)
+            .cloned()
+            .ok_or_else(|| WireError::input("index", "队列位置无效"))?;
+        let snapshot = self.play_queue_track(&key, None).await?;
+        self.persist_queue();
+        Ok(snapshot)
     }
 
     async fn start_playback(
@@ -1814,10 +2272,11 @@ impl Engine {
                 _ => {}
             }
         }
-        self.start_local(key)
+        lock(&self.queue).set_offline(false);
+        self.start_local(key, true)
     }
 
-    fn start_local(&self, key: &TrackKey) -> Result<PlayerSnapshot, WireError> {
+    fn start_local(&self, key: &TrackKey, resume: bool) -> Result<PlayerSnapshot, WireError> {
         let download = lock(&self.downloads)
             .iter()
             .find(|d| d.key == key.as_opaque() && matches!(d.state.as_str(), "done" | "missing"))
@@ -1841,6 +2300,19 @@ impl Engine {
             drop(st);
             self.emit_state();
             return Err(err);
+        }
+        if resume {
+            if let Some(saved) = self.library.history_position(key.as_opaque())? {
+                let duration = lock(&self.player).duration_ms();
+                let at = if duration > 0 {
+                    (saved > 0 && saved < duration.saturating_sub(1_000)).then_some(saved)
+                } else {
+                    (saved > 0).then_some(saved)
+                };
+                if let Some(at) = at {
+                    lock(&self.player).seek(at);
+                }
+            }
         }
         *lock(&self.pending_prepared) = Some((
             token,
@@ -2581,6 +3053,30 @@ impl Engine {
         self.play_queue_track(&key, resume).await
     }
 
+    /// 已下载音频按给定顺序连播。队列快照保留本地优先标记，重启后仍读本地文件。
+    pub async fn play_local_context(
+        self: &Arc<Self>,
+        keys: &[String],
+        index: usize,
+    ) -> Result<PlayerSnapshot, WireError> {
+        let tracks: Vec<Track> = keys
+            .iter()
+            .filter_map(|key| lock(&self.known).get(key).cloned())
+            .collect();
+        if tracks.is_empty() {
+            return Err(WireError::input("keys", "离线队列是空的"));
+        }
+        let start = index.min(tracks.len() - 1);
+        let key = tracks[start].key.clone();
+        {
+            let mut queue = lock(&self.queue);
+            queue.replace_from_tracks(&tracks, start);
+            queue.set_offline(true);
+        }
+        self.persist_queue();
+        self.play_queue_track(&key, None).await
+    }
+
     /// 空闲但队列里有当前项时，把它真正加载起来。
     ///
     /// 队列是从快照恢复的，音频从未加载过；这种状态下 `player.play()` 是空操作，
@@ -2787,7 +3283,7 @@ impl Engine {
         }
         let local = lock(&self.local_track).clone();
         if let Some(key) = local {
-            return self.start_local(&key);
+            return self.start_local(&key, false);
         }
         let track = self.snapshot().track;
         let Some(track) = track else { return Ok(self.snapshot()) };
@@ -2920,7 +3416,7 @@ impl Engine {
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
             let snapshot = engine.snapshot();
-            if snapshot.phase == "playing" && !snapshot.local {
+            if snapshot.phase == "playing" {
                 engine.persist_queue();
             }
         });
@@ -3050,7 +3546,7 @@ impl Engine {
 
     fn persist_history_progress(&self) {
         let snapshot = self.snapshot();
-        if snapshot.local || !matches!(snapshot.phase.as_str(), "playing" | "paused") {
+        if !matches!(snapshot.phase.as_str(), "playing" | "paused") {
             return;
         }
         if let Some(track) = snapshot.track {
@@ -3060,26 +3556,37 @@ impl Engine {
     }
 
     async fn finish_track(self: &Arc<Self>) {
+        self.persist_history_progress();
         let local = lock(&self.local_track).clone();
         let repeat_one = *lock(&self.repeat) == "one";
         if let Some(key) = local.as_ref() {
-            if repeat_one && self.start_local(key).is_ok() {
+            if repeat_one && self.start_local(key, false).is_ok() {
                 return;
             }
         }
         let snapshot = self.snapshot();
+        let offline = snapshot.track.as_ref().is_some_and(|track| {
+            lock(&self.queue).current().is_some_and(|entry| entry.offline && entry.track.key == track.key)
+        });
         let stop_after_part = snapshot.track.as_ref().is_some_and(|track| {
             self.watch_autoplay_for(&track.key).is_some_and(|policy| {
                 !policy.permits(next_video_part(track, snapshot.page.as_ref()).is_some())
             })
         });
-        if local.is_some() || *lock(&self.mode) == crate::wire::PlayMode::Watch || (stop_after_part && !repeat_one) {
+        if (local.is_some() && !offline)
+            || *lock(&self.mode) == crate::wire::PlayMode::Watch
+            || (stop_after_part && !repeat_one)
+        {
             lock(&self.player).pause();
             let mut st = lock(&self.state);
             *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
             drop(st);
             self.emit_state();
-        } else if self.next().await.is_err() {
+        } else if let Err(error) = self.next().await {
+            self.emit(AppEvent::Notice {
+                error,
+                op: "播放下一首".into(),
+            });
             let mut st = lock(&self.state);
             *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
         }
@@ -3226,10 +3733,10 @@ impl Engine {
     }
 
     fn persist_queue(&self) {
-        let (tracks, index, current) = {
+        let (tracks, index, current, offline) = {
             let queue = lock(&self.queue);
             let current = queue.current().map(|entry| entry.track.key.clone());
-            (queue.items(), queue.index(), current)
+            (queue.items(), queue.index(), current, queue.offline_flags())
         };
         let (position_ms, page) = current.as_ref().map_or((0, None), |key| {
             if let Some(bookmark) = lock(&self.listen_bookmark).as_ref() {
@@ -3251,6 +3758,7 @@ impl Engine {
             "index": index,
             "position_ms": position_ms,
             "page": page,
+            "offline": offline,
         });
         if let Ok(json) = serde_json::to_string(&snapshot) {
             let _ = self.library.save_queue(&json);
@@ -3259,7 +3767,7 @@ impl Engine {
 
     fn listen_queue_position(&self, key: &TrackKey) -> u64 {
         if lock(&self.local_track).is_some() {
-            self.pending_resume_for(key).unwrap_or(0)
+            lock(&self.player).clock().position_ms()
         } else {
             let state_track = lock(&self.state).track().cloned();
             self.position_for(key, state_track.as_ref())
@@ -3280,6 +3788,10 @@ impl Engine {
             Err(_) => return,
         };
         let saved_page = serde_json::from_value::<PageRef>(parsed["page"].clone()).ok();
+        let offline = parsed["offline"]
+            .as_array()
+            .map(|values| values.iter().map(|value| value.as_bool().unwrap_or(false)).collect::<Vec<_>>())
+            .unwrap_or_default();
         let (keys, saved_index, saved_ms, saved_tracks): (
             Vec<String>,
             usize,
@@ -3315,6 +3827,7 @@ impl Engine {
             let start = saved_index.min(saved_tracks.len().saturating_sub(1));
             let mut q = lock(&self.queue);
             q.replace_from_tracks(&saved_tracks, start);
+            q.restore_offline_flags(&offline);
             let key = &saved_tracks[start].key;
             *lock(&self.pending_resume) = Some((key.clone(), saved_ms));
             *lock(&self.page) = saved_page.map(|page| (key.clone(), page));
@@ -3325,6 +3838,7 @@ impl Engine {
             let start = saved_index.min(tracks.len().saturating_sub(1));
             let mut q = lock(&self.queue);
             q.replace_from_tracks(&tracks, start);
+            q.restore_offline_flags(&offline);
         }
         let saved_key = TrackKey::from_provider(keys[saved_index.min(keys.len() - 1)].clone());
         *lock(&self.pending_resume) = Some((saved_key, saved_ms));
@@ -3981,6 +4495,270 @@ impl Engine {
     pub async fn season_of(&self, key: &TrackKey) -> Result<Option<crate::wire::SeasonView>, WireError> {
         let detail = self.source.detail(key).await?;
         Ok(season_view(detail.season.as_ref(), key))
+    }
+
+    fn season_history(
+        &self,
+        follows: &[crate::season_follow::StoredSeasonFollow],
+    ) -> Result<HashMap<String, u64>, WireError> {
+        let keys = follows
+            .iter()
+            .flat_map(|follow| follow.episodes.iter())
+            .map(|episode| episode.key.clone())
+            .collect::<Vec<_>>();
+        Ok(self
+            .library
+            .history_positions(&keys)?
+            .into_iter()
+            .collect())
+    }
+
+    fn season_summaries(
+        &self,
+        follows: &[crate::season_follow::StoredSeasonFollow],
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let history = self.season_history(follows)?;
+        for follow in follows {
+            for episode in &follow.episodes {
+                let track = crate::season_follow::episode_track(follow, episode);
+                self.remember_persisted(&track);
+            }
+        }
+        Ok(follows
+            .iter()
+            .map(|follow| crate::season_follow::summary(follow, &history))
+            .collect())
+    }
+
+    pub async fn season_follow_list(
+        &self,
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let follows = crate::season_follow::load(&self.library)?;
+        self.season_summaries(&follows)
+    }
+
+    pub async fn season_follow(
+        &self,
+        key: &TrackKey,
+    ) -> Result<crate::season_follow::SeasonFollowDetail, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let detail = self.source.detail(key).await?;
+        let season = season_view(detail.season.as_ref(), key)
+            .ok_or_else(|| WireError::input("key", "这一稿没有可追更的合集"))?;
+        let cover = detail
+            .track
+            .cover
+            .as_deref()
+            .or_else(|| season.episodes.iter().find_map(|episode| episode.cover.as_deref()));
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let follow = crate::season_follow::upsert(
+            &mut follows,
+            &season,
+            &detail.track.artist,
+            cover,
+            key.as_opaque(),
+            unix_time_ms(),
+        )?;
+        let history = self.season_history(std::slice::from_ref(follow))?;
+        let result = crate::season_follow::detail(follow, &history);
+        self.season_summaries(std::slice::from_ref(follow))?;
+        crate::season_follow::save(&self.library, &follows)?;
+        Ok(result)
+    }
+
+    pub async fn season_follow_remove(
+        &self,
+        id: u64,
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        crate::season_follow::remove(&mut follows, id);
+        crate::season_follow::save(&self.library, &follows)?;
+        self.season_summaries(&follows)
+    }
+
+    pub async fn season_follow_refresh_all(
+        &self,
+    ) -> Result<crate::season_follow::SeasonFollowRefresh, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let now = unix_time_ms();
+        let mut changed = false;
+        let mut failed = Vec::new();
+        for follow in &mut follows {
+            let key = TrackKey::from_provider(follow.anchor_key.clone());
+            match self.source.detail(&key).await {
+                Ok(detail) => {
+                    if let Some(season) = season_view(detail.season.as_ref(), &key) {
+                        if crate::season_follow::refresh(follow, &season, now) {
+                            changed = true;
+                        } else {
+                            failed.push(follow.id);
+                        }
+                    } else {
+                        failed.push(follow.id);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("合集 {} 更新检查失败：{}", follow.id, error);
+                    failed.push(follow.id);
+                }
+            }
+        }
+        if changed {
+            crate::season_follow::save(&self.library, &follows)?;
+        }
+        Ok(crate::season_follow::SeasonFollowRefresh {
+            items: self.season_summaries(&follows)?,
+            failed,
+        })
+    }
+
+    pub async fn season_follow_open(
+        &self,
+        id: u64,
+    ) -> Result<crate::season_follow::SeasonFollowOpen, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let index = follows
+            .iter()
+            .position(|follow| follow.id == id)
+            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+        let key = TrackKey::from_provider(follows[index].anchor_key.clone());
+        let season = match self.source.detail(&key).await {
+            Ok(detail) => season_view(detail.season.as_ref(), &key),
+            Err(error) => {
+                eprintln!("合集 {id} 目录刷新失败，使用本地快照：{error}");
+                None
+            }
+        };
+        let history = self.season_history(&follows)?;
+        let open = crate::season_follow::open(
+            &mut follows[index],
+            season.as_ref(),
+            unix_time_ms(),
+            &history,
+        );
+        if open.refreshed {
+            crate::season_follow::save(&self.library, &follows)?;
+        }
+        self.season_summaries(std::slice::from_ref(&follows[index]))?;
+        Ok(open)
+    }
+
+    pub async fn season_follow_ack(
+        &self,
+        id: u64,
+        episode_keys: &[String],
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let follow = follows
+            .iter_mut()
+            .find(|follow| follow.id == id)
+            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+        crate::season_follow::acknowledge(follow, episode_keys, unix_time_ms());
+        crate::season_follow::save(&self.library, &follows)?;
+        self.season_summaries(&follows)
+    }
+
+    pub async fn season_follow_download_remaining(
+        self: &Arc<Self>,
+        id: u64,
+    ) -> Result<usize, WireError> {
+        let helper = crate::download::find_helper()
+            .ok_or_else(|| WireError::internal("找不到 yt-dlp，请检查应用安装或 PATH"))?;
+        self.season_follow_download_remaining_in(id, helper, downloads_dir())
+            .await
+    }
+
+    async fn season_follow_download_remaining_in(
+        self: &Arc<Self>,
+        id: u64,
+        helper: PathBuf,
+        dir: PathBuf,
+    ) -> Result<usize, WireError> {
+        if !lock(&self.season_downloads).insert(id) {
+            return Ok(0);
+        }
+        let guard = SeasonDownloadGuard {
+            engine: self.clone(),
+            id,
+        };
+        let follows = crate::season_follow::load(&self.library)?;
+        let follow = follows
+            .iter()
+            .find(|follow| follow.id == id)
+            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+        let history = self.season_history(std::slice::from_ref(follow))?;
+        let active_keys = self.downloads()
+            .iter()
+            .filter(|download| matches!(download.state.as_str(), "done" | "queued" | "running"))
+            .map(|download| download.key.clone())
+            .collect();
+        let tracks = crate::season_follow::download_selection(follow, &history, &active_keys);
+        for track in &tracks {
+            self.remember_persisted(track);
+        }
+        if tracks.is_empty() {
+            return Ok(0);
+        }
+        let engine = self.clone();
+        let count = tracks.len();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let mut events = engine.subscribe();
+            for track in tracks {
+                let expected = track.key.as_opaque().to_string();
+                let view = match engine.enqueue_download_in(
+                    &track.key,
+                    helper.clone(),
+                    dir.clone(),
+                ) {
+                    Ok(view) => view,
+                    Err(error) => {
+                        eprintln!("合集第 {} 集下载未能启动：{}", track.key.as_opaque(), error);
+                        engine.emit(AppEvent::Notice {
+                            error,
+                            op: "下载合集音频".into(),
+                        });
+                        continue;
+                    }
+                };
+                if matches!(view.state.as_str(), "done" | "failed" | "missing") {
+                    continue;
+                }
+                loop {
+                    match tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
+                        Ok(Ok(AppEvent::Download { view }))
+                            if view["key"].as_str() == Some(expected.as_str())
+                                && matches!(view["state"].as_str(), Some("done" | "failed" | "missing")) =>
+                        {
+                            break;
+                        }
+                        Ok(Ok(_)) => {}
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_)))
+                        | Err(_) => {
+                            let finished = lock(&engine.downloads).iter().find(|download| {
+                                download.key == expected
+                            }).map(|download| {
+                                matches!(download.state.as_str(), "done" | "failed" | "missing")
+                            }).unwrap_or(true);
+                            if finished {
+                                break;
+                            }
+                        }
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                    }
+                }
+            }
+        });
+        Ok(count)
+    }
+
+    pub fn season_follow_download_active(&self, id: u64) -> bool {
+        lock(&self.season_downloads).contains(&id)
     }
 
     pub async fn related(&self, key: &TrackKey) -> Result<Vec<Track>, WireError> {

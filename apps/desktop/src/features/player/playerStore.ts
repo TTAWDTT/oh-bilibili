@@ -19,6 +19,9 @@ type PlayerStore = {
   refreshQueue: () => Promise<void>
   play: (key: string) => Promise<void>
   playContext: (keys: string[], index: number, resume?: ipc.PlaybackResume) => Promise<void>
+  playQueueIndex: (index: number) => Promise<void>
+  /** 队列里的 offline 标记让下一条也走本地。 */
+  playLocalContext: (keys: string[], index: number) => Promise<void>
   toggle: () => Promise<void>
   replay: () => Promise<boolean>
   next: () => Promise<void>
@@ -134,6 +137,14 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     },
     playContext: async (keys, index, resume) => {
       await run('开始播放', () => ipc.playerPlayContext(keys, index, resume))
+      await refreshQueue()
+    },
+    playLocalContext: async (keys, index) => {
+      await run('开始播放', () => ipc.playerPlayLocalContext(keys, index))
+      await refreshQueue()
+    },
+    playQueueIndex: async (index) => {
+      await run('开始播放', () => ipc.playerPlayQueueIndex(index))
       await refreshQueue()
     },
     toggle: async () => {

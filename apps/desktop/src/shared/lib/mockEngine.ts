@@ -27,6 +27,8 @@ export type MockState = {
   coins: Map<string, number>
   playlists: MockPlaylist[]
   downloads: DownloadView[]
+  historyPositions: Map<string, number>
+  offlineKeys: Set<string>
   /** 被删掉的历史条目 key。 */
   historyHidden: Set<string>
   historyCleared: boolean
@@ -63,6 +65,18 @@ const loggedIn =
 
 const reactedKeys = CATALOG.slice(0, 1).map((track) => track.key)
 
+function initialHistoryPositions(): Map<string, number> {
+  const value = new URLSearchParams(window.location.search).get('seasonProgress')
+  if (value) {
+    return new Map(value.split(',').flatMap((entry) => {
+      const [index = 0, position = 0] = entry.split(':').map(Number)
+      const track = CATALOG[index - 1]
+      return track ? [[track.key, position] as [string, number]] : []
+    }))
+  }
+  return new Map(CATALOG.slice(0, 2).map((track) => [track.key, 12_000]))
+}
+
 export const state: MockState = {
   watchAutoplay: new Map(),
   watchPage: null,
@@ -93,6 +107,8 @@ export const state: MockState = {
     const track = trackByTitle(view.title)
     return track ? [{ ...view, key: track.key }] : []
   }),
+  historyPositions: initialHistoryPositions(),
+  offlineKeys: new Set(),
   historyHidden: new Set<string>(),
   historyCleared: false,
   auth: loggedIn
@@ -194,7 +210,7 @@ export function playIndex(index: number, resume?: PlaybackResume): void {
     return
   }
   state.index = index
-  state.localKey = null
+  state.localKey = state.offlineKeys.has(track.key) ? track.key : null
   const pages = resume || state.watchAutoplay.has(track.key) ? previewPages(track) : []
   const page = pages.find((part) => part.no === resume?.page) ?? pages[0]
   state.watchPage = page ? { key: track.key, page } : null
@@ -272,7 +288,7 @@ function tick(): void {
       const policy = state.watchAutoplay.get(track?.key ?? '')
       const lastPart = track && (state.watchPage?.page.no ?? 1) >= previewPages(track).length
       if (state.repeat === 'one') state.position = 0
-      else if (state.mode === 'watch' || state.localKey || policy === 'off' || (policy === 'parts' && lastPart)) endPlayback()
+      else if (state.mode === 'watch' || (state.localKey && !state.offlineKeys.has(track?.key ?? '')) || policy === 'off' || (policy === 'parts' && lastPart)) endPlayback()
       else step(1)
     }
   }

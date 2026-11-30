@@ -5,6 +5,7 @@ import { PERSONAL_NAV } from './personalNavigation'
 import { Icon } from '../shared/ui/Icon'
 import type { IconName } from '../shared/ui/Icon'
 import { HOT_CHANNELS } from '../shared/lib/biliChannels'
+import { useSeasonFollowStore } from '../features/seasons/seasonFollowStore'
 
 type Item = { view: View; label: string; icon: IconName }
 
@@ -35,6 +36,7 @@ const GROUPS: { title: string | null; items: Item[] }[] = [
       PERSONAL_NAV.history,
       PERSONAL_NAV.favs,
       PERSONAL_NAV.watchLater,
+      PERSONAL_NAV.seasonFollows,
       PERSONAL_NAV.following,
       PERSONAL_NAV.liked,
       PERSONAL_NAV.library,
@@ -48,6 +50,7 @@ export function Sidebar() {
   const navigate = useAppStore((state) => state.navigate)
   const preference = useAppStore((state) => state.sidebar)
   const watchNav = useAppStore((state) => state.watchNav)
+  const newCount = useSeasonFollowStore((state) => (state.items ?? []).reduce((sum, item) => sum + item.new_count, 0))
   /** 观看页没有自己的导航项，用进入它的那一页（历史栈顶）保留来源高亮。 */
   const previousView = useAppStore((state) => state.history.at(-1)?.view.kind ?? null)
   const toggleSidebar = useAppStore((state) => state.toggleSidebar)
@@ -87,12 +90,15 @@ export function Sidebar() {
     }
   }, [collapsed, mode, toggledIn])
 
-  const item = (entry: Item): ReactNode => {
+  const item = (entry: Item, badge = 0): ReactNode => {
     // 歌单详情还是曲库的一部分，左栏继续停在「曲库」。
     // 观看页保留来源那一项：用户能看出自己是从哪里进来的。
     const source = view.kind === 'watch' ? previousView : view.kind
     const active =
-      source === entry.view.kind || (entry.view.kind === 'library' && source === 'playlist')
+      source === entry.view.kind ||
+      (entry.view.kind === 'library' && source === 'playlist') ||
+      (entry.view.kind === 'seasonFollows' && source === 'seasonFollow')
+    const label = badge > 0 ? `${entry.label}，${badge} 条新稿` : entry.label
     return (
       <button
         key={entry.label}
@@ -100,8 +106,8 @@ export function Sidebar() {
         data-hot-channel={HOT_CHANNELS.some((channel) => channel.view === entry.view.kind) ? entry.view.kind : undefined}
         onClick={() => navigate(entry.view)}
         aria-current={active ? 'page' : undefined}
-        aria-label={entry.label}
-        title={collapsed ? entry.label : undefined}
+        aria-label={label}
+        title={collapsed ? label : undefined}
         className={[
           'bili-sidebar-row bili-nav-item bili-icon-btn t relative h-9 rounded-lg text-[14px]',
           active
@@ -109,8 +115,13 @@ export function Sidebar() {
             : 'text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]',
         ].join(' ')}
       >
-        <span className="flex h-6 w-6 items-center justify-center justify-self-center [&_img]:size-6">
+        <span className="relative flex h-6 w-6 items-center justify-center justify-self-center [&_img]:size-6">
           <Icon name={entry.icon} size={18} className={active ? 'bili-icon-pop' : ''} />
+          {badge > 0 ? (
+            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--accent)] px-1 text-[10px] leading-4 text-white">
+              {badge > 99 ? '99+' : badge}
+            </span>
+          ) : null}
         </span>
         <span className="bili-sidebar-label">{entry.label}</span>
       </button>
@@ -137,7 +148,7 @@ export function Sidebar() {
               <span className="bili-sidebar-label relative bg-[var(--panel)] pr-2">{group.title}</span>
             </h2>
           )}
-          {group.items.map(item)}
+          {group.items.map((entry) => item(entry, entry.view.kind === 'seasonFollows' ? newCount : 0))}
         </div>
       ))}
       {/* 设置与收起键钉在底部：收起之后条目变窄但数量不变，靠滚动才能碰到它们就没法展开了。 */}

@@ -37,6 +37,8 @@ import { WatchLaterView } from '../features/library/WatchLaterView'
 import { FollowingView } from '../features/library/FollowingView'
 import { DynamicView } from '../features/home/DynamicView'
 import { MessagesView } from '../features/messages/MessagesView'
+import { SeasonFollowsView } from '../features/seasons/SeasonFollowsView'
+import { SeasonFollowDetailView } from '../features/seasons/SeasonFollowDetailView'
 
 /**
  * 当前页面的标题。
@@ -86,6 +88,10 @@ function viewTitle(view: View): string {
       return `观看：${view.track.title}`
     case 'watchLater':
       return '稍后再看'
+    case 'seasonFollows':
+      return '合集追更'
+    case 'seasonFollow':
+      return '追更的合集'
     case 'following':
       return '我关注的人'
     case 'search':
@@ -143,6 +149,10 @@ function CurrentView({ view }: { view: View }) {
       )
     case 'watchLater':
       return <WatchLaterView />
+    case 'seasonFollows':
+      return <SeasonFollowsView />
+    case 'seasonFollow':
+      return <SeasonFollowDetailView key={view.id} id={view.id} />
     case 'following':
       return <FollowingView />
     case 'search':

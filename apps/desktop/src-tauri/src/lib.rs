@@ -104,6 +104,69 @@ async fn season_of(
     engine.season_of(&TrackKey::from_provider(key)).await
 }
 
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow_list(
+    engine: tauri::State<'_, Arc<Engine>>,
+) -> Result<Vec<bilimusic_core::season_follow::SeasonFollowSummary>, WireError> {
+    engine.season_follow_list().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow(
+    engine: tauri::State<'_, Arc<Engine>>,
+    key: String,
+) -> Result<bilimusic_core::season_follow::SeasonFollowDetail, WireError> {
+    engine.season_follow(&TrackKey::from_provider(key)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow_remove(
+    engine: tauri::State<'_, Arc<Engine>>,
+    id: u64,
+) -> Result<Vec<bilimusic_core::season_follow::SeasonFollowSummary>, WireError> {
+    engine.season_follow_remove(id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow_refresh_all(
+    engine: tauri::State<'_, Arc<Engine>>,
+) -> Result<bilimusic_core::season_follow::SeasonFollowRefresh, WireError> {
+    engine.season_follow_refresh_all().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow_open(
+    engine: tauri::State<'_, Arc<Engine>>,
+    id: u64,
+) -> Result<bilimusic_core::season_follow::SeasonFollowOpen, WireError> {
+    engine.season_follow_open(id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow_ack(
+    engine: tauri::State<'_, Arc<Engine>>,
+    id: u64,
+    episode_keys: Vec<String>,
+) -> Result<Vec<bilimusic_core::season_follow::SeasonFollowSummary>, WireError> {
+    engine.season_follow_ack(id, &episode_keys).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn season_follow_download_remaining(
+    engine: tauri::State<'_, Arc<Engine>>,
+    id: u64,
+) -> Result<usize, WireError> {
+    engine.season_follow_download_remaining(id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn season_follow_download_active(
+    engine: tauri::State<'_, Arc<Engine>>,
+    id: u64,
+) -> bool {
+    engine.season_follow_download_active(id)
+}
+
 /// 相关推荐。
 #[tauri::command(rename_all = "snake_case")]
 async fn related(
@@ -557,6 +620,25 @@ async fn player_play_context(
 ) -> Result<PlayerSnapshot, WireError> {
     let arc = engine.inner().clone();
     arc.play_context(&keys, index, resume).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn player_play_local_context(
+    engine: tauri::State<'_, Arc<Engine>>,
+    keys: Vec<String>,
+    index: usize,
+) -> Result<PlayerSnapshot, WireError> {
+    let arc = engine.inner().clone();
+    arc.play_local_context(&keys, index).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn player_play_queue_index(
+    engine: tauri::State<'_, Arc<Engine>>,
+    index: usize,
+) -> Result<PlayerSnapshot, WireError> {
+    let arc = engine.inner().clone();
+    arc.play_queue_index(index).await
 }
 
 #[tauri::command]
@@ -1370,6 +1452,14 @@ pub fn run() {
             video_meta,
             video_brief,
             season_of,
+            season_follow_list,
+            season_follow,
+            season_follow_remove,
+            season_follow_refresh_all,
+            season_follow_open,
+            season_follow_ack,
+            season_follow_download_remaining,
+            season_follow_download_active,
             mv_source,
             watch_open,
             watch_comments,
@@ -1408,6 +1498,8 @@ pub fn run() {
             player_play,
             player_play_local,
             player_play_context,
+            player_play_local_context,
+            player_play_queue_index,
             player_pause,
             player_toggle,
             player_next,

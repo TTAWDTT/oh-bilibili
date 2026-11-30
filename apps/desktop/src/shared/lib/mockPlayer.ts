@@ -22,10 +22,11 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     case 'player_play': {
       const key = str(args, 'key')
       trackOf(key)
+      state.offlineKeys.clear()
       let index = state.keys.indexOf(key)
       if (index < 0) {
-        state.keys = [key]
-        index = 0
+        index = (state.index ?? -1) + 1
+        state.keys.splice(index, 0, key)
       }
       state.mode = 'listen'
       playIndex(index)
@@ -33,6 +34,7 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     }
     case 'player_play_local': {
       const key = str(args, 'key')
+      state.offlineKeys.clear()
       const loaded = state.localKey === key && (state.phase === 'playing' || state.phase === 'paused')
       if (!loaded) {
         const download = state.downloads.find((item) => item.key === key)
@@ -54,10 +56,34 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
       if (keys.length === 0) throw fail('input', '播放队列是空的')
       const index = clamp(Math.trunc(num(args, 'index')), 0, keys.length - 1)
       trackOf(keys[index] ?? '')
+      state.offlineKeys.clear()
       state.watchAutoplay.clear()
       state.keys = [...keys]
       state.mode = 'listen'
       playIndex(index, args.resume as PlaybackResume | undefined)
+      return snapshot()
+    }
+    case 'player_play_local_context': {
+      const keys = strArray(args, 'keys')
+      if (keys.length === 0) throw fail('input', '离线队列是空的')
+      const index = clamp(Math.trunc(num(args, 'index')), 0, keys.length - 1)
+      const first = keys[index]
+      if (!first) throw fail('input', '离线队列是空的')
+      const download = state.downloads.find((item) => item.key === first)
+      if (download?.state !== 'done' || !download.path) {
+        throw fail('input', '本地音频无法读取，请重试下载')
+      }
+      state.offlineKeys = new Set(keys)
+      state.watchAutoplay.clear()
+      state.keys = [...keys]
+      state.mode = 'listen'
+      playIndex(index)
+      return snapshot()
+    }
+    case 'player_play_queue_index': {
+      const index = clamp(Math.trunc(num(args, 'index')), 0, state.keys.length - 1)
+      if (!state.keys[index]) throw fail('input', '队列位置无效')
+      playIndex(index)
       return snapshot()
     }
     case 'player_pause':

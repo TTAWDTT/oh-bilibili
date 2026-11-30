@@ -116,7 +116,7 @@ function QueueRow({
 
 export function QueueList() {
   const queue = usePlayerStore((state) => state.queue)
-  const playContext = usePlayerStore((state) => state.playContext)
+  const playQueueIndex = usePlayerStore((state) => state.playQueueIndex)
   const moveInQueue = usePlayerStore((state) => state.moveInQueue)
   const removeFromQueue = usePlayerStore((state) => state.removeFromQueue)
   const clearQueue = usePlayerStore((state) => state.clearQueue)
@@ -197,13 +197,12 @@ export function QueueList() {
     )
   }
 
-  const keys = queue.items.map((track) => track.key)
   const rows = (track: Track, index: number) => (
     <QueueRow
       track={track}
       index={index}
       active={queue.index === index}
-      onPlay={() => void playContext(keys, index)}
+      onPlay={() => void playQueueIndex(index)}
       onMove={(from, to) => void moveInQueue(from, to)}
       onRemove={(viaKeyboard) => void removeAndFocus(track.key, index, viaKeyboard)}
     />

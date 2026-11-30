@@ -733,7 +733,7 @@ export function WatchView({
                 progress={pagePos}
               />
             ) : null}
-            {data.season ? <SeasonList bare season={data.season} /> : null}
+            {data.season ? <SeasonList bare season={data.season} followKey={track.key} /> : null}
           </>
         ) : null}
       </Modal>
@@ -962,7 +962,7 @@ export function WatchView({
                 progress={pagePos}
               />
             ) : null}
-            {data?.season ? <SeasonList season={data.season} /> : null}
+            {data?.season ? <SeasonList season={data.season} followKey={track.key} /> : null}
             {data ? (
               <OwnerCard
                 data={data}
