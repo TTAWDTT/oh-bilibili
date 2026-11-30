@@ -45,12 +45,17 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
         }
         if (acknowledged.current) return
         acknowledged.current = true
-        try {
-          await ipc.seasonFollowAck(id, result.detail.season.episodes.map((episode) => episode.key))
-          if (!cancelled) await useSeasonFollowStore.getState().load(false)
-        } catch (cause) {
-          if (!cancelled) reportActionError('确认合集目录', cause)
-        }
+        window.requestAnimationFrame(() => {
+          if (cancelled) return
+          void (async () => {
+            try {
+              await ipc.seasonFollowAck(id, result.detail.season.episodes.map((episode) => episode.key))
+              if (!cancelled) await useSeasonFollowStore.getState().load(false)
+            } catch (cause) {
+              if (!cancelled) reportActionError('确认合集目录', cause)
+            }
+          })()
+        })
       },
       (cause) => {
         if (!cancelled) setError(toWireError(cause))
@@ -95,7 +100,7 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
     try {
       const count = await ipc.seasonFollowDownloadRemaining(id)
       await Promise.all([useDownloadsStore.getState().load(), useSeasonFollowStore.getState().load(false)])
-      if (count > 0) toastDone('已加入下载队列', `${count} 个视频`)
+      if (count > 0) toastDone('已创建下载任务', `${count} 个视频`)
       else {
         setDownloading(false)
         toastWarn('没有需要下载的视频', '未看的都已经在下载列表里，或者已经看完')

@@ -34,7 +34,6 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     }
     case 'player_play_local': {
       const key = str(args, 'key')
-      state.offlineKeys.clear()
       const loaded = state.localKey === key && (state.phase === 'playing' || state.phase === 'paused')
       if (!loaded) {
         const download = state.downloads.find((item) => item.key === key)
@@ -46,6 +45,7 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
         state.position = 0
         state.duration = trackOf(key).duration_ms ?? 30_000
       }
+      if (!loaded) state.offlineKeys.clear()
       state.phase = 'playing'
       const playing = snapshot()
       emit({ type: 'state', snapshot: playing })
