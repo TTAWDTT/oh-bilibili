@@ -5,6 +5,7 @@
 
 mod mv;
 mod media_control;
+mod preload_network;
 mod system;
 
 use std::sync::Arc;
@@ -532,6 +533,23 @@ async fn watch_open(
         .await
 }
 
+#[tauri::command(rename_all = "snake_case")]
+async fn watch_preload_next(
+    engine: tauri::State<'_, Arc<Engine>>,
+    key: String,
+    page: u32,
+    video: Option<bilimusic_core::engine::VideoHint>,
+    policy: preload_network::Policy,
+) -> Result<(), WireError> {
+    let permitted = tokio::task::spawn_blocking(move || policy.allows(preload_network::uses_wifi))
+        .await
+        .unwrap_or(false);
+    if permitted {
+        engine.preload_next_page(&TrackKey::from_provider(key), page, video).await?;
+    }
+    Ok(())
+}
+
 /// 取一条可播放的 mp4。返回的是本机句柄地址，远端直链不出这一层。
 #[tauri::command(rename_all = "snake_case")]
 async fn mv_source(
@@ -687,8 +705,21 @@ async fn player_replay(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_speed(engine: tauri::State<'_, Arc<Engine>>, speed: f32) -> PlayerSnapshot {
-    engine.set_speed(speed)
+fn player_speed(engine: tauri::State<'_, Arc<Engine>>, speed: f32, import_default: Option<bool>) -> Result<PlayerSnapshot, WireError> {
+    if import_default == Some(true) {
+        engine.import_default_speed(speed)
+    } else {
+        engine.set_speed(speed)
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn player_audio_effect(
+    engine: tauri::State<'_, Arc<Engine>>,
+    effect: bilimusic_core::wire::AudioEffect,
+    enabled: bool,
+) -> Result<PlayerSnapshot, WireError> {
+    engine.set_audio_effect(effect, enabled)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1564,6 +1595,7 @@ pub fn run() {
             season_follow_download_active,
             mv_source,
             watch_open,
+            watch_preload_next,
             watch_comments,
             watch_replies,
             watch_dialog,
@@ -1610,6 +1642,7 @@ pub fn run() {
             player_replay,
             player_volume,
             player_speed,
+            player_audio_effect,
             player_repeat,
             player_sleep,
             player_shuffle,

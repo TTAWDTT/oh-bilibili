@@ -65,9 +65,10 @@ pub struct SegmentBase {
     pub index: String,
 }
 
-/// 只保留 AVC。HEVC 与 AV1 在部分 webview 上解不了，先不选。
-fn is_safe_codec(codecs: &str) -> bool {
-    codecs.starts_with("avc1")
+/// 有 AVC 时优先使用它，一些 WebView 无法解码 HEVC 或 AV1。
+pub fn playable_tracks(video: &[VideoStream]) -> Vec<&VideoStream> {
+    let avc: Vec<_> = video.iter().filter(|v| v.codecs.starts_with("avc1")).collect();
+    if avc.is_empty() { video.iter().collect() } else { avc }
 }
 
 /// 生成只含视频轨的 MPD。
@@ -75,8 +76,7 @@ fn is_safe_codec(codecs: &str) -> bool {
 /// `handle_of` 把远端地址换成播放器能访问的本机句柄。远端地址不进 MPD，
 /// 也就不会出现在任何界面能读到的地方。
 pub fn to_video_mpd(video: &[VideoStream], duration_ms: u64, handle_of: impl Fn(&str) -> String) -> String {
-    let usable: Vec<&VideoStream> = video.iter().filter(|v| is_safe_codec(&v.codecs)).collect();
-    let picks: Vec<&VideoStream> = if usable.is_empty() { video.iter().collect() } else { usable };
+    let picks = playable_tracks(video);
     let seconds = (duration_ms as f64 / 1000.0).max(0.1);
     let max_w = picks.iter().map(|v| v.width).max().unwrap_or(0);
     let max_h = picks.iter().map(|v| v.height).max().unwrap_or(0);

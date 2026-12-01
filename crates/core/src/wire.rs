@@ -124,6 +124,13 @@ pub enum SleepTimer {
     EndOfTrack,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioEffect {
+    Normalize,
+    Voice,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSnapshot {
     pub page: Option<bilimusic_bili::PageRef>,
@@ -135,6 +142,8 @@ pub struct PlayerSnapshot {
     pub volume: f32,
     /// 播放倍速，0.5..=2.0。
     pub speed: f32,
+    pub normalize: bool,
+    pub voice: bool,
     pub repeat: String,
     pub shuffle: bool,
     pub quality_kbps: Option<u16>,

@@ -29,8 +29,10 @@ type PlayerStore = {
   next: () => Promise<void>
   prev: () => Promise<void>
   seek: (positionMs: number) => Promise<boolean>
-  setVolume: (volume: number) => Promise<void>
+  setVolume: (volume: number, persist?: boolean) => Promise<void>
+  toggleMute: () => Promise<void>
   setSpeed: (speed: number) => Promise<void>
+  setAudioEffect: (effect: 'normalize' | 'voice', enabled: boolean) => Promise<void>
   cycleRepeat: () => Promise<void>
   setShuffle: (on: boolean) => void
   moveInQueue: (from: string, to: string) => Promise<void>
@@ -46,24 +48,17 @@ type PlayerStore = {
   applyStopped: () => void
 }
 
-/** 上次的倍速。引擎每次启动回到 1.0，所以启动时补一次。 */
+/** 旧版只在浏览器里保存全局倍速。迁移成功后移除。 */
 const SPEED_KEY = 'bilimusic.speed'
 /** 上次的音量。引擎重新启动时也把用户的选择补回去。 */
 const VOLUME_KEY = 'bilimusic.volume'
+const AUDIBLE_VOLUME_KEY = 'bilimusic.audibleVolume'
 const CLEAR_UNDO_MS = 6000
 let clearUndoTimer: number | null = null
 
-function loadSpeed(): number {
+function loadVolume(key = VOLUME_KEY): number | null {
   try {
-    return Number(localStorage.getItem(SPEED_KEY) ?? 1) || 1
-  } catch {
-    return 1
-  }
-}
-
-function loadVolume(): number | null {
-  try {
-    const raw = localStorage.getItem(VOLUME_KEY)
+    const raw = localStorage.getItem(key)
     if (raw === null) return null
     const value = Number(raw)
     if (!Number.isFinite(value)) return null
@@ -74,6 +69,37 @@ function loadVolume(): number | null {
 }
 
 export const usePlayerStore = create<PlayerStore>()((set, get) => {
+  let audibleVolume = loadVolume(AUDIBLE_VOLUME_KEY) || loadVolume() || 0.7
+  let requestedVolume: { value: number; persist: boolean } | null = null
+  let sendingVolume: Promise<void> | null = null
+  const sendVolume = async (): Promise<void> => {
+    try {
+      while (requestedVolume !== null) {
+        const { value, persist } = requestedVolume
+        requestedVolume = null
+        try {
+          await ipc.playerVolume(value)
+        } catch (cause) {
+          toastFailure('调整音量', cause)
+          if (!requestedVolume) {
+            const actual = await ipc.playerState().catch(() => null)
+            const snapshot = get().snapshot
+            if (actual && snapshot && !requestedVolume) set({ snapshot: { ...snapshot, volume: actual.volume } })
+          }
+          continue
+        }
+        if (persist) {
+          if (value > 0) audibleVolume = value
+          try {
+            localStorage.setItem(VOLUME_KEY, String(value))
+            localStorage.setItem(AUDIBLE_VOLUME_KEY, String(audibleVolume))
+          } catch {}
+        }
+      }
+    } finally {
+      sendingVolume = null
+    }
+  }
   const apply = (next: PlayerSnapshot): void => {
     // 进度与快照一起换。换曲时只更新快照会让 progress 停在上一条的位置，
     // 观看页拿它判断声音是否真的起播，就会误判。
@@ -127,10 +153,14 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           const [snapshot, queue] = await Promise.all([ipc.playerState(), ipc.queueState()])
           apply(snapshot)
           set({ queue })
-          // 引擎重启后倍速回到 1.0；把上次选的补回去（快照已在手，不用再等一次往返）。
-          const saved = loadSpeed()
-          if (saved !== 1 && Math.abs((snapshot.speed ?? 1) - saved) > 0.001) {
-            void ipc.playerSetSpeed(saved).then(apply).catch(() => {})
+          try {
+            const legacySpeed = localStorage.getItem(SPEED_KEY)
+            if (legacySpeed !== null && Number.isFinite(Number(legacySpeed))) {
+              apply(await ipc.playerSetSpeed(Number(legacySpeed), true))
+              localStorage.removeItem(SPEED_KEY)
+            }
+          } catch {
+            // 旧设置暂时不可读时，仍要恢复音量并启动播放器。
           }
           const savedVolume = loadVolume()
           if (savedVolume !== null && Math.abs((snapshot.volume ?? 0.7) - savedVolume) > 0.001) {
@@ -174,29 +204,23 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     seek: (positionMs) => run('调整进度', () => ipc.playerSeek(positionMs)),
     replay: () => run('重新播放', ipc.playerReplay),
     setSpeed: async (speed) => {
-      try {
-        apply(await ipc.playerSetSpeed(speed))
-        // 倍速跟人走，不跟这条视频走：B 站也记住这个偏好。
-        try {
-          localStorage.setItem(SPEED_KEY, String(speed))
-        } catch {
-          // 隐私模式写不进去，只影响这次会话
-        }
-      } catch {
-        // 倍速失败不打断播放
-      }
+      await run('调整倍速', () => ipc.playerSetSpeed(speed))
     },
-    setVolume: async (volume) => {
+    setAudioEffect: async (effect, enabled) => {
+      await run('调整音效', () => ipc.playerAudioEffect(effect, enabled))
+    },
+    setVolume: async (volume, persist = true) => {
       const value = Math.min(1, Math.max(0, volume))
       const current = get().snapshot
-      if (current) apply({ ...current, volume: value })
-      if (await run('调整音量', () => ipc.playerVolume(value))) {
-        try {
-          localStorage.setItem(VOLUME_KEY, String(value))
-        } catch {
-          // 隐私模式写不进去，只影响这次会话
-        }
-      }
+      if (current) set({ snapshot: { ...current, volume: value } })
+      requestedVolume = { value, persist }
+      sendingVolume ??= sendVolume()
+      await sendingVolume
+    },
+    toggleMute: async () => {
+      const current = get().snapshot?.volume ?? 0
+      if (current > 0) audibleVolume = current
+      await get().setVolume(current > 0 ? 0 : audibleVolume)
     },
     cycleRepeat: async () => {
       const order: readonly RepeatMode[] = ['off', 'all', 'one']

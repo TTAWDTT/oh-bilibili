@@ -28,7 +28,6 @@ function keyTarget(element: Element | null): 'text' | 'activation' | 'other' {
 }
 
 /** 静音前的音量：按 M 恢复时用它，避免恢复成 0。 */
-let lastVolume = 0.72
 
 function seekBy(delta: number): void {
   const player = usePlayerStore.getState()
@@ -142,15 +141,8 @@ export function useShortcuts(): void {
         }
         case 'mute': {
           if (!player.snapshot?.track) return
-          // 再按一次回到静音前的音量。
           event.preventDefault()
-          const current = player.snapshot.volume ?? 0
-          if (current > 0.001) {
-            lastVolume = current
-            void player.setVolume(0)
-          } else {
-            void player.setVolume(lastVolume)
-          }
+          void player.toggleMute()
           return
         }
         case 'fullscreen':

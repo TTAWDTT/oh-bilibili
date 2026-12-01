@@ -1182,6 +1182,11 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         { keyword: '起风了', label: '起风了', icon: '', heat: 33_800 },
         { keyword: '海底', label: '海底', icon: '', heat: 21_600 },
       ]
+    case 'watch_preload_next':
+      if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('preloadCheck')) {
+        performance.mark('preload-next', { detail: args })
+      }
+      return undefined
     case 'watch_open': {
       const track = findTrack(str(args, 'key'))
       if (!track) throw fail('input', '预览模式没有这条视频')
