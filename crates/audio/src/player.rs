@@ -240,6 +240,10 @@ impl Player {
         self.lifecycle.is_started()
     }
 
+    pub fn ready_while_paused(&self) -> bool {
+        self.lifecycle.armed.load(Ordering::Acquire) && self.lifecycle.is_paused()
+    }
+
     /// 解码器是否没打开成功。用于把 loading 从永久等待里救出来。
     pub fn load_failed(&self) -> bool {
         self.lifecycle.failed()

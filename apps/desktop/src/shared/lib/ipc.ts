@@ -37,6 +37,10 @@ async function call<T>(command: string, args: Args): Promise<T> {
   return isTauri ? invoke<T>(command, args) : (mockInvoke(command, args) as Promise<T>)
 }
 
+export function listenAwake(enabled: boolean | null): Promise<boolean> {
+  return call<boolean>('listen_awake', { enabled })
+}
+
 export function health(): Promise<Health> {
   if (isTauri) return invoke<Health>('health')
   return Promise.resolve({ ok: true, version: '0.1.0', engine: 'browser-mock', platform: 'web' })

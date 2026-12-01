@@ -1580,6 +1580,9 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const season = key === 'BV1xx411c7mD' ? mockSeasonOf(key) : null
       return { category: track?.tname ?? (season ? '音乐' : '生活'), season: season && { id: season.id, title: season.title } }
     }
+    case 'listen_awake':
+      if (typeof args.enabled === 'boolean') localStorage.setItem('preview.listenAwake', String(args.enabled))
+      return localStorage.getItem('preview.listenAwake') === 'true'
     case 'video_brief': {
       const key = str(args, 'key')
       const found = CATALOG.find((track) => track.key === key)
