@@ -3511,6 +3511,11 @@ impl Engine {
         self.snapshot()
     }
 
+    fn reconnect_output(&self) {
+        let ready = lock(&self.player).reconnect_output();
+        let _ = ready.recv();
+    }
+
     pub fn listen_awake_preference(&self, enabled: Option<bool>) -> Result<bool, WireError> {
         if let Some(enabled) = enabled {
             self.library.set_setting("listen_awake", if enabled { "1" } else { "0" })?;

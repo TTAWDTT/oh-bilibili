@@ -20,6 +20,7 @@ impl OutputRoute {
         {
             engine.pause();
         }
+        engine.reconnect_output();
     }
 }
 

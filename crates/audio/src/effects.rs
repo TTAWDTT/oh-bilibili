@@ -1,22 +1,60 @@
 use std::f32::consts::TAU;
 
+pub(crate) struct Ramp {
+    gain: f32,
+    target: f32,
+    remaining: usize,
+    frames: usize,
+}
+
+impl Ramp {
+    pub(crate) fn new(gain: f32, rate: u32, ms: u32) -> Self {
+        Self {
+            gain,
+            target: gain,
+            remaining: 0,
+            frames: (rate as usize * ms as usize / 1000).max(1),
+        }
+    }
+
+    pub(crate) fn set(&mut self, target: f32) {
+        if self.target != target {
+            self.target = target;
+            self.remaining = if self.gain == target { 0 } else { self.frames };
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> f32 {
+        if self.remaining > 0 {
+            self.gain += (self.target - self.gain) / self.remaining as f32;
+            self.remaining -= 1;
+        }
+        self.gain
+    }
+
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining
+    }
+}
+
 pub(crate) struct OutputEffects {
     rate: f32,
     bands: Vec<[f32; 2]>,
     cutoff: [f32; 2],
     gain: Option<f32>,
-    mode: u8,
+    voice: Ramp,
+    level: Ramp,
 }
 
 impl OutputEffects {
     pub(crate) fn new(rate: u32, channels: usize) -> Self {
-        let rate = rate as f32;
         Self {
-            rate,
+            rate: rate as f32,
             bands: vec![[0.0; 2]; channels],
-            cutoff: [280.0, 3800.0].map(|hz| 1.0 - (-TAU * hz / rate).exp()),
+            cutoff: [280.0, 3800.0].map(|hz| 1.0 - (-TAU * hz / rate as f32).exp()),
             gain: None,
-            mode: 0,
+            voice: Ramp::new(0.0, rate, 25),
+            level: Ramp::new(0.0, rate, 25),
         }
     }
 
@@ -26,52 +64,61 @@ impl OutputEffects {
     }
 
     pub(crate) fn process(&mut self, samples: &mut [f32], mode: u8, volume: f32) {
-        if mode != self.mode {
-            self.reset();
-            self.mode = mode;
+        if samples.is_empty() {
+            return;
         }
-        let gain = if mode == 0 || samples.is_empty() {
-            volume
+        let channels = self.bands.len();
+        self.voice.set(f32::from(mode & VOICE != 0));
+        self.level.set(f32::from(mode & LEVEL != 0));
+        let effects_active = mode != 0 || self.voice.remaining() > 0 || self.level.remaining() > 0;
+        if !effects_active {
+            for sample in samples {
+                *sample *= volume;
+            }
+            return;
+        }
+        let mut energy = 0.0;
+        for frame in samples.chunks_exact_mut(channels) {
+            let voice = self.voice.next();
+            for (sample, band) in frame.iter_mut().zip(&mut self.bands) {
+                band[0] += self.cutoff[0] * (*sample - band[0]);
+                band[1] += self.cutoff[1] * (*sample - band[1]);
+                let filtered = 0.8 * *sample + 0.6 * (band[1] - band[0]);
+                *sample += (filtered - *sample) * voice;
+                energy += *sample * *sample;
+            }
+        }
+
+        if mode & VOICE == 0 && self.voice.remaining() == 0 {
+            self.bands.fill([0.0; 2]);
+        }
+        let rms = (energy / samples.len() as f32).sqrt();
+        let previous = self.gain.unwrap_or_else(|| normalization(rms));
+        let next = if rms > 0.003 {
+            let target = normalization(rms);
+            let seconds = samples.len() as f32 / (channels as f32 * self.rate);
+            let tau = if previous > target { 0.08 } else { 0.9 };
+            target + (previous - target) * (-seconds / tau).exp()
         } else {
-            volume * self.shape_and_level(samples, mode)
+            previous
         };
-        for sample in samples {
-            *sample *= gain;
+        self.gain = Some(next);
+        let frames = (samples.len() / channels) as f32;
+        for (i, frame) in samples.chunks_exact_mut(channels).enumerate() {
+            let normalized = previous + (next - previous) * (i + 1) as f32 / frames;
+            let gain = (1.0 + (normalized - 1.0) * self.level.next()) * volume;
+            for sample in frame {
+                *sample = (*sample * gain).clamp(-1.0, 1.0);
+            }
         }
     }
+}
 
-    fn shape_and_level(&mut self, samples: &mut [f32], mode: u8) -> f32 {
-        let channels = self.bands.len();
-        let mut energy = 0.0;
-        let mut peak = 0.0_f32;
-        for frame in samples.chunks_mut(channels) {
-            for (sample, band) in frame.iter_mut().zip(&mut self.bands) {
-                if mode & VOICE != 0 {
-                    band[0] += self.cutoff[0] * (*sample - band[0]);
-                    band[1] += self.cutoff[1] * (*sample - band[1]);
-                    *sample = 0.80 * *sample + 0.60 * (band[1] - band[0]);
-                }
-                energy += *sample * *sample;
-                peak = peak.max(sample.abs());
-            }
-        }
-        let mut gain = 1.0_f32;
-        if mode & LEVEL != 0 {
-            let rms = (energy / samples.len() as f32).sqrt();
-            if rms > 0.003 {
-                let target = (0.15 / rms).clamp(0.25, 3.0);
-                let previous = self.gain.unwrap_or(target);
-                let seconds = samples.len() as f32 / (channels as f32 * self.rate);
-                let tau = if previous > target { 0.08 } else { 0.9 };
-                self.gain = Some(target + (previous - target) * (-seconds / tau).exp());
-            }
-            gain = self.gain.unwrap_or(1.0);
-        }
-        if peak * gain > 1.0 {
-            1.0 / peak
-        } else {
-            gain
-        }
+fn normalization(rms: f32) -> f32 {
+    if rms > 0.003 {
+        (0.15 / rms).clamp(0.25, 3.0)
+    } else {
+        1.0
     }
 }
 
