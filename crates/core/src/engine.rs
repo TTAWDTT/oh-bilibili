@@ -192,6 +192,41 @@ mod download_restore_tests {
     }
 
     #[tokio::test]
+    #[ignore = "需要真实声卡输出"]
+    async fn 本地音频设备错误后可用播放按钮续播() {
+        let folder = temp_dir("retry-local-output");
+        let db = folder.join("library.sqlite");
+        let audio = folder.join("saved.m4s");
+        std::fs::write(&audio, audio_fixture()).unwrap();
+        let song = track("BVRetryLocal");
+        let library = Library::open(&db).unwrap();
+        library
+            .save_download(&song, audio.to_str(), "done", None)
+            .unwrap();
+        let engine = Engine::open(&db).unwrap();
+        engine.restore_downloads();
+        engine.set_volume(0.0);
+        engine.remember(&song);
+        engine.begin_load(&song, true);
+        {
+            let mut state = lock(&engine.state);
+            *state = std::mem::replace(&mut *state, crate::state::PlayerState::Idle)
+                .fail(crate::state::Fault::Decode("没有可用的输出设备".into()));
+        }
+        assert_eq!(engine.snapshot().phase, "faulted");
+        let retry = engine.toggle_or_load().await.unwrap();
+        assert_eq!(retry.phase, "loading");
+        assert!(retry.local);
+        assert_eq!(retry.track.unwrap().key, song.key);
+        wait_for(|| engine.promote_loading()).await;
+        assert_eq!(engine.snapshot().phase, "playing");
+        engine.pause();
+        assert_eq!(engine.snapshot().phase, "paused");
+        drop(engine);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
     async fn 离线本地搜索只读保存会话对应的账号() {
         let dir = temp_dir("local-search-account");
         let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
