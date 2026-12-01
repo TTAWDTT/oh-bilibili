@@ -2060,6 +2060,11 @@ impl Engine {
         let _ = self.events.send(event);
     }
 
+    /// 系统媒体控制等进程内调用方没有事件发送端，用这个入口报错。
+    pub fn emit_public(&self, event: AppEvent) {
+        self.emit(event);
+    }
+
     /// 推一次完整快照。相位或模式变了就调它，界面不必轮询。
     fn emit_state(&self) {
         self.emit(AppEvent::State {

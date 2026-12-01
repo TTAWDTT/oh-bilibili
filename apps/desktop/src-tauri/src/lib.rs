@@ -4,6 +4,7 @@
 //! 业务逻辑全在 `bilimusic-core` 里。
 
 mod mv;
+mod media_control;
 mod system;
 
 use std::sync::Arc;
@@ -1466,6 +1467,36 @@ pub fn run() {
                     let _ = handle.emit(CHANNEL, &event);
                 }
             });
+
+            // 系统媒体控制跟着引擎快照走。封面先落到缓存目录，见 media_control.rs。
+            let media = media_control::MediaSession::new(
+                engine.clone(),
+                dir.join("media-covers"),
+                #[cfg(windows)]
+                app.get_webview_window("main")
+                    .and_then(|window| window.hwnd().ok())
+                    .map(|hwnd| hwnd.0),
+                #[cfg(not(windows))]
+                None,
+            )
+            .ok();
+            if let Some(media) = media {
+                let media = std::sync::Arc::new(media);
+                let media_for_state = media.clone();
+                let mut rx = engine.subscribe();
+                tauri::async_runtime::spawn(async move {
+                    while let Ok(event) = rx.recv().await {
+                        match event {
+                            bilimusic_core::wire::AppEvent::State { snapshot } => {
+                                media_for_state.apply(&snapshot).await
+                            }
+                            bilimusic_core::wire::AppEvent::Stopped => media_for_state.clear().await,
+                            _ => {}
+                        }
+                    }
+                });
+                app.manage(media);
+            }
 
             // 进度心跳。只有真的在播才发，避免空转。
             let ticker = engine.clone();
