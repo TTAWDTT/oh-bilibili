@@ -2691,11 +2691,11 @@ impl Engine {
             None => self.source.dash_video_at(key, page_cid).await?,
         };
         let origin = proxy_origin.trim_end_matches('/').to_string();
-        let engine = self;
+        let local = |payload| format!("{origin}/m/{}", self.tickets.mint_payload(payload, Some(generation)));
         let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
-            format!("{origin}/m/{}", engine.mint_stream(url))
+            local(crate::tickets::Payload::Url(url.to_owned()))
         });
-        let manifest_url = format!("{origin}/m/{}", self.mint_doc(mpd));
+        let manifest_url = local(crate::tickets::Payload::Doc(mpd));
         let qualities = crate::dash_bridge::quality_list(&video);
         Ok(WatchView {
             key: key.as_opaque().to_string(),
@@ -3182,7 +3182,13 @@ impl Engine {
 
     /// 代理兑换句柄。返回 None 就回 404。
     pub fn redeem_stream(&self, handle: &str) -> Option<crate::tickets::Payload> {
-        self.tickets.redeem(handle)
+        let watch = if *lock(&self.mode) == crate::wire::PlayMode::Watch {
+            let gate = lock(&self.watch_gate.state);
+            gate.key.as_ref().map(|_| gate.generation)
+        } else {
+            None
+        };
+        self.tickets.redeem_for_watch(handle, watch)
     }
 
     /// 这次加载还是不是当前那一次。
