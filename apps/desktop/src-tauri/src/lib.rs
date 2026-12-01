@@ -538,14 +538,14 @@ async fn watch_preload_next(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
     page: u32,
-    height: u32,
+    video: Option<bilimusic_core::engine::VideoHint>,
     policy: preload_network::Policy,
 ) -> Result<(), WireError> {
     let permitted = tokio::task::spawn_blocking(move || policy.allows(preload_network::uses_wifi))
         .await
         .unwrap_or(false);
     if permitted {
-        engine.preload_next_page(&TrackKey::from_provider(key), page, height).await?;
+        engine.preload_next_page(&TrackKey::from_provider(key), page, video).await?;
     }
     Ok(())
 }

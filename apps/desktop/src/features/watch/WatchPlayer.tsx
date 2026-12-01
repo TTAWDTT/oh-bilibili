@@ -15,7 +15,7 @@ import type { DanmakuItem } from '../player/DanmakuField'
 import { DanmakuBeats } from '../player/DanmakuBeats'
 import { useDanmakuSettings } from '../player/danmakuSettings'
 import { useAuthStore } from '../auth/authStore'
-import { usePreloadSettings } from './nextPagePreload'
+import { atPageEnd, usePreloadSettings } from './nextPagePreload'
 import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
 import { usePlayerStore } from '../player/playerStore'
@@ -1203,12 +1203,13 @@ export function WatchPlayer({
         onTimeUpdate={(event) => {
           if (!playing || !autoplay || loopOne || sleep?.kind === 'end_of_track' || preloadPolicy === 'off') return
           const hasNext = data.pages.length > 1 && data.pages.at(-1)?.no !== data.current_page
-          const left = duration - event.currentTarget.currentTime * 1000
-          if (!hasNext || duration <= 0 || left > Math.min(30_000, duration / 3)) return
-          const attempt = data.manifest_url + preloadPolicy
+          if (!hasNext || !atPageEnd(event.currentTarget.currentTime * 1000, duration)) return
+          const active = playerRef.current?.getVariantTracks().find((variant) => variant.active)
+          const video = { height: active?.height ?? currentHeight.current, bandwidth: active?.bandwidth ?? 0 }
+          const attempt = `${data.manifest_url}/${preloadPolicy}/${video.height}/${video.bandwidth}`
           if (attemptedPreload.current === attempt) return
           attemptedPreload.current = attempt
-          void ipc.watchPreloadNext(track.key, data.current_page, currentHeight.current, preloadPolicy).catch(() => {})
+          void ipc.watchPreloadNext(track.key, data.current_page, video, preloadPolicy).catch(() => {})
         }}
         muted
         playsInline

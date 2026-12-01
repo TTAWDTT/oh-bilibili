@@ -995,8 +995,8 @@ export function watchOpen(
   })
 }
 
-export function watchPreloadNext(key: string, page: number, height: number, policy: 'wifi' | 'always'): Promise<void> {
-  return call<void>('watch_preload_next', { key, page, height, policy })
+export function watchPreloadNext(key: string, page: number, video: { height: number; bandwidth: number } | null, policy: 'wifi' | 'always'): Promise<void> {
+  return call<void>('watch_preload_next', { key, page, video, policy })
 }
 
 export function authStatus(): Promise<AuthSnapshot> {

@@ -24,6 +24,7 @@ use crate::wire::{
 };
 
 mod next_page;
+pub use next_page::VideoHint;
 
 const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下载";
 

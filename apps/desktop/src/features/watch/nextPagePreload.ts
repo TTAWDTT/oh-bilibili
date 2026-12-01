@@ -23,3 +23,7 @@ export const usePreloadSettings = create<{ policy: PreloadPolicy; setPolicy: (p:
     try { localStorage.setItem(key, policy) } catch {}
   },
 }))
+
+export function atPageEnd(position: number, duration: number): boolean {
+  return duration > 0 && duration - position <= Math.min(30_000, duration / 3)
+}

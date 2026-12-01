@@ -1,5 +1,5 @@
 use super::{lock, Engine};
-use crate::wire::WireError;
+use crate::wire::{PlayMode, WireError};
 use bilimusic_bili::dash::{playable_tracks, VideoStream};
 use bilimusic_bili::media::{MediaPrefix, RemoteMedia};
 use bilimusic_bili::AudioStream;
@@ -8,10 +8,17 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, PartialEq, serde::Deserialize)]
+pub struct VideoHint {
+    pub height: u32,
+    pub bandwidth: u64,
+}
+
 pub(super) struct PreloadedPage {
     key: TrackKey,
     cid: u64,
     created: Instant,
+    hint: Option<VideoHint>,
     pub(super) video: Vec<VideoStream>,
     pub(super) audio: AudioStream,
     pub(super) audio_prefix: Option<MediaPrefix>,
@@ -26,12 +33,22 @@ impl PreloadedPage {
         audio: AudioStream,
         client: &reqwest::Client,
         headers: &[(String, String)],
-        height: u32,
+        hint: Option<VideoHint>,
     ) -> Self {
         let mut tasks = tokio::task::JoinSet::new();
-        let mut playable = playable_tracks(&video);
-        playable.sort_by_key(|v| (v.height.abs_diff(height), v.bandwidth));
-        // 预估下一 P 的首选清晰度。其余轨也留初始化段和索引，供自适应切档。
+        let playable = match hint {
+            Some(hint) => {
+                let mut tracks = playable_tracks(&video);
+                tracks.sort_by_key(|v| {
+                    (
+                        v.height.abs_diff(hint.height),
+                        v.bandwidth.abs_diff(hint.bandwidth),
+                    )
+                });
+                tracks
+            }
+            None => Vec::new(),
+        };
         for (index, track) in playable.into_iter().take(8).enumerate() {
             let limit = if index == 0 {
                 2 * 1024 * 1024
@@ -55,6 +72,7 @@ impl PreloadedPage {
             key,
             cid,
             created: Instant::now(),
+            hint,
             video,
             audio,
             audio_prefix,
@@ -72,14 +90,22 @@ impl Engine {
         &self,
         key: &TrackKey,
         current: u32,
-        height: u32,
+        hint: Option<VideoHint>,
     ) -> Result<(), WireError> {
-        if !self.watch_gate.is_key(key.as_opaque())
-            || self.active_page(key).is_none_or(|p| p.no != current)
-        {
+        let mode = *lock(&self.mode);
+        let allowed = match mode {
+            PlayMode::Watch => hint.is_some() && self.watch_gate.is_key(key.as_opaque()),
+            PlayMode::Listen => {
+                hint.is_none()
+                    && self
+                        .watch_autoplay_for(key)
+                        .is_some_and(|p| p.permits(true))
+            }
+        };
+        if !allowed || self.active_page(key).map_or(true, |p| p.no != current) {
             return Ok(());
         }
-        let generation = lock(&self.watch_gate.state).generation;
+        let token = self.token.load(std::sync::atomic::Ordering::SeqCst);
         let detail = self.source.detail(key).await?;
         let Some(next) = detail
             .pages
@@ -89,10 +115,9 @@ impl Engine {
         else {
             return Ok(());
         };
-        if lock(&self.preloaded_page)
-            .as_ref()
-            .is_some_and(|page| page.matches(key, next.cid))
-        {
+        if lock(&self.preloaded_page).as_ref().is_some_and(|page| {
+            page.matches(key, next.cid) && (hint.is_none() || page.hint == hint)
+        }) {
             return Ok(());
         }
         let (video, audio) = self.source.page_streams(key, next.cid).await?;
@@ -104,10 +129,12 @@ impl Engine {
             audio,
             &self.http,
             &headers,
-            height,
+            hint,
         )
         .await;
-        if self.watch_gate.is_current(generation) {
+        if self.token.load(std::sync::atomic::Ordering::SeqCst) == token
+            && *lock(&self.mode) == mode
+        {
             *lock(&self.preloaded_page) = Some(page);
         }
         Ok(())
@@ -174,8 +201,9 @@ mod tests {
                 let (start, end) = range.split_once('-').unwrap();
                 let start: usize = start.parse().unwrap();
                 let end = end.parse::<usize>().unwrap().min(TOTAL - 1);
-                let is_video = first.contains("/video ");
-                record.send((is_video, start, end)).unwrap();
+                let path = first.split_whitespace().nth(1).unwrap().to_string();
+                let is_video = path != "/audio";
+                record.send((path, start, end)).unwrap();
                 let data: Vec<u8> = (start..=end)
                     .map(|n| (n % 251) as u8 + u8::from(is_video))
                     .collect();
@@ -194,7 +222,20 @@ mod tests {
         )
         .unwrap();
         video.truncate(1);
-        video[0].url = format!("{origin}/video");
+        let template = &video[0];
+        let video: Vec<_> = [
+            (360, 300_000, "low"),
+            (1080, 2_000_000, "mid"),
+            (1080, 3_000_000, "high"),
+        ]
+        .into_iter()
+        .map(|(height, bandwidth, path)| VideoStream {
+            height,
+            bandwidth,
+            url: format!("{origin}/{path}"),
+            ..template.clone()
+        })
+        .collect();
         let audio = AudioStream {
             url: format!("{origin}/audio"),
             quality: Quality::K132,
@@ -202,14 +243,34 @@ mod tests {
         };
         let cid = 24;
         let key = TrackKey::from_provider("BV1preload");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let listening = PreloadedPage::prepare(
+            key.clone(),
+            cid,
+            video.clone(),
+            audio.clone(),
+            &client,
+            &[],
+            None,
+        )
+        .await;
+        assert!(listening.video_prefixes.is_empty());
+        assert!(listening.audio_prefix.is_some());
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [(String::from("/audio"), 0, 256 * 1024 - 1)]
+        );
         let page = PreloadedPage::prepare(
             key.clone(),
             cid,
             video,
             audio,
-            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &client,
             &[],
-            720,
+            Some(VideoHint {
+                height: 1080,
+                bandwidth: 2_900_000,
+            }),
         )
         .await;
         assert!(page.matches(&key, cid));
@@ -219,7 +280,12 @@ mod tests {
         seen.sort();
         assert_eq!(
             seen,
-            [(false, 0, 256 * 1024 - 1), (true, 0, 2 * 1024 * 1024 - 1)]
+            [
+                (String::from("/audio"), 0, 256 * 1024 - 1),
+                (String::from("/high"), 0, 2 * 1024 * 1024 - 1),
+                (String::from("/low"), 0, 256 * 1024 - 1),
+                (String::from("/mid"), 0, 256 * 1024 - 1)
+            ]
         );
         tokio::task::spawn_blocking(move || {
             let client = reqwest::blocking::Client::builder()
@@ -234,7 +300,7 @@ mod tests {
             audio.read_exact(&mut got).unwrap();
             assert_eq!(got, std::array::from_fn(|i| (7 + i) as u8));
 
-            let url = &page.video[0].url;
+            let url = &page.video[2].url;
             let prefix = page.video_prefixes.get(url).unwrap();
             let (_, _, total, mut within) =
                 prefix_reader(&client, url, vec![], prefix.clone(), "bytes=10-41").unwrap();
@@ -255,7 +321,7 @@ mod tests {
             assert_eq!(got, std::array::from_fn(|i| ((start + i) % 251 + 1) as u8));
             assert_eq!(
                 requests.try_iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
-                [(true, 2 * 1024 * 1024)]
+                [(String::from("/high"), 2 * 1024 * 1024)]
             );
             let _ = client.get(format!("{origin}/done")).send();
             server.join().unwrap();
