@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WireError } from '../../shared/lib/contract'
@@ -15,6 +15,10 @@ import { toastDone, toastWarn } from '../../app/notice'
 import { usePlayerStore } from '../player/playerStore'
 import { useLoopOne } from '../watch/autoplay'
 import { startWatchSession } from '../watch/watchSession'
+import { useAuthStore } from '../auth/authStore'
+import { Modal } from '../../shared/ui/Modal'
+import { WatchLaterGroupPicker } from './WatchLaterGroupPicker'
+import { hasFinishedLater, loadLaterGroups, saveLaterGroups } from './watchLaterGroups'
 import { useRetryAfterLogin } from './useRetryAfterLogin'
 
 type Bucket = 'all' | 'short' | 'mid' | 'long' | 'unknown'
@@ -28,6 +32,7 @@ const BUCKETS: { id: Bucket; label: string }[] = [
 ]
 
 /** 回到这一页时保留筛选与阅读位置。 */
+const toolbarControl = 't rounded border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--panel-alt)] disabled:opacity-40'
 const memory = { bucket: 'all' as Bucket, top: 0 }
 
 function bucketOf(track: Track): Exclude<Bucket, 'all'> {
@@ -73,10 +78,25 @@ function readResume(key: string): Resumed | null {
  * 也可以按当前筛选顺序从这里连续看下去。清单本身不受观看影响。
  */
 export function WatchLaterView() {
+  const account = useAuthStore((state) => state.auth?.user?.mid)
+  return <WatchLaterList key={account ?? 'guest'} account={account} />
+}
+
+function WatchLaterList({ account }: { account: number | undefined }) {
   const navigate = useAppStore((s) => s.navigate)
   const setAuthOpen = useAppStore((s) => s.setAuthOpen)
   const activeKey = usePlayerStore((s) => s.snapshot?.track?.key ?? null)
-  const [tracks, setTracks] = useState<Track[] | null>(null)
+  const [tracks, setTracks] = useState<ipc.WatchLaterEntry[] | null>(null)
+  const [groups, setGroups] = useState(() => loadLaterGroups(account))
+  const [group, setGroup] = useState('')
+  const [sort, setSort] = useState('added')
+  const [managing, setManaging] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [picking, setPicking] = useState(false)
+  const [confirm, setConfirm] = useState<string[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [history, setHistory] = useState(new Map<string, number>())
+  const completed = useMemo(() => new Set(tracks?.filter((track) => hasFinishedLater(track, history.get(track.key))).map((track) => track.key)), [tracks, history])
   const [error, setError] = useState<WireError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [bucket, setBucket] = useState<Bucket>(memory.bucket)
@@ -85,13 +105,58 @@ export function WatchLaterView() {
 
   useRetryAfterLogin(error, retry)
 
-  const removeOne = async (key: string): Promise<void> => {
+  const remove = async (keys: string[]): Promise<void> => {
+    setBusy(true)
+    setConfirm(null)
+    const removed = new Set<string>()
+    const failed: string[] = []
+    let message = ''
+    for (const key of keys) {
+      try {
+        await ipc.watchLaterSet(key, false)
+        removed.add(key)
+      } catch (cause) {
+        failed.push(key)
+        message ||= toWireError(cause).message
+      }
+    }
+    setTracks((prev) => (prev ?? []).filter((track) => !removed.has(track.key)))
+    setSelected(failed)
+    setBusy(false)
+    if (failed.length) {
+      setManaging(true)
+      toastWarn(`已移除 ${removed.size} 个，${failed.length} 个未移除`, message)
+    } else {
+      toastDone(`已从稍后再看移除 ${removed.size} 个`)
+    }
+    if (groups.some((entry) => entry.keys.some((key) => removed.has(key)))) {
+      const remaining = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
+      saveGroups(remaining)
+    }
+  }
+
+  const saveGroups = (next: typeof groups): boolean => {
     try {
-      await ipc.watchLaterSet(key, false)
-      setTracks((prev) => (prev ?? []).filter((track) => track.key !== key))
-      toastDone('已从稍后再看移除')
-    } catch (e) {
-      reportActionError('移出稍后再看', e)
+      saveLaterGroups(account, next)
+      setGroups(next)
+      return true
+    } catch (cause) {
+      reportActionError('保存本机清单', cause)
+      return false
+    }
+  }
+
+  const moveSelected = (name: string | null): void => {
+    const next = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !selected.includes(key)) }))
+    if (name !== null) {
+      const target = next.find((entry) => entry.name === name)
+      if (target) target.keys.push(...selected)
+      else next.push({ name, keys: selected })
+    }
+    if (saveGroups(next)) {
+      setPicking(false)
+      setSelected([])
+      toastDone(name === null ? '已移出分组' : `已分到「${name}」`)
     }
   }
 
@@ -102,7 +167,10 @@ export function WatchLaterView() {
     void ipc
       .watchLaterList()
       .then((list) => {
-        if (!cancelled) setTracks(list)
+        if (cancelled) return
+        setTracks(list)
+        if (list.length) void ipc.historyPositions(list.map((track) => track.key))
+          .then((entries) => { if (!cancelled) setHistory(new Map(entries)) }).catch(() => {})
       })
       .catch((e) => {
         if (!cancelled) setError(toWireError(e))
@@ -149,9 +217,19 @@ export function WatchLaterView() {
     )
   }
 
-  const counts: Record<Bucket, number> = { all: tracks.length, short: 0, mid: 0, long: 0, unknown: 0 }
-  for (const track of tracks) counts[bucketOf(track)] += 1
-  const visible = tracks.filter((track) => bucket === 'all' || bucketOf(track) === bucket)
+  const members = group ? new Set(groups.find((entry) => entry.name === group)?.keys) : null
+  const inGroup = members ? tracks.filter((track) => members.has(track.key)) : tracks
+  const counts: Record<Bucket, number> = { all: inGroup.length, short: 0, mid: 0, long: 0, unknown: 0 }
+  for (const track of inGroup) counts[bucketOf(track)] += 1
+  const visible = inGroup.filter((track) => bucket === 'all' || bucketOf(track) === bucket)
+  if (sort === 'up') visible.sort((a, b) => a.artist.localeCompare(b.artist, 'zh-CN'))
+  if (sort === 'short' || sort === 'long') visible.sort((a, b) => {
+    if (!a.duration_ms) return b.duration_ms ? 1 : 0
+    if (!b.duration_ms) return -1
+    return sort === 'short' ? a.duration_ms - b.duration_ms : b.duration_ms - a.duration_ms
+  })
+  const finished = visible.filter((track) => completed.has(track.key)).map((track) => track.key)
+  const allSelected = visible.length > 0 && selected.length === visible.length
 
   const startAt = (index: number, focusId: string): void => {
     const track = visible[index]
@@ -197,7 +275,9 @@ export function WatchLaterView() {
               key={entry.id}
               type="button"
               aria-pressed={on}
+              disabled={busy}
               onClick={() => {
+                setSelected([])
                 memory.bucket = entry.id
                 setBucket(entry.id)
               }}
@@ -215,12 +295,48 @@ export function WatchLaterView() {
         })}
       </div>
 
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {groups.length > 0 && (
+          <select aria-label="待看清单" value={group} className={toolbarControl} disabled={busy}
+            onChange={(event) => { setGroup(event.target.value); setSelected([]) }}>
+            <option value="">全部清单</option>
+            {groups.map((entry) => <option key={entry.name} value={entry.name}>{entry.name}</option>)}
+          </select>
+        )}
+        <select aria-label="稍后再看排序" value={sort} className={toolbarControl} onChange={(event) => setSort(event.target.value)}>
+          <option value="added">添加顺序</option><option value="up">按 UP 主</option>
+          <option value="short">时长从短到长</option><option value="long">时长从长到短</option>
+        </select>
+        <button type="button" aria-pressed={managing} disabled={busy} className={toolbarControl}
+          onClick={() => { setManaging(!managing); setSelected([]) }}>{managing ? '完成' : '批量整理'}</button>
+        {managing && <>
+          <label className="flex items-center gap-1 text-[12px]">
+            <input type="checkbox" checked={allSelected} disabled={busy || visible.length === 0}
+              onChange={() => setSelected(allSelected ? [] : visible.map((track) => track.key))} />全选
+          </label>
+          <button type="button" className={toolbarControl} disabled={busy || !selected.length} onClick={() => setPicking(true)}>分到清单</button>
+          <button type="button" className={toolbarControl} disabled={busy || !selected.length}
+            onClick={() => setConfirm(selected)}>移除选中{selected.length ? `（${selected.length}）` : ''}</button>
+          <button type="button" className={toolbarControl} disabled={busy || !finished.length}
+            onClick={() => setConfirm(finished)}>清理已看完{finished.length ? `（${finished.length}）` : ''}</button>
+        </>}
+      </div>
+      {picking && <WatchLaterGroupPicker groups={groups} onMove={moveSelected} onClose={() => setPicking(false)} />}
+      <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={`从稍后再看移除 ${confirm?.length ?? 0} 个视频？`}
+        description="此操作会同步到 B 站账号。" width="max-w-sm">
+        <div className="flex justify-end gap-2">
+          <button type="button" className={toolbarControl} onClick={() => setConfirm(null)}>取消</button>
+          <button type="button" className={toolbarControl} onClick={() => confirm && void remove(confirm)}>确认移除</button>
+        </div>
+      </Modal>
       {visible.length === 0 ? (
         <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
-          这个时长没有待看。
+          {group ? `「${group}」中没有符合条件的视频。` : '这个时长没有待看。'}
           <button
             type="button"
             onClick={() => {
+              setGroup('')
+              setSelected([])
               memory.bucket = 'all'
               setBucket('all')
             }}
@@ -237,6 +353,10 @@ export function WatchLaterView() {
                 key={track.key}
                 track={track}
                 active={track.key === activeKey}
+                completed={completed.has(track.key)}
+                checked={managing ? selected.includes(track.key) : null}
+                disabled={busy}
+                onToggle={() => setSelected((current) => current.includes(track.key) ? current.filter((key) => key !== track.key) : [...current, track.key])}
                 onOpen={() => navigate({ kind: 'watch', track }, undefined, `card:${track.key}`)}
                 onAuthor={() =>
                   navigate(
@@ -246,7 +366,7 @@ export function WatchLaterView() {
                   )
                 }
                 onStart={() => startAt(index, `later-start:${track.key}`)}
-                onRemove={() => void removeOne(track.key)}
+                onRemove={() => void remove([track.key])}
               />
             ))}
           </div>
@@ -262,8 +382,12 @@ function WatchLaterRow({
   onOpen,
   onAuthor,
   onStart,
-  onRemove,
+  onRemove, completed, checked, disabled, onToggle,
 }: {
+  completed: boolean
+  checked: boolean | null
+  disabled: boolean
+  onToggle: () => void
   track: Track
   active: boolean
   onOpen: () => void
@@ -274,9 +398,11 @@ function WatchLaterRow({
   const resume = readResume(track.key)
   return (
     <div
-      data-watchlater-row
+      data-watchlater-row={track.key}
       className="group flex items-start gap-3 px-3 py-3 hover:bg-[var(--panel-alt)]"
     >
+      {checked !== null && <input type="checkbox" aria-label={`选择 ${track.title}`} checked={checked}
+        disabled={disabled} onChange={onToggle} className="self-center" />}
       <button
         type="button"
         onClick={onOpen}
@@ -319,7 +445,7 @@ function WatchLaterRow({
         <TrackDirectory track={track} />
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--text-3)]">
           {track.duration_ms ? null : <span>时长未知</span>}
-          {resume ? (
+          {completed ? <span>已看完</span> : resume ? (
             // 分 P 号已经在封面书脊上，这里只留时间，避免同一行说两遍。
             <span className="num">从 {formatTime(resume.at)} 继续</span>
           ) : null}
@@ -340,6 +466,7 @@ function WatchLaterRow({
           aria-label={`移除 ${track.title}`}
           title="从稍后再看移除"
           onClick={onRemove}
+          disabled={disabled}
           className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] opacity-0 hover:bg-[var(--panel)] hover:text-[var(--accent)] focus-visible:opacity-100 group-hover:opacity-100"
         >
           <Icon name="close" size={12} />
