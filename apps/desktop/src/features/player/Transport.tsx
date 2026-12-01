@@ -1,3 +1,4 @@
+import { useShortcutLabel } from '../settings/shortcutSettings'
 import type { ReactNode } from 'react'
 import { usePlayerStore } from './playerStore'
 import { Icon } from '../../shared/ui/Icon'
@@ -38,6 +39,7 @@ function TransportButton({
 }
 
 export function Transport() {
+  const playKey = useShortcutLabel('playPause')
   const snapshot = usePlayerStore((state) => state.snapshot)
   const toggle = usePlayerStore((state) => state.toggle)
   const next = usePlayerStore((state) => state.next)
@@ -67,7 +69,7 @@ export function Transport() {
       <button
         type="button"
         aria-label={playing ? '暂停' : '播放'}
-        title={playing ? '暂停（空格）' : '播放（空格）'}
+        title={`${playing ? '暂停' : '播放'}（${playKey}）`}
         disabled={!hasTrack}
         onClick={() => void toggle()}
         className={[
