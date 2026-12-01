@@ -743,6 +743,51 @@ mod download_restore_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn 睡眠定时渐弱不覆盖音量且取消和到期均恢复() {
+        use crate::wire::SleepTimer;
+        use crate::engine::unix_time_ms;
+        use bilimusic_model::Millis;
+
+        let dir = temp_dir("sleep-fade");
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let mut song = track("BV1SLEEPFADE");
+        song.duration = Some(Millis(120_000));
+        engine.remember(&song);
+        engine.select_listen_track(&song);
+        engine.begin_load(&song, false);
+        engine.set_volume(0.8);
+        let output = || lock(&engine.player).volume();
+
+        let deadline = unix_time_ms() as u64 + 60_000;
+        engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: deadline }));
+        assert_eq!(output(), 0.8);
+        engine.update_sleep_timer(deadline - 15_000);
+        assert_eq!(output(), 0.4);
+        engine.set_volume(0.0);
+        assert_eq!(output(), 0.0);
+        assert_eq!(engine.set_volume(0.6).volume, 0.6);
+        assert_eq!(output(), 0.3);
+        engine.set_sleep(None);
+        assert_eq!(output(), 0.6);
+
+        engine.set_speed(2.0);
+        *lock(&engine.pending_resume) = Some((song.key.clone(), 90_000));
+        engine.set_sleep(Some(SleepTimer::EndOfTrack));
+        assert_eq!(output(), 0.3, "剩余 30 秒内容在 2 倍速下只有 15 秒");
+        engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: deadline }));
+        assert_eq!(output(), 0.6);
+        engine.update_sleep_timer(deadline);
+        assert_eq!(engine.snapshot().sleep, None);
+        assert_eq!(output(), 0.6);
+        engine.set_sleep(Some(SleepTimer::EndOfTrack));
+        engine.finish_track().await;
+        assert_eq!(engine.snapshot().sleep, None);
+        assert_eq!(output(), 0.6, "重播时采用用户的音量");
+        drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn 睡眠定时_没在播时到期只清掉定时() {
         use crate::engine::unix_time_ms;
@@ -1912,6 +1957,11 @@ impl Drop for SeasonDownloadGuard {
     }
 }
 
+struct PlaybackVolume {
+    level: f32,
+    sleep_gain: f32,
+}
+
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
@@ -1927,7 +1977,7 @@ pub struct Engine {
     /// 已经取到、但还没等到声卡首批样本的这一次加载。
     /// 音轨就绪前状态保持 loading，看门狗看到 `is_started()` 后才迁到 playing。
     pending_prepared: Mutex<Option<(LoadToken, Prepared)>>,
-    volume: Mutex<f32>,
+    volume: Mutex<PlaybackVolume>,
     speed: Mutex<f32>,
     pending_resume: Mutex<Option<(TrackKey, u64)>>,
     listen_bookmark: Mutex<Option<QueueBookmark>>,
@@ -1996,7 +2046,7 @@ impl Engine {
             lyrics_cache: Mutex::new(HashMap::new()),
             token: AtomicU64::new(0),
             pending_prepared: Mutex::new(None),
-            volume: Mutex::new(0.7),
+            volume: Mutex::new(PlaybackVolume { level: 0.7, sleep_gain: 1.0 }),
             speed: Mutex::new(1.0),
             pending_resume: Mutex::new(None),
             listen_bookmark: Mutex::new(None),
@@ -3137,7 +3187,6 @@ impl Engine {
             player.load(media)
         }
         .map_err(|e| WireError::internal(e.to_string()))?;
-        player.set_volume(*lock(&self.volume));
         let speed = *lock(&self.speed) as f64;
         player.set_speed(speed);
         player.clock().set_speed(speed);
@@ -3415,10 +3464,14 @@ impl Engine {
     }
 
     pub fn set_volume(&self, volume: f32) -> PlayerSnapshot {
-        let v = volume.clamp(0.0, 1.0);
-        *lock(&self.volume) = v;
-        lock(&self.player).set_volume(v);
+        self.update_output_volume(|output| output.level = volume.clamp(0.0, 1.0));
         self.snapshot()
+    }
+
+    fn update_output_volume(&self, change: impl FnOnce(&mut PlaybackVolume)) {
+        let mut output = lock(&self.volume);
+        change(&mut output);
+        lock(&self.player).set_volume(output.level * output.sleep_gain);
     }
 
     /// 设置播放倍速 0.5..=2.0。
@@ -3450,22 +3503,36 @@ impl Engine {
     /// 设置或取消睡眠定时。截止时间已经过去的定时立即生效。
     pub fn set_sleep(&self, timer: Option<SleepTimer>) -> PlayerSnapshot {
         *lock(&self.sleep) = timer;
-        self.fire_sleep_if_due();
+        self.update_sleep_timer(unix_time_ms() as u64);
         self.snapshot()
     }
 
     /// 引擎心跳：先看到没到睡眠定时，再发进度。
     pub fn heartbeat(&self) {
-        self.fire_sleep_if_due();
+        self.update_sleep_timer(unix_time_ms() as u64);
         self.emit_progress();
     }
 
-    fn fire_sleep_if_due(&self) {
-        let due = match *lock(&self.sleep) {
-            Some(SleepTimer::Minutes { ends_at_ms }) => unix_time_ms() as u64 >= ends_at_ms,
-            _ => false,
+    fn update_sleep_timer(&self, now_ms: u64) {
+        const FADE_MS: f32 = 30_000.0;
+        let timer = *lock(&self.sleep);
+        let remaining_ms = match timer {
+            Some(SleepTimer::Minutes { ends_at_ms }) => {
+                ends_at_ms.saturating_sub(now_ms) as f32
+            }
+            Some(SleepTimer::EndOfTrack) => {
+                let snapshot = self.snapshot();
+                if snapshot.duration_ms == 0 {
+                    FADE_MS
+                } else {
+                    snapshot.duration_ms.saturating_sub(snapshot.position_ms) as f32 / snapshot.speed
+                }
+            }
+            None => FADE_MS,
         };
-        if !due {
+        let gain = (remaining_ms / FADE_MS).min(1.0);
+        self.update_output_volume(|output| output.sleep_gain = gain);
+        if remaining_ms > 0.0 || !matches!(timer, Some(SleepTimer::Minutes { .. })) {
             return;
         }
         *lock(&self.sleep) = None;
@@ -3473,6 +3540,7 @@ impl Engine {
         // 只看状态会漏掉补推快照，界面的倒计时就不会消失。
         let clock_playing = lock(&self.player).clock().is_playing();
         self.pause();
+        self.update_output_volume(|output| output.sleep_gain = 1.0);
         if !clock_playing {
             if lock(&self.state).phase() == "playing" {
                 let mut st = lock(&self.state);
@@ -3504,7 +3572,7 @@ impl Engine {
             track,
             local,
             position_ms,
-            volume: *lock(&self.volume),
+            volume: lock(&self.volume).level,
             speed: *lock(&self.speed),
             repeat: lock(&self.repeat).clone(),
             shuffle: lock(&self.queue).shuffle(),
@@ -3720,6 +3788,7 @@ impl Engine {
         if *lock(&self.sleep) == Some(SleepTimer::EndOfTrack) {
             *lock(&self.sleep) = None;
             lock(&self.player).pause();
+            self.update_output_volume(|output| output.sleep_gain = 1.0);
             let mut st = lock(&self.state);
             *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
             drop(st);
