@@ -17,6 +17,7 @@ use bilimusic_model::{Millis, Quality, SearchQuery, Track, TrackKey};
 use bilimusic_store::{Library, Reaction, ReactionKind, ReactionState, StoredDownload};
 
 use crate::lyrics::{self, LyricDoc};
+use crate::series_audio::{AudioProfile, SeriesAudio};
 use crate::state::{LoadToken, PlayerState, Prepared, Queue};
 use crate::wire::{
     AppEvent, AuthSnapshot, AuthUser, HistoryEntry, HistoryResume, PlayerSnapshot, QueueView,
@@ -224,6 +225,59 @@ mod download_restore_tests {
             assert!(Instant::now() < deadline, "音频操作超时");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "需要声卡输出"]
+    async fn 合集声音设置重启后随离线音轨恢复() {
+        use crate::wire::AudioEffect;
+        use bilimusic_bili::{SeasonEpisode, SeasonRef, TrackDetail};
+        let folder = temp_dir("series-audio");
+        let db = folder.join("library.sqlite");
+        let audio = folder.join("voice.m4a");
+        std::fs::write(&audio, audio_fixture()).unwrap();
+        let first = track("BV1A");
+        let second = track("BV1B");
+        let standalone = track("BV1C");
+        {
+            let library = Library::open(&db).unwrap();
+            for video in [&first, &second, &standalone] {
+                library.save_download(video, audio.to_str(), "done", None).unwrap();
+            }
+        }
+
+        let engine = Engine::open(&db).unwrap();
+        engine.import_default_speed(1.25).unwrap();
+        let detail = TrackDetail {
+            track: first.clone(), aid: 1, cid: 1, pages: vec![], meta: Default::default(), staff: vec![],
+            season: Some(SeasonRef {
+                id: 17, title: "访谈".into(), work_count: Some(2),
+                episodes: vec![SeasonEpisode {
+                    bvid: second.key.as_opaque().into(), title: second.title.clone(),
+                    cover: None, duration_ms: 0, views: None,
+                }],
+            }),
+        };
+        engine.select_online_audio(&detail);
+        assert_eq!(engine.snapshot().speed, 1.25);
+        engine.set_audio_effect(AudioEffect::Normalize, true).unwrap();
+        engine.set_audio_effect(AudioEffect::Voice, true).unwrap();
+        engine.set_speed(1.5).unwrap();
+        drop(engine);
+
+        let engine = Engine::open(&db).unwrap();
+        engine.restore_downloads();
+        engine.set_volume(0.0);
+        let same_series = engine.play_local(&second.key).unwrap();
+        assert!(same_series.local && same_series.normalize && same_series.voice);
+        assert_eq!(same_series.speed, 1.5);
+        wait_for(|| engine.promote_loading()).await;
+        let other = engine.play_local(&standalone.key).unwrap();
+        assert!(!other.normalize && !other.voice);
+        assert_eq!(other.speed, 1.25);
+        assert_eq!(engine.play_local(&first.key).unwrap().speed, 1.5);
+        drop(engine);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[tokio::test]
@@ -774,7 +828,7 @@ mod download_restore_tests {
         engine.set_sleep(None);
         assert_eq!(output(), 0.6);
 
-        engine.set_speed(2.0);
+        engine.set_speed(2.0).unwrap();
         *lock(&engine.pending_resume) = Some((song.key.clone(), 90_000));
         engine.set_sleep(Some(SleepTimer::EndOfTrack));
         assert_eq!(output(), 0.3, "剩余 30 秒内容在 2 倍速下只有 15 秒");
@@ -1981,7 +2035,7 @@ pub struct Engine {
     /// 音轨就绪前状态保持 loading，看门狗看到 `is_started()` 后才迁到 playing。
     pending_prepared: Mutex<Option<(LoadToken, Prepared)>>,
     volume: Mutex<PlaybackVolume>,
-    speed: Mutex<f32>,
+    audio_profiles: Mutex<SeriesAudio>,
     pending_resume: Mutex<Option<(TrackKey, u64)>>,
     listen_bookmark: Mutex<Option<QueueBookmark>>,
     /// 看模式下当前 P 的 cid。`detail.cid` 永远是第一 P，多 P 视频取音轨
@@ -2033,6 +2087,7 @@ impl Engine {
 
     fn open(db_path: &Path) -> Result<Arc<Engine>, WireError> {
         let library = Library::open(db_path)?;
+        let audio_profiles = SeriesAudio::load(&library)?;
         let source = Source::new()?;
         let cookie_file = db_path.with_file_name("cookies.json");
         load_cookies(&source, &cookie_file);
@@ -2051,7 +2106,7 @@ impl Engine {
             token: AtomicU64::new(0),
             pending_prepared: Mutex::new(None),
             volume: Mutex::new(PlaybackVolume { level: 0.7, sleep_gain: 1.0 }),
-            speed: Mutex::new(1.0),
+            audio_profiles: Mutex::new(audio_profiles),
             pending_resume: Mutex::new(None),
             listen_bookmark: Mutex::new(None),
             page: Mutex::new(None),
@@ -2280,6 +2335,7 @@ impl Engine {
     }
 
     fn begin_load(&self, track: &Track, local: bool) -> LoadToken {
+        lock(&self.audio_profiles).select(track.key.as_opaque());
         *lock(&self.last_transport_at) = std::time::Instant::now();
         *lock(&self.pending_prepared) = None;
         {
@@ -2584,6 +2640,7 @@ impl Engine {
         if !self.watch_gate.is_current(generation) {
             return Err(WireError::internal("打开已过期，用户已经切走"));
         }
+        self.select_online_audio(&detail);
         self.remember(&detail.track);
         if !options.preserve_listen_queue {
             self.restore_queue_bookmark();
@@ -3176,6 +3233,7 @@ impl Engine {
         if !self.load_is_current(token) {
             return Err(WireError::internal("加载已过期，用户点了别的"));
         }
+        self.select_online_audio(&detail);
         self.load_media(Media::new(media), false)?;
         // load 之后再过一次：spawn_blocking 期间仍可能有新的打开插进来。
         // 这一拍已经写了写指针，用 stop 把声卡停住，别让旧音轨继续发声。
@@ -3197,17 +3255,27 @@ impl Engine {
         })
     }
 
+    fn select_online_audio(&self, detail: &bilimusic_bili::TrackDetail) {
+        let mut profiles = lock(&self.audio_profiles);
+        let key = detail.track.key.as_opaque();
+        if profiles.remember_series(key, detail.pages.len(), detail.season.as_ref()) {
+            if let Err(error) = profiles.save(&self.library) {
+                eprintln!("记录合集声音设置失败：{error}");
+            }
+        }
+        profiles.select(key);
+    }
+
     fn load_media(&self, media: Media, local: bool) -> Result<(), WireError> {
+        let profile = lock(&self.audio_profiles).current();
         let player = lock(&self.player);
+        profile.apply(&player);
         if local {
             player.load_local(media)
         } else {
             player.load(media)
         }
         .map_err(|e| WireError::internal(e.to_string()))?;
-        let speed = *lock(&self.speed) as f64;
-        player.set_speed(speed);
-        player.clock().set_speed(speed);
         Ok(())
     }
 
@@ -3493,15 +3561,35 @@ impl Engine {
     }
 
     /// 设置播放倍速 0.5..=2.0。
-    pub fn set_speed(&self, speed: f32) -> PlayerSnapshot {
-        let v = speed.clamp(0.5, 2.0);
-        *lock(&self.speed) = v;
+    pub fn set_speed(&self, speed: f32) -> Result<PlayerSnapshot, WireError> {
+        self.change_audio_profile(|profile| profile.speed = speed.clamp(0.5, 2.0))
+    }
+
+    pub fn import_default_speed(&self, speed: f32) -> Result<PlayerSnapshot, WireError> {
         {
-            let player = lock(&self.player);
-            player.set_speed(v as f64);
-            player.clock().set_speed(v as f64);
+            let mut profiles = lock(&self.audio_profiles);
+            profiles.import_speed(speed.clamp(0.5, 2.0));
+            profiles.current().apply(&lock(&self.player));
+            profiles.save(&self.library)?;
         }
-        self.snapshot()
+        Ok(self.snapshot())
+    }
+
+    pub fn set_audio_effect(&self, effect: crate::wire::AudioEffect, enabled: bool) -> Result<PlayerSnapshot, WireError> {
+        self.change_audio_profile(|profile| match effect {
+            crate::wire::AudioEffect::Normalize => profile.normalize = enabled,
+            crate::wire::AudioEffect::Voice => profile.voice = enabled,
+        })
+    }
+
+    fn change_audio_profile(&self, change: impl FnOnce(&mut AudioProfile)) -> Result<PlayerSnapshot, WireError> {
+        {
+            let mut profiles = lock(&self.audio_profiles);
+            profiles.update(change);
+            profiles.current().apply(&lock(&self.player));
+            profiles.save(&self.library)?;
+        }
+        Ok(self.snapshot())
     }
 
     pub fn set_repeat(&self, mode: &str) -> PlayerSnapshot {
@@ -3571,6 +3659,7 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> PlayerSnapshot {
+        let profile = lock(&self.audio_profiles).current();
         let state = lock(&self.state).clone();
         let mut track = self.snapshot_track(&state);
         let position_ms = track
@@ -3591,7 +3680,9 @@ impl Engine {
             local,
             position_ms,
             volume: lock(&self.volume).level,
-            speed: *lock(&self.speed),
+            speed: profile.speed,
+            normalize: profile.normalize,
+            voice: profile.voice,
             repeat: lock(&self.repeat).clone(),
             shuffle: lock(&self.queue).shuffle(),
             quality_kbps: quality,

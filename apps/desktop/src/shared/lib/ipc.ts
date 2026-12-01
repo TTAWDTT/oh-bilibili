@@ -118,8 +118,12 @@ export function playerReplay(): Promise<PlayerSnapshot> {
 }
 
 /** 设置播放倍速 0.5..2.0。 */
-export function playerSetSpeed(speed: number): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_speed', { speed })
+export function playerSetSpeed(speed: number, importDefault = false): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('player_speed', { speed, import_default: importDefault })
+}
+
+export function playerAudioEffect(effect: 'normalize' | 'voice', enabled: boolean): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('player_audio_effect', { effect, enabled })
 }
 
 export function playerVolume(volume: number): Promise<PlayerSnapshot> {

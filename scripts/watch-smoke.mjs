@@ -4323,8 +4323,12 @@ async function checkProfileSettings(page) {
   const settingsReady = settingsClicked && await waitFor(`document.querySelector('h1')?.textContent?.trim() === '设置'`)
   const narrowSettings = await settingsState()
   check(
-    '设置的播放开关在窄窗首屏，快捷键不在前面',
-    settingsReady && narrowSettings.switches >= 2 && narrowSettings.playTop > 0 && !narrowSettings.shortcutVisible,
+    '设置的播放开关在窄窗首屏，快捷键表也可见且排在后面',
+    settingsReady &&
+      narrowSettings.switches >= 2 &&
+      narrowSettings.playTop > 0 &&
+      narrowSettings.shortcutVisible &&
+      narrowSettings.shortcutTop > narrowSettings.playTop,
   )
   if (!(settingsReady && narrowSettings.switches >= 2 && narrowSettings.playTop > 0)) {
     console.log({ settingsReady, narrowSettings })
@@ -4704,7 +4708,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
-    if (process.argv.includes('--preload-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only')) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
     if (DYNAMIC_RETURN) process.exitCode = 1
     return
@@ -4720,6 +4724,21 @@ async function main() {
     if (process.argv.includes('--preload-only')) {
       const { checkPreload } = await import('./preload-smoke.mjs')
       await checkPreload(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--audio-effects-only')) {
+      const { checkAudioEffects } = await import('./audio-effects-smoke.mjs')
+      await checkAudioEffects(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--shortcuts-only')) {
+      const { checkShortcuts } = await import('./shortcuts-smoke.mjs')
+      await checkShortcuts(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--timeline-zoom-only')) {
+      const { checkTimelineZoom } = await import('./timeline-zoom-smoke.mjs')
+      await checkTimelineZoom(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--subtitle-only')) {
@@ -5359,7 +5378,7 @@ async function main() {
     await sleep(400)
 
     // 网页全屏：W 进去要有明确的退出入口，画面不能被拉变形，弹幕输入还在。
-    await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }))`)
+    await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }))`)
     await sleep(1200)
     const cinema = await page.evaluate(`(() => {
       const exit = [...document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('退出网页全屏'))
@@ -5370,7 +5389,7 @@ async function main() {
     check('网页全屏有退出入口', cinema.exit)
     check('网页全屏画面等比（contain）', cinema.fit === 'contain')
     check('网页全屏保留弹幕输入', cinema.composer)
-    await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }))`)
+    await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }))`)
     await sleep(800)
     check('再按 W 退出网页全屏', !(await page.evaluate(`document.body.innerText.includes('退出网页全屏')`)))
 
@@ -6738,7 +6757,7 @@ async function main() {
     const modalKey = await page.evaluate(`(() => {
       const dialog = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]
         .find((el) => el.getClientRects().length > 0)
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true }))
       return {
         inDialog: !!dialog && dialog.contains(document.activeElement),
         onSearch: document.activeElement?.getAttribute('aria-label') === '顶栏搜索',
@@ -6758,7 +6777,7 @@ async function main() {
     )
 
     await page.evaluate(
-      `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))`,
+      `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true }))`,
     )
     await sleep(300)
     check(

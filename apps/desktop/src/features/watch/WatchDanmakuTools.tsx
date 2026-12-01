@@ -1,3 +1,4 @@
+import { useShortcutLabel } from '../settings/shortcutSettings'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from '../../shared/ui/Icon'
@@ -44,6 +45,7 @@ export function WatchDanmakuTools({ cinema, open, onToggle, onClose, draftMode, 
     blockTypes, toggleBlockType, blockWords, setBlockWords,
     mergeSame, setMergeSame, sendColor, setSendColor,
   } = useDanmakuSettings()
+  const danmakuKey = useShortcutLabel('danmaku')
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const [blockDraft, setBlockDraft] = useState('')
 
@@ -64,7 +66,7 @@ export function WatchDanmakuTools({ cinema, open, onToggle, onClose, draftMode, 
         className="watch-dm-toggle"
         aria-pressed={enabled}
         aria-label={enabled ? '关闭弹幕' : '打开弹幕'}
-        title={enabled ? '关闭弹幕（D）' : '打开弹幕（D）'}
+        title={`${enabled ? '关闭弹幕' : '打开弹幕'}（${danmakuKey}）`}
         onClick={() => setEnabled(!enabled)}
       >
         {cinema ? <BiliDanmakuSwitch size={21} on={enabled} /> : (
