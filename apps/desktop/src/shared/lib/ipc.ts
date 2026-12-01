@@ -537,6 +537,10 @@ export function saveScreenshot(png: number[], name: string): Promise<string> {
   return call<string>('save_screenshot', { bytes: png, name })
 }
 
+export function saveNoteMarkdown(name: string, content: string): Promise<string> {
+  return call<string>('save_note_markdown', { name, content })
+}
+
 /** 加入或移出稍后再看。 */
 export function watchLaterSet(key: string, on: boolean): Promise<null> {
   return call<null>('watch_later_set', { key, on })

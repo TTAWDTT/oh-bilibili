@@ -8,6 +8,8 @@ import { copyText } from '../../shared/lib/clipboard'
 import { toastDone, toastFailure } from '../../app/notice'
 import { useReactionStore } from '../reactions/reactionStore'
 import { useDownloadsStore } from '../downloads/downloadsStore'
+import { useVideoNoteStore } from './videoNoteStore'
+import { parseBookmarks } from './bookmarkNotes'
 import { AnchoredPanel } from '../../shared/ui/AnchoredPanel'
 import { Icon } from '../../shared/ui/Icon'
 import { parseSources } from './sources'
@@ -195,6 +197,7 @@ export function WatchInfo({
   onTriple,
   burst,
   onSeek,
+  onSeekPage,
   ownerRow,
 }: {
   track: Track
@@ -212,6 +215,7 @@ export function WatchInfo({
   burst: number
   /** 简介里的时间戳跳转。 */
   onSeek: (ms: number) => void
+  onSeekPage: (ms: number, page: number) => void
   /** 窄屏主栏的 UP 主行；宽屏只在右栏放名片。 */
   ownerRow?: React.ReactNode
 }) {
@@ -263,7 +267,8 @@ export function WatchInfo({
   const [coinAt, setCoinAt] = useState<{ left: number; top: number; anchorTop: number } | null>(null)
   const [shareAt, setShareAt] = useState<{ left: number; top: number; anchorTop: number } | null>(null)
   const [noteOpen, setNoteOpen] = useState(false)
-  const [note, setNote] = useState('')
+  const note = useVideoNoteStore((state) => state.notes[track.key] ?? '')
+  const setNote = useVideoNoteStore((state) => state.set)
   const noteRef = useRef<HTMLTextAreaElement | null>(null)
   const downloadKey = currentPage > 1 ? `${track.key}_p${currentPage}` : track.key
   const downloadPending = useDownloadsStore((state) => state.pending.has(downloadKey))
@@ -383,40 +388,35 @@ export function WatchInfo({
     setHolding(false)
   }
 
-  const noteKey = `oh-bilibili:watch-note:${track.key}`
-  const noteTimes = [...new Set(note.match(/\[((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)\]/g) ?? [])]
-    .map((token) => token.slice(1, -1))
-    .map((label) => ({ label, at: timestampMs(label) }))
-    .filter((item): item is { label: string; at: number } => item.at !== null)
+  const noteTimes = parseBookmarks(note, currentPage, data.pages.length)
   const openNote = (): void => {
-    try {
-      setNote(localStorage.getItem(noteKey) ?? '')
-    } catch {
-      setNote('')
-    }
+    useVideoNoteStore.getState().load(track.key)
     setNoteOpen(true)
   }
   const insertNoteTime = (): void => {
-    const stamp = `[${formatTime(readPlayhead())}] `
+    const prefix = data.pages.length > 1 ? `P${currentPage} ` : ''
+    const stamp = `${prefix}[${formatTime(readPlayhead())}] `
     const el = noteRef.current
     const start = el?.selectionStart ?? note.length
     const end = el?.selectionEnd ?? start
     const next = note.slice(0, start) + stamp + note.slice(end)
-    setNote(next)
+    setNote(track.key, next)
     window.requestAnimationFrame(() => {
       el?.focus()
       el?.setSelectionRange(start + stamp.length, start + stamp.length)
     })
   }
   const saveNote = (): void => {
-    try {
-      if (note.trim()) localStorage.setItem(noteKey, note)
-      else localStorage.removeItem(noteKey)
+    if (useVideoNoteStore.getState().save(track.key)) {
       setNoteOpen(false)
       toastDone(note.trim() ? '笔记已保存' : '笔记已清空')
-    } catch {
+    } else {
       toastFailure('保存笔记', new Error('本地存储不可用'))
     }
+  }
+  const closeNote = (): void => {
+    useVideoNoteStore.getState().load(track.key)
+    setNoteOpen(false)
   }
 
   /**
@@ -621,13 +621,13 @@ export function WatchInfo({
         open={noteOpen}
         title="视频笔记"
         description={null}
-        onClose={() => setNoteOpen(false)}
+        onClose={closeNote}
         width="max-w-[620px]"
       >
         <textarea
           ref={noteRef}
           value={note}
-          onChange={(event) => setNote(event.target.value)}
+          onChange={(event) => setNote(track.key, event.target.value)}
           rows={10}
           aria-label="视频笔记"
           placeholder="点「插入当前时间」，把想法和播放位置一起记下来"
@@ -635,17 +635,17 @@ export function WatchInfo({
         />
         {noteTimes.length > 0 ? (
           <div className="mt-3 flex flex-wrap gap-1.5">
-            {noteTimes.map(({ label, at }) => (
+            {noteTimes.map((bookmark, index) => (
               <button
-                key={label}
+                key={`${index}-${bookmark.page}-${bookmark.at}-${bookmark.remark}`}
                 type="button"
                 onClick={() => {
-                  setNoteOpen(false)
-                  onSeek(at)
+                  closeNote()
+                  onSeekPage(bookmark.at, bookmark.page)
                 }}
                 className="t press rounded-[4px] bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] text-[var(--accent)] hover:bg-[color-mix(in_oklab,var(--accent)_18%,white)]"
               >
-                {label}
+                {bookmark.label}
               </button>
             ))}
           </div>
@@ -661,7 +661,7 @@ export function WatchInfo({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setNoteOpen(false)}
+                onClick={closeNote}
               className="t press rounded-[6px] px-3 py-1.5 text-[13px] text-[var(--text-3)] hover:bg-[var(--panel-alt)]"
             >
               取消

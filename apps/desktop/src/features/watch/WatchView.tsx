@@ -27,13 +27,17 @@ import { OwnerCard } from './OwnerCard'
 import { PageList } from './PageList'
 import { RelatedAside } from './RelatedAside'
 import { SeasonList } from './SeasonList'
+import { BookmarkList } from './BookmarkList'
+import { useVideoNoteStore } from './videoNoteStore'
+import { readPlayhead } from '../../shared/lib/playhead'
+import { formatTime } from '../../shared/lib/format'
 import { NoteReader } from './NoteReader'
 import type { CommentNote } from './NoteReader'
 import { rememberPageCount } from '../tracks/pageSpineLabel'
 import { rememberSeason } from '../tracks/seasonMark'
 import { WatchHead, WatchInfo } from './WatchInfo'
 import { WatchPlayer, type NextUp } from './WatchPlayer'
-import { setWatchFavHandler, setWatchSeekHandler } from './watchActions'
+import { setBookmarkHandler, setWatchFavHandler, setWatchSeekHandler } from './watchActions'
 import { FavPicker } from '../library/FavPicker'
 import { usePlayerStore } from '../player/playerStore'
 import { Modal } from '../../shared/ui/Modal'
@@ -102,7 +106,7 @@ function clearPagePos(key: string, page: number): void {
 function directoryTitle(data: WatchData, current: number): string {
   if (data.pages.length > 1) return `选集 · P${current}/${data.pages.length}`
   const season = data.season
-  if (!season) return '选集'
+  if (!season) return '书签'
   const index = season.episodes.findIndex((episode) => episode.current)
   return `选集 · ${index >= 0 ? index + 1 : current}/${season.episodes.length}`
 }
@@ -514,10 +518,23 @@ export function WatchView({
   }
 
   const currentPageNo = data?.current_page ?? page ?? 1
+  useEffect(() => {
+    setBookmarkHandler(() => {
+      if (!data) return
+      const at = Math.round(readPlayhead())
+      if (useVideoNoteStore.getState().append(track.key, at, currentPageNo, data?.pages.length ?? 1)) {
+        toastDone('已记下当前时间', formatTime(at))
+      } else {
+        toastWarn('记下书签失败', '本地存储不可用')
+      }
+    })
+    return () => setBookmarkHandler(null)
+  }, [track.key, currentPageNo, data?.pages.length])
   const danmakuCid = data?.pages.find((entry) => entry.no === currentPageNo)?.cid
   const chapters = metaChapters.map((chapter) => ({ at: chapter.at_ms, title: chapter.title }))
   const pageIndex = data?.pages.findIndex((entry) => entry.no === currentPageNo) ?? -1
-  const hasDirectory = data !== null && (data.pages.length > 1 || data.season !== null)
+  const hasDirectory = data !== null
+  const hasPageDirectory = data !== null && (data.pages.length > 1 || data.season !== null)
   const directoryLabel = data?.season && data.pages.length > 1 ? '本视频分 P' : '分集'
   const nextPage = pageIndex >= 0 ? data?.pages[pageIndex + 1] ?? null : null
   const session = currentWatchSession(track.key)
@@ -713,7 +730,7 @@ export function WatchView({
       <FavPicker open={pickingFav} busy={favBusy} onClose={() => setPickingFav(false)} onPick={(folderId) => void favTo(folderId)} />
       <Modal
         open={pickingPage && data !== null}
-        title="选集"
+        title={data?.season || (data?.pages.length ?? 0) > 1 ? '选集' : '书签'}
         description={null}
         onClose={() => setPickingPage(false)}
         width="max-w-lg"
@@ -734,6 +751,17 @@ export function WatchView({
               />
             ) : null}
             {data.season ? <SeasonList bare season={data.season} followKey={track.key} /> : null}
+            <BookmarkList
+              bare
+              hideTitle={data.pages.length === 1 && !data.season}
+              track={track}
+              currentPage={currentPageNo}
+              pageCount={data.pages.length}
+              onSeek={(at) => {
+                setPickingPage(false)
+                seekTo(at)
+              }}
+            />
           </>
         ) : null}
       </Modal>
@@ -885,6 +913,7 @@ export function WatchView({
               onTriple={triple}
               burst={burst}
               onSeek={seekTo}
+              onSeekPage={seekToPart}
               ownerRow={
                 <div className="xl:hidden">
                   <OwnerCard
@@ -910,7 +939,7 @@ export function WatchView({
                 desc={data.desc}
                 chapters={chapters}
                 onSeek={seekTo}
-                title={hasDirectory ? '本集章节' : '章节'}
+                title={hasPageDirectory ? '本集章节' : '章节'}
               />
             </div>
           ) : null}
@@ -978,7 +1007,15 @@ export function WatchView({
                 desc={data.desc}
                 chapters={chapters}
                 onSeek={seekTo}
-                title={hasDirectory ? '本集章节' : '章节'}
+                title={hasPageDirectory ? '本集章节' : '章节'}
+              />
+            ) : null}
+            {data ? (
+              <BookmarkList
+                track={track}
+                currentPage={currentPageNo}
+                pageCount={data.pages.length}
+                onSeek={seekTo}
               />
             ) : null}
             <RelatedAside items={related} />
