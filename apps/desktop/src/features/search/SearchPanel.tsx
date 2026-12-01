@@ -17,6 +17,7 @@ import { ContentGrid } from '../tracks/ContentGrid'
 import { PARTITIONS, PartitionFilter } from './PartitionFilter'
 import { DURATION_OPTIONS, DurationFilter } from './DurationFilter'
 import { useSearchHistory } from '../../shared/lib/searchHistory'
+import { LocalSearchResults } from './LocalSearchResults'
 import './search.css'
 
 const ORDERS = [
@@ -48,7 +49,7 @@ function searchKey(query: string, partition: string, order: string, duration: nu
   return [query, partition, order, duration].join('\u0000')
 }
 
-export function SearchPanel({ query }: { query: string }) {
+export function SearchPanel({ query, local = false }: { query: string; local?: boolean }) {
   const partition = useAppStore((state) => state.currentPartition)
   const order = useAppStore((state) => state.currentOrder)
   const duration = useAppStore((state) => state.currentDuration)
@@ -79,6 +80,7 @@ export function SearchPanel({ query }: { query: string }) {
   const [moreError, setMoreError] = useState(false)
   /** 这一批 UP 主里已经点过关注的人。只单向关注，不提供取关，避免误触。 */
   const [followedMids, setFollowedMids] = useState<ReadonlySet<number>>(new Set())
+  const accountKey = useAuthStore((state) => state.auth?.user?.mid ?? 0)
   const loggedIn = useAuthStore((state) => state.auth?.logged_in ?? false)
   /** 结果已经翻到头。ref 不能触发渲染，底部要据此换掉「继续下滑查看更多」。 */
   const [ended, setEnded] = useState(restored?.ended ?? false)
@@ -86,7 +88,8 @@ export function SearchPanel({ query }: { query: string }) {
   const [nonce, setNonce] = useState(0)
   const [usersNonce, setUsersNonce] = useState(0)
   /** B 站搜索页的结果分类。默认综合，视频与 UP 主分开看。 */
-  const [tab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
+  const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
+  const tab = local ? 'local' : onlineTab
   const [filtersOpen, setFiltersOpen] = useState(restored?.filtersOpen ?? false)
   const activeFilters = [
     partition !== '全部' && partition,
@@ -98,6 +101,7 @@ export function SearchPanel({ query }: { query: string }) {
   /** 热搜榜。取不到就退回内置建议，给空结果提供可点的替代词。 */
   const [hotWords, setHotWords] = useState<HotSearchItem[]>([])
   useEffect(() => {
+    if (local) return
     let cancelled = false
     void ipc
       .hotSearch()
@@ -108,7 +112,7 @@ export function SearchPanel({ query }: { query: string }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [local])
   const trending: HotSearchItem[] =
     hotWords.length > 0
       ? hotWords
@@ -155,7 +159,7 @@ export function SearchPanel({ query }: { query: string }) {
       return
     }
     const key = searchKey(trimmed, partition, order, duration)
-    if (dataKey !== key) return
+    if (local || dataKey !== key) return
     const currentUsers = usersReady ? users : []
     const currentUsersPage = usersReady ? usersPage : 1
     const currentUsersEnded = usersReady ? usersEnded : false
@@ -168,7 +172,7 @@ export function SearchPanel({ query }: { query: string }) {
         ended,
         usersPage: currentUsersPage,
         usersEnded: currentUsersEnded,
-        tab,
+        tab: onlineTab,
         filtersOpen,
         scrollTop: 0,
         lastRenderedIndex: 0,
@@ -180,13 +184,14 @@ export function SearchPanel({ query }: { query: string }) {
       searchMemory.ended = ended
       searchMemory.usersPage = currentUsersPage
       searchMemory.usersEnded = currentUsersEnded
-      searchMemory.tab = tab
+      searchMemory.tab = onlineTab
       searchMemory.filtersOpen = filtersOpen
     }
   }, [trimmed, partition, order, duration, dataKey, tracks, users, usersReady, usersPage, usersEnded, page, ended, tab, filtersOpen])
 
   // UP 主结果按关键词与分区重置；视频翻页、排序和时长筛选不动它。先排队以免被视频预取挡住。
   useEffect(() => {
+    if (local) return
     if (usersScope === userScope && users.length > 0) return
     const ticket = ++usersSeq.current
     setUsersScope('')
@@ -222,9 +227,10 @@ export function SearchPanel({ query }: { query: string }) {
       window.clearTimeout(handle)
       usersSeq.current += 1
     }
-  }, [userScope, usersNonce, loadFollowed])
+  }, [userScope, usersNonce, loadFollowed, local])
 
   useEffect(() => {
+    if (local) return
     if (trimmed.length === 0) {
       setStatus('idle')
       setTracks([])
@@ -292,7 +298,7 @@ export function SearchPanel({ query }: { query: string }) {
       window.clearTimeout(handle)
       seq.current += 1
     }
-  }, [trimmed, page, nonce, order, partition, duration])
+  }, [trimmed, page, nonce, order, partition, duration, local])
 
   useEffect(() => {
     const marker = sentinel.current
@@ -339,8 +345,9 @@ export function SearchPanel({ query }: { query: string }) {
       })
   }
 
-  const selectTab = (value: SearchTab): void => {
-    setTab(value)
+  const selectTab = (value: SearchTab | 'local'): void => {
+    if (value !== 'local') setTab(value)
+    if (local !== (value === 'local')) setHeroQuery(query, value === 'local')
     scrollerRef.current?.scrollTo({ top: 0 })
   }
 
@@ -362,12 +369,13 @@ export function SearchPanel({ query }: { query: string }) {
       className="search-results-page min-h-0 flex-1 overflow-y-auto"
     >
       <div className="search-results-bar">
-        {trimmed && (
+        {(trimmed || local) && (
           <nav aria-label="搜索结果分类" className="search-results-tabs">
             {([
               ['all', '综合'],
               ['video', '视频'],
               ['user', 'UP 主'],
+              ['local', '本地资料'],
             ] as const).map(([value, label]) => (
               <button
                 key={value}
@@ -382,7 +390,7 @@ export function SearchPanel({ query }: { query: string }) {
         )}
         {trimmed && <p className="search-committed-query truncate" title={trimmed}>「{trimmed}」的搜索结果</p>}
         <div className="search-results-actions">
-          {trimmed && tab !== 'user' && (
+          {trimmed && !local && tab !== 'user' && (
             <button
               className="search-filter-toggle"
               type="button"
@@ -406,6 +414,8 @@ export function SearchPanel({ query }: { query: string }) {
         <div className="flex min-h-[320px] items-center justify-center text-[13px] text-[var(--text-3)]">
           在顶部搜索栏输入关键词
         </div>
+      ) : local ? (
+        <LocalSearchResults key={accountKey} query={trimmed} />
       ) : (
           <section>
             {tab === 'user' && usersReady && users.length > 0 ? (

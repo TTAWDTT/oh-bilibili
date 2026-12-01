@@ -1,5 +1,5 @@
 import type { DownloadView, QrStatus, Track, WatchContinuation, WireError } from './contract'
-import type { HistoryEntry, PlaybackResume } from './ipc'
+import type { HistoryEntry, LocalSearchCatalog, PlaybackResume, SearchGroup } from './ipc'
 import { DISCOVERY_REGIONS } from './discoveryRegions'
 import { CATALOG, avatarArt, buildLyrics, findTrack, registerTrack } from './mockCatalog'
 import { REAL_COVERS } from './realCovers'
@@ -237,6 +237,8 @@ function documentStem(name: string): string {
     .replace(/^[.\s]+|[.\s]+$/g, '')
     .slice(0, 80) || '截图'
 }
+
+const localSearchCloud = new Map<number, SearchGroup[]>()
 
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   ensureClock()
@@ -687,6 +689,31 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'history_clear':
       state.historyCleared = true
       return null
+    case 'local_search_catalog': {
+      const rows = await mockInvoke('library_history_timed', { limit: 500 }) as HistoryEntry[]
+      const library: LocalSearchCatalog['library'] = rows.map((row) => ({
+        track: row.track, in_history: true, page: row.page_no ?? null, position_ms: row.position_ms, downloaded: false,
+      }))
+      for (const download of state.downloads.filter((d) => d.state === 'done')) {
+        const row = library.find((item) => item.track.key === download.key)
+        if (row) row.downloaded = true
+        else library.push({ track: trackOf(download.key), in_history: false, page: null, position_ms: 0, downloaded: true })
+      }
+      return {
+        library,
+        seasons: mockSeasonFollowList().map((follow) => ({
+          label: follow.title, tracks: mockSeasonFollowOpen(follow.id).detail.season.episodes.map((ep) => trackOf(ep.key)),
+        })),
+        cloud_changed: false,
+        cloud: state.auth.user ? localSearchCloud.get(state.auth.user.mid) ?? null : null,
+        note_tracks: (args.note_keys as string[]).flatMap((key) => findTrack(key) ?? []),
+      } satisfies LocalSearchCatalog
+    }
+    case 'save_local_search_cloud': {
+      if (state.auth.user?.mid !== num(args, 'mid')) throw fail('needs_login', '登录账号已改变')
+      localSearchCloud.set(num(args, 'mid'), args.groups as SearchGroup[])
+      return null
+    }
     case 'library_history_timed': {
       // 预览模式造三个不同日期的记录，用来验证「今天 / 昨天 / 更早」分组。
       if (state.historyCleared) return []

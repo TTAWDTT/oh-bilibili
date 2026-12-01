@@ -183,6 +183,23 @@ export function libraryAdd(playlistId: number, key: string): Promise<null> {
   return call<null>('library_add', { playlist_id: playlistId, key })
 }
 
+export type SearchGroup = { label: string; tracks: Track[] }
+export type LocalSearchCatalog = {
+  library: { track: Track; in_history: boolean; page: number | null; position_ms: number; downloaded: boolean }[]
+  seasons: SearchGroup[]
+  cloud: SearchGroup[] | null
+  cloud_changed: boolean
+  note_tracks: Track[]
+}
+
+export function localSearchCatalog(noteKeys: string[]): Promise<LocalSearchCatalog> {
+  return call<LocalSearchCatalog>('local_search_catalog', { note_keys: noteKeys })
+}
+
+export function saveLocalSearchCloud(mid: number, groups: SearchGroup[]): Promise<void> {
+  return call<void>('save_local_search_cloud', { mid, groups })
+}
+
 export type HistoryEntry = {
   id: number
   track: Track

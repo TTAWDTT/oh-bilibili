@@ -179,6 +179,14 @@ impl Source {
         self.client.is_logged_in()
     }
 
+    /// 断网冷启动时 nav 尚未返回，已保存的会话仍能读回本账号的本地资料。
+    pub fn local_account_mid(&self) -> Option<u64> {
+        self.nav().mid.or_else(|| {
+            self.client.cookie_value("SESSDATA")?;
+            self.client.cookie_value("DedeUserID")?.parse().ok()
+        })
+    }
+
     pub fn nav(&self) -> client::NavState {
         self.client.nav_snapshot()
     }

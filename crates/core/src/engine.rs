@@ -168,6 +168,29 @@ mod download_restore_tests {
         include_bytes!("../../audio/tests/fixtures/fragmented.m4s")
     }
 
+    #[tokio::test]
+    async fn 离线本地搜索只读保存会话对应的账号() {
+        let dir = temp_dir("local-search-account");
+        let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
+        let groups = vec![crate::wire::SearchGroup { label: "收藏 · 物理".into(), tracks: vec![track("BVNOTE")] }];
+        let serialized = serde_json::to_string(&groups).unwrap();
+        engine.library.set_setting("local_search_cloud_17", &serialized).unwrap();
+        engine.source.import_cookies(&[("DedeUserID".into(), "17".into()), ("SESSDATA".into(), "fixture".into())]);
+        engine.library.upsert_track(&track("BVNOTE")).unwrap();
+        engine.mark_search_cloud_changed();
+        let found = engine.local_search_catalog(vec!["BVNOTE".into()]).unwrap();
+        assert_eq!(found.cloud.unwrap()[0].label, "收藏 · 物理");
+        assert!(found.cloud_changed);
+        assert_eq!(found.note_tracks[0].key.as_opaque(), "BVNOTE");
+        assert!(engine.save_local_search_cloud(18, groups).is_err());
+        engine.auth_logout().await;
+        assert!(engine.local_search_catalog(Vec::new()).unwrap().cloud.is_none());
+        engine.source.import_cookies(&[("DedeUserID".into(), "18".into()), ("SESSDATA".into(), "fixture".into())]);
+        assert!(engine.local_search_catalog(Vec::new()).unwrap().cloud.is_none());
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn 下载记录重开后按磁盘现状恢复() {
         let dir = temp_dir("download-restore");
@@ -4226,6 +4249,53 @@ impl Engine {
         Ok(())
     }
 
+    pub fn local_search_catalog(&self, note_keys: Vec<String>) -> Result<crate::wire::LocalSearchCatalog, WireError> {
+        use crate::{season_follow, wire::{LocalSearchCatalog, SearchGroup}};
+        let seasons = season_follow::load(&self.library)?.into_iter().map(|follow| SearchGroup {
+            tracks: follow.episodes.iter().map(|episode| season_follow::episode_track(&follow, episode)).collect(),
+            label: follow.title,
+        }).collect();
+        let mut note_tracks = Vec::new();
+        for key in note_keys {
+            if let Some(track) = self.find_track(&TrackKey::from_provider(key))? {
+                note_tracks.push(track);
+            }
+        }
+        let (cloud, cloud_changed) = if let Some(mid) = self.source.local_account_mid() {
+            let cached = self.library.get_setting(&format!("local_search_cloud_{mid}"))?;
+            let groups = cached.map(|json| serde_json::from_str(&json)).transpose()
+                .map_err(|e| WireError::internal(e.to_string()))?;
+            let changed = self.library.get_setting(&format!("local_search_dirty_{mid}"))?;
+            (groups, changed.as_deref() == Some("1"))
+        } else {
+            (None, false)
+        };
+        let available: HashSet<_> = self.downloads().into_iter()
+            .filter(|entry| entry.state == "done").map(|entry| entry.key).collect();
+        let mut library = self.library.search_history_downloads()?;
+        library.retain_mut(|row| {
+            row.downloaded = available.contains(row.track.key.as_opaque());
+            row.in_history || row.downloaded
+        });
+        Ok(LocalSearchCatalog { library, seasons, cloud, cloud_changed, note_tracks })
+    }
+
+    pub fn save_local_search_cloud(&self, mid: u64, groups: Vec<crate::wire::SearchGroup>) -> Result<(), WireError> {
+        if self.auth().user.map(|user| user.mid) != Some(mid) {
+            return Err(WireError::input("mid", "登录账号已改变，请重新同步"));
+        }
+        let json = serde_json::to_string(&groups).map_err(|e| WireError::internal(e.to_string()))?;
+        self.library.set_setting(&format!("local_search_cloud_{mid}"), &json)?;
+        self.library.set_setting(&format!("local_search_dirty_{mid}"), "0")?;
+        Ok(())
+    }
+
+    fn mark_search_cloud_changed(&self) {
+        if let Some(mid) = self.source.local_account_mid() {
+            let _ = self.library.set_setting(&format!("local_search_dirty_{mid}"), "1");
+        }
+    }
+
     /// 带播放时间的历史，用于按日期分组。
     pub fn history_with_time(
         &self,
@@ -4342,6 +4412,7 @@ impl Engine {
     /// 从某个收藏夹移出一条。
     pub async fn unfav_from(&self, key: &TrackKey, folder: i64) -> Result<(), WireError> {
         self.source.unfav_from(key, folder).await?;
+        self.mark_search_cloud_changed();
         Ok(())
     }
 
@@ -4583,6 +4654,7 @@ impl Engine {
 
     pub async fn watch_later_set(&self, key: &TrackKey, on: bool) -> Result<(), WireError> {
         self.source.set_watch_later(key, on).await?;
+        self.mark_search_cloud_changed();
         Ok(())
     }
 
@@ -4606,6 +4678,7 @@ impl Engine {
         folder: Option<i64>,
     ) -> Result<(), WireError> {
         self.source.set_favorite(key, faved, folder).await?;
+        self.mark_search_cloud_changed();
         if let Some(t) = lock(&self.known).get(key.as_opaque()).cloned() {
             let id = self.library.upsert_track(&t)?;
             if let Some(mid) = self.source.nav().mid {

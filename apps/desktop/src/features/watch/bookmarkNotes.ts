@@ -8,7 +8,7 @@ const BOOKMARK = /(?:\bP(\d+)[ \t]*)?\[((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)\]/g
 
 export function parseBookmarks(
   note: string,
-  currentPage: number,
+  currentPage: number | null,
   pageCount: number,
 ): VideoBookmark[] {
   const bookmarks: VideoBookmark[] = []
@@ -19,7 +19,7 @@ export function parseBookmarks(
       if (match[1]) page = Number(match[1])
       else if (pageCount > 1) page = null
       const at = timestampMs(match[2] ?? '')
-      if (page !== currentPage || at === null) continue
+      if (page === null || (currentPage !== null && page !== currentPage) || at === null) continue
       const remarkStart = (match.index ?? 0) + match[0].length
       const remarkEnd = matches[index + 1]?.index ?? line.length
       const remark = line.slice(remarkStart, remarkEnd).trim()

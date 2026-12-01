@@ -772,6 +772,16 @@ fn history_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<(), WireError>
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn local_search_catalog(engine: tauri::State<'_, Arc<Engine>>, note_keys: Vec<String>) -> Result<bilimusic_core::wire::LocalSearchCatalog, WireError> {
+    engine.local_search_catalog(note_keys)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_local_search_cloud(engine: tauri::State<'_, Arc<Engine>>, mid: u64, groups: Vec<bilimusic_core::wire::SearchGroup>) -> Result<(), WireError> {
+    engine.save_local_search_cloud(mid, groups)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn library_history_timed(
     engine: tauri::State<'_, Arc<Engine>>,
     limit: u32,
@@ -1611,6 +1621,8 @@ pub fn run() {
             queue_restore_progress,
             library_history,
             library_history_timed,
+            local_search_catalog,
+            save_local_search_cloud,
             history_position,
             history_positions,
             history_delete,
