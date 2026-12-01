@@ -1,7 +1,6 @@
 //! 音频引擎。
 //!
 //! 这个 crate 只认识 `Read + Seek`，不认识 URL、Referer、cookie。
-//! 解码与输出分两个线程：解码线程往前推，声卡回调消费，中间是一个有界环形缓冲。
 
 use std::io::{Read, Seek, SeekFrom};
 

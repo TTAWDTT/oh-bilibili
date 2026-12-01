@@ -4,10 +4,12 @@
 //! 位置由回调按帧数推进，是全应用唯一的时间真值。
 
 use std::borrow::Cow;
-use std::io::SeekFrom;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::collections::VecDeque;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use cpal::traits::HostTrait;
@@ -17,6 +19,7 @@ use ringbuf::{
     traits::{Consumer, Split},
     HeapRb,
 };
+use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo, SeekedTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -42,7 +45,7 @@ enum Cmd {
         measure_duration: bool,
     },
     Play,
-    Seek(u64, Option<Sender<Result<(), AudioError>>>),
+    Seek(u64, Option<SeekReceipt>),
     /// 播放倍速，0.5..=2.0。
     SetSpeed(PlaybackSpeed),
     Stop,
@@ -404,6 +407,36 @@ impl Session {
         Ok(packet)
     }
 
+    fn read_pcm(&mut self) -> symphonia::core::errors::Result<Option<PcmChunk>> {
+        use symphonia::core::errors::Error;
+
+        loop {
+            let packet = match self.next_packet() {
+                Ok(packet) => packet,
+                Err(Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    let spec = *decoded.spec();
+                    let mut samples = SampleBuffer::new(decoded.capacity() as u64, spec);
+                    samples.copy_interleaved_ref(decoded);
+                    return Ok(Some(PcmChunk {
+                        samples,
+                        channels: spec.channels.count(),
+                    }));
+                }
+                Err(Error::DecodeError(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn seek(&mut self, ms: u64) -> Result<SeekedTo, AudioError> {
         let time = Time::from(ms as f64 / 1000.0);
         let mut replacement = None;
@@ -549,6 +582,234 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
     })
 }
 
+struct PcmChunk {
+    samples: SampleBuffer<f32>,
+    channels: usize,
+}
+
+type SeekReceipt = Sender<Result<(), AudioError>>;
+
+enum DecodeCommand {
+    Read,
+    Seek(u64),
+}
+
+enum DecodeEvent {
+    Opened { sample_rate: u32, duration_ms: u64 },
+    Pcm(Option<PcmChunk>),
+    Seeked(Result<(), AudioError>),
+}
+
+struct DecodeSource {
+    source: Box<dyn MediaSource>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl DecodeSource {
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::other("音频解码已取消"));
+        }
+        Ok(())
+    }
+}
+
+impl Read for DecodeSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.check_cancelled()?;
+        self.source.read(buf)
+    }
+}
+
+impl Seek for DecodeSource {
+    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+        self.check_cancelled()?;
+        self.source.seek(target)
+    }
+}
+
+impl MediaSource for DecodeSource {
+    fn is_seekable(&self) -> bool {
+        self.source.is_seekable()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.source.byte_len()
+    }
+}
+
+fn run_decoder(
+    media: Media,
+    measure_duration: bool,
+    commands: Receiver<DecodeCommand>,
+    events: SyncSender<Result<DecodeEvent, AudioError>>,
+    engine: thread::Thread,
+) {
+    let send = |event| {
+        let sent = events.send(event).is_ok();
+        engine.unpark();
+        sent
+    };
+    let mut session = match open_decoder(media, measure_duration) {
+        Ok(session) => session,
+        Err(error) => {
+            send(Err(error));
+            return;
+        }
+    };
+    if !send(Ok(DecodeEvent::Opened {
+        sample_rate: session.sample_rate,
+        duration_ms: session.duration_ms,
+    })) {
+        return;
+    }
+    for command in commands {
+        let event = match command {
+            DecodeCommand::Read => session
+                .read_pcm()
+                .map(DecodeEvent::Pcm)
+                .map_err(|error| AudioError::Decode(error.to_string())),
+            DecodeCommand::Seek(position_ms) => {
+                Ok(DecodeEvent::Seeked(session.seek(position_ms).map(|_| ())))
+            }
+        };
+        if !send(event) {
+            break;
+        }
+    }
+}
+
+struct Track {
+    commands: Sender<DecodeCommand>,
+    events: Receiver<Result<DecodeEvent, AudioError>>,
+    cancelled: Arc<AtomicBool>,
+    playback: Option<Playback>,
+    reading: bool,
+    pending_seeks: VecDeque<(u64, Option<SeekReceipt>)>,
+}
+
+impl Track {
+    fn open(media: Media, measure_duration: bool) -> Result<Self, AudioError> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let source = Media(Box::new(DecodeSource {
+            source: media.into_inner(),
+            cancelled: cancelled.clone(),
+        }));
+        let (commands, requests) = channel();
+        let (events, received) = sync_channel(1);
+        let engine = thread::current();
+        thread::Builder::new()
+            .name("bilimusic-decode".into())
+            .spawn(move || run_decoder(source, measure_duration, requests, events, engine))
+            .map_err(|error| AudioError::Decode(error.to_string()))?;
+        Ok(Self {
+            commands,
+            events: received,
+            cancelled,
+            playback: None,
+            reading: false,
+            pending_seeks: VecDeque::new(),
+        })
+    }
+
+    fn seek(&mut self, position_ms: u64, done: Option<SeekReceipt>) {
+        if self.commands.send(DecodeCommand::Seek(position_ms)).is_ok() {
+            self.pending_seeks.push_back((position_ms, done));
+        } else {
+            report_seek(done, Err(AudioError::NoTrack));
+        }
+    }
+
+    fn receive(
+        &mut self,
+        mut output: Option<&mut Output>,
+        controls: &OutputControls,
+        speed: PlaybackSpeed,
+    ) -> Result<(), AudioError> {
+        let clock = &controls.clock;
+        let lifecycle = &controls.lifecycle;
+        loop {
+            let event = match self.events.try_recv() {
+                Ok(event) => event?,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(AudioError::Decode("音频解码线程已退出".into()));
+                }
+            };
+            match event {
+                DecodeEvent::Opened {
+                    sample_rate,
+                    duration_ms,
+                } => {
+                    if let Some(output) = &mut output {
+                        output.resampler.set_source_rate(sample_rate as f64);
+                    }
+                    lifecycle.duration_ms.store(duration_ms, Ordering::Release);
+                    clock.seek_to_ms(0);
+                    self.playback = Some(Playback::new(sample_rate, speed));
+                    lifecycle.arm();
+                    clock.set_playing(!lifecycle.is_paused());
+                    trace("已加载并开始推进");
+                }
+                DecodeEvent::Pcm(chunk) => {
+                    self.reading = false;
+                    let playback = self.playback.as_mut().expect("decoder already opened");
+                    if let Some(chunk) = chunk {
+                        playback.append(chunk, clock.position_ns());
+                    } else {
+                        playback.eof = true;
+                    }
+                }
+                DecodeEvent::Seeked(result) => {
+                    let (position_ms, done) = self
+                        .pending_seeks
+                        .pop_front()
+                        .expect("requested decoder seek");
+                    let playback = self.playback.as_mut().expect("decoder already opened");
+                    lifecycle.clear_eof();
+                    if result.is_ok() {
+                        clock.seek_to_ms(position_ms);
+                        playback.reset(clock.position_ns(), speed);
+                        clock.set_playing(!lifecycle.is_paused());
+                    } else {
+                        playback.rewind(clock.position_ns(), speed);
+                    }
+                    report_seek(done, result);
+                }
+            }
+        }
+    }
+
+    fn fill(&mut self, output: &mut Output) -> Fill {
+        let Some(playback) = self
+            .playback
+            .as_mut()
+            .filter(|_| self.pending_seeks.is_empty())
+        else {
+            return Fill::Waiting;
+        };
+        let fill = playback.fill(output);
+        if matches!(fill, Fill::Waiting) && !self.reading {
+            self.reading = self.commands.send(DecodeCommand::Read).is_ok();
+        }
+        fill
+    }
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn report_seek(done: Option<SeekReceipt>, result: Result<(), AudioError>) {
+    if let Some(done) = done {
+        let _ = done.send(result);
+    } else if let Err(error) = result {
+        eprintln!("seek 失败: {error}");
+    }
+}
+
 fn run_engine(
     rx: Receiver<Cmd>,
     controls: OutputControls,
@@ -569,7 +830,7 @@ fn run_engine(
     };
     let clock = &controls.clock;
     let lifecycle = &controls.lifecycle;
-    let mut playback: Option<Playback> = None;
+    let mut track: Option<Track> = None;
     let mut speed = clock.speed();
 
     loop {
@@ -593,7 +854,7 @@ fn run_engine(
                             &controls,
                             &available,
                             device,
-                            playback.as_mut(),
+                            track.as_mut().and_then(|track| track.playback.as_mut()),
                             speed,
                         )
                     } else {
@@ -606,31 +867,26 @@ fn run_engine(
                     measure_duration,
                 } => {
                     lifecycle.reset_load();
-                    match open_decoder(media, measure_duration) {
-                        Ok(session) => {
-                            lifecycle
-                                .duration_ms
-                                .store(session.duration_ms, Ordering::Release);
-                            clock.seek_to_ms(0);
-                            playback = Some(Playback::new(session, speed));
-                            lifecycle.arm();
-                            clock.set_playing(!lifecycle.is_paused());
-                            trace("已加载并开始推进");
-                        }
+                    clock.set_playing(false);
+                    track = match Track::open(media, measure_duration) {
+                        Ok(track) => Some(track),
                         Err(error) => {
                             eprintln!("打开媒体失败: {error}");
                             lifecycle.mark_failed();
-                            clock.set_playing(false);
-                            playback = None;
+                            None
                         }
-                    }
+                    };
                 }
                 Cmd::SetSpeed(next) if next != speed => {
                     speed = next;
                     clock.set_playback_speed(speed);
-                    if let Some(playback) = playback.as_mut().filter(|_| !lifecycle.is_ended()) {
-                        lifecycle.clear_eof();
-                        playback.rewind(clock.position_ns(), speed);
+                    if !lifecycle.is_ended() {
+                        if let Some(playback) =
+                            track.as_mut().and_then(|track| track.playback.as_mut())
+                        {
+                            lifecycle.clear_eof();
+                            playback.rewind(clock.position_ns(), speed);
+                        }
                     }
                 }
                 Cmd::SetSpeed(_) => {}
@@ -641,7 +897,7 @@ fn run_engine(
                             &controls,
                             &available,
                             default_output,
-                            playback.as_mut(),
+                            track.as_mut().and_then(|track| track.playback.as_mut()),
                             speed,
                         );
                     }
@@ -650,33 +906,15 @@ fn run_engine(
                     }
                 }
                 Cmd::Seek(ms, done) => {
-                    let result = if let Some(playback) = playback.as_mut() {
-                        match playback.session.seek(ms) {
-                            Ok(_) => {
-                                clock.seek_to_ms(ms);
-                                playback.reset(clock.position_ns(), speed);
-                                lifecycle.clear_eof();
-                                clock.set_playing(!lifecycle.is_paused());
-                                Ok(())
-                            }
-                            Err(error) => {
-                                lifecycle.clear_eof();
-                                playback.rewind(clock.position_ns(), speed);
-                                Err(error)
-                            }
-                        }
+                    if let Some(track) = &mut track {
+                        track.seek(ms, done);
                     } else {
-                        Err(AudioError::NoTrack)
-                    };
-                    if let Some(done) = done {
-                        let _ = done.send(result);
-                    } else if let Err(error) = result {
-                        eprintln!("seek 失败: {error}");
+                        report_seek(done, Err(AudioError::NoTrack));
                     }
                 }
                 Cmd::Stop => {
                     lifecycle.reset_load();
-                    playback = None;
+                    track = None;
                     clock.set_playing(false);
                     clock.seek_to_ms(0);
                 }
@@ -684,10 +922,11 @@ fn run_engine(
             }
             if flush {
                 if let Some(output) = &mut output {
-                    if let Some(playback) = &playback {
+                    if let Some(playback) = track.as_ref().and_then(|track| track.playback.as_ref())
+                    {
                         output
                             .resampler
-                            .set_source_rate(playback.session.sample_rate as f64);
+                            .set_source_rate(playback.sample_rate as f64);
                     }
                     output.release();
                 }
@@ -700,34 +939,42 @@ fn run_engine(
                 &controls,
                 &available,
                 default_output,
-                playback.as_mut(),
+                track.as_mut().and_then(|track| track.playback.as_mut()),
                 speed,
             );
         }
 
-        if !clock.is_playing() || lifecycle.is_paused() {
-            std::thread::sleep(Duration::from_millis(8));
-            continue;
-        }
-        let (Some(output), Some(current)) = (output.as_mut(), playback.as_mut()) else {
-            std::thread::sleep(Duration::from_millis(8));
-            continue;
-        };
-
-        match current.fill(output, clock.position_ns()) {
-            Ok(Fill::Progress) => {}
-            Ok(Fill::Full) => std::thread::sleep(Duration::from_millis(4)),
-            Ok(Fill::End) => {
-                lifecycle.mark_eof();
-                std::thread::sleep(Duration::from_millis(8));
-            }
-            Err(error) => {
-                trace(&format!("解码错误 {error}，位置 {}ms", clock.position_ms()));
+        if let Some(current) = &mut track {
+            if let Err(error) = current.receive(output.as_mut(), &controls, speed) {
+                if current.playback.is_none() {
+                    eprintln!("打开媒体失败: {error}");
+                } else {
+                    trace(&format!("解码错误 {error}，位置 {}ms", clock.position_ms()));
+                }
                 if !lifecycle.is_started() {
                     lifecycle.mark_failed();
                 }
                 clock.set_playing(false);
-                playback = None;
+                track = None;
+            }
+        }
+
+        if !clock.is_playing() || lifecycle.is_paused() {
+            thread::park_timeout(Duration::from_millis(8));
+            continue;
+        }
+        let (Some(output), Some(current)) = (output.as_mut(), track.as_mut()) else {
+            thread::park_timeout(Duration::from_millis(8));
+            continue;
+        };
+
+        match current.fill(output) {
+            Fill::Progress => {}
+            Fill::Full => thread::sleep(Duration::from_millis(4)),
+            Fill::Waiting => thread::park_timeout(Duration::from_millis(8)),
+            Fill::End => {
+                lifecycle.mark_eof();
+                thread::sleep(Duration::from_millis(8));
             }
         }
     }
@@ -753,7 +1000,9 @@ fn rebuild_output(
     let mut replacement = Output::open(device(), controls)?;
     if let Some(playback) = playback {
         playback.rewind(controls.clock.position_ns(), speed);
-        replacement.resampler.set_source_rate(playback.session.sample_rate as f64);
+        replacement
+            .resampler
+            .set_source_rate(playback.sample_rate as f64);
     }
     *output = Some(replacement);
     available.store(true, Ordering::Release);
@@ -762,12 +1011,13 @@ fn rebuild_output(
 
 enum Fill {
     Progress,
+    Waiting,
     Full,
     End,
 }
 
 struct Playback {
-    session: Session,
+    sample_rate: u32,
     samples: Vec<f32>,
     channels: usize,
     first_frame: usize,
@@ -777,16 +1027,15 @@ struct Playback {
 }
 
 impl Playback {
-    fn new(session: Session, speed: PlaybackSpeed) -> Self {
-        let rate = session.sample_rate;
+    fn new(sample_rate: u32, speed: PlaybackSpeed) -> Self {
         Self {
-            session,
+            sample_rate,
             samples: Vec::new(),
             channels: 0,
             first_frame: 0,
             origin_ns: 0,
             eof: false,
-            stretch: TimeStretch::new(0, speed.ratio(), rate),
+            stretch: TimeStretch::new(0, speed.ratio(), sample_rate),
         }
     }
 
@@ -800,24 +1049,20 @@ impl Playback {
 
     fn frame_at(&self, position_ns: u64) -> usize {
         let elapsed = position_ns.saturating_sub(self.origin_ns);
-        ((elapsed as u128 * self.session.sample_rate as u128) / 1_000_000_000) as usize
+        ((elapsed as u128 * self.sample_rate as u128) / 1_000_000_000) as usize
     }
 
     fn rewind(&mut self, position_ns: u64, speed: PlaybackSpeed) {
         let start = self.frame_at(position_ns).max(self.first_frame);
-        self.stretch = TimeStretch::new(start, speed.ratio(), self.session.sample_rate);
+        self.stretch = TimeStretch::new(start, speed.ratio(), self.sample_rate);
     }
 
-    fn fill(
-        &mut self,
-        output: &mut Output,
-        position_ns: u64,
-    ) -> Result<Fill, symphonia::core::errors::Error> {
+    fn fill(&mut self, output: &mut Output) -> Fill {
         let resampler = &mut output.resampler;
         if !resampler.flush_pending(&mut output.producer)
             || output.producer.vacant_len() < output.channels * 512
         {
-            return Ok(Fill::Full);
+            return Fill::Full;
         }
         if self.channels > 0 {
             if let Some(samples) =
@@ -825,48 +1070,27 @@ impl Playback {
                     .next(&self.samples, self.first_frame, self.channels, self.eof)
             {
                 resampler.push(samples, self.channels, &mut output.producer);
-                return Ok(Fill::Progress);
+                return Fill::Progress;
             }
         }
         if self.eof {
-            return Ok(Fill::End);
+            Fill::End
+        } else {
+            Fill::Waiting
         }
-        let packet = match self.session.next_packet() {
-            Ok(packet) => packet,
-            Err(symphonia::core::errors::Error::IoError(ref error))
-                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                self.eof = true;
-                return Ok(Fill::Progress);
-            }
-            Err(error) => return Err(error),
-        };
-        if packet.track_id() != self.session.track_id {
-            return Ok(Fill::Progress);
-        }
-        match self.session.decoder.decode(&packet) {
-            Ok(decoded) => {
-                let spec = *decoded.spec();
-                let mut samples = symphonia::core::audio::SampleBuffer::<f32>::new(
-                    decoded.capacity() as u64,
-                    spec,
-                );
-                samples.copy_interleaved_ref(decoded);
-                self.channels = spec.channels.count();
-                self.samples.extend_from_slice(samples.samples());
-            }
-            Err(symphonia::core::errors::Error::DecodeError(_)) => return Ok(Fill::Progress),
-            Err(error) => return Err(error),
-        }
+    }
+
+    fn append(&mut self, chunk: PcmChunk, position_ns: u64) {
+        self.channels = chunk.channels;
+        self.samples.extend_from_slice(chunk.samples.samples());
         let keep = self
             .frame_at(position_ns)
-            .saturating_sub(self.session.sample_rate as usize / 50);
+            .saturating_sub(self.sample_rate as usize / 50);
         if keep.saturating_sub(self.first_frame) >= 8192 {
             let frames = (keep - self.first_frame).min(self.samples.len() / self.channels);
             self.samples.drain(..frames * self.channels);
             self.first_frame += frames;
         }
-        Ok(Fill::Progress)
     }
 }
 
@@ -1073,10 +1297,173 @@ mod resampler_tests {
 #[cfg(test)]
 mod output_tests {
     use super::*;
-    use std::io::Cursor;
+    use std::io::{self, Cursor, Read, Seek};
+    use std::time::Instant;
+
+    const CLIP: &[u8] = include_bytes!("../tests/fixtures/fragmented.m4s");
 
     fn fixture() -> Media {
-        Media::new(Cursor::new(include_bytes!("../tests/fixtures/fragmented.m4s").as_slice()))
+        Media::new(Cursor::new(CLIP))
+    }
+
+    struct StalledMedia {
+        data: Cursor<Vec<u8>>,
+        gate: Option<(Sender<()>, Mutex<Receiver<()>>)>,
+        dropped: Sender<()>,
+    }
+
+    impl Read for StalledMedia {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let until_stall = (CLIP.len() * 3 / 4).saturating_sub(self.data.position() as usize);
+            if let Some((waiting, release)) = self.gate.as_mut() {
+                if until_stall > 0 {
+                    let count = buf.len().min(until_stall);
+                    return self.data.read(&mut buf[..count]);
+                }
+                let _ = waiting.send(());
+                let _ = release.get_mut().unwrap().recv();
+                self.gate = None;
+            }
+            self.data.read(buf)
+        }
+    }
+
+    impl Seek for StalledMedia {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.data.seek(position)
+        }
+    }
+
+    impl Drop for StalledMedia {
+        fn drop(&mut self) {
+            let _ = self.dropped.send(());
+        }
+    }
+
+    fn load_stalled(player: &Player) -> (Sender<()>, Receiver<()>) {
+        let (waiting, blocked) = channel();
+        let (resume, release) = channel();
+        let (dropped, closed) = channel();
+        player
+            .load(Media::new(StalledMedia {
+                data: Cursor::new(super::indexed_playback_tests::bilibili_fixture(2)),
+                gate: Some((waiting, Mutex::new(release))),
+                dropped,
+            }))
+            .unwrap();
+        blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+        wait_until(Duration::from_secs(3), || {
+            player.clock().position_ms() >= 100
+        });
+        (resume, closed)
+    }
+
+    #[track_caller]
+    fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        while !ready() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 读包阻塞时切倍速和重连声卡仍能从原进度播放() {
+        let player = Player::start().unwrap();
+        player.set_volume(0.0);
+        let (resume, _closed) = load_stalled(&player);
+
+        let speed_changed_at = player.clock().position_ms();
+        let speed_requested = Instant::now();
+        player.set_speed(1.5);
+        wait_until(Duration::from_millis(250), || {
+            player.clock().speed().ratio() == 1.5
+        });
+        let speed_elapsed = speed_requested.elapsed();
+        assert!(speed_elapsed < Duration::from_millis(250));
+        wait_until(Duration::from_millis(300).saturating_sub(speed_elapsed), || {
+            player.clock().position_ms() >= speed_changed_at + 100
+        });
+        let buffered_play_elapsed = speed_requested.elapsed();
+        assert!(buffered_play_elapsed < Duration::from_millis(300));
+
+        player.pause();
+        let paused_at = player.clock().position_ms();
+        let reconnect_requested = Instant::now();
+        player
+            .reconnect_output()
+            .recv_timeout(Duration::from_millis(450))
+            .unwrap()
+            .unwrap();
+        let reconnect_elapsed = reconnect_requested.elapsed();
+        assert!(reconnect_elapsed < Duration::from_millis(450));
+        eprintln!(
+            "读包阻塞时切倍速 {speed_elapsed:?}，缓冲续播 {buffered_play_elapsed:?}，重连声卡 {reconnect_elapsed:?}"
+        );
+        let reconnected_at = player.clock().position_ms();
+        assert!(reconnected_at >= paused_at && reconnected_at - paused_at < 50);
+        assert!(player.ready_while_paused());
+        assert!(!player.clock().is_playing());
+
+        player.play();
+        wait_until(Duration::from_millis(300), || {
+            player.clock().position_ms() >= reconnected_at + 100
+        });
+        resume.send(()).unwrap();
+        wait_until(Duration::from_secs(8), || player.peek_ended());
+        let duration = crate::decode_all(fixture()).unwrap().duration_ms() * 2;
+        assert!(player.clock().position_ms().abs_diff(duration) < 120);
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 读包阻塞时可停止或换曲且旧媒体会释放() {
+        let player = Player::start().unwrap();
+        player.set_volume(0.0);
+        let (resume, closed) = load_stalled(&player);
+        let seek = player.seek_with_receipt(5500);
+        assert!(matches!(
+            seek.recv_timeout(Duration::from_millis(40)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+
+        player.stop();
+        wait_until(Duration::from_millis(250), || {
+            !player.clock().is_playing() && player.clock().position_ms() == 0
+        });
+        assert!(matches!(
+            seek.recv_timeout(Duration::from_millis(250)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+        resume.send(()).unwrap();
+        closed.recv_timeout(Duration::from_millis(500)).unwrap();
+
+        let (resume, closed) = load_stalled(&player);
+        player.pause();
+        player.load_local(fixture()).unwrap();
+        wait_until(Duration::from_millis(450), || player.ready_while_paused());
+        let duration = player.duration_ms();
+        assert!((4000..=6000).contains(&duration));
+        assert_eq!(player.clock().position_ms(), 0);
+
+        resume.send(()).unwrap();
+        closed.recv_timeout(Duration::from_millis(500)).unwrap();
+        player.play();
+        wait_until(Duration::from_millis(450), || {
+            player.clock().position_ms() >= 100
+        });
+        assert_eq!(player.duration_ms(), duration);
+
+        let (resume, closed) = load_stalled(&player);
+        let (dropped, drop_completed) = channel();
+        thread::spawn(move || {
+            drop(player);
+            let _ = dropped.send(());
+        });
+        drop_completed.recv_timeout(Duration::from_millis(250)).unwrap();
+        resume.send(()).unwrap();
+        closed.recv_timeout(Duration::from_millis(500)).unwrap();
     }
 
     #[test]
