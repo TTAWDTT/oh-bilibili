@@ -87,4 +87,18 @@ export async function checkFollowingInbox(page, web, wait, check) {
   await page.clickExactText('投稿收件箱')
   await wait(`${root} && ${root}.querySelectorAll('[aria-label=未看]').length===2`)
   check('切换测试账号后，两条未看记录独立', true)
+  await page.viewport(380, 900)
+  await page.evaluate('location.href=' + JSON.stringify(web + '?loggedIn=1&inboxLateMatch=1'))
+  await wait('document.querySelector("[data-track-card]")')
+  await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().navigate({kind:'dynamic'}))")
+  await wait("document.querySelector('nav[aria-label=动态分类]') && performance.getEntriesByName('inbox-preview-batch').length===5")
+  await page.clickExactText('投稿收件箱')
+  await wait(root)
+  await select('投稿时长', 'long')
+  await wait(`${rows}.length===0`)
+  check('前五批均未命中，筛选列表没有可滚动的空间', await page.evaluate("document.querySelector('#scroll-main').scrollHeight <= document.querySelector('#scroll-main').clientHeight+1"))
+  await page.clickExactText('继续加载')
+  await wait(`${rows}.length===1 && ${rows}[0].textContent.includes('第 6 批投稿')`)
+  check('全部关注在列表未满一屏时也能加载下一页的匹配结果', await page.evaluate("performance.getEntriesByName('inbox-preview-batch').at(-1).detail===6"))
+
 }

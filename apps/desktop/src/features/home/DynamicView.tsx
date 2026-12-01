@@ -1035,21 +1035,14 @@ function DynamicFeed({ account }: { account: number | null }) {
           </div>
         ) : loading ? (
           <BiliLoader compact label="正在加载动态…" />
-        ) : author !== null && pickedName !== null ? (
+        ) : pickedName !== null || (tab === 'inbox' && hasMore) ? (
           <p className="py-6 text-center text-[12px] text-[var(--text-3)]">
-            已加载 {pageCount} 批，找到 {visible.length} 条{pickedName}的更新
+            {pickedName !== null && <span>已加载 {pageCount} 批，找到 {visible.length} 条{pickedName}的更新</span>}
             {hasMore ? (
               <button type="button" onClick={() => void load(offset, true)} className="t ml-2 text-[var(--accent)] hover:underline">继续加载</button>
             ) : null}
-            <button
-              type="button"
-              onClick={() => {
-                changeFilter(null, tab)
-              }}
-              className="t ml-2 text-[var(--accent)] hover:underline"
-            >
-              看全部关注
-            </button>
+            {pickedName !== null && <button type="button" onClick={() => changeFilter(null, tab)}
+              className="t ml-2 text-[var(--accent)] hover:underline">看全部关注</button>}
           </p>
         ) : hasMore || items.length === 0 ? null : (
           <p className="py-6 text-center text-[12px] text-[var(--text-3)]">没有更多了</p>

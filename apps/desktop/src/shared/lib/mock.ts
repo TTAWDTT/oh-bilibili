@@ -1126,6 +1126,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
           title: `录音片段 ${index + 1}`,
         })))
       }
+      if (params?.has('inboxLateMatch')) {
+        const batch = Number(args.offset || 0) + 1
+        performance.mark('inbox-preview-batch', { detail: batch })
+        return {
+          items: [{ ...firstVideo, id: 'batch-' + batch, bvid: 'BVbatch' + batch,
+            duration_ms: batch < 6 ? 60_000 : 3_600_000, title: '第 ' + batch + ' 批投稿' }],
+          offset: String(batch), has_more: batch < 6,
+        }
+      }
       if (params?.has('removeDynamicOnReturn')) {
         if (dynamicLoaded) page.items.splice(1, 1)
         dynamicLoaded = true
