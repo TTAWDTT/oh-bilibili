@@ -4,9 +4,10 @@ import { formatTime } from '../../shared/lib/format'
 
 export type PreviewTile = { image: string; col: number; row: number }
 
-export function WatchSeekPreview({ ratio, time, chapter, tile, sheet }: {
+export function WatchSeekPreview({ ratio, time, chapter, tile, sheet, heat }: {
   ratio: number
   time: number
+  heat: number | undefined
   chapter: string | undefined
   tile: PreviewTile | null
   sheet: VideoShots | null
@@ -18,7 +19,7 @@ export function WatchSeekPreview({ ratio, time, chapter, tile, sheet }: {
       data-watch-seek-preview
       aria-hidden="true"
       className="watch-seek-preview"
-      data-compact={!loaded && !chapter}
+      data-compact={!loaded && !chapter && !heat}
       style={{ left: `clamp(var(--preview-half), ${ratio * 100}%, calc(100% - var(--preview-half)))` }}
     >
       {tile && sheet && (
@@ -37,6 +38,7 @@ export function WatchSeekPreview({ ratio, time, chapter, tile, sheet }: {
       )}
       <span className="watch-seek-caption">
         <span className="num">{formatTime(time)}</span>
+        {heat && <span className="shrink-0">弹幕 {heat}</span>}
         {chapter && <span className="truncate">{chapter}</span>}
       </span>
     </span>
