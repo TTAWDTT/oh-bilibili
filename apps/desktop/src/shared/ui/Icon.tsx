@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { BiliTvMark } from './BiliTvMark'
 
+const speaker = <path d="M3.5 9.3h3.3l4.5-4a1 1 0 0 1 1.7.8v11.8a1 1 0 0 1-1.7.8l-4.5-4H3.5a1 1 0 0 1-1-1v-3.4a1 1 0 0 1 1-1Z" fill="currentColor" stroke="none" />
+
 const ICONS = {
   feedPaperplane: 'feed-paperplane',
   msgEnvelope: 'msg-envelope',
@@ -144,7 +146,7 @@ const ICONS = {
     </>
   ),
   moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />,
-  play: <path d="M9 6.4v11.2L18.5 12 9 6.4Z" fill="currentColor" stroke="none" />,
+  play: <path d="M6.5 4.9a1.4 1.4 0 0 1 2.15-1.17l11.2 7.1a1.38 1.38 0 0 1 0 2.34l-11.2 7.1A1.4 1.4 0 0 1 6.5 19.1Z" fill="currentColor" stroke="none" />,
   /** 弹幕：B 站卡片左下角那枚「小屏幕 + 两条字」。 */
   danmaku: (
     <>
@@ -154,20 +156,20 @@ const ICONS = {
   ),
   pause: (
     <>
-      <rect x="8" y="6" width="2.8" height="12" rx="1" fill="currentColor" stroke="none" />
-      <rect x="13.2" y="6" width="2.8" height="12" rx="1" fill="currentColor" stroke="none" />
+      <rect x="5.9" y="4.5" width="4.5" height="15" rx="1.4" fill="currentColor" stroke="none" />
+      <rect x="13.6" y="4.5" width="4.5" height="15" rx="1.4" fill="currentColor" stroke="none" />
     </>
   ),
   prev: (
     <>
-      <path d="M5.5 6v12" />
-      <path d="M8.5 12 17 6.4v11.2L8.5 12Z" fill="currentColor" stroke="none" />
+      <path d="M5.4 5.3v13.4" strokeWidth="2.6" />
+      <path d="M8.1 13a1.2 1.2 0 0 1 0-2l9.6-6.4a1.1 1.1 0 0 1 1.7.9v13a1.1 1.1 0 0 1-1.7.9Z" fill="currentColor" stroke="none" />
     </>
   ),
   next: (
     <>
-      <path d="M18.5 6v12" />
-      <path d="M15.5 12 7 6.4v11.2L15.5 12Z" fill="currentColor" stroke="none" />
+      <path d="M18.6 5.3v13.4" strokeWidth="2.6" />
+      <path d="M15.9 11a1.2 1.2 0 0 1 0 2l-9.6 6.4a1.1 1.1 0 0 1-1.7-.9v-13a1.1 1.1 0 0 1 1.7-.9Z" fill="currentColor" stroke="none" />
     </>
   ),
   shuffle: (
@@ -195,15 +197,19 @@ const ICONS = {
       <path d="M11 10.2 12.2 9.4v5.2" />
     </>
   ),
+  volumeLow: (<>
+    {speaker}
+    <path d="M16 9a4.2 4.2 0 0 1 0 6" strokeWidth="1.8" />
+  </>),
   volume: (
     <>
-      <path d="M5 10v4h3l4 3.4V6.6L8 10H5Z" />
-      <path d="M16 9.2a4 4 0 0 1 0 5.6" />
+      {speaker}
+      <path d="M16 9a4.2 4.2 0 0 1 0 6m2.8-9a8.4 8.4 0 0 1 0 12" strokeWidth="1.8" />
     </>
   ),
   mute: (
     <>
-      <path d="M5 10v4h3l4 3.4V6.6L8 10H5Z" />
+      {speaker}
       <path d="m16 10 4 4M20 10l-4 4" />
     </>
   ),
