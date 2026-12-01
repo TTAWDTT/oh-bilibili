@@ -28,6 +28,8 @@ import { PageList } from './PageList'
 import { RelatedAside } from './RelatedAside'
 import { SeasonList } from './SeasonList'
 import { BookmarkList } from './BookmarkList'
+import { RecentPositions } from './RecentPositions'
+import { type RecentPosition, readRecentPositions, rememberRecentPosition } from './recentPositionStore'
 import { useVideoNoteStore } from './videoNoteStore'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { formatTime } from '../../shared/lib/format'
@@ -181,6 +183,14 @@ export function WatchView({
   const [page, setPage] = useState(startPage)
   /** 中窄窗的选集面板。宽窗用右栏目录，影院用播放器自带的选集。 */
   const [pickingPage, setPickingPage] = useState(false)
+  const [pickingRecent, setPickingRecent] = useState(false)
+  const [recentPositions, setRecentPositions] = useState<RecentPosition[]>([])
+  // 同一条 BV 换 key 重挂载时，旧页面的离开点在卸载清理里才写入，所以要等挂载后再读。
+  useEffect(() => {
+    setRecentPositions(readRecentPositions(track.key))
+  }, [track.key])
+  /** 分 P 数变了或数据损坏时，超出范围的旧记录既不显示入口也不进面板。 */
+  const recentVisible = recentPositions.filter((position) => position.page <= (data?.pages.length ?? 0))
   const pageTriggerRef = useRef<HTMLButtonElement | null>(null)
   const pickingPageRef = useRef(false)
   useEffect(() => {
@@ -283,6 +293,35 @@ export function WatchView({
     setResume(null)
     setSeekSignal((previous) => ({ at: ms, nonce: (previous?.nonce ?? 0) + 1 }))
   }
+  const seekRecent = (at: number, pageNo: number): void => {
+    setPickingRecent(false)
+    seekToPart(at, pageNo)
+  }
+  const saveRecentPosition = (page: number, at: number): void => {
+    if (!data || usePlayerStore.getState().snapshot?.track?.key !== track.key) return
+    if (pageLoading.current) return
+    if (usePlayerStore.getState().snapshot?.phase === 'ended') return
+    setRecentPositions(rememberRecentPosition(
+      track.key,
+      page,
+      at,
+      Date.now(),
+      data.duration_ms,
+      data.pages.length,
+    ))
+  }
+  const playerPhase = usePlayerStore((state) => state.snapshot?.phase)
+  const previousPhase = useRef(playerPhase)
+  useEffect(() => {
+    if (previousPhase.current === 'playing' && playerPhase === 'paused' && data) {
+      saveRecentPosition(data.current_page, usePlayerStore.getState().progress.position_ms)
+    }
+    previousPhase.current = playerPhase
+  }, [playerPhase, track.key, data])
+  const dataRef = useRef(data)
+  dataRef.current = data
+  const recentSaveRef = useRef(saveRecentPosition)
+  recentSaveRef.current = saveRecentPosition
   /** 上次看到的位置，带 key：换片瞬间旧值不能落进新视频。 */
   const [resume, setResume] = useState<{ key: string; at: number } | null>(null)
   /** UP 主名片与关注状态。右栏和窄屏的行都用同一份，两处不会各说各话。 */
@@ -652,10 +691,16 @@ export function WatchView({
   // 那边的 close_watch 不会误停用户主动选的后台播放。
   useEffect(() => {
     return () => {
+      const current = dataRef.current
+      if (current) {
+        recentSaveRef.current(
+          current.current_page,
+          usePlayerStore.getState().progress.position_ms,
+        )
+      }
       void ipc.closeWatch(track.key).catch(() => {})
     }
     // 只在真正离开观看页时清理；换片由 key 比对保证不会误停新视频。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   /**
@@ -765,6 +810,22 @@ export function WatchView({
           </>
         ) : null}
       </Modal>
+      <Modal
+        open={pickingRecent && data !== null}
+        title="回到上次"
+        description={null}
+        onClose={() => setPickingRecent(false)}
+        width="max-w-lg"
+      >
+        {data ? (
+          <RecentPositions
+            track={track}
+            positions={recentVisible}
+            pageCount={data.pages.length}
+            onSeek={seekRecent}
+          />
+        ) : null}
+      </Modal>
       {/* 返回在顶栏（TitleBar），不在画面上：浮在视频角上会挡住画面内容。 */}
       {/* 左画面右推荐的布局：视频客户端的信息骨架，音乐播放器那套单列竖排不适用。 */}
       <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
@@ -808,6 +869,7 @@ export function WatchView({
               data={data}
               currentPage={currentPageNo}
               onListen={(at) => {
+                saveRecentPosition(currentPageNo, at)
                 const following = followingWatchTracks(track.key, seasonEpisodes, data.owner)
                 void ipc.setMode('listen', at, track.key, {
                   following, autoplay: useAutoplay.getState().enabled,
@@ -865,6 +927,17 @@ export function WatchView({
           )}
           {!cinema && data && hasDirectory ? (
             <div className="border-b border-hairline xl:hidden">
+              {recentVisible.length > 0 ? (
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={pickingRecent}
+                  onClick={() => setPickingRecent(true)}
+                  className="t press mr-3 mb-2 block ml-auto rounded-[4px] border border-[var(--line)] px-2 py-1 text-[11px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  回到上次
+                </button>
+              ) : null}
               <button
                 ref={pageTriggerRef}
                 type="button"
@@ -1017,6 +1090,17 @@ export function WatchView({
                 pageCount={data.pages.length}
                 onSeek={seekTo}
               />
+            ) : null}
+            {data && recentVisible.length > 0 ? (
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={pickingRecent}
+                onClick={() => setPickingRecent(true)}
+                className="t press mx-2 mb-2 rounded-[4px] border border-[var(--line)] px-2 py-1 text-[11px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                回到上次
+              </button>
             ) : null}
             <RelatedAside items={related} />
           </aside>

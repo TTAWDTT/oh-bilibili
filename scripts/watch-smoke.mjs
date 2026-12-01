@@ -4704,7 +4704,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
-    if (libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only')) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
     if (DYNAMIC_RETURN) process.exitCode = 1
     return
@@ -4717,6 +4717,11 @@ async function main() {
 
   const page = await connect()
   try {
+    if (process.argv.includes('--recent-positions-only')) {
+      const { checkRecentPositions } = await import('./recent-positions-smoke.mjs')
+      await checkRecentPositions(page, WEB, watchUiWait(page), check)
+      return
+    }
     if (process.argv.includes('--bookmarks-only')) {
       const { checkBookmarks } = await import('./bookmark-smoke.mjs')
       await checkBookmarks(page, WEB, watchUiWait(page), check)
