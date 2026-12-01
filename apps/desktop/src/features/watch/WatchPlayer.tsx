@@ -16,6 +16,7 @@ import { DanmakuBeats } from '../player/DanmakuBeats'
 import { useDanmakuSettings } from '../player/danmakuSettings'
 import { useAuthStore } from '../auth/authStore'
 import { useAutoplay, useLoopOne } from './autoplay'
+import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
 import { usePlayerStore } from '../player/playerStore'
 import { VolumeControl } from '../player/VolumeControl'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -49,7 +50,7 @@ const DRIFT_LAG_SEEK_MS = 1500
 /** 追偏差时最多把画面速度改这么多，再多就看得出来变速了。 */
 const NUDGE_RATIO = 0.06
 
-type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed'
+type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed' | 'sleep'
 
 const cssColor = (value: number): string => `#${value.toString(16).padStart(6, '0')}`
 
@@ -345,6 +346,11 @@ export function WatchPlayer({
   const setAutoplay = useAutoplay((state) => state.setEnabled)
   const loopOne = useLoopOne((state) => state.enabled)
   const setLoopOne = useLoopOne((state) => state.setEnabled)
+  const sleep = usePlayerStore((state) => state.snapshot?.sleep ?? null)
+  const sleepFired = usePlayerStore((state) => state.sleepFired)
+  const sleepRemaining = useSleepRemainingSeconds()
+  /** 「播完当前」生效后的这一次 ended 不起自动连播，也不单集循环。 */
+  const sleepStopped = ended && sleepFired === 'end_of_track'
   const signedIn = useAuthStore((state) => state.auth !== null)
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const onNextRef = useRef(onNext)
@@ -459,7 +465,7 @@ export function WatchPlayer({
   }, [ended])
 
   useEffect(() => {
-    if (!ended || !nextTitle || !autoplay || loopOne || nextFired.current) {
+    if (!ended || !nextTitle || !autoplay || loopOne || nextFired.current || sleepStopped) {
       setCountdown(null)
       setCountdownCancelled(false)
       return
@@ -477,19 +483,19 @@ export function WatchPlayer({
       if (left <= 0) window.clearInterval(timer)
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [ended, nextTitle, autoplay, loopOne, countdownCancelled])
+  }, [ended, nextTitle, autoplay, loopOne, countdownCancelled, sleepStopped])
 
   /**
    * 单集循环：播完直接把时间拉回 0 继续放。
    * 必须排在自动连播之后判断，否则循环开着还会先闪一下倒计时。
    */
   useEffect(() => {
-    if (!ended || !loopOne) return
+    if (!ended || !loopOne || sleepStopped) return
     const timer = window.setTimeout(() => {
       onReplayRef.current()
     }, 800)
     return () => window.clearTimeout(timer)
-  }, [ended, loopOne])
+  }, [ended, loopOne, sleepStopped])
 
   useEffect(() => {
     if (countdown === 0 && ended && nextTitle && !countdownCancelled && !countdownHovered.current) {
@@ -1382,6 +1388,24 @@ export function WatchPlayer({
         </div>
       ) : null}
 
+      {sleep ? (
+        <div className="absolute right-3 top-3 z-30 flex items-center gap-2 rounded-[4px] bg-black/80 px-2.5 py-1 text-[12px] text-white">
+          <Icon name="moon" size={13} className="text-[var(--accent)]" />
+          <span className="num">
+            {sleep.kind === 'minutes' && sleepRemaining !== null
+              ? `${formatSleepRemaining(sleepRemaining * 1000)} 后暂停`
+              : '播完当前视频后暂停'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void setSleepTimer(null)}
+            className="t press text-white/70 hover:text-white"
+          >
+            取消
+          </button>
+        </div>
+      ) : null}
+
       {resumeNotice !== null ? (
         <div className="absolute bottom-14 left-3 z-30 flex items-center gap-3 rounded-[4px] bg-black/80 px-3 py-1.5 text-[12px] text-white">
           <span className="num">已为你定位至上次观看位置 {formatTime(resumeNotice)}</span>
@@ -1909,6 +1933,29 @@ export function WatchPlayer({
           >
             <Icon name="repeatOne" size={21} />
           </button>
+
+          <div className="relative shrink-0" data-watch-menu>
+            <button
+              type="button"
+              onClick={(event) => toggleMenu('sleep', event.currentTarget)}
+              aria-expanded={menu === 'sleep'}
+              aria-label="睡眠定时"
+              title="睡眠定时"
+              className={`t press flex h-7 items-center gap-1 rounded-[4px] px-1.5 ${
+                sleep ? 'text-[var(--accent)]' : menu === 'sleep' ? 'text-white' : 'text-white/85 hover:bg-white/15'
+              }`}
+            >
+              <Icon name="moon" size={16} />
+              {sleep?.kind === 'minutes' && sleepRemaining !== null ? (
+                <span className="num text-[11px]">{formatSleepRemaining(sleepRemaining * 1000)}</span>
+              ) : null}
+            </button>
+            {menu === 'sleep' ? (
+              <div className="absolute bottom-8 right-0 z-30 w-[132px] rounded-[6px] border border-white/15 bg-black/90 py-1 text-white backdrop-blur">
+                <SleepTimerMenu dark onPick={finishMenuSelection} />
+              </div>
+            ) : null}
+          </div>
 
           <div className="relative shrink-0" data-watch-menu>
             <button

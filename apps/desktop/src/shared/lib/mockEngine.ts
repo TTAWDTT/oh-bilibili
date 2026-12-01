@@ -1,4 +1,4 @@
-import type { AppEvent, AuthSnapshot, DownloadView, PageRef, PlayerPhase, PlayerSnapshot, RepeatMode, Track } from './contract'
+import type { AppEvent, AuthSnapshot, DownloadView, PageRef, PlayerPhase, PlayerSnapshot, RepeatMode, SleepTimer, Track } from './contract'
 import { CATALOG, findTrack, PLAYLIST_SEEDS, trackByTitle } from './mockCatalog'
 import type { PlaybackResume } from './ipc'
 import { clamp } from './format'
@@ -21,6 +21,7 @@ export type MockState = {
   volume: number
   speed: number
   repeat: RepeatMode
+  sleep: SleepTimer | null
   shuffle: boolean
   likes: Set<string>
   favs: Set<string>
@@ -91,6 +92,7 @@ export const state: MockState = {
   volume: 0.72,
   speed: 1,
   repeat: 'off',
+  sleep: null,
   shuffle: false,
   likes: new Set(reactedKeys),
   favs: new Set(reactedKeys),
@@ -176,6 +178,7 @@ export function snapshot(): PlayerSnapshot {
     volume: state.volume,
     speed: state.speed ?? 1,
     repeat: state.repeat,
+    sleep: state.sleep,
     shuffle: state.shuffle,
     quality_kbps: track && !state.localKey ? 192 : null,
   }
@@ -280,6 +283,11 @@ function tick(): void {
   const delta = Math.min(now - lastTick, 2000)
   lastTick = now
 
+  if (state.sleep?.kind === 'minutes' && Date.now() >= state.sleep.ends_at_ms) {
+    state.sleep = null
+    if (state.phase === 'playing' || state.phase === 'loading') state.phase = 'paused'
+    emit({ type: 'state', snapshot: snapshot() })
+  }
   if (state.phase === 'playing') {
     state.position = Math.min(state.position + delta, state.duration)
     emit({ type: 'progress', position_ms: state.position, duration_ms: state.duration, level: 0.35 })
@@ -287,7 +295,12 @@ function tick(): void {
       const track = currentTrack()
       const policy = state.watchAutoplay.get(track?.key ?? '')
       const lastPart = track && (state.watchPage?.page.no ?? 1) >= previewPages(track).length
-      if (state.repeat === 'one') state.position = 0
+      if (state.sleep?.kind === 'end_of_track') {
+        state.sleep = null
+        state.phase = 'ended'
+        emit({ type: 'state', snapshot: snapshot() })
+      }
+      else if (state.repeat === 'one') state.position = 0
       else if (state.mode === 'watch' || (state.localKey && !state.offlineKeys.has(track?.key ?? '')) || policy === 'off' || (policy === 'parts' && lastPart)) endPlayback()
       else step(1)
     }

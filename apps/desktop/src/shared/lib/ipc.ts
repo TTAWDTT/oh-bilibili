@@ -9,6 +9,7 @@ import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchView,
   QrChallenge,
   QrStatus,
   QueueView,
+  SleepTimer,
   PopularPage,
   PreciousView,
   RepeatMode,
@@ -127,6 +128,14 @@ export function playerVolume(volume: number): Promise<PlayerSnapshot> {
 
 export function playerRepeat(mode: RepeatMode): Promise<PlayerSnapshot> {
   return call<PlayerSnapshot>('player_repeat', { mode })
+}
+
+/** 睡眠定时：传 null 取消。 */
+export function playerSleep(timer: SleepTimer | null): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('player_sleep', {
+    ends_at_ms: timer?.kind === 'minutes' ? timer.ends_at_ms : null,
+    end_of_track: timer?.kind === 'end_of_track',
+  })
 }
 
 export function playerShuffle(on: boolean): Promise<PlayerSnapshot> {

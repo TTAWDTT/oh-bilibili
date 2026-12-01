@@ -14,6 +14,8 @@ type PlayerStore = {
   progress: { position_ms: number; duration_ms: number }
   setProgress: (p: { position_ms: number; duration_ms: number }) => void
   snapshot: PlayerSnapshot | null
+  /** 睡眠定时刚生效的原因。相位离开 ended 时清空，观看页据此拦住自动连播。 */
+  sleepFired: 'deadline' | 'end_of_track' | null
   queue: QueueView | null
   init: () => Promise<void>
   refreshQueue: () => Promise<void>
@@ -75,7 +77,18 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
   const apply = (next: PlayerSnapshot): void => {
     // 进度与快照一起换。换曲时只更新快照会让 progress 停在上一条的位置，
     // 观看页拿它判断声音是否真的起播，就会误判。
-    set({ snapshot: next, progress: { position_ms: next.position_ms, duration_ms: next.duration_ms } })
+    const previous = get().snapshot
+    let sleepFired = next.phase === 'ended' ? get().sleepFired : null
+    if (previous?.sleep?.kind === 'minutes' && next.sleep === null && previous.sleep.ends_at_ms <= Date.now()) {
+      sleepFired = 'deadline'
+    } else if (previous?.sleep?.kind === 'end_of_track' && previous.phase !== 'ended' && next.phase === 'ended') {
+      sleepFired = 'end_of_track'
+    }
+    set({
+      snapshot: next,
+      sleepFired,
+      progress: { position_ms: next.position_ms, duration_ms: next.duration_ms },
+    })
     syncPlayhead(next.position_ms, next.phase === 'playing', next.duration_ms)
   }
 
@@ -276,8 +289,13 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     applyStopped: () => {
       const current = get().snapshot
       if (!current) return
-      apply({ ...current, phase: 'ended', position_ms: current.duration_ms })
+      set({
+        snapshot: { ...current, phase: 'ended', position_ms: current.duration_ms },
+        progress: { position_ms: current.duration_ms, duration_ms: current.duration_ms },
+      })
+      syncPlayhead(current.duration_ms, false, current.duration_ms)
     },
+    sleepFired: null,
   }
 })
 

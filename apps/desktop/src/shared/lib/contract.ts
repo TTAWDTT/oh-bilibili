@@ -18,6 +18,8 @@ export type Track = {
 
 export type PlayerPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'faulted'
 export type RepeatMode = 'off' | 'all' | 'one'
+/** 睡眠定时。截止时间是墙钟毫秒。 */
+export type SleepTimer = { kind: 'minutes'; ends_at_ms: number } | { kind: 'end_of_track' }
 
 export type PlayerSnapshot = {
   page?: PageRef | null
@@ -32,6 +34,7 @@ export type PlayerSnapshot = {
   shuffle: boolean
   quality_kbps: number | null
   mode: PlayMode
+  sleep: SleepTimer | null
 }
 
 export type PlayMode = 'listen' | 'watch'

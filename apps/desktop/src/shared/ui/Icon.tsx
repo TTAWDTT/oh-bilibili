@@ -143,6 +143,7 @@ const ICONS = {
       <path d="M12 8v4.4l3 1.8" />
     </>
   ),
+  moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />,
   play: <path d="M9 6.4v11.2L18.5 12 9 6.4Z" fill="currentColor" stroke="none" />,
   /** 弹幕：B 站卡片左下角那枚「小屏幕 + 两条字」。 */
   danmaku: (
