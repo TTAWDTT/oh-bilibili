@@ -19,7 +19,7 @@ export async function checkDownloadSpace(page, web, wait, check) {
   })()`)
   await visit()
   await wait(`${labels}.length===3 && document.body.innerText.includes('已用')`)
-  await page.evaluate("(() => { const el=document.querySelector('select[aria-label=下载排序]'); el.value='large';el.dispatchEvent(new Event('change',{bubbles:true})) })()")
+  await click(buttons('大文件优先'))
   check('按实际大小从大到小排列，三条文件都有容量',await wait(`${labels}.join(',')==='文件改名 动画,文件改名 教程,文件改名 访谈' && document.body.innerText.includes('10.6 MiB')`))
   await click("document.querySelector('button[aria-label=\"文件改名 教程\"]')")
   const filename = "document.querySelector('input[aria-label^=文件名]')"

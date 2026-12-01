@@ -5517,15 +5517,7 @@ impl Engine {
                     return Ok(current);
                 }
             }
-            let policy = self.download_policy()?;
-            if policy.keep_recent > 0 {
-                let follows = crate::season_follow::load(&self.library)?;
-                let (base, _) = download_part(&view.key).unwrap_or((&view.key, 1));
-                if download_space::older_episodes(&follows, policy.keep_recent).contains(base) {
-                    return Err(WireError::input("keep_recent", "这期早于合集保留范围，可在下载空间设置中调整"));
-                }
-            }
-            let available = policy.remaining(&list);
+            let available = self.allowed_download(&view.key, &list)?;
             if available == Some(0) { return Err(WireError::input("limit", "下载空间已满，请清理文件或调高上限")); }
             let retry_path = existing
                 .filter(|d| d.state == "failed")
@@ -5544,6 +5536,7 @@ impl Engine {
 
         tokio::task::spawn_blocking(move || {
             let mut staging = None;
+            let mut before = HashSet::new();
             let result = retry_path
                 .as_deref()
                 .map_or(Ok(()), remove_undecodable_download)
@@ -5554,7 +5547,12 @@ impl Engine {
                     )
                 })
                 .and_then(|()| {
-                    if available.is_none() { return crate::download::audio(&helper, &dir, &url).map_err(|e| (None, e.to_string())); }
+                    if available.is_none() {
+                        // 助手可能直接返回旧的同名文件。下载中途收紧上限时，只移除这次新增的文件。
+                        before = std::fs::read_dir(&dir).and_then(|entries| entries.map(|entry| entry.map(|e| e.path())).collect())
+                            .map_err(|e| (None, e.to_string()))?;
+                        return crate::download::audio(&helper, &dir, &url).map_err(|e| (None, e.to_string()));
+                    }
                     let temp = tempfile::Builder::new().prefix(".oh-bilibili-").tempdir_in(&dir).map_err(|e| (None, e.to_string()))?;
                     let result = crate::download::audio_with_limit(&helper, temp.path(), &url, available);
                     staging = Some(temp);
@@ -5562,9 +5560,18 @@ impl Engine {
                 });
             let mut list = lock(&engine.downloads);
             let result = result.and_then(|path| {
-                if staging.is_none() { return Ok(path); }
-                let available = engine.download_policy().map_err(|e| (None, e.to_string()))?.remaining(&list);
-                download_space::publish_staged(path, &dir, available).map_err(|e| (None, e.to_string()))
+                // yt-dlp 会复用符合其「标题 [ID]」模板的文件。用户可能把另一条下载改成了这个名字。
+                if download_key_of(&path).is_some() && list.iter().any(|item| {
+                    item.key != view_key && item.path.as_deref().is_some_and(|owned| Path::new(owned) == path)
+                }) {
+                    return Err((None, "同名文件属于另一条下载，请先给它改名".into()));
+                }
+                let admitted = engine.allowed_download(&view_key, &list).map_err(|e| e.to_string())
+                    .and_then(|limit| download_space::accept_download(path.clone(), &dir, limit, staging.is_some()).map_err(|e| e.to_string()));
+                if admitted.is_err() && staging.is_none() && !before.contains(&path) {
+                    std::fs::remove_file(&path).map_err(|e| (Some(path), format!("无法清除超出设置的下载：{e}")))?;
+                }
+                admitted.map_err(|e| (None, e))
             });
             drop(staging);
             let (state, path, error) = match result {

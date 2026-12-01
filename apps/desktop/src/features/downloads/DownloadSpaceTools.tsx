@@ -50,9 +50,11 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
   return <>
     <div className="mb-3 flex flex-wrap items-center gap-2 text-[13px]">
       <span className="mr-auto text-[var(--text-2)]">已用 {fileSize(used)}{space.policy.limit_mib > 0 && ` / ${fileSize(space.policy.limit_mib * 1_048_576)}`}</span>
-      <select aria-label="下载排序" className={control} value={sort} onChange={event => onSort(event.target.value)}>
-        <option value="added">下载顺序</option><option value="large">大文件优先</option><option value="small">小文件优先</option>
-      </select>
+      <div role="group" aria-label="下载排序" className="inline-flex rounded-[4px] border border-[var(--line)]">
+        {([['added', '下载顺序'], ['large', '大文件优先'], ['small', '小文件优先']] as const).map(([value, label]) =>
+          <button key={value} type="button" aria-pressed={sort === value} onClick={() => onSort(value)}
+            className="t px-2 py-1.5 text-[12px] text-[var(--text-2)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]">{label}</button>)}
+      </div>
       <button className={control} onClick={() => { setDraft(space.policy); setDialog('policy') }}>空间设置</button>
       <button className={control} disabled={space.heard.length === 0}
         onClick={() => { setSelection(space.heard); setDialog('heard') }}>清理听过的文件</button>
