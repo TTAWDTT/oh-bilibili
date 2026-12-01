@@ -12,12 +12,14 @@ export function BookmarkList({
   currentPage,
   pageCount,
   onSeek,
+  onCapture,
   bare = false,
   hideTitle = false,
 }: {
   track: Track
   currentPage: number
   pageCount: number
+  onCapture: () => void
   onSeek: (at: number) => void
   bare?: boolean
   hideTitle?: boolean
@@ -51,12 +53,13 @@ export function BookmarkList({
 
   return (
     <div data-bookmark-key={track.key} className={bare ? '' : 'px-2 py-2'}>
-      <div className="flex items-center gap-2 px-2 py-2">
+      <div className="flex flex-wrap items-center gap-2 px-2 py-2">
         {hideTitle ? null : <h3 className="min-w-0 truncate text-[13px] font-medium text-[var(--text-1)]">书签</h3>}
         <span className="num shrink-0 text-[11px] text-[var(--text-3)]">{bookmarks.length}</span>
         <button type="button" onClick={add} data-bookmark-add className={`${action} ml-auto`}>
           记下当前时间
         </button>
+        <button type="button" onClick={onCapture} className={action}>收藏名场面</button>
         <button type="button" onClick={exportMarkdown} data-bookmark-export className={action}>
           导出 Markdown
         </button>

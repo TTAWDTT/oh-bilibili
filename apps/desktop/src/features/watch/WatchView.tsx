@@ -164,6 +164,7 @@ export function WatchView({
   }, [])
   const [data, setData] = useState<WatchData | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const highlightRef = useRef<(() => void) | null>(null)
   const [danmaku, setDanmaku] = useState<DanmakuItem[]>([])
   const [related, setRelated] = useState<Track[]>([])
   const refresh = useReactionStore((st) => st.refresh)
@@ -808,6 +809,7 @@ export function WatchView({
             ) : null}
             {data.season ? <SeasonList bare season={data.season} followKey={track.key} /> : null}
             <BookmarkList
+              onCapture={() => { setPickingPage(false); highlightRef.current?.() }}
               bare
               hideTitle={data.pages.length === 1 && !data.season}
               track={track}
@@ -894,6 +896,7 @@ export function WatchView({
           {data ? (
             <div className={cinema ? 'h-full' : 'watch-inline-player'}>
               <WatchPlayer
+                highlightRef={highlightRef}
                 track={track}
                 data={data}
                 online={online}
@@ -1104,6 +1107,7 @@ export function WatchView({
             ) : null}
             {data ? (
               <BookmarkList
+                onCapture={() => highlightRef.current?.()}
                 track={track}
                 currentPage={currentPageNo}
                 pageCount={data.pages.length}
