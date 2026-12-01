@@ -7,6 +7,7 @@ import { EmptyState } from '../../shared/ui/EmptyState'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Icon } from '../../shared/ui/Icon'
 import { ShortcutTable } from './ShortcutTable'
+import { preloadOptions, usePreloadSettings, isPreloadPolicy } from '../watch/nextPagePreload'
 import { useAutoplay } from '../watch/autoplay'
 import { useDanmakuSettings } from '../player/danmakuSettings'
 
@@ -61,6 +62,7 @@ function SwitchRow({
 
 /** 偏好设置。账号与个人内容在「我的」，这里只放可修改项和参考信息。 */
 export function SettingsView() {
+  const { policy, setPolicy } = usePreloadSettings()
   const [health, setHealth] = useState<Health | null>(null)
   const [healthFailed, setHealthFailed] = useState(false)
   const [healthNonce, setHealthNonce] = useState(0)
@@ -94,6 +96,14 @@ export function SettingsView() {
           <Section title="播放">
             <div className="divide-y divide-[var(--color-hairline)]">
               <SwitchRow label="自动连播" on={autoplay} onChange={setAutoplay} />
+              <label className="flex items-center justify-between gap-2 py-2.5 text-[13.5px]">
+                下一 P 预加载
+                <select aria-label="下一 P 预加载" value={policy} onChange={(event) => {
+                  if (isPreloadPolicy(event.target.value)) setPolicy(event.target.value)
+                }} className="rounded border border-hairline bg-[var(--panel)] px-2 py-1 text-[13px]">
+                  {Object.entries(preloadOptions).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+                </select>
+              </label>
               <SwitchRow label="弹幕" on={danmakuOn} onChange={setDanmakuEnabled} />
             </div>
           </Section>

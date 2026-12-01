@@ -4,7 +4,7 @@
 //! seek 靠重新发 Range 请求完成。
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 一次 Range 最多拉这么多。长连接一旦被 CDN 挂住，整条流会永久停住；
@@ -17,6 +17,7 @@ pub struct RemoteMedia {
     headers: Vec<(String, String)>,
     pos: u64,
     total: Option<u64>,
+    prefix: Arc<[u8]>,
     response: Mutex<Option<RangeResponse>>,
 }
 
@@ -25,12 +26,8 @@ struct RangeResponse {
     end: Option<u64>,
 }
 
-fn content_range(response: &reqwest::blocking::Response) -> Option<(u64, u64, Option<u64>)> {
-    let value = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)?
-        .to_str()
-        .ok()?;
+fn content_range(headers: &reqwest::header::HeaderMap) -> Option<(u64, u64, Option<u64>)> {
+    let value = headers.get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?;
     let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     let start = start.parse::<u64>().ok()?;
@@ -39,19 +36,79 @@ fn content_range(response: &reqwest::blocking::Response) -> Option<(u64, u64, Op
     (start < end && total.map_or(true, |total| end <= total)).then_some((start, end, total))
 }
 
+#[derive(Clone)]
+pub struct MediaPrefix {
+    bytes: Arc<[u8]>,
+    total: u64,
+}
+
+impl MediaPrefix {
+    pub async fn fetch(
+        client: &reqwest::Client,
+        url: &str,
+        headers: &[(String, String)],
+        limit: usize,
+    ) -> Option<Self> {
+        let mut request = client.get(url).timeout(Duration::from_secs(6));
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        let mut response = request
+            .header("Range", format!("bytes=0-{}", limit - 1))
+            .send()
+            .await
+            .ok()?;
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return None;
+        }
+        let (start, end, total) = content_range(response.headers())?;
+        if start != 0 || end > limit as u64 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(end as usize);
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > end as usize {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        (bytes.len() == end as usize).then_some(Self {
+            bytes: bytes.into(),
+            total: total?,
+        })
+    }
+
+    pub fn range(&self, range: &str) -> Option<(u64, u64, u64)> {
+        let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
+        let start: u64 = start.parse().ok()?;
+        let end: u64 = end.parse::<u64>().ok()?.min(self.total - 1);
+        (start <= end && start < self.bytes.len() as u64).then_some((start, end, self.total))
+    }
+}
+
 impl RemoteMedia {
     pub fn open(
         url: impl Into<String>,
         headers: Vec<(String, String)>,
     ) -> Result<RemoteMedia, String> {
-        let url: String = url.into();
+        Self::open_with_prefix(url.into(), headers, None)
+    }
+
+    pub fn open_with_prefix(
+        url: String,
+        headers: Vec<(String, String)>,
+        prefix: Option<MediaPrefix>,
+    ) -> Result<RemoteMedia, String> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
             .build()
             .map_err(|e| e.to_string())?;
 
-        // 先量一次总长度，symphonia 的 MP4 读取器要靠它做 seek 边界判断。
-        let mut probe = client.get(url.clone());
+        if let Some(prefix) = prefix {
+            return Ok(Self::from_prefix(client, url, headers, prefix));
+        }
+        // MP4 读取器需要完整长度来计算 seek 边界。
+        let mut probe = client.get(&url);
         for (k, v) in &headers {
             probe = probe.header(k.as_str(), v.as_str());
         }
@@ -59,16 +116,33 @@ impl RemoteMedia {
             .header("Range", "bytes=0-0")
             .send()
             .map_err(|e| e.to_string())?;
-        let total = content_range(&head).and_then(|(_, _, total)| total);
-
+        let total = content_range(head.headers()).and_then(|(_, _, total)| total);
         Ok(RemoteMedia {
             client,
             url,
             headers,
             pos: 0,
             total,
+            prefix: Arc::default(),
             response: Mutex::new(None),
         })
+    }
+
+    pub fn from_prefix(
+        client: reqwest::blocking::Client,
+        url: String,
+        headers: Vec<(String, String)>,
+        prefix: MediaPrefix,
+    ) -> Self {
+        Self {
+            client,
+            url,
+            headers,
+            pos: 0,
+            total: Some(prefix.total),
+            prefix: prefix.bytes,
+            response: Mutex::new(None),
+        }
     }
 
     fn open_response(&mut self) -> io::Result<RangeResponse> {
@@ -86,7 +160,7 @@ impl RemoteMedia {
             .map_err(io::Error::other)?;
         let response_end = match body.status() {
             reqwest::StatusCode::PARTIAL_CONTENT => {
-                let (_, response_end, total) = content_range(&body)
+                let (_, response_end, total) = content_range(body.headers())
                     .filter(|(start, response_end, _)| {
                         *start == self.pos && *response_end <= end + 1
                     })
@@ -137,6 +211,11 @@ impl Read for RemoteMedia {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if buf.is_empty() || self.total.is_some_and(|total| self.pos >= total) {
             return Ok(0);
+        }
+        if self.pos < self.prefix.len() as u64 {
+            let count = (&self.prefix[self.pos as usize..]).read(buf)?;
+            self.pos += count as u64;
+            return Ok(count);
         }
         // B 站 CDN 的长连接会中途断掉。早先这里直接往上抛错，而解码线程遇到
         // 任何 IO 错误就 set_playing(false)——表现就是「播到随机位置突然停住」，
@@ -193,6 +272,7 @@ mod tests {
             headers: Vec::new(),
             pos: 0,
             total: Some(1000),
+            prefix: Arc::default(),
             response: Mutex::new(None),
         };
         assert_eq!(m.seek(SeekFrom::Start(100)).unwrap(), 100);
@@ -295,7 +375,11 @@ mod reconnect_tests {
                     .split("bytes=")
                     .nth(1)
                     .and_then(|r| r.split('-').nth(1))
-                    .map(|v| v.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+                    .map(|v| {
+                        v.chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect::<String>()
+                    })
                     .and_then(|v| v.parse::<usize>().ok())
                     .unwrap_or(0);
                 if end > start {
@@ -334,7 +418,11 @@ mod reconnect_tests {
                 break;
             }
         }
-        println!("读到 {} 字节，建立了 {} 次连接", got.len(), hits.load(Ordering::SeqCst));
+        println!(
+            "读到 {} 字节，建立了 {} 次连接",
+            got.len(),
+            hits.load(Ordering::SeqCst)
+        );
         assert!(got.len() >= 4096, "应该读完整段，实际 {}", got.len());
         assert!(hits.load(Ordering::SeqCst) >= 3, "应该重连过");
         assert!(bounded.load(Ordering::SeqCst), "Range 必须带有限终点");
