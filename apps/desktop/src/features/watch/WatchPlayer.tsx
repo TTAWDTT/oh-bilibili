@@ -16,10 +16,13 @@ import { DanmakuBeats } from '../player/DanmakuBeats'
 import { useDanmakuSettings } from '../player/danmakuSettings'
 import { bindingLabel, useShortcutSettings } from '../settings/shortcutSettings'
 import { useAuthStore } from '../auth/authStore'
+import { atPageEnd, usePreloadSettings } from './nextPagePreload'
 import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
 import { usePlayerStore } from '../player/playerStore'
+import { MediaButton } from '../player/MediaButton'
 import { VolumeControl } from '../player/VolumeControl'
+import { AudioEffectsButton } from '../player/AudioEffectsButton'
 import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -295,6 +298,9 @@ export function WatchPlayer({
 }) {
   const nextTitle = nextUp?.title ?? null
   const frameRef = useRef<HTMLDivElement>(null)
+  const previousFrame = useRef<HTMLCanvasElement>(null)
+  const preloadPolicy = usePreloadSettings((state) => state.policy)
+  const attemptedPreload = useRef('')
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const playerRef = useRef<ShakaPlayer | null>(null)
   const hideTimer = useRef<number | null>(null)
@@ -811,7 +817,19 @@ export function WatchPlayer({
       cancelled = true
       const player = playerRef.current
       playerRef.current = null
-      if (player) releasingPlayer.current = player.destroy()
+      if (player) {
+        const frame = previousFrame.current
+        if (frame && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+          frame.width = Math.min(video.videoWidth, 1280)
+          frame.height = Math.round(frame.width * video.videoHeight / video.videoWidth)
+          const context = frame.getContext('2d')
+          if (context) {
+            context.drawImage(video, 0, 0, frame.width, frame.height)
+            frame.hidden = false
+          }
+        }
+        releasingPlayer.current = player.destroy()
+      }
     }
   }, [data, retry])
 
@@ -1213,6 +1231,18 @@ export function WatchPlayer({
     >
       <video
         ref={videoRef}
+        onLoadedData={() => { if (previousFrame.current) previousFrame.current.hidden = true }}
+        onTimeUpdate={(event) => {
+          if (!playing || !autoplay || loopOne || sleep?.kind === 'end_of_track' || preloadPolicy === 'off') return
+          const hasNext = data.pages.length > 1 && data.pages.at(-1)?.no !== data.current_page
+          if (!hasNext || !atPageEnd(event.currentTarget.currentTime * 1000, duration)) return
+          const active = playerRef.current?.getVariantTracks().find((variant) => variant.active)
+          const video = { height: active?.height ?? currentHeight.current, bandwidth: active?.bandwidth ?? 0 }
+          const attempt = `${data.manifest_url}/${preloadPolicy}/${video.height}/${video.bandwidth}`
+          if (attemptedPreload.current === attempt) return
+          attemptedPreload.current = attempt
+          void ipc.watchPreloadNext(track.key, data.current_page, video, preloadPolicy).catch(() => {})
+        }}
         muted
         playsInline
         onClick={(event) => {
@@ -1230,6 +1260,8 @@ export function WatchPlayer({
         style={mirror ? { transform: 'scaleX(-1)' } : undefined}
         aria-label="视频画面"
       />
+      <canvas ref={previousFrame} hidden aria-hidden className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+        style={mirror ? { transform: 'scaleX(-1)' } : undefined} />
       <DanmakuField
         items={visibleDanmaku}
         position={() => Math.round(localPlayhead())}
@@ -1814,15 +1846,11 @@ export function WatchPlayer({
         </div>
 
         <div data-watch-controls className="flex items-center gap-0.5 sm:gap-1">
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={playing ? '暂停' : '播放'}
-            title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-white/15"
-          >
-            <Icon name={playing ? 'pause' : 'play'} size={23} />
-          </button>
+          <MediaButton primary icon={playing ? 'pause' : 'play'} label={playing ? '暂停' : '播放'}
+            title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`} onClick={togglePlay} />
+          {nextUp && <MediaButton icon="next" label={nextUp.page ? '下一 P' : '下一个视频'} title={nextUp.title}
+            className="media-watch-next" onClick={onNext} />}
+          <VolumeControl compact />
           <span data-watch-time className="num shrink-0 whitespace-nowrap text-[12px] text-white/90">
             {formatTime(shownTime)}
             <span className="text-white/70"> / {formatTime(duration)}</span>
@@ -2139,13 +2167,7 @@ export function WatchPlayer({
             ) : null}
           </div>
 
-          <span
-            className="flex shrink-0 items-center"
-            style={{ ['--text-2' as string]: 'rgb(255 255 255 / 0.85)' }}
-          >
-            <VolumeControl compact />
-          </span>
-
+          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
           {/* B 站播放器在这两个位置摆的是「网页全屏」和「全屏」。
               桌面端也保留这个层次：前者只铺满窗口，后者再进系统全屏。 */}
           <button

@@ -73,7 +73,7 @@ pub struct SegmentBase {
     pub index: String,
 }
 
-/// 只保留 AVC。HEVC 与 AV1 在部分 webview 上解不了，先不选。
+/// 有 AVC 时优先使用它，一些 WebView 无法解码 HEVC 或 AV1。
 pub fn playable_tracks(video: &[VideoStream]) -> Vec<&VideoStream> {
     let avc: Vec<_> = video.iter().filter(|v| v.codecs.starts_with("avc1")).collect();
     if avc.is_empty() { video.iter().collect() } else { avc }

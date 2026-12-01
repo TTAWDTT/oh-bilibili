@@ -1061,7 +1061,20 @@ impl Source {
     ) -> Result<Vec<crate::dash::VideoStream>, BiliError> {
         let detail = self.detail(key).await?;
         let cid = page_cid.unwrap_or(detail.cid);
-        let value = self
+        let value = self.dash_response(key, cid).await?;
+        Self::video_tracks(&value)
+    }
+
+    pub async fn page_streams(&self, key: &TrackKey, cid: u64) -> Result<(Vec<crate::dash::VideoStream>, AudioStream), BiliError> {
+        let value = self.dash_response(key, cid).await?;
+        let audio = wire::audio_streams(&value)?.into_iter().next().ok_or_else(|| BiliError::Api {
+            code: -1, message: "没有可用音轨".into(),
+        })?;
+        Ok((Self::video_tracks(&value)?, audio))
+    }
+
+    async fn dash_response(&self, key: &TrackKey, cid: u64) -> Result<serde_json::Value, BiliError> {
+        self
             .client
             .signed_get_play(
                 &format!("{}/x/player/wbi/playurl", client::API),
@@ -1075,7 +1088,10 @@ impl Source {
                 ],
                 PLAY_INTERVAL,
             )
-            .await?;
+            .await
+    }
+
+    fn video_tracks(value: &serde_json::Value) -> Result<Vec<crate::dash::VideoStream>, BiliError> {
         let video = value["data"]["dash"]["video"]
             .as_array()
             .ok_or_else(|| BiliError::Api {
