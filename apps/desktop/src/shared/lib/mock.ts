@@ -1716,6 +1716,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
           if (laterOrganizer) return { ...track, pages: 2, progress_seconds: -1 }
           return eightPartTrack(track)
         }
+        if (laterOrganizer && key === CATALOG[3]!.key) return { ...track, pages: null, progress_seconds: -1 }
         const finished = laterOrganizer && (key === CATALOG[1]!.key || key === CATALOG[2]!.key)
         return { ...track, pages: track.pages ?? 1, progress_seconds: finished ? -1 : 0 }
       })

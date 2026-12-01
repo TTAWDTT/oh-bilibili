@@ -20,7 +20,8 @@ export function saveLaterGroups(account: number | undefined, groups: LaterGroup[
 }
 
 export function hasFinishedLater(track: WatchLaterEntry, history: number = 0): boolean {
-  const pages = knownPageCount(track.key, track.pages) ?? 1
+  const pages = knownPageCount(track.key, track.pages)
+  if (pages === null) return false
   if (pages === 1) {
     if (track.progress_seconds === -1) return true
     const at = Math.max(history, (track.progress_seconds ?? 0) * 1000)

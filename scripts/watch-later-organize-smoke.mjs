@@ -12,12 +12,14 @@ export async function checkLaterOrganizer(page, web, wait, check) {
   await page.viewport(1120, 800)
   await page.evaluate(`location.href = ${JSON.stringify(web + '?laterOrganizer=1&multiP=1&seasonNone=1')}`)
   await wait("location.search.includes('laterOrganizer') && document.querySelector('[data-home-recommend]')")
+  await page.evaluate("import('/src/shared/lib/mockCatalog.ts').then(({CATALOG}) => { const key = CATALOG[3].key; localStorage.setItem('oh-bilibili:watch-finished:'+key+':1','1'); localStorage.setItem('oh-bilibili:watch-pos:'+key+':2','6000') })")
   await visit()
   const keys = await page.evaluate(`${rows}.map(row=>row.dataset.watchlaterRow)`)
   check('原清单载入九条，单 P 完播和多 P 部分完播分开', keys.length === 9 && await page.evaluate(
     `${rows}[1].textContent.includes('已看完') && ${rows}[2].textContent.includes('已看完') && !${rows}[0].textContent.includes('已看完')`))
   await page.evaluate("import('/src/shared/lib/mockCatalog.ts').then(m=>{window.laterCatalog=m.CATALOG})")
   await wait("window.laterCatalog?.length > 0")
+  check('未知总 P 的旧记录即使 P1 完播也保留', await page.evaluate(`!${rows}[3].textContent.includes('已看完')`))
   const ordered = (by) => page.evaluate(`(() => {
     const records = ${rows}.map(row=>window.laterCatalog.find(item=>item.key===row.dataset.watchlaterRow))
     return records.length === 9 && records.every((item,i)=>i === 0 || (${by}))
