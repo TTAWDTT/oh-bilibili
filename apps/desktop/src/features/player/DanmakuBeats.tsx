@@ -23,12 +23,14 @@ type Bucket = {
 export function DanmakuBeats({
   items,
   durationMs,
+  startMs,
   enabled = true,
   resetKey,
   onSeek,
 }: {
   items: DanmakuItem[]
   durationMs: number
+  startMs: number
   /** 弹幕关掉时热度仍可看，但不再给预览，也不再是 Tab 停靠点。 */
   enabled?: boolean
   /** 换分 P 时清掉旧预览；同一份数据重渲染不会误关。 */
@@ -45,13 +47,14 @@ export function DanmakuBeats({
     if (durationMs <= 0 || items.length === 0) return null
     const bucketMs = durationMs / BUCKETS
     const list: Bucket[] = Array.from({ length: BUCKETS }, (_, i) => ({
-      start: i * bucketMs,
-      end: (i + 1) * bucketMs,
+      start: startMs + i * bucketMs,
+      end: startMs + (i + 1) * bucketMs,
       count: 0,
       samples: [],
     }))
     for (const item of items) {
-      const index = Math.min(BUCKETS - 1, Math.max(0, Math.floor((item.at / durationMs) * BUCKETS)))
+      if (item.at < startMs || item.at > startMs + durationMs) continue
+      const index = Math.min(BUCKETS - 1, Math.floor((item.at - startMs) / bucketMs))
       const bucket = list[index]!
       bucket.count += 1
       if (bucket.samples.length < SAMPLES) bucket.samples.push(item)
@@ -82,7 +85,7 @@ export function DanmakuBeats({
         opacity: 0.2 + 0.28 * ratio,
       }
     })
-  }, [items, durationMs])
+  }, [items, durationMs, startMs])
 
   // 斜向移入卡片时会经过相邻的柱子；仅在新时段停留后切换预览。
   useEffect(() => {
@@ -96,7 +99,7 @@ export function DanmakuBeats({
     setActive(null)
     setPinned(false)
     setHoverTarget(null)
-  }, [resetKey])
+  }, [resetKey, startMs, durationMs])
 
   useEffect(() => {
     if (!enabled) {

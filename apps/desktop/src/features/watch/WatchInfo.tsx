@@ -1,3 +1,4 @@
+import { useShortcutLabel } from '../settings/shortcutSettings'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -219,6 +220,7 @@ export function WatchInfo({
   /** 窄屏主栏的 UP 主行；宽屏只在右栏放名片。 */
   ownerRow?: React.ReactNode
 }) {
+  const favoriteKey = useShortcutLabel('favorite')
   const liked = useReactionStore((st) => st.liked[track.key] ?? false)
   const faved = useReactionStore((st) => st.faved[track.key] ?? false)
   const coins = useReactionStore((st) => st.coins[track.key] ?? 0)
@@ -490,7 +492,7 @@ export function WatchInfo({
           aria-label={faved ? '取消收藏' : '收藏'}
           onClick={onFav}
           className={`${action(faved)} bili-tri-btn`}
-          title={faved ? '取消收藏（E）' : '收藏（E）'}
+          title={`${faved ? '取消收藏' : '收藏'}（${favoriteKey}）`}
         >
           <ReactionGlyph kind="favorite" holding={holding} burst={burst}>
             <BiliStar size={24} filled={faved} />

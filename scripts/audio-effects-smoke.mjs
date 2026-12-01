@@ -17,6 +17,12 @@ export async function checkAudioEffects(page, web, wait, check) {
     const visible = [...row.querySelectorAll('button')].filter((el) => el.getClientRects().length)
     return visible.every((el) => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= window.innerWidth)
   })()`))
+  const point = await page.evaluate(`(() => {
+    const rect = document.querySelector('[data-watch-controls] .volume-compact > button').getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  })()`)
+  await page.mouseEvent({ type: 'mouseMoved', ...point })
+  await wait(`getComputedStyle(document.querySelector('[data-volume-panel]')).visibility === 'visible'`)
   await click(button('声音设置'))
   await click(checkbox('音量一致'))
   await click(checkbox('人声优先'))

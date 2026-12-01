@@ -3,7 +3,7 @@ import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
 import { usePlayerStore } from './playerStore'
 
-export function AudioEffectsButton({ className = '' }: { className?: string }) {
+export function AudioEffectsButton({ labeled = false }: { labeled?: boolean }) {
   const [open, setOpen] = useState(false)
   const normalize = usePlayerStore((state) => state.snapshot?.normalize ?? false)
   const voice = usePlayerStore((state) => state.snapshot?.voice ?? false)
@@ -17,9 +17,10 @@ export function AudioEffectsButton({ className = '' }: { className?: string }) {
         aria-expanded={open}
         title="声音设置"
         onClick={() => setOpen(true)}
-        className={`t press flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] hover:text-[var(--accent)] ${className}`}
+        className={`t press flex h-7 shrink-0 items-center justify-center rounded-[4px] hover:text-[var(--accent)] ${labeled ? 'w-full gap-2' : 'w-7'}`}
       >
         <Icon name="settingsDial" size={16} />
+        {labeled && <span>声音设置</span>}
       </button>
       <Modal open={open} onClose={() => setOpen(false)} title="声音设置" description={null} width="max-w-xs">
         {([['normalize', '音量一致', normalize], ['voice', '人声优先', voice]] as const).map(([effect, label, checked]) => (

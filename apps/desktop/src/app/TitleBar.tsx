@@ -1,3 +1,4 @@
+import { useShortcutLabel } from '../features/settings/shortcutSettings'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useAppStore } from './appStore'
@@ -187,6 +188,7 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
  * 所以搜索用它，正文只负责呈现结果。
  */
 export function TitleBar() {
+  const searchKey = useShortcutLabel('search')
   const focusNonce = useAppStore((state) => state.searchFocus)
   const setQuery = useAppStore((state) => state.setHeroQuery)
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
@@ -431,7 +433,7 @@ export function TitleBar() {
             </button>
           ) : focused ? null : (
             <span className="hidden shrink-0 sm:inline">
-              <kbd className="kbd text-[11px] text-[var(--text-3)]">{isMacOS ? '⌘K' : 'Ctrl+K'}</kbd>
+              <kbd className="kbd text-[11px] text-[var(--text-3)]">{searchKey}</kbd>
             </span>
           )}
           <button

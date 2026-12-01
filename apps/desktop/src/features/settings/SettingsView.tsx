@@ -7,6 +7,7 @@ import { EmptyState } from '../../shared/ui/EmptyState'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Icon } from '../../shared/ui/Icon'
 import { ShortcutTable } from './ShortcutTable'
+import { MouseShortcutSettings } from './MouseShortcutSettings'
 import { useAutoplay } from '../watch/autoplay'
 import { useDanmakuSettings } from '../player/danmakuSettings'
 
@@ -98,11 +99,10 @@ export function SettingsView() {
             </div>
           </Section>
 
-          <div className="hidden md:block">
-            <Section title="快捷键">
-              <ShortcutTable />
-            </Section>
-          </div>
+          <Section title="快捷键">
+            <ShortcutTable />
+            <MouseShortcutSettings />
+          </Section>
 
           <Section title="关于">
             <p className="num text-[13px] text-[var(--text-2)]">

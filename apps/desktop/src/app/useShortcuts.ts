@@ -3,6 +3,13 @@ import { usePlayerStore } from '../features/player/playerStore'
 import { useDanmakuSettings } from '../features/player/danmakuSettings'
 import { readPlayhead } from '../shared/lib/playhead'
 import { addCurrentBookmark, openSubtitleSearch, watchFav } from '../features/watch/watchActions'
+import {
+  SHORTCUT_ACTIONS,
+  isSearchShortcut,
+  sameBinding,
+  useShortcutSettings,
+  type ShortcutBinding,
+} from '../features/settings/shortcutSettings'
 import { useAppStore } from './appStore'
 
 const TEXT_ENTRY = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
@@ -33,13 +40,18 @@ function seekBy(delta: number): void {
 }
 
 /**
- * 全局快捷键：空格播放/暂停、←/→ 快退快进 5 秒、↑/↓ 音量、D 弹幕、M 静音、
- * F/W 全屏、Esc 收栏、⌘K 搜歌、⌘F 或 / 搜字幕。
+ * 全局快捷键。键位存在 shortcutSettings 里，用户可以在设置页改。
  * 放在 window 上而不是某个组件里，这样焦点在页面任何角落都成立。
  */
 export function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing) return
+      const target = keyTarget(document.activeElement)
+      const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey
+      if (plainKey && (event.code === 'Tab' || (target === 'activation' &&
+        (event.code === 'Space' || event.key === 'Enter')))) return
+
       // 只看真正显示出来的弹窗：移动端右栏一直挂在 DOM 里（md:hidden），
       // 按 querySelector 算的话，只要在播放（右栏存在）快捷键就全废。
       // 用 getClientRects 判断可见：弹窗是 position: fixed，offsetParent 恒为 null，
@@ -49,20 +61,18 @@ export function useShortcuts(): void {
       )
       const dialogOpen = dialogs.length > 0
       const modalOpen = dialogs.some((el) => el.getAttribute('aria-modal') === 'true')
-      const target = keyTarget(document.activeElement)
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        // 模态盖着整页时全局快捷键让路，焦点不能穿到遮罩后的搜索框。
-        if (modalOpen) return
-        event.preventDefault()
-        useAppStore.getState().focusSearch()
-        return
+      const binding: ShortcutBinding = {
+        code: event.code,
+        meta: event.metaKey,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-        // 只在观看页、没有模态、焦点不在输入框时才接；别的地方留给系统查找。
-        if (modalOpen || useAppStore.getState().view.kind !== 'watch' || target === 'text') return
-        if (openSubtitleSearch()) event.preventDefault()
-        return
-      }
+      const bindings = useShortcutSettings.getState()
+      const action =
+        SHORTCUT_ACTIONS.find((candidate) => sameBinding(bindings[candidate], binding)) ??
+        (isSearchShortcut(event, bindings.search) ? 'search' : undefined)
+
       if (event.key === 'Escape') {
         const app = useAppStore.getState()
         if (app.stage) return
@@ -77,73 +87,104 @@ export function useShortcuts(): void {
         }
         return
       }
-      if (dialogOpen || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
-      if (target === 'text') return
+      if (action === 'search') {
+        // 模态盖着整页时全局快捷键让路，焦点不能穿到遮罩后的搜索框。
+        if (modalOpen || (target === 'text' && !binding.ctrl && !binding.meta)) return
+        event.preventDefault()
+        useAppStore.getState().focusSearch()
+        return
+      }
+      if (!action && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        // 只在观看页、没有模态、焦点不在输入框时才接；别的地方留给系统查找。
+        if (modalOpen || useAppStore.getState().view.kind !== 'watch' || target === 'text') return
+        if (openSubtitleSearch()) event.preventDefault()
+        return
+      }
+      if (dialogOpen || target === 'text') return
+
+      if (!action) {
+        // 没有绑定命中时，/ 仍是观看页的字幕搜索。
+        if (event.key === '/' && useAppStore.getState().view.kind === 'watch') {
+          if (openSubtitleSearch()) event.preventDefault()
+        }
+        return
+      }
 
       const player = usePlayerStore.getState()
-      if (event.code === 'Space') {
-        // 焦点在按钮/链接上时，空格是原生激活，不能 preventDefault，也不能拿去播放。
-        if (target === 'activation') return
-        event.preventDefault()
-        if (player.snapshot?.track) void player.toggle()
-        return
-      }
-      // F 全屏、W 网页全屏，和 B 站播放器同一套键位。
-      // 只在观看页有意义：其他页面没有可放大的画面。
-      const key = event.key.toLowerCase()
-      if ((key === 'f' || key === 'w') && useAppStore.getState().view.kind === 'watch') {
-        event.preventDefault()
-        const app = useAppStore.getState()
-        if (key === 'f') {
-          if (app.osFullscreen) {
-            app.setCinema(false)
-            app.setOsFullscreen(false)
+      switch (action) {
+        case 'playPause': {
+          event.preventDefault()
+          if (player.snapshot?.track) void player.toggle()
+          return
+        }
+        case 'seekBack':
+          event.preventDefault()
+          seekBy(-5_000)
+          return
+        case 'seekForward':
+          event.preventDefault()
+          seekBy(5_000)
+          return
+        case 'volumeDown':
+        case 'volumeUp': {
+          if (!player.snapshot?.track) return
+          // 音量跟 B 站播放器一致：上下键各 5%。
+          event.preventDefault()
+          const step = action === 'volumeUp' ? 0.05 : -0.05
+          void player.setVolume(Math.min(1, Math.max(0, (player.snapshot.volume ?? 0) + step)))
+          return
+        }
+        case 'danmaku': {
+          event.preventDefault()
+          const danmaku = useDanmakuSettings.getState()
+          danmaku.setEnabled(!danmaku.enabled)
+          return
+        }
+        case 'mute': {
+          if (!player.snapshot?.track) return
+          // 再按一次回到静音前的音量。
+          event.preventDefault()
+          const current = player.snapshot.volume ?? 0
+          if (current > 0.001) {
+            lastVolume = current
+            void player.setVolume(0)
           } else {
-            app.setCinema(true)
-            app.setOsFullscreen(true)
+            void player.setVolume(lastVolume)
           }
-        } else if (app.cinema && !app.osFullscreen) {
-          app.setCinema(false)
-        } else if (!app.cinema) {
-          app.setCinema(true)
+          return
         }
-        return
-      }
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault()
-        seekBy(-5_000)
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault()
-        seekBy(5_000)
-      } else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && player.snapshot?.track) {
-        // 音量跟 B 站播放器一致：上下键各 5%。
-        event.preventDefault()
-        const step = event.key === 'ArrowUp' ? 0.05 : -0.05
-        void player.setVolume(Math.min(1, Math.max(0, (player.snapshot.volume ?? 0) + step)))
-      } else if (key === 'd') {
-        // D 开关弹幕，B 站播放器的默认键位。
-        event.preventDefault()
-        const danmaku = useDanmakuSettings.getState()
-        danmaku.setEnabled(!danmaku.enabled)
-      } else if (key === 'e' && useAppStore.getState().view.kind === 'watch') {
-        // E 收藏，和收藏按钮同一个入口。
-        event.preventDefault()
-        watchFav()
-      } else if (key === 'b' && useAppStore.getState().view.kind === 'watch' && !event.repeat) {
-        event.preventDefault()
-        addCurrentBookmark()
-      } else if (key === '/' && useAppStore.getState().view.kind === 'watch') {
-        if (openSubtitleSearch()) event.preventDefault()
-      } else if (key === 'm' && player.snapshot?.track) {
-        // M 静音；再按一次回到静音前的音量。
-        event.preventDefault()
-        const current = player.snapshot.volume ?? 0
-        if (current > 0.001) {
-          lastVolume = current
-          void player.setVolume(0)
-        } else {
-          void player.setVolume(lastVolume)
+        case 'fullscreen':
+        case 'webFullscreen': {
+          // 只在观看页有意义：其他页面没有可放大的画面。
+          if (useAppStore.getState().view.kind !== 'watch') return
+          event.preventDefault()
+          const app = useAppStore.getState()
+          if (action === 'fullscreen') {
+            if (app.osFullscreen) {
+              app.setCinema(false)
+              app.setOsFullscreen(false)
+            } else {
+              app.setCinema(true)
+              app.setOsFullscreen(true)
+            }
+          } else if (app.cinema && !app.osFullscreen) {
+            app.setCinema(false)
+          } else if (!app.cinema) {
+            app.setCinema(true)
+          }
+          return
         }
+        case 'favorite':
+          // 和收藏按钮同一个入口。
+          if (useAppStore.getState().view.kind !== 'watch') return
+          event.preventDefault()
+          watchFav()
+          return
+        case 'bookmark':
+          if (useAppStore.getState().view.kind !== 'watch' || event.repeat) return
+          event.preventDefault()
+          addCurrentBookmark()
+          return
       }
     }
 
