@@ -277,6 +277,7 @@ version = "0.1.2"
 dependencies = [
  "bilimusic-core",
  "bilimusic-model",
+ "cc",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

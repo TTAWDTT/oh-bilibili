@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { AuthModal } from '../features/auth/AuthModal'
 import { DownloadsView } from '../features/downloads/DownloadsView'
 import { AuthorView } from '../features/library/AuthorView'
-import { FavFoldersView } from '../features/library/FavFoldersView'
+import { FavoritesPage } from '../features/library/HighlightsView'
 import { HistoryView } from '../features/library/HistoryView'
 import { LibraryView } from '../features/library/LibraryView'
 import { LikedView } from '../features/library/LikedView'
@@ -78,7 +78,7 @@ function viewTitle(view: View): string {
     case 'history':
       return '播放历史'
     case 'favs':
-      return '收藏夹'
+      return view.moments ? '名场面' : '收藏夹'
     case 'author':
       return `UP 主：${view.name}`
     case 'settings':
@@ -131,7 +131,7 @@ function CurrentView({ view }: { view: View }) {
     case 'history':
       return <HistoryView />
     case 'favs':
-      return <FavFoldersView />
+      return <FavoritesPage moments={view.moments ?? false} />
     case 'author':
       return <AuthorView key={view.mid ?? view.name} view={view} />
     case 'settings':

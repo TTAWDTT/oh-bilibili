@@ -26,7 +26,9 @@ use crate::wire::{
 
 pub mod download_space;
 mod next_page;
+mod output_route;
 pub use next_page::VideoHint;
+pub use output_route::OutputRoute;
 
 const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下载";
 
@@ -3453,12 +3455,21 @@ impl Engine {
         self.snapshot()
     }
 
+    pub fn listen_awake_preference(&self, enabled: Option<bool>) -> Result<bool, WireError> {
+        if let Some(enabled) = enabled {
+            self.library.set_setting("listen_awake", if enabled { "1" } else { "0" })?;
+            return Ok(enabled);
+        }
+        Ok(self.library.get_setting("listen_awake")?.as_deref() == Some("1"))
+    }
+
     /// 只暂停，不切换播放态。离开观看页时用它收声音。
     ///
     /// 引擎不知道用户什么时候离开页面，早先实测退出后声音还在放，
     /// 而那时连播放条都不显示，等于声音失去控制。
     pub fn pause(&self) -> PlayerSnapshot {
-        let playing = lock(&self.player).clock().is_playing();
+        let clock_playing = lock(&self.player).clock().is_playing();
+        let playing = clock_playing || lock(&self.state).phase() == "playing";
         // 取流期时钟还没开始，也要记住用户的暂停意图。否则 load 完成后
         // 会把音轨直接放出来，退出观看页时尤其明显。
         lock(&self.player).pause();
@@ -3715,18 +3726,11 @@ impl Engine {
             return;
         }
         *lock(&self.sleep) = None;
-        // 和 pause() 用同一把尺子：声卡时钟。卡顿时状态还是 playing、时钟已停，
-        // 只看状态会漏掉补推快照，界面的倒计时就不会消失。
         let clock_playing = lock(&self.player).clock().is_playing();
+        let already_inactive = !clock_playing && lock(&self.state).phase() != "playing";
         self.pause();
         self.update_output_volume(|output| output.sleep_gain = 1.0);
-        if !clock_playing {
-            if lock(&self.state).phase() == "playing" {
-                let mut st = lock(&self.state);
-                let current = std::mem::replace(&mut *st, PlayerState::Idle);
-                *st = current.pause();
-            }
-            // pause() 只在时钟真的在走时推快照；本来暂停或卡住也要让界面拿到「定时已清」。
+        if already_inactive {
             self.emit_state();
         }
     }
@@ -4057,10 +4061,11 @@ impl Engine {
                 self.emit_state();
                 return true;
             }
-            if !started && !ended {
+            let paused = player.ready_while_paused();
+            if !started && !ended && !paused {
                 return false;
             }
-            (player.clock().is_playing(), ended)
+            (player.clock().is_playing() && !paused, ended)
         };
         let prepared = {
             let mut pending = lock(&self.pending_prepared);

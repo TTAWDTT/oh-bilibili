@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import type { Health } from '../../shared/lib/ipc'
-import { isTauri } from '../../shared/lib/runtime'
+import { toastFailure } from '../../app/notice'
+import { isMacOS, isTauri } from '../../shared/lib/runtime'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Icon } from '../../shared/ui/Icon'
@@ -64,6 +65,7 @@ function SwitchRow({
 /** 偏好设置。账号与个人内容在「我的」，这里只放可修改项和参考信息。 */
 export function SettingsView() {
   const { policy, setPolicy } = usePreloadSettings()
+  const [awake, setAwake] = useState(false)
   const [health, setHealth] = useState<Health | null>(null)
   const [healthFailed, setHealthFailed] = useState(false)
   const [healthNonce, setHealthNonce] = useState(0)
@@ -71,6 +73,10 @@ export function SettingsView() {
   const setAutoplay = useAutoplay((state) => state.setEnabled)
   const danmakuOn = useDanmakuSettings((state) => state.enabled)
   const setDanmakuEnabled = useDanmakuSettings((state) => state.setEnabled)
+
+  useEffect(() => {
+    if (isMacOS) void ipc.listenAwake(null).then(setAwake).catch((cause) => toastFailure('读取听视频设置', cause))
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -105,6 +111,12 @@ export function SettingsView() {
                   {Object.entries(preloadOptions).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                 </select>
               </label>
+              {isMacOS && <div>
+                <SwitchRow label="听视频时保持 Mac 唤醒" on={awake} onChange={(value) => {
+                  void ipc.listenAwake(value).then(setAwake).catch((cause) => toastFailure('保存听视频设置', cause))
+                }} />
+                <p className="pb-2 text-[12px] text-[var(--text-3)]">合盖听需接电源、外接显示器和键鼠。暂停后恢复正常休眠。</p>
+              </div>}
               <SwitchRow label="弹幕" on={danmakuOn} onChange={setDanmakuEnabled} />
             </div>
           </Section>
