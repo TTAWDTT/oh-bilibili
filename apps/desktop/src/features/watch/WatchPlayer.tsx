@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -8,6 +8,8 @@ import { formatCount, formatTime } from '../../shared/lib/format'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { copyText } from '../../shared/lib/clipboard'
 import { watchUrl } from './watchUrl'
+import { canvasPng, recentQuotes, thumbnailOf } from './highlightFrame'
+import { HighlightCapture, type HighlightDraft } from './HighlightCapture'
 import { chaptersFrom, type Chapter } from '../../shared/lib/chapters'
 import { DanmakuField } from '../player/DanmakuField'
 import { filterDanmaku } from '../player/danmakuFilter'
@@ -239,6 +241,7 @@ export type NextUp = {
 }
 
 export function WatchPlayer({
+  highlightRef,
   track,
   data,
   online,
@@ -263,6 +266,7 @@ export function WatchPlayer({
   faved,
   coins,
 }: {
+  highlightRef: React.Ref<() => void>
   track: Track
   data: WatchData
   online: number | null
@@ -1105,39 +1109,40 @@ export function WatchPlayer({
     )
   }
 
-  const captureShot = (): void => {
-    setShotMenu(null)
+  const [highlightDraft, setHighlightDraft] = useState<HighlightDraft | null>(null)
+
+  function captureFrame(): { frame: HTMLCanvasElement; atMs: number } {
     const video = videoRef.current
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      toastFailure('截图', new Error('画面还没准备好'))
-      return
-    }
-    const canvas = document.createElement('canvas')
-    canvas.width = video.videoWidth
-    canvas.height = video.videoHeight
-    const context = canvas.getContext('2d')
-    if (!context) {
-      toastFailure('截图', new Error('浏览器不支持画布'))
-      return
-    }
+    if (!ready || previousFrame.current?.hidden === false || !video || video.readyState < 2 || !video.videoWidth) throw new Error('画面还没准备好')
+    const frame = document.createElement('canvas')
+    frame.width = video.videoWidth
+    frame.height = video.videoHeight
+    const ctx = frame.getContext('2d')
+    if (!ctx) throw new Error('无法读取画面')
+    ctx.drawImage(video, 0, 0)
+    return { frame, atMs: Math.round(video.currentTime * 1000) }
+  }
+
+  const captureHighlight = (): void => {
+    setShotMenu(null)
     try {
-      context.drawImage(video, 0, 0)
-    } catch (e) {
-      toastFailure('截图', e)
-      return
-    }
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        toastFailure('截图', new Error('生成图片失败'))
-        return
-      }
-      void (async () => {
-        const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()))
-        const at = Math.round(localPlayhead())
-        const path = await ipc.saveScreenshot(bytes, `${track.title}-${formatTime(at)}`)
-        toastDone('截图已保存', path)
-      })().catch((e) => toastFailure('截图', e))
-    }, 'image/png')
+      const { frame, atMs } = captureFrame()
+      setHighlightDraft({
+        frame, thumbnail: thumbnailOf(frame), track, page: currentPage, atMs,
+        quotes: danmakuOn ? recentQuotes(visibleDanmaku, atMs) : [],
+      })
+    } catch (error) { toastFailure('收藏名场面', error) }
+  }
+  useImperativeHandle(highlightRef, () => captureHighlight)
+
+  const captureShot = async (): Promise<void> => {
+    setShotMenu(null)
+    try {
+      const { frame, atMs } = captureFrame()
+      const blob = await canvasPng(frame)
+      const path = await ipc.saveScreenshot(Array.from(new Uint8Array(await blob.arrayBuffer())), `${track.title}-${formatTime(atMs)}`)
+      toastDone('截图已保存', path)
+    } catch (error) { toastFailure('截图', error) }
   }
 
   const askShots = (): void => {
@@ -1201,6 +1206,7 @@ export function WatchPlayer({
 
   return (
     <>
+    {highlightDraft && <HighlightCapture draft={highlightDraft} onClose={() => setHighlightDraft(null)} />}
     <div
       ref={frameRef}
       onFocusCapture={(event) => setFocusedControl(event.target.matches(':focus-visible, input, textarea'))}
@@ -1541,8 +1547,8 @@ export function WatchPlayer({
       {shotMenu ? (
         <div
           data-shot-menu
-          className="absolute z-40 min-w-[164px] overflow-hidden rounded-[6px] border border-white/15 bg-black/90 py-1 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur"
-          style={{ left: shotMenu.x, top: shotMenu.y }}
+          className="absolute z-40 min-w-[164px] overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur"
+          style={{ left: shotMenu.x, top: shotMenu.y, maxHeight: `calc(100% - ${shotMenu.y + 4}px)` }}
         >
           <button
             type="button"
@@ -1612,6 +1618,9 @@ export function WatchPlayer({
           >
             视频截图
             <span className="text-[11px] text-white/35" />
+          </button>
+          <button type="button" onClick={captureHighlight} className="t flex w-full px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15">
+            收藏名场面
           </button>
           <button
             type="button"
