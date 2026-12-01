@@ -184,6 +184,8 @@ let dynamicLoaded = false
 /** 历史的假时间戳固定在一次会话里：同一条记录每次查回来 played_at 都一样。 */
 const HISTORY_EPOCH = Date.now()
 
+const inboxRetry = import.meta.env.DEV && new URLSearchParams(window.location.search).has('inboxRetry')
+let inboxRetryPending = inboxRetry
 const listError = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('listError') : null
 const laterKeys = new Set(CATALOG.slice(0, 9).map((track) => track.key))
 const laterOrganizer = import.meta.env.DEV && new URLSearchParams(location.search).has('laterOrganizer')
@@ -248,6 +250,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
   // 队列相关命令都在 player 侧实现
   if (command.startsWith('queue_') || command.startsWith('player_')) {
     return playerCommand(command, args)
+  }
+
+  if (inboxRetry && command === 'watch_later_set') {
+    const key = str(args, 'key')
+    performance.mark('inbox-preview-watch-later', { detail: key })
+    if (key === 'BV1yy411c7mE' && inboxRetryPending) {
+      inboxRetryPending = false
+      throw { class: 'retryable', message: '稍后再看暂时没取到' } satisfies WireError
+    }
   }
 
   if (listError && (command === 'watch_later_list' || command === 'following')) {
@@ -1118,6 +1129,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
           title: `录音片段 ${index + 1}`,
         })))
       }
+      if (params?.has('inboxLateMatch')) {
+        const batch = Number(args.offset || 0) + 1
+        performance.mark('inbox-preview-batch', { detail: batch })
+        return {
+          items: [{ ...firstVideo, id: 'batch-' + batch, bvid: 'BVbatch' + batch,
+            duration_ms: batch < 6 ? 60_000 : 3_600_000, title: '第 ' + batch + ' 批投稿' }],
+          offset: String(batch), has_more: batch < 6,
+        }
+      }
       if (params?.has('removeDynamicOnReturn')) {
         if (dynamicLoaded) page.items.splice(1, 1)
         dynamicLoaded = true
@@ -1549,6 +1569,12 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         pages: previewPages(track),
         season: null,
       }
+    }
+    case 'inbox_tags': {
+      const key = str(args, 'key')
+      const track = findTrack(key)
+      const season = key === 'BV1xx411c7mD' ? mockSeasonOf(key) : null
+      return { category: track?.tname ?? (season ? '音乐' : '生活'), season: season && { id: season.id, title: season.title } }
     }
     case 'video_brief': {
       const key = str(args, 'key')

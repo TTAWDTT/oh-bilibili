@@ -1,4 +1,6 @@
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { FollowingInbox } from './FollowingInbox'
+import { trackFromPost } from './followingInboxModel'
 import { useAuthStore } from '../auth/authStore'
 import { cachedFollowing } from '../library/followingIndex'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
@@ -26,6 +28,7 @@ const TABS: { key: DynamicTab; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'video', label: '视频投稿' },
   { key: 'opus', label: '图文' },
+  { key: 'inbox', label: '投稿收件箱' },
 ]
 
 type DynamicOpenEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>
@@ -623,11 +626,7 @@ export function FeedCard({ item, expandedBodies = [], position }: {
   return <CardPosition.Provider value={position}><DynamicCard item={item} expandedBodies={expandedBodies}
     onOpen={(opened, event) => {
       if (opened.kind !== 'video' || !opened.bvid) return openSite(opened)
-      navigate({ kind: 'watch', track: {
-        key: opened.bvid, title: opened.title, artist: opened.author, cover: opened.cover,
-        duration_ms: opened.duration_ms, views: opened.views, danmaku: opened.danmaku,
-        up_avatar: opened.face, up_mid: opened.mid,
-      } }, position?.(event), position ? undefined : `dynamic:${item.id}`)
+      navigate({ kind: 'watch', track: trackFromPost(opened) }, position?.(event), position ? undefined : `dynamic:${item.id}`)
     }}
     onAuthor={(opened, event) => navigate({ kind: 'author', name: opened.author, mid: opened.mid }, position?.(event), position ? undefined : `dynamic:${item.id}`)}
     onExternal={() => openSite(item)} /></CardPosition.Provider>
@@ -645,8 +644,8 @@ function restoreDynamicPosition(scroller: HTMLElement, position: DynamicReturn):
   card ??= cards[Math.min(position.index, cards.length - 1)]
   if (!card) return
 
-  const selector = original ? `[data-dynamic-open="${position.trigger}"]` : '[data-dynamic-open]'
-  const target = card.querySelector<HTMLElement>(selector) ?? card
+  const target = card.querySelector<HTMLElement>(`[data-dynamic-open="${position.trigger}"]`)
+    ?? card.querySelector<HTMLElement>('[data-dynamic-open]') ?? card
   scroller.scrollTop += target.getBoundingClientRect().top
     - scroller.getBoundingClientRect().top
     - position.top
@@ -654,6 +653,11 @@ function restoreDynamicPosition(scroller: HTMLElement, position: DynamicReturn):
 }
 
 export function DynamicView() {
+  const account = useAuthStore((state) => state.auth?.user?.mid ?? null)
+  return <DynamicFeed key={account ?? 'guest'} account={account} />
+}
+
+function DynamicFeed({ account }: { account: number | null }) {
   const navigate = useAppStore((state) => state.navigate)
   const dynamicReturn = useAppStore((state) => state.dynamicReturn)
   const [returnPosition, setReturnPosition] = useState(dynamicReturn)
@@ -699,7 +703,7 @@ export function DynamicView() {
     tab === 'all'
       ? items
       : items.filter(
-          (item) => item.kind === tab || (tab === 'opus' && item.kind === 'article'),
+          (item) => item.kind === tab || (tab === 'opus' && item.kind === 'article') || (tab === 'inbox' && item.kind === 'video' && item.bvid),
         )
   const visible = author === null ? byTab : byTab.filter((item) => item.mid === author)
   const pickedName = author === null ? null : (following?.find((u) => u.mid === author)?.name ?? null)
@@ -998,14 +1002,23 @@ export function DynamicView() {
       />
       <div className={`${FEED} pt-4 xl:grid xl:max-w-[980px] xl:grid-cols-[minmax(0,1fr)_200px] xl:items-start xl:gap-6`}>
         <div className="flex min-w-0 flex-col gap-3">
-        {loaded && items.length === 0 ? (
+        {tab !== 'inbox' && loaded && items.length === 0 ? (
           <EmptyState icon="biliTv" title="关注的人还没有新动态" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />
         ) : null}
-        {visible.map((item, index) => (
+        {tab === 'inbox' ? <FollowingInbox
+          account={account} items={visible} restored={dynamicReturn?.inboxFilters}
+          onOpen={(item, event, ordered, filters) => {
+            const index = ordered.findIndex((entry) => entry.id === item.id)
+            const position = capturePosition(event, index)
+            navigate({ kind: 'watch', track: trackFromPost(item) }, position && {
+              ...position, itemIds: ordered.map((entry) => entry.id), inboxFilters: filters,
+            })
+          }}
+        /> : visible.map((item, index) => (
           <FeedCard key={item.id} item={item} expandedBodies={expandedBodies}
             position={(event) => capturePosition(event, index)} />
         ))}
-        {visible.length === 0 && items.length > 0 && !loading && !hasMore && !error && pickedName === null ? (
+        {tab !== 'inbox' && visible.length === 0 && items.length > 0 && !loading && !hasMore && !error && pickedName === null ? (
           <p className="rounded-[6px] bg-[var(--panel)] py-10 text-center text-[13px] text-[var(--text-3)]">
             这个分类还没有动态
           </p>
@@ -1022,21 +1035,14 @@ export function DynamicView() {
           </div>
         ) : loading ? (
           <BiliLoader compact label="正在加载动态…" />
-        ) : author !== null && pickedName !== null ? (
+        ) : pickedName !== null || (tab === 'inbox' && hasMore) ? (
           <p className="py-6 text-center text-[12px] text-[var(--text-3)]">
-            已加载 {pageCount} 批，找到 {visible.length} 条{pickedName}的更新
+            {pickedName !== null && <span>已加载 {pageCount} 批，找到 {visible.length} 条{pickedName}的更新</span>}
             {hasMore ? (
               <button type="button" onClick={() => void load(offset, true)} className="t ml-2 text-[var(--accent)] hover:underline">继续加载</button>
             ) : null}
-            <button
-              type="button"
-              onClick={() => {
-                changeFilter(null, tab)
-              }}
-              className="t ml-2 text-[var(--accent)] hover:underline"
-            >
-              看全部关注
-            </button>
+            {pickedName !== null && <button type="button" onClick={() => changeFilter(null, tab)}
+              className="t ml-2 text-[var(--accent)] hover:underline">看全部关注</button>}
           </p>
         ) : hasMore || items.length === 0 ? null : (
           <p className="py-6 text-center text-[12px] text-[var(--text-3)]">没有更多了</p>

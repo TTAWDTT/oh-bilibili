@@ -88,6 +88,27 @@ async fn video_meta(
     })
 }
 
+#[derive(Serialize)]
+struct InboxTags {
+    category: Option<String>,
+    season: Option<InboxSeason>,
+}
+
+#[derive(Serialize)]
+struct InboxSeason {
+    id: u64,
+    title: String,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn inbox_tags(engine: tauri::State<'_, Arc<Engine>>, key: String) -> Result<InboxTags, WireError> {
+    let detail = engine.video_meta(&TrackKey::from_provider(key)).await?;
+    Ok(InboxTags {
+        category: detail.track.tname,
+        season: detail.season.map(|s| InboxSeason { id: s.id, title: s.title }),
+    })
+}
+
 /// 简介里的站内素材只需要列表级信息。
 #[tauri::command(rename_all = "snake_case")]
 async fn video_brief(
@@ -758,7 +779,11 @@ fn queue_state(engine: tauri::State<'_, Arc<Engine>>) -> QueueView {
     engine.queue_view()
 }
 
-/// 队列恢复进度 (已补, 总数)。没有在恢复时返回 null。
+#[tauri::command(rename_all = "snake_case")]
+fn queue_append(engine: tauri::State<'_, Arc<Engine>>, tracks: Vec<Track>) -> QueueView {
+    engine.queue_append(tracks)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn queue_remove(
     engine: tauri::State<'_, Arc<Engine>>,
@@ -777,6 +802,7 @@ fn queue_undo_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<QueueView, 
     engine.queue_undo_clear()
 }
 
+/// 队列恢复进度 (已补, 总数)。没有在恢复时返回 null。
 #[tauri::command(rename_all = "snake_case")]
 fn queue_restore_progress(engine: tauri::State<'_, Arc<Engine>>) -> Option<(usize, usize)> {
     engine.queue_restore_progress()
@@ -1586,6 +1612,7 @@ pub fn run() {
             danmaku_heat,
             related,
             video_meta,
+            inbox_tags,
             video_brief,
             season_of,
             season_follow_list,
@@ -1650,6 +1677,7 @@ pub fn run() {
             player_sleep,
             player_shuffle,
             queue_state,
+            queue_append,
             queue_move,
             queue_remove,
             queue_clear,
