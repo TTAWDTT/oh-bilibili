@@ -2160,13 +2160,12 @@ impl Engine {
         let source = Source::new()?;
         let cookie_file = db_path.with_file_name("cookies.json");
         load_cookies(&source, &cookie_file);
-        let player = Player::start().map_err(|e| WireError::internal(e.to_string()))?;
         let (events, _) = tokio::sync::broadcast::channel(256);
         Ok(Arc::new(Engine {
             cookie_file,
             source,
             library,
-            player: Mutex::new(player),
+            player: Mutex::new(Player::default()),
             queue: Mutex::new(Queue::default()),
             state: Mutex::new(PlayerState::Idle),
             local_track: Mutex::new(None),
@@ -3283,6 +3282,7 @@ impl Engine {
         resume_page: Option<u32>,
         backup_line: bool,
     ) -> Result<Prepared, WireError> {
+        lock(&self.player).connect_output().map_err(|e| WireError::internal(e.to_string()))?;
         let mut detail = self.source.detail(key).await?;
         // 多 P 视频的 `detail.cid` 是第一 P。观看页切到第 N P 时音轨也得跟着换，
         // 否则听到的仍是 P1 的声音，播到 P1 结尾就当成整集播完。
@@ -6096,8 +6096,7 @@ mod offline_boot_tests {
         let db = temp_db();
         let started = Instant::now();
         let engine = Engine::new(&db).expect("断网不该挡住启动");
-        // 这条守的是「不要等 20 秒的 HTTP 超时」，不是启动性能指标：
-        // 声卡初始化在慢机器或设备繁忙时本身就要几秒。
+        // 这里检查启动是否等到 20 秒的 HTTP 超时。
         assert!(
             started.elapsed() < Duration::from_secs(15),
             "Engine::new 不该等网络，实际 {:?}",
