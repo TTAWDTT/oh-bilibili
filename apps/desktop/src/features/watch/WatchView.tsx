@@ -472,7 +472,7 @@ export function WatchView({
   const triple = async (): Promise<void> => {
     if (tripleBusy.current) return
     const st = useReactionStore.getState()
-    const needLike = !st.liked[track.key]
+    const needLike = !st.hasConfirmedLike(track.key)
     const needFav = !st.faved[track.key]
     const coinCount = 2 - (st.coins[track.key] ?? 0)
     if (!needLike && !needFav && coinCount === 0) {
@@ -486,7 +486,7 @@ export function WatchView({
     if (needFav) setFavDelta((n) => n + 1)
     setBurst((n) => n + 1)
     const operations = [
-      { label: '点赞', result: needLike ? st.toggleLike(track, 'triple') : true },
+      { label: '点赞', result: needLike ? st.setLike(track.key, true, 'triple') : true },
       {
         label: '投币',
         result: coinCount > 0 ? st.addCoin(track, coinCount, false, 'triple').then((ok) => {

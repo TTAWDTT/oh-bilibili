@@ -79,11 +79,19 @@ try {
     const code = original.replace(entry, 'async function runMock(command, args) {') + `
 window.smokeReactions = [];
 window.smokeCommentsLoads = 0;
+let nestedReplyId;
 export async function mockInvoke(command, args) {
   if (['like_set', 'coin_set', 'fav_set'].includes(command)) {
     await new Promise((resolve, reject) => window.smokeReactions.push({ command, args, resolve, reject }));
   }
   const result = await runMock(command, args);
+  if (command === 'comment_add' && args.text.endsWith('展开后加载的自有回复')) {
+    nestedReplyId = result;
+  }
+  if (command === 'watch_replies' && nestedReplyId && result.items.length) {
+    const [parent] = result.items;
+    parent.replies = [{ ...parent, id: nestedReplyId, text: '展开后加载的自有回复', replies: [] }];
+  }
   if (command === 'watch_comments') {
     window.smokeCommentsLoads += 1;
     const hot = result.items.find(({ id }) => id === '1');
@@ -209,6 +217,35 @@ export async function mockInvoke(command, args) {
     !await evaluate("document.body.innerText.includes('过期的取消点赞回执')"))
   await settle('like_set')
 
+  await tap()
+  assert(await waitFor("smokeReactions.some(entry => entry.command === 'like_set' && !entry.args.liked)"))
+  await settle('like_set')
+  await tap()
+  assert(await waitFor("smokeReactions.some(entry => entry.command === 'like_set' && entry.args.liked)"))
+  await mouse('mousePressed', likePoint)
+  await sleep(800)
+  await mouse('mouseReleased', likePoint)
+  await settle('like_set', '单击点赞未确认')
+  const retry = await waitFor("smokeReactions.some(entry => entry.command === 'like_set' && entry.args.liked)")
+  check('三连遇到待确认点赞，原请求失败后仍补交点赞', retry &&
+    (await reactions())[0] && (await counts())[0] === initial[0] + 1)
+  if (retry) await settle('like_set', '三连点赞未确认')
+  check('三连补交点赞失败时恢复图标和计数，只确认投币和收藏',
+    await waitFor("document.body.innerText.includes('未确认：点赞') && document.body.innerText.includes('已确认：投币、收藏')") &&
+    (await reactions()).join() === 'false,true,true' && (await counts())[0] === initial[0])
+
+  await evaluate(`document.querySelectorAll('button[aria-label="关闭提示"]').forEach(button => button.click())`)
+  await tap()
+  assert(await waitFor("smokeReactions.some(entry => entry.command === 'like_set' && entry.args.liked)"))
+  await mouse('mousePressed', likePoint)
+  await sleep(800)
+  await mouse('mouseReleased', likePoint)
+  const reportedEarly = await evaluate("document.body.innerText.includes('点赞、投币、收藏都已确认')")
+  await settle('like_set')
+  check('单击点赞确认后，三连报告完成且不重复提交点赞',
+    !reportedEarly && await waitFor("document.body.innerText.includes('点赞、投币、收藏都已确认')") &&
+    await evaluate('smokeReactions.length === 0') && (await reactions()).every(Boolean))
+
   const root = "document.querySelector('[data-comment-id=\"1\"]')"
   assert(await waitFor(`!!${root}`), '没有热评夹具')
   check('标题、简介和根评论正文可以划选复制', await evaluate(`[
@@ -244,6 +281,7 @@ export async function mockInvoke(command, args) {
   await submit(root, '第四条预览仍可见')
   check('三条预览之后的新回复仍显示在原楼',
     await evaluate(`${root}.innerText.includes('第四条预览仍可见')`))
+  await submit(root, '展开后加载的自有回复')
 
   const open = `[...${root}.querySelectorAll('button')].find(button => button.textContent.includes('条回复'))`
   assert(await evaluate(`!!${open}`), '热评缺少展开入口')
@@ -254,6 +292,14 @@ export async function mockInvoke(command, args) {
   if (expandedReady) await submit(expanded, newReply)
   check('展开后回楼中楼，新回复保留在已展开的列表',
     expandedReady && await evaluate(`${root}.innerText.includes(${JSON.stringify(newReply)})`))
+
+  const nested = `${expanded}.querySelector('[data-comment-depth="2"]')`
+  assert(await waitFor(`!!${nested}`), '展开后未载入第二层回复')
+  const nestedId = await evaluate(`${nested}.dataset.commentId`)
+  await evaluate(`[...${nested}.querySelectorAll('button')].find(button => button.textContent === '删除').click()`)
+  check('删除深层回复后移除原行，展开列表和其他回复仍可见',
+    await waitFor(`!!${expanded} && !${root}.querySelector('[data-comment-id="${nestedId}"]')`) &&
+    await evaluate(`${root}.innerText.includes(${JSON.stringify(newReply)})`))
 
   const removedText = expandedReady ? newReply : '第四条预览仍可见'
   const row = `[...${root}.querySelectorAll('[data-comment-depth="1"]')].find(element =>

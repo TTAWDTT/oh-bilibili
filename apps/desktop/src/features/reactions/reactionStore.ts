@@ -26,7 +26,9 @@ type ReactionStore = {
   /** 无视缓存重新查一次。详情页用：打开时看到的必须是真的。 */
   refresh: (keys: string[]) => Promise<void>
   /** 点赞/取消点赞。返回服务端确认后的新状态；失败返回 null。 */
-  toggleLike: (track: Track, mode?: ReactionMode) => Promise<boolean | null>
+  toggleLike: (track: Track) => Promise<boolean | null>
+  hasConfirmedLike: (key: string) => boolean
+  setLike: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
   toggleFav: (track: Track, mode?: ReactionMode) => Promise<boolean | null>
   addCoin: (track: Track, count: number, alsoLike?: boolean, mode?: ReactionMode) => Promise<boolean>
   /** 收进指定收藏夹后把本地状态点亮点。 */
@@ -60,10 +62,10 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
       return { liked, faved, coins, known }
     })
   },
-  toggleLike: (track, mode = 'single') => {
-    const { key } = track
+  toggleLike: ({ key }) => get().setLike(key, !get().liked[key], 'single'),
+  hasConfirmedLike: (key) => !likeRequests.has(key) && get().liked[key] === true,
+  setLike: (key, next, mode) => {
     const previous = get().liked[key] ?? false
-    const next = !previous
     const requests = likeRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
     const sequence = ++requests.latest
     likeRequests.set(key, requests)
@@ -71,6 +73,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
 
     const pending = requests.pending.then(async () => {
       try {
+        if (mode === 'triple' && requests.confirmed === next) return next
         await ipc.likeSet(key, next)
         requests.confirmed = next
         return next

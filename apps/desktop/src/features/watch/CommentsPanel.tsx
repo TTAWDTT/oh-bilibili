@@ -448,8 +448,10 @@ const CommentRow = memo(function CommentRow({
   const shownReplies = replyChanges
     ? [
         ...replies.filter((reply) => replyChanges.get(reply.id) !== null),
-        ...[...replyChanges.values()].filter((reply): reply is Comment =>
-          reply !== null && !replies.some(({ id }) => id === reply.id)),
+        ...(depth === 0
+          ? [...replyChanges.values()].filter((reply): reply is Comment =>
+              reply !== null && !replies.some(({ id }) => id === reply.id))
+          : []),
       ]
     : replies
 
@@ -631,6 +633,7 @@ const CommentRow = memo(function CommentRow({
               key={r.id || `${c.id}-${r.author}-${r.text.slice(0, 8)}`}
               c={r}
               rootId={rootId}
+              replyChanges={replyChanges}
               depth={depth + 1}
               trackKey={trackKey}
               ownerMid={ownerMid}
