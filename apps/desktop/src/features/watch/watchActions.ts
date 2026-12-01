@@ -34,3 +34,13 @@ export function setBookmarkHandler(next: (() => void) | null): void {
 export function addCurrentBookmark(): void {
   bookmarkHandler?.()
 }
+
+let subtitleSearchHandler: (() => void) | null = null
+
+export function setSubtitleSearchHandler(next: (() => void) | null): void {
+  subtitleSearchHandler = next
+}
+
+export function openSubtitleSearch(): void {
+  subtitleSearchHandler?.()
+}

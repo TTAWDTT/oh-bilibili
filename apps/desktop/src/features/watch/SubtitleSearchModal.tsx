@@ -1,0 +1,91 @@
+import type { SubtitleCue } from '../../shared/lib/ipc'
+import { formatTime } from '../../shared/lib/format'
+import { Modal } from '../../shared/ui/Modal'
+import { filterCues, splitMatches } from './subtitleTools'
+
+/**
+ * 字幕搜索：输入即过滤当前 P 的台词，点一行跳过去，面板留着继续找。
+ * 关掉面板后搜索词不丢，字幕菜单里的导出只导匹配行。
+ */
+export function SubtitleSearchModal({
+  open,
+  cues,
+  query,
+  now,
+  onQuery,
+  onSeek,
+  onClose,
+}: {
+  open: boolean
+  /** 当前 P 的台词；null 表示还在取。 */
+  cues: SubtitleCue[] | null
+  query: string
+  /** 当前播放位置，用来标出正在播的那一行。 */
+  now: number
+  onQuery: (query: string) => void
+  onSeek: (atMs: number) => void
+  onClose: () => void
+}) {
+  const results = cues === null ? [] : filterCues(cues, query)
+  // 台词按开始时间升序，正在播的就是最后一句已经开始的。
+  const activeAt = results.findLast((cue) => cue.at_ms <= now)?.at_ms ?? null
+
+  return (
+    <Modal open={open} title="搜索字幕" description={null} onClose={onClose} width="max-w-lg">
+      <input
+        autoFocus
+        type="search"
+        value={query}
+        onChange={(event) => onQuery(event.target.value)}
+        placeholder="搜台词"
+        aria-label="搜台词"
+        className="t w-full rounded-[4px] border border-[var(--line)] bg-[var(--ga1)] px-3 py-2 text-[13px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-2)] focus:border-[var(--accent)]"
+      />
+      {cues === null ? (
+        <p className="mt-3 text-[12px] text-[var(--text-3)]">正在取字幕</p>
+      ) : cues.length === 0 ? (
+        <p className="mt-3 text-[12px] text-[var(--text-3)]">这条视频没有字幕</p>
+      ) : (
+        <>
+          <div data-subtitle-count className="num mt-3 px-2 text-[11px] text-[var(--text-3)]">
+            {results.length} 条结果
+          </div>
+          <ol className="mt-1 max-h-[50vh] overflow-y-auto pb-1">
+            {results.map((cue) => {
+              const on = cue.at_ms === activeAt
+              return (
+                <li key={cue.at_ms}>
+                  <button
+                    type="button"
+                    data-subtitle-row
+                    data-subtitle-at={cue.at_ms}
+                    aria-current={on ? 'true' : undefined}
+                    onClick={() => onSeek(cue.at_ms)}
+                    className={`t flex w-full items-baseline gap-2 rounded-[4px] px-2 py-1 text-left ${
+                      on ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--panel-alt)]'
+                    }`}
+                  >
+                    <span className={`num shrink-0 text-[11px] ${on ? 'text-[var(--accent)]' : 'text-[var(--text-3)]'}`}>
+                      {formatTime(cue.at_ms)}
+                    </span>
+                    <span className={`min-w-0 text-[12px] ${on ? 'text-[var(--accent)]' : 'text-[var(--text-1)]'}`}>
+                      {splitMatches(cue.text, query).map((part, index) =>
+                        part.hit ? (
+                          <mark key={index} className="bg-transparent font-medium text-[var(--accent-strong)]">
+                            {part.text}
+                          </mark>
+                        ) : (
+                          part.text
+                        ),
+                      )}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+        </>
+      )}
+    </Modal>
+  )
+}

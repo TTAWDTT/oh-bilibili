@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict'
+import { filterCues, splitMatches, toPlainText, toSrt } from '../apps/desktop/src/features/watch/subtitleTools.ts'
+
+const cues = [
+  { at_ms: 0, end_ms: 2400, text: '预览字幕第一句' },
+  { at_ms: 62_345, end_ms: 65_000, text: 'Hello World 第二句' },
+  { at_ms: 3_600_000, end_ms: 3_601_500, text: '第三句' },
+]
+
+const srt = toSrt(cues)
+assert.equal(
+  srt,
+  '1\r\n00:00:00,000 --> 00:00:02,400\r\n预览字幕第一句\r\n' +
+    '\r\n2\r\n00:01:02,345 --> 00:01:05,000\r\nHello World 第二句\r\n' +
+    '\r\n3\r\n01:00:00,000 --> 01:00:01,500\r\n第三句\r\n',
+  'SRT 序号从 1 起，时间码 HH:MM:SS,mmm，块之间空一行',
+)
+assert.equal(srt.replace(/\r\n/g, '').includes('\n'), false, 'SRT 行尾只用 CRLF')
+assert.equal(toSrt([]), '', '没有台词时是空文件')
+
+assert.equal(
+  toPlainText(cues),
+  '[00:00] 预览字幕第一句\n[01:02] Hello World 第二句\n[60:00] 第三句',
+  '纯文本每行 [mm:ss] 台词',
+)
+assert.equal(toPlainText([]), '', '没有台词时是空文件')
+
+assert.deepEqual(filterCues(cues, '第二句'), [cues[1]], '按关键词过滤')
+assert.deepEqual(filterCues(cues, 'hello'), [cues[1]], '英文不分大小写')
+assert.deepEqual(filterCues(cues, '  '), cues, '空关键词返回全部')
+assert.deepEqual(filterCues(cues, '没有的词'), [], '没命中就是空')
+
+assert.deepEqual(
+  splitMatches('预览字幕第一句', '字幕'),
+  [{ text: '预览', hit: false }, { text: '字幕', hit: true }, { text: '第一句', hit: false }],
+  '按命中切段',
+)
+assert.deepEqual(
+  splitMatches('Hello hello', 'HELLO'),
+  [
+    { text: 'Hello', hit: true },
+    { text: ' ', hit: false },
+    { text: 'hello', hit: true },
+  ],
+  '一处以上的命中各自标出',
+)
+assert.deepEqual(splitMatches('abc', ''), [{ text: 'abc', hit: false }], '空关键词不切')
+assert.deepEqual(splitMatches('abc', 'x'), [{ text: 'abc', hit: false }], '没命中不切')
+assert.deepEqual(splitMatches('字幕', '字幕'), [{ text: '字幕', hit: true }], '整句命中')
+
+console.log('subtitle tools ok')

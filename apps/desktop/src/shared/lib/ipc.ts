@@ -550,6 +550,11 @@ export function saveNoteMarkdown(name: string, content: string): Promise<string>
   return call<string>('save_note_markdown', { name, content })
 }
 
+/** 把字幕写成 SRT 或纯文本，放到 ~/Documents/oh-bilibili，返回落盘路径。 */
+export function saveSubtitleText(name: string, content: string, extension: 'srt' | 'txt'): Promise<string> {
+  return call<string>('save_subtitle_text', { name, content, extension })
+}
+
 /** 加入或移出稍后再看。 */
 export function watchLaterSet(key: string, on: boolean): Promise<null> {
   return call<null>('watch_later_set', { key, on })

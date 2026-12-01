@@ -24,6 +24,9 @@ import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
+import { SubtitleSearchModal } from './SubtitleSearchModal'
+import { filterCues, toPlainText, toSrt } from './subtitleTools'
+import { setSubtitleSearchHandler } from './watchActions'
 import './watch-player.css'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import type { ShakaGlobal, ShakaPlayer } from './shaka'
@@ -63,6 +66,9 @@ const cssColor = (value: number): string => `#${value.toString(16).padStart(6, '
 const QUALITY_KEY = 'bilimusic.quality'
 const QUALITY_ID_KEY = 'bilimusic.quality.id'
 const QUALITY_AUTO_KEY = 'bilimusic.quality.auto'
+
+/** 字幕菜单里不选轨、只做一件事的三项：搜索、导出 SRT、导出文本。 */
+const SUBTITLE_TOOL_ITEM = 't press px-3 py-1 text-left text-[12px] text-white/85 hover:bg-white/10'
 
 /** 没手动选过档就是自动；手选一次以后按那一档走，直到用户点回「自动」。 */
 function loadQualityAuto(): boolean {
@@ -316,6 +322,9 @@ export function WatchPlayer({
    */
   const [subTrack, setSubTrack] = useState<string | null>(null)
   const [subCues, setSubCues] = useState<ipc.SubtitleCue[] | null>(null)
+  /** 搜索面板开着。关掉后台词和搜索词都留着，菜单里的导出还要按搜索词筛。 */
+  const [subSearchOpen, setSubSearchOpen] = useState(false)
+  const [subQuery, setSubQuery] = useState('')
   const [draft, setDraft] = useState('')
   /** 发弹幕的位置；颜色跨视频沿用设置里的偏好。 */
   const [draftMode, setDraftMode] = useState(1)
@@ -850,13 +859,13 @@ export function WatchPlayer({
   const controlsVisible = !playing || controls || overControls || focusedControl || scrub !== null ||
     (menu !== null && (cinema || menu !== 'danmaku'))
   useEffect(() => {
-    // 字幕也使用播放时间，收起控制条时仍要继续换句。
-    if (!controlsVisible && subTrack === null) return
+    // 字幕也使用播放时间，收起控制条时仍要继续换句；搜索面板开着时要标出正在播的那一行。
+    if (!controlsVisible && subTrack === null && !subSearchOpen) return
     const timer = window.setInterval(() => {
       if (pendingSeek.current === null) setNow(Math.round(localPlayhead()))
     }, 250)
     return () => window.clearInterval(timer)
-  }, [controlsVisible, subTrack])
+  }, [controlsVisible, subTrack, subSearchOpen])
 
   const duration = data.duration_ms || track.duration_ms || 0
   const percent = Math.min(100, (now / Math.max(1, duration)) * 100)
@@ -880,7 +889,8 @@ export function WatchPlayer({
 
   /** 当前该显示哪句字幕。台词按开始时间升序，取最后一条已经开始的。 */
   const cue = (() => {
-    if (!subCues || subCues.length === 0) return null
+    // 搜索面板取来的台词也放在 subCues 里，没开字幕时不能顺带显示到画面上。
+    if (subTrack === null || !subCues || subCues.length === 0) return null
     const at = now
     let lo = 0
     let hi = subCues.length - 1
@@ -899,27 +909,64 @@ export function WatchPlayer({
     return hit && at <= hit.end_ms ? hit : null
   })()
 
+  /** 在途的字幕请求编号。换轨、换 P 或再取一次时作废旧响应，迟到的默认轨不能盖掉刚选的轨。 */
+  const subRequest = useRef(0)
+  const loadSubCues = async (lan: string | null): Promise<ipc.SubtitleCue[]> => {
+    const request = ++subRequest.current
+    setSubCues(null)
+    try {
+      const cues = await ipc.watchSubtitles(track.key, lan, cid)
+      if (request === subRequest.current) setSubCues(cues)
+      return cues
+    } catch (cause) {
+      if (request === subRequest.current) setSubCues([])
+      throw cause
+    }
+  }
+
   // 打开字幕时取台词；关掉就清空，避免下次换轨还显示旧的一轨。
   useEffect(() => {
     if (subTrack === null) {
+      subRequest.current += 1
       setSubCues(null)
       return
     }
-    let cancelled = false
-    setSubCues(null)
-    void ipc
-      .watchSubtitles(track.key, subTrack, cid)
-      .then((cues) => {
-        if (!cancelled) setSubCues(cues)
-      })
-      .catch(() => {
-        if (!cancelled) setSubCues([])
-      })
-    return () => {
-      cancelled = true
-    }
+    void loadSubCues(subTrack).catch(() => {})
     // 字幕按 P 分，切 P 必须重取：语言代码通常一样，少了 cid 就会一直挂着上一集。
   }, [subTrack, track.key, cid])
+
+  // 换 P：搜索面板关掉，上一 P 的搜索词不带走。
+  useEffect(() => {
+    setSubSearchOpen(false)
+    setSubQuery('')
+  }, [cid])
+
+  /** 搜索要看台词：没开字幕就按后端默认（中文优先）取一份，没有字幕轨的视频取回来就是空的。 */
+  const openSubtitleSearch = (): void => {
+    setMenu(null)
+    setSubSearchOpen(true)
+    if (subCues === null) void loadSubCues(subTrack).catch(() => {})
+  }
+
+  const exportSubtitles = async (extension: 'srt' | 'txt'): Promise<void> => {
+    finishMenuSelection()
+    try {
+      const cues = subCues ?? (await loadSubCues(subTrack))
+      const lines = filterCues(cues, subQuery)
+      const content = extension === 'srt' ? toSrt(lines) : toPlainText(lines)
+      const path = await ipc.saveSubtitleText(`${track.title} [${track.key}]`, content, extension)
+      toastDone('字幕已导出', path)
+    } catch (cause) {
+      toastFailure('导出字幕', cause)
+    }
+  }
+
+  const openSearchRef = useRef(openSubtitleSearch)
+  openSearchRef.current = openSubtitleSearch
+  useEffect(() => {
+    setSubtitleSearchHandler(() => openSearchRef.current())
+    return () => setSubtitleSearchHandler(null)
+  }, [])
 
   const pageTitle = data.pages.find((page) => page.no === currentPage)?.title ?? ''
 
@@ -1559,6 +1606,7 @@ export function WatchPlayer({
             ['D', '弹幕开 / 关'],
             ['F', '全屏 / 退出'],
             ['W', '网页全屏 / 退出'],
+            ['/', '搜索字幕'],
             ['Esc', '退出全屏或收起右栏'],
             ['右键', '截图 / 快捷键'],
           ].map(([key, action]) => (
@@ -1574,6 +1622,15 @@ export function WatchPlayer({
           ))}
         </dl>
       </Modal>
+      <SubtitleSearchModal
+        open={subSearchOpen}
+        cues={subCues}
+        query={subQuery}
+        now={now}
+        onQuery={setSubQuery}
+        onSeek={(at) => void seekTo(at / duration)}
+        onClose={() => setSubSearchOpen(false)}
+      />
 
       <div
         data-watch-overlay
@@ -1809,6 +1866,23 @@ export function WatchPlayer({
                       {t.label || t.lan}
                     </button>
                   ))}
+                  <div className="my-1 border-t border-white/10" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      finishMenuSelection()
+                      openSubtitleSearch()
+                    }}
+                    className={SUBTITLE_TOOL_ITEM}
+                  >
+                    搜索字幕
+                  </button>
+                  <button type="button" onClick={() => void exportSubtitles('srt')} className={SUBTITLE_TOOL_ITEM}>
+                    导出 SRT
+                  </button>
+                  <button type="button" onClick={() => void exportSubtitles('txt')} className={SUBTITLE_TOOL_ITEM}>
+                    导出文本
+                  </button>
                 </div>
               ) : null}
             </div>

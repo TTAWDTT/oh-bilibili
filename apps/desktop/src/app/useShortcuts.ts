@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { usePlayerStore } from '../features/player/playerStore'
 import { useDanmakuSettings } from '../features/player/danmakuSettings'
 import { readPlayhead } from '../shared/lib/playhead'
-import { addCurrentBookmark, watchFav } from '../features/watch/watchActions'
+import { addCurrentBookmark, openSubtitleSearch, watchFav } from '../features/watch/watchActions'
 import { useAppStore } from './appStore'
 
 const TEXT_ENTRY = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
@@ -34,7 +34,7 @@ function seekBy(delta: number): void {
 
 /**
  * 全局快捷键：空格播放/暂停、←/→ 快退快进 5 秒、↑/↓ 音量、D 弹幕、M 静音、
- * F/W 全屏、Esc 收栏、⌘K 搜歌。
+ * F/W 全屏、Esc 收栏、⌘K 搜歌、⌘F 或 / 搜字幕。
  * 放在 window 上而不是某个组件里，这样焦点在页面任何角落都成立。
  */
 export function useShortcuts(): void {
@@ -55,6 +55,13 @@ export function useShortcuts(): void {
         if (modalOpen) return
         event.preventDefault()
         useAppStore.getState().focusSearch()
+        return
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        // 和 ⌘K 一样：模态开着就让路。只在观看页接，别的地方不拦。
+        if (modalOpen || useAppStore.getState().view.kind !== 'watch') return
+        event.preventDefault()
+        openSubtitleSearch()
         return
       }
       if (event.key === 'Escape') {
@@ -126,6 +133,9 @@ export function useShortcuts(): void {
       } else if (key === 'b' && useAppStore.getState().view.kind === 'watch' && !event.repeat) {
         event.preventDefault()
         addCurrentBookmark()
+      } else if (key === '/' && useAppStore.getState().view.kind === 'watch') {
+        event.preventDefault()
+        openSubtitleSearch()
       } else if (key === 'm' && player.snapshot?.track) {
         // M 静音；再按一次回到静音前的音量。
         event.preventDefault()

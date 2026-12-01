@@ -64,7 +64,10 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     }
 
     document.addEventListener('keydown', onKey)
-    const timer = window.setTimeout(() => panelRef.current?.focus(), 0)
+    // 子元素带 autoFocus 时 React 已经聚焦好了，别再把焦点抢回面板本身。
+    const timer = window.setTimeout(() => {
+      if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus()
+    }, 0)
     return () => {
       document.removeEventListener('keydown', onKey)
       window.clearTimeout(timer)
