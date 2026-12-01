@@ -239,6 +239,7 @@ mod tests {
         let audio = AudioStream {
             url: format!("{origin}/audio"),
             quality: Quality::K132,
+            backup: None,
             bandwidth: 132_000,
         };
         let cid = 24;

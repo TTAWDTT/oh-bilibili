@@ -1,0 +1,107 @@
+import { useEffect, useState, type RefObject } from 'react'
+import { Icon } from '../../shared/ui/Icon'
+
+function sample(video: HTMLVideoElement) {
+  const quality = video.getVideoPlaybackQuality?.()
+  const webkit = video as HTMLVideoElement & { webkitDroppedFrameCount?: number; webkitDecodedFrameCount?: number }
+  let buffered = 0
+  for (let i = 0; i < video.buffered.length; i++) {
+    if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) {
+      buffered = video.buffered.end(i) - video.currentTime
+      break
+    }
+  }
+  return {
+    width: video.videoWidth, height: video.videoHeight, buffered, rate: video.playbackRate,
+    dropped: quality?.droppedVideoFrames ?? webkit.webkitDroppedFrameCount ?? 0,
+    frames: quality?.totalVideoFrames ?? webkit.webkitDecodedFrameCount ?? 0,
+    offline: !navigator.onLine, decodeError: video.error?.code === MediaError.MEDIA_ERR_DECODE,
+  }
+}
+
+export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, onOpen, buffering, waitingForAudio, localAudio, loading,
+  recovering, error, canSwitch, lowerQuality, onSwitch, onLower, onReload, onClose }: {
+  videoRef: RefObject<HTMLVideoElement | null>
+  source: string
+  quality: string
+  open: boolean
+  playing: boolean
+  onOpen: () => void
+  buffering: boolean
+  waitingForAudio: boolean
+  localAudio: boolean
+  loading: boolean
+  recovering: string | null
+  error: string | null
+  canSwitch: boolean
+  lowerQuality: string | undefined
+  onSwitch: () => void
+  onLower: () => void
+  onReload: () => void
+  onClose: () => void
+}) {
+  const [stats, setStats] = useState<ReturnType<typeof sample> | null>(null)
+  const [dropping, setDropping] = useState(false)
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !(open || playing || buffering || loading || waitingForAudio)) return
+    let previous = sample(video)
+    setStats(previous)
+    setDropping(false)
+    const timer = window.setInterval(() => {
+      const next = sample(video)
+      const dropped = next.dropped - previous.dropped
+      const frames = next.frames - previous.frames
+      setDropping(dropped >= 3 && dropped >= frames * 0.1 && next.buffered >= 1)
+      if (open || buffering || loading || waitingForAudio) setStats(next)
+      previous = next
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [videoRef, source, open, playing, buffering, loading, waitingForAudio])
+
+  let reason = '播放就绪'
+  if (recovering) reason = recovering
+  else if (stats?.decodeError) reason = '当前视频无法解码'
+  else if (waitingForAudio && localAudio) reason = '正在读取本地音频'
+  else if (stats?.offline && (buffering || loading || waitingForAudio || error)) reason = '网络已断开'
+  else if (error) reason = error
+  else if (dropping) reason = '画面已缓冲，解码时持续丢帧'
+  else if (buffering && stats && stats.buffered < 1) reason = '正在等网络送来画面'
+  else if (waitingForAudio) reason = '正在准备网络音轨'
+  else if (loading || buffering) reason = '正在准备画面'
+
+  if (!open) {
+    if (error || !(buffering || loading || recovering || waitingForAudio || (playing && dropping))) return null
+    return (
+      <div className={dropping ? 'pointer-events-none absolute left-3 top-3 z-10' : 'pointer-events-none absolute inset-0 z-10 flex items-center justify-center'}>
+        <button type="button" onClick={onOpen} className="pointer-events-auto flex items-center gap-2 rounded bg-black/70 px-3 py-2 text-[12px] text-white">
+          {!dropping && <span aria-hidden className="bili-buffer-spin h-4 w-4 rounded-full border-2 border-white/25 border-t-white" />}
+          {reason} · 播放诊断
+        </button>
+      </div>
+    )
+  }
+
+  const button = 't rounded border border-white/25 px-2 py-1 text-[11px] hover:bg-white/15 disabled:opacity-40'
+  return (
+    <section aria-label="播放诊断" data-playback-diagnostics
+      className="absolute left-3 top-3 z-30 max-h-[calc(100%-24px)] max-w-[calc(100%-24px)] overflow-auto rounded-md bg-black/85 px-3 py-2 text-[12px] text-white shadow-md">
+      <header className="flex items-center justify-between gap-4">
+        <strong>播放诊断</strong>
+        <button type="button" onClick={onClose} aria-label="关闭播放诊断" className="rounded p-1 hover:bg-white/15"><Icon name="close" size={14} /></button>
+      </header>
+      <p role="status" className="my-1">{reason}</p>
+      {stats && (
+        <div className="num text-[11px] leading-5 text-white/70">
+          <div>{stats.width ? `${stats.width}×${stats.height} · ` : ''}{quality} · {stats.rate}×</div>
+          <div>已缓冲 {stats.buffered.toFixed(1)} 秒 · 已丢 {stats.dropped} 帧</div>
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {canSwitch && <button type="button" disabled={!!recovering} className={button} onClick={onSwitch}>换线路</button>}
+        {lowerQuality && <button type="button" disabled={!!recovering} className={button} onClick={onLower}>降至 {lowerQuality}</button>}
+        <button type="button" disabled={!!recovering} className={button} onClick={onReload}>重新加载</button>
+      </div>
+    </section>
+  )
+}
