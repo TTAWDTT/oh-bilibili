@@ -1246,10 +1246,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
                 { mid: 9004, name: '一个很长的合作成员昵称用来验证换行', face: null, title: '动画' },
               ],
         // 预览模式不真的取流，播放器会落到错误层；这里给一个不存在的本机地址。
-        manifest_url: `http://127.0.0.1:1/m/${track.key}-${currentPage}.mpd`,
+        manifest_url: `http://127.0.0.1:1/m/${track.key}-${currentPage}${args.backup_line ? '-backup' : ''}.mpd`,
+        has_backup: !new URLSearchParams(location.search).has('singleLine'),
+        on_backup: Boolean(args.backup_line),
         // 观看页拿到的 duration 是当前这一 P 的时长，不是整条投稿的总长。
         duration_ms: pages.find((entry) => entry.no === currentPage)?.duration_ms ?? track.duration_ms ?? 30_000,
-        qualities: [{ id: 80, label: '1080P', height: 1080, bandwidth: 2_400_000 }],
+        qualities: [
+          { id: 80, label: '1080P', width: 1920, height: 1080, bandwidth: 2_400_000 },
+          { id: 64, label: '720P', width: 1280, height: 720, bandwidth: 1_200_000 },
+        ],
         audio_quality: 192,
       }
     }

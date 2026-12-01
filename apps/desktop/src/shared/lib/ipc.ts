@@ -981,7 +981,8 @@ export function watchOpen(
   key: string,
   page?: number,
   resumeAt?: number,
-  { paused = false, preserveListenQueue = false, continueAudio = false, localResume }: {
+  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, localResume }: {
+    backupLine?: boolean
     paused?: boolean
     preserveListenQueue?: boolean
     continueAudio?: boolean
@@ -995,6 +996,7 @@ export function watchOpen(
     paused,
     preserve_listen_queue: preserveListenQueue,
     continue_audio: continueAudio,
+    backup_line: backupLine,
     local_resume: localResume ?? null,
   })
 }

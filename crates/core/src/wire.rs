@@ -380,6 +380,8 @@ pub struct WatchView {
     pub staff: Vec<StaffView>,
     /// 清单的完整地址，已经带上本机代理端口。
     pub manifest_url: String,
+    pub has_backup: bool,
+    pub on_backup: bool,
     pub duration_ms: u64,
     pub qualities: Vec<crate::dash_bridge::QualityOption>,
     pub audio_quality: Option<u16>,
