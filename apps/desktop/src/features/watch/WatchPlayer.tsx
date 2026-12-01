@@ -23,7 +23,7 @@ import { usePlayerStore } from '../player/playerStore'
 import { MediaButton } from '../player/MediaButton'
 import { VolumeControl } from '../player/VolumeControl'
 import { AudioEffectsButton } from '../player/AudioEffectsButton'
-import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
@@ -256,6 +256,8 @@ export function WatchPlayer({
   onPage,
   resumeAt,
   commentSeek,
+  recovering,
+  onRecover,
   chapters: chapterMeta,
   liked,
   faved,
@@ -286,6 +288,8 @@ export function WatchPlayer({
   /** 上次看到的位置，毫秒。太靠前或太靠后播放器会自己放弃。 */
   resumeAt: number | null
   commentSeek: boolean
+  recovering: string | null
+  onRecover: (backup: boolean, at: number, paused: boolean) => void
   /** UP 主设的章节；空表时退回简介里的时间戳。 */
   chapters: Chapter[]
   liked: boolean
@@ -722,6 +726,7 @@ export function WatchPlayer({
       return
     }
     let cancelled = false
+    setError(null)
     setBuffering(false)
     void (async () => {
       try {
@@ -784,7 +789,10 @@ export function WatchPlayer({
             .filter((t) => (t.height ?? 0) < preferred)
             .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]
           const match = exact ?? lower
-          if (match) player.selectVariantTrack(match, true)
+          if (match) {
+            player.configure?.({ abr: { enabled: false } })
+            player.selectVariantTrack(match, true)
+          }
           // 没有匹配到就没有「退档成功」可言，别再把它当成当前档。
           else wantHeight.current = 0
         }
@@ -841,7 +849,9 @@ export function WatchPlayer({
           )[0]
         : same.sort((a, b) => (b.bandwidth ?? 0) - (a.bandwidth ?? 0))[0]
     if (!best) return
+    player.configure?.({ abr: { enabled: false } })
     player.selectVariantTrack(best, true)
+    currentHeight.current = q.height
     setActiveId(q.id)
     setQualityAuto(false)
     saveQualityAuto(false)
@@ -1045,14 +1055,6 @@ export function WatchPlayer({
   /** 镜像画面只翻转视频元素，弹幕和字幕保持正向。 */
   const [mirror, setMirror] = useState(false)
   const [statsOn, setStatsOn] = useState(false)
-  const [stats, setStats] = useState<{
-    width: number
-    height: number
-    dropped: number
-    buffer: number
-    rate: number
-  } | null>(null)
-
   useEffect(() => {
     if (!shotMenu) return
     const close = (event: MouseEvent): void => {
@@ -1064,29 +1066,30 @@ export function WatchPlayer({
     return () => document.removeEventListener('mousedown', close)
   }, [shotMenu])
 
-  useEffect(() => {
-    if (!statsOn) {
-      setStats(null)
-      return
+  const localAudio = usePlayerStore((state) => state.snapshot?.track?.key === track.key && state.snapshot.local)
+  const recover = (backup: boolean): void => {
+    const snap = usePlayerStore.getState().snapshot
+    const current = snap?.track?.key === track.key && (!snap.page || snap.page.no === currentPage)
+    const at = current && (snap.phase === 'playing' || snap.phase === 'paused')
+      ? localPlayhead()
+      : (videoRef.current?.currentTime ?? 0) * 1000 || (current ? localPlayhead() : 0) || resumeAt || 0
+    onRecover(backup, Math.round(at), current && snap.phase === 'paused')
+  }
+  const activeHeight = statsOn ? playerRef.current?.getVariantTracks().find((variant) => variant.active)?.height : undefined
+  const lowerQuality = statsOn ? [...data.qualities].sort((a, b) => b.height - a.height)
+    .find((q) => q.height < (activeHeight || currentHeight.current || data.qualities[0]?.height || 0)) : undefined
+  const lower = (): void => {
+    if (!lowerQuality) return
+    if (ready && !error && playerRef.current?.getVariantTracks().some((variant) => variant.height === lowerQuality.height)) {
+      pickQuality(lowerQuality)
+    } else {
+      saveQualityAuto(false)
+      saveQualityId(lowerQuality.id)
+      saveQualityHeight(lowerQuality.height)
+      setQualityAuto(false)
+      recover(data.on_backup)
     }
-    const refresh = (): void => {
-      const video = videoRef.current
-      if (!video) return
-      const end = video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0
-      setStats({
-        width: video.videoWidth,
-        height: video.videoHeight,
-        dropped:
-          (video as HTMLVideoElement & { webkitDroppedFrameCount?: number })
-            .webkitDroppedFrameCount ?? 0,
-        buffer: Math.max(0, end - video.currentTime),
-        rate: video.playbackRate,
-      })
-    }
-    refresh()
-    const timer = window.setInterval(refresh, 1000)
-    return () => window.clearInterval(timer)
-  }, [statsOn])
+  }
 
   const copyWatchLink = (): void => {
     setShotMenu(null)
@@ -1306,33 +1309,17 @@ export function WatchPlayer({
           ) : null}
         </div>
       ) : null}
-      {!ready && !error ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35">
-          <BiliLoader label="正在取流…" />
-        </div>
-      ) : null}
-      {ready && (buffering || audioLoading) && !ended && !error ? (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-white/85">
-          <span className="bili-buffer-spin h-9 w-9 rounded-full border-2 border-white/25 border-t-white" />
-          <span className="text-[12px]">正在缓冲…</span>
-        </div>
-      ) : null}
       {error && !forceEnded ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 px-6 text-center text-[13px] text-white">
           <span>{error}</span>
           <button
             type="button"
-            onClick={() => {
-              wantHeight.current = 0
-              currentHeight.current = 0
-              setError(null)
-              setLoadedData(null)
-              setRetry((n) => n + 1)
-            }}
+            onClick={() => recover(data.on_backup)}
             className="t press mt-1 rounded-full border border-white/30 px-3 py-1 text-[12px] text-white hover:border-white/70"
           >
             重试
           </button>
+          <button type="button" onClick={() => setStatsOn(true)} className="text-[12px] underline underline-offset-2">播放诊断</button>
         </div>
       ) : null}
 
@@ -1649,7 +1636,7 @@ export function WatchPlayer({
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
-            视频统计信息
+            播放诊断
             <span className="text-[11px] text-white/35">{statsOn ? '✓' : ''}</span>
           </button>
           <button
@@ -1665,17 +1652,15 @@ export function WatchPlayer({
           </button>
         </div>
       ) : null}
-      {statsOn && stats ? (
-        <div className="pointer-events-none absolute left-3 top-3 z-30 rounded-[4px] bg-black/70 px-3 py-2 font-mono text-[11px] leading-[18px] text-white/90">
-          <div>分辨率　{stats.width}×{stats.height}</div>
-          <div>
-            画质　　{qualityAuto ? '自动' : (data.qualities.find((q) => q.id === activeId)?.label ?? '—')}
-          </div>
-          <div>丢帧　　{stats.dropped}</div>
-          <div>缓冲　　{stats.buffer.toFixed(1)} s</div>
-          <div>倍速　　{stats.rate}×</div>
-        </div>
-      ) : null}
+      {(!ended || statsOn) && (
+        <PlaybackDiagnostics videoRef={videoRef} source={data.manifest_url} open={statsOn}
+          playing={playing} onOpen={() => setStatsOn(true)}
+          quality={`${qualityAuto ? '自动画质' : data.qualities.find((q) => q.id === activeId)?.label ?? '手动画质'} · ${data.on_backup ? '备用线路' : '主线路'}`}
+          buffering={buffering} waitingForAudio={audioLoading} localAudio={!!localAudio} loading={!ready}
+          recovering={recovering} error={error} canSwitch={data.has_backup} lowerQuality={lowerQuality?.label}
+          onSwitch={() => recover(!data.on_backup)} onLower={lower} onReload={() => recover(data.on_backup)}
+          onClose={() => setStatsOn(false)} />
+      )}
       <Modal
         open={helpOpen}
         title="播放器快捷键"

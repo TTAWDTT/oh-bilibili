@@ -11,6 +11,7 @@ use serde::Deserialize;
 pub struct VideoStream {
     pub id: u32,
     pub url: String,
+    pub backup: Option<String>,
     pub bandwidth: u64,
     pub codecs: String,
     pub width: u32,
@@ -30,6 +31,9 @@ struct RawVideo {
     base_url: Option<String>,
     #[serde(rename = "baseUrl", default)]
     base_url_camel: Option<String>,
+    backup_url: Option<Vec<String>>,
+    #[serde(rename = "backupUrl")]
+    backup_url_camel: Option<Vec<String>>,
     bandwidth: u64,
     codecs: String,
     width: u32,
@@ -42,9 +46,13 @@ struct RawVideo {
 
 impl From<RawVideo> for VideoStream {
     fn from(r: RawVideo) -> VideoStream {
+        let url = r.base_url_camel.or(r.base_url).unwrap_or_default();
+        let backup = r.backup_url_camel.into_iter().chain(r.backup_url).flatten()
+            .find(|candidate| !candidate.is_empty() && candidate != &url);
         VideoStream {
             id: r.id,
-            url: r.base_url_camel.or(r.base_url).unwrap_or_default(),
+            url,
+            backup,
             bandwidth: r.bandwidth,
             codecs: r.codecs,
             width: r.width,
@@ -69,6 +77,14 @@ pub struct SegmentBase {
 pub fn playable_tracks(video: &[VideoStream]) -> Vec<&VideoStream> {
     let avc: Vec<_> = video.iter().filter(|v| v.codecs.starts_with("avc1")).collect();
     if avc.is_empty() { video.iter().collect() } else { avc }
+}
+
+pub fn backup_tracks(video: &[VideoStream]) -> Vec<VideoStream> {
+    playable_tracks(video).into_iter().filter_map(|track| {
+        let mut stream = track.clone();
+        stream.url = stream.backup.take()?;
+        Some(stream)
+    }).collect()
 }
 
 /// 生成只含视频轨的 MPD。
@@ -123,6 +139,25 @@ mod tests {
         let raw = include_str!("../tests/fixtures/dash.json");
         let value: serde_json::Value = serde_json::from_str(raw).expect("fixture 可解析");
         serde_json::from_value(value["video"].clone()).expect("视频轨可解析")
+    }
+
+    #[test]
+    fn 备用清单只使用实际不同的线路() {
+        let main = fixture();
+        let backups = backup_tracks(&main);
+        assert!(!backups.is_empty());
+        let mpd = to_video_mpd(&backups, 20_000, |source| {
+            assert!(!main.iter().any(|track| source == track.url));
+            assert!(main.iter().any(|track| track.backup.as_deref() == Some(source)));
+            "http://127.0.0.1:9/m/alternate".into()
+        });
+        assert!(mpd.contains("/alternate"));
+        assert!(!mpd.contains("https://"));
+        let mut primary_only = main;
+        for track in &mut primary_only {
+            track.backup = None;
+        }
+        assert!(backup_tracks(&primary_only).is_empty());
     }
 
     #[test]

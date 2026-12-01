@@ -172,6 +172,29 @@ mod download_restore_tests {
         include_bytes!("../../audio/tests/fixtures/fragmented.m4s")
     }
 
+    #[tokio::test]
+    async fn 离线本地搜索只读保存会话对应的账号() {
+        let dir = temp_dir("local-search-account");
+        let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
+        let groups = vec![crate::wire::SearchGroup { label: "收藏 · 物理".into(), tracks: vec![track("BVNOTE")] }];
+        let serialized = serde_json::to_string(&groups).unwrap();
+        engine.library.set_setting("local_search_cloud_17", &serialized).unwrap();
+        engine.source.import_cookies(&[("DedeUserID".into(), "17".into()), ("SESSDATA".into(), "fixture".into())]);
+        engine.library.upsert_track(&track("BVNOTE")).unwrap();
+        engine.mark_search_cloud_changed();
+        let found = engine.local_search_catalog(vec!["BVNOTE".into()]).unwrap();
+        assert_eq!(found.cloud.unwrap()[0].label, "收藏 · 物理");
+        assert!(found.cloud_changed);
+        assert_eq!(found.note_tracks[0].key.as_opaque(), "BVNOTE");
+        assert!(engine.save_local_search_cloud(18, groups).is_err());
+        engine.auth_logout().await;
+        assert!(engine.local_search_catalog(Vec::new()).unwrap().cloud.is_none());
+        engine.source.import_cookies(&[("DedeUserID".into(), "18".into()), ("SESSDATA".into(), "fixture".into())]);
+        assert!(engine.local_search_catalog(Vec::new()).unwrap().cloud.is_none());
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn 下载记录重开后按磁盘现状恢复() {
         let dir = temp_dir("download-restore");
@@ -1962,6 +1985,7 @@ mod queue_restore_tests {
 
 #[derive(Default)]
 pub struct WatchOptions {
+    pub backup_line: bool,
     pub paused: bool,
     pub preserve_listen_queue: bool,
     pub continue_audio: bool,
@@ -2399,7 +2423,7 @@ impl Engine {
             self.persist_queue();
             return Ok(snapshot);
         }
-        self.start_playback(&track, false, None, resume).await
+        self.start_playback(&track, false, None, resume, false).await
     }
 
     pub async fn play_queue_index(
@@ -2421,6 +2445,7 @@ impl Engine {
         paused: bool,
         watch_duration: Option<Millis>,
         history_resume: Option<HistoryResume>,
+        backup_line: bool,
     ) -> Result<PlayerSnapshot, WireError> {
         let key = &track.key;
         self.discard_resume_for_other_track(Some(key));
@@ -2432,7 +2457,7 @@ impl Engine {
             track: track.clone(),
         });
 
-        match self.fetch_and_load(key, token, history_resume.map(|r| r.page)).await {
+        match self.fetch_and_load(key, token, history_resume.map(|r| r.page), backup_line).await {
             Ok(prepared) => {
                 let resume = match history_resume {
                     Some(target) if self.active_page(key).is_some_and(|p| p.no == target.page) => target.position_ms,
@@ -2697,7 +2722,7 @@ impl Engine {
             let track = detail.track.clone();
             tokio::spawn(async move {
                 if engine.watch_gate.is_current(generation) {
-                    let _ = engine.start_playback(&track, options.paused, Some(duration), None).await;
+                    let _ = engine.start_playback(&track, options.paused, Some(duration), None, options.backup_line).await;
                 }
             });
         }
@@ -2711,12 +2736,16 @@ impl Engine {
             Some(tracks) => tracks,
             None => self.source.dash_video_at(key, page_cid).await?,
         };
+        let backup = bilimusic_bili::dash::backup_tracks(&video);
+        let has_backup = !backup.is_empty();
+        let on_backup = options.backup_line && has_backup;
+        let video = if on_backup { backup } else { video };
         let origin = proxy_origin.trim_end_matches('/').to_string();
-        let engine = self;
+        let local = |payload| format!("{origin}/m/{}", self.tickets.mint_payload(payload, Some(generation)));
         let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
-            format!("{origin}/m/{}", engine.mint_stream(url))
+            local(crate::tickets::Payload::Url(url.to_owned()))
         });
-        let manifest_url = format!("{origin}/m/{}", self.mint_doc(mpd));
+        let manifest_url = local(crate::tickets::Payload::Doc(mpd));
         let qualities = crate::dash_bridge::quality_list(&video);
         Ok(WatchView {
             key: key.as_opaque().to_string(),
@@ -2750,6 +2779,8 @@ impl Engine {
                 })
                 .collect(),
             manifest_url,
+            has_backup,
+            on_backup,
             duration_ms: duration.0,
             qualities,
             audio_quality: None,
@@ -3203,7 +3234,13 @@ impl Engine {
 
     /// 代理兑换句柄。返回 None 就回 404。
     pub fn redeem_stream(&self, handle: &str) -> Option<crate::tickets::Payload> {
-        self.tickets.redeem(handle)
+        let watch = if *lock(&self.mode) == crate::wire::PlayMode::Watch {
+            let gate = lock(&self.watch_gate.state);
+            gate.key.as_ref().map(|_| gate.generation)
+        } else {
+            None
+        };
+        self.tickets.redeem_for_watch(handle, watch)
     }
 
     /// 这次加载还是不是当前那一次。
@@ -3216,6 +3253,7 @@ impl Engine {
         key: &TrackKey,
         token: LoadToken,
         resume_page: Option<u32>,
+        backup_line: bool,
     ) -> Result<Prepared, WireError> {
         let mut detail = self.source.detail(key).await?;
         // 多 P 视频的 `detail.cid` 是第一 P。观看页切到第 N P 时音轨也得跟着换，
@@ -3242,7 +3280,10 @@ impl Engine {
                 (best, None)
             }
         };
-        let url = best.url;
+        let (url, prefix) = match best.backup.filter(|_| backup_line) {
+            Some(url) => (url, None),
+            None => (best.url, prefix),
+        };
         let headers = self.source.stream_headers();
         let media = tokio::task::spawn_blocking(move || RemoteMedia::open_with_prefix(url, headers, prefix))
             .await
@@ -3565,7 +3606,7 @@ impl Engine {
         let track = self.snapshot().track;
         let Some(track) = track else { return Ok(self.snapshot()) };
         *lock(&self.pending_resume) = None;
-        let snapshot = self.start_playback(&track, false, None, None).await?;
+        let snapshot = self.start_playback(&track, false, None, None, false).await?;
         let _ = self.library.set_history_position(track.key.as_opaque(), 0, self.active_page(&track.key).map(|p| (p.no, p.duration_ms)));
         Ok(snapshot)
     }
@@ -3892,7 +3933,7 @@ impl Engine {
                     let snapshot = engine.snapshot();
                     if let Some(track) = snapshot.track {
                         *lock(&engine.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
-                        let _ = rt.block_on(engine.start_playback(&track, false, None, None));
+                        let _ = rt.block_on(engine.start_playback(&track, false, None, None, false));
                     }
                 }
             });
@@ -4369,6 +4410,53 @@ impl Engine {
         Ok(())
     }
 
+    pub fn local_search_catalog(&self, note_keys: Vec<String>) -> Result<crate::wire::LocalSearchCatalog, WireError> {
+        use crate::{season_follow, wire::{LocalSearchCatalog, SearchGroup}};
+        let seasons = season_follow::load(&self.library)?.into_iter().map(|follow| SearchGroup {
+            tracks: follow.episodes.iter().map(|episode| season_follow::episode_track(&follow, episode)).collect(),
+            label: follow.title,
+        }).collect();
+        let mut note_tracks = Vec::new();
+        for key in note_keys {
+            if let Some(track) = self.find_track(&TrackKey::from_provider(key))? {
+                note_tracks.push(track);
+            }
+        }
+        let (cloud, cloud_changed) = if let Some(mid) = self.source.local_account_mid() {
+            let cached = self.library.get_setting(&format!("local_search_cloud_{mid}"))?;
+            let groups = cached.map(|json| serde_json::from_str(&json)).transpose()
+                .map_err(|e| WireError::internal(e.to_string()))?;
+            let changed = self.library.get_setting(&format!("local_search_dirty_{mid}"))?;
+            (groups, changed.as_deref() == Some("1"))
+        } else {
+            (None, false)
+        };
+        let available: HashSet<_> = self.downloads().into_iter()
+            .filter(|entry| entry.state == "done").map(|entry| entry.key).collect();
+        let mut library = self.library.search_history_downloads()?;
+        library.retain_mut(|row| {
+            row.downloaded = available.contains(row.track.key.as_opaque());
+            row.in_history || row.downloaded
+        });
+        Ok(LocalSearchCatalog { library, seasons, cloud, cloud_changed, note_tracks })
+    }
+
+    pub fn save_local_search_cloud(&self, mid: u64, groups: Vec<crate::wire::SearchGroup>) -> Result<(), WireError> {
+        if self.auth().user.map(|user| user.mid) != Some(mid) {
+            return Err(WireError::input("mid", "登录账号已改变，请重新同步"));
+        }
+        let json = serde_json::to_string(&groups).map_err(|e| WireError::internal(e.to_string()))?;
+        self.library.set_setting(&format!("local_search_cloud_{mid}"), &json)?;
+        self.library.set_setting(&format!("local_search_dirty_{mid}"), "0")?;
+        Ok(())
+    }
+
+    fn mark_search_cloud_changed(&self) {
+        if let Some(mid) = self.source.local_account_mid() {
+            let _ = self.library.set_setting(&format!("local_search_dirty_{mid}"), "1");
+        }
+    }
+
     /// 带播放时间的历史，用于按日期分组。
     pub fn history_with_time(
         &self,
@@ -4485,11 +4573,12 @@ impl Engine {
     /// 从某个收藏夹移出一条。
     pub async fn unfav_from(&self, key: &TrackKey, folder: i64) -> Result<(), WireError> {
         self.source.unfav_from(key, folder).await?;
+        self.mark_search_cloud_changed();
         Ok(())
     }
 
-    pub async fn fav_folders(&self) -> Result<Vec<bilimusic_bili::sync::FavFolder>, WireError> {
-        Ok(self.source.fav_folders().await?)
+    pub async fn fav_folders(&self, all: bool) -> Result<Vec<bilimusic_bili::sync::FavFolder>, WireError> {
+        if all { Ok(self.source.all_fav_folders().await?) } else { Ok(self.source.fav_folders().await?) }
     }
 
     pub async fn fav_covers(&self, folder_id: i64, limit: u32) -> Result<Vec<String>, WireError> {
@@ -4726,6 +4815,7 @@ impl Engine {
 
     pub async fn watch_later_set(&self, key: &TrackKey, on: bool) -> Result<(), WireError> {
         self.source.set_watch_later(key, on).await?;
+        self.mark_search_cloud_changed();
         Ok(())
     }
 
@@ -4749,6 +4839,7 @@ impl Engine {
         folder: Option<i64>,
     ) -> Result<(), WireError> {
         self.source.set_favorite(key, faved, folder).await?;
+        self.mark_search_cloud_changed();
         if let Some(t) = lock(&self.known).get(key.as_opaque()).cloned() {
             let id = self.library.upsert_track(&t)?;
             if let Some(mid) = self.source.nav().mid {

@@ -535,6 +535,7 @@ async fn watch_open(
     paused: Option<bool>,
     preserve_listen_queue: Option<bool>,
     continue_audio: Option<bool>,
+    backup_line: Option<bool>,
     local_resume: Option<HistoryResume>,
 ) -> Result<bilimusic_core::wire::WatchView, WireError> {
     let origin = format!("http://127.0.0.1:{}", port.0);
@@ -548,6 +549,7 @@ async fn watch_open(
                 paused: paused.unwrap_or(false),
                 preserve_listen_queue: preserve_listen_queue.unwrap_or(false),
                 continue_audio: continue_audio.unwrap_or(false),
+                backup_line: backup_line.unwrap_or(false),
                 local_resume,
             },
         )
@@ -829,6 +831,16 @@ fn history_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<(), WireError>
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn local_search_catalog(engine: tauri::State<'_, Arc<Engine>>, note_keys: Vec<String>) -> Result<bilimusic_core::wire::LocalSearchCatalog, WireError> {
+    engine.local_search_catalog(note_keys)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_local_search_cloud(engine: tauri::State<'_, Arc<Engine>>, mid: u64, groups: Vec<bilimusic_core::wire::SearchGroup>) -> Result<(), WireError> {
+    engine.save_local_search_cloud(mid, groups)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn library_history_timed(
     engine: tauri::State<'_, Arc<Engine>>,
     limit: u32,
@@ -980,9 +992,10 @@ struct FavFolderView {
 #[tauri::command(rename_all = "snake_case")]
 async fn fav_folders(
     engine: tauri::State<'_, Arc<Engine>>,
+    all: Option<bool>,
 ) -> Result<Vec<FavFolderView>, WireError> {
     Ok(engine
-        .fav_folders()
+        .fav_folders(all.unwrap_or(false))
         .await?
         .into_iter()
         .map(|f| FavFolderView {
@@ -1672,6 +1685,8 @@ pub fn run() {
             queue_restore_progress,
             library_history,
             library_history_timed,
+            local_search_catalog,
+            save_local_search_cloud,
             history_position,
             history_positions,
             history_delete,

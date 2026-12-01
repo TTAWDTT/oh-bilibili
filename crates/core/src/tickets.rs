@@ -8,11 +8,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// 票据有效期。
-///
-/// 必须长于一条视频的播放时长：定 5 分钟时，5 分 17 秒的视频后半段会全部
-/// 拿到 404，shaka 报 Error 1003 再靠重试硬撑。30 分钟既够长，
-/// 又让一张泄漏的票在有限时间内失效。
+/// 普通票据的有效期，也是观看清单允许的最长闲置时间。
 pub const TTL: Duration = Duration::from_secs(1800);
 
 /// 票据指向的东西。媒体字节要去远端取，清单是我们自己生成的文本。
@@ -26,12 +22,30 @@ pub enum Payload {
 struct Ticket {
     payload: Payload,
     minted_at: Instant,
+    watch: Option<u64>,
 }
 
 #[derive(Default)]
 pub struct Tickets {
-    next: Mutex<u64>,
-    live: Mutex<HashMap<String, Ticket>>,
+    book: Mutex<TicketBook>,
+}
+
+#[derive(Default)]
+struct TicketBook {
+    next: u64,
+    live: HashMap<String, Ticket>,
+    last_watch_read: Option<(u64, Instant)>,
+}
+
+impl TicketBook {
+    fn clear_expired(&mut self, now: Instant) {
+        let last_read = self.last_watch_read;
+        self.live.retain(|_, ticket| {
+            let since = last_read.filter(|(generation, _)| ticket.watch == Some(*generation))
+                .map_or(ticket.minted_at, |(_, at)| at.max(ticket.minted_at));
+            now.saturating_duration_since(since) < TTL
+        });
+    }
 }
 
 impl Tickets {
@@ -41,45 +55,48 @@ impl Tickets {
 
     /// 铸造一张指向远端地址的票。
     pub fn mint(&self, url: impl Into<String>) -> String {
-        self.mint_payload(Payload::Url(url.into()))
+        self.mint_payload(Payload::Url(url.into()), None)
     }
 
     /// 铸造一张指向本机文本的票。DASH 清单走这条路，
     /// 因为清单是我们拼出来的，不在任何 CDN 上。
     pub fn mint_doc(&self, doc: impl Into<String>) -> String {
-        self.mint_payload(Payload::Doc(doc.into()))
+        self.mint_payload(Payload::Doc(doc.into()), None)
     }
 
-    fn mint_payload(&self, payload: Payload) -> String {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        *next += 1;
-        let handle = format!("t{}", *next);
-        drop(next);
-        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        live.insert(
-            handle.clone(),
-            Ticket {
-                payload,
-                minted_at: Instant::now(),
-            },
-        );
+    pub(crate) fn mint_payload(&self, payload: Payload, watch: Option<u64>) -> String {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        book.clear_expired(now);
+        book.next += 1;
+        let handle = format!("t{}", book.next);
+        book.live.insert(handle.clone(), Ticket { payload, minted_at: now, watch });
         handle
     }
 
     /// 代理收到请求时兑换。未知或过期返回 None，调用方回 404。
     pub fn redeem(&self, handle: &str) -> Option<Payload> {
-        self.redeem_at(handle, Instant::now())
+        self.redeem_for_watch(handle, None)
     }
 
-    fn redeem_at(&self, handle: &str, now: Instant) -> Option<Payload> {
-        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        // 顺手清过期项，免得表无限长
-        live.retain(|_, t| now.duration_since(t.minted_at) < TTL);
-        live.get(handle).map(|t| t.payload.clone())
+    pub(crate) fn redeem_for_watch(&self, handle: &str, watch: Option<u64>) -> Option<Payload> {
+        self.redeem_at(handle, watch, Instant::now())
+    }
+
+    fn redeem_at(&self, handle: &str, watch: Option<u64>, now: Instant) -> Option<Payload> {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        book.clear_expired(now);
+        let ticket = book.live.get(handle)?;
+        let payload = ticket.payload.clone();
+        // 同一清单的画质共用活动时间，播到一半才切的档位也要能读。
+        if let Some(active) = watch.filter(|generation| ticket.watch == Some(*generation)) {
+            book.last_watch_read = Some((active, now));
+        }
+        Some(payload)
     }
 
     pub fn len(&self) -> usize {
-        self.live.lock().map(|l| l.len()).unwrap_or(0)
+        self.book.lock().map(|book| book.live.len()).unwrap_or(0)
     }
 }
 
@@ -124,7 +141,40 @@ mod tests {
         let t = Tickets::new();
         let h = t.mint("https://example.invalid/a");
         let later = Instant::now() + TTL + Duration::from_secs(1);
-        assert!(t.redeem_at(&h, later).is_none());
+        assert!(t.redeem_at(&h, None, later).is_none());
         assert_eq!(t.len(), 0, "过期项应该被清掉");
+    }
+    #[test]
+    fn 播放到第58分钟还能读取画面和切换画质() {
+        let t = Tickets::new();
+        let watch = Some(7);
+        let video = t.mint_payload(Payload::Url("https://example.invalid/360.m4s".into()), watch);
+        let hd = t.mint_payload(Payload::Url("https://example.invalid/1080.m4s".into()), watch);
+        let manifest = t.mint_payload(Payload::Doc("<MPD/>".into()), watch);
+        let ordinary = t.mint("https://example.invalid/mv");
+        let start = Instant::now();
+        let at = |min| start + Duration::from_secs(min * 60);
+        for min in [0u64, 15, 29, 31, 45, 58] {
+            assert!(matches!(t.redeem_at(&video, watch, at(min)), Some(Payload::Url(_))));
+        }
+        assert!(matches!(t.redeem_at(&hd, watch, at(58)), Some(Payload::Url(url)) if url.ends_with("/1080.m4s")));
+        assert!(matches!(t.redeem_at(&manifest, watch, at(58)), Some(Payload::Doc(_))));
+        assert!(t.redeem_at(&ordinary, watch, at(58)).is_none());
+        assert!(t.redeem_at(&video, watch, at(88)).is_none());
+        assert_eq!(t.len(), 0);
+    }
+
+    #[test]
+    fn 离开观看或读别的票不为旧清单续期() {
+        let t = Tickets::new();
+        let video = t.mint_payload(Payload::Url("https://example.invalid/old".into()), Some(7));
+        let other = t.mint_doc("其他清单");
+        let start = Instant::now();
+        let at = |min: u64| start + Duration::from_secs(min * 60);
+        assert!(t.redeem_at(&video, Some(7), at(5)).is_some());
+        assert!(t.redeem_at(&other, Some(7), at(20)).is_some());
+        assert!(t.redeem_at(&video, None, at(25)).is_some());
+        assert!(t.redeem_at(&video, Some(8), at(30)).is_some());
+        assert!(t.redeem_at(&video, Some(7), at(35)).is_none());
     }
 }

@@ -128,6 +128,7 @@ pub struct PageRef {
 pub struct AudioStream {
     pub quality: Quality,
     pub url: String,
+    pub backup: Option<String>,
     pub bandwidth: u64,
 }
 
@@ -177,6 +178,14 @@ impl Source {
 
     pub fn is_logged_in(&self) -> bool {
         self.client.is_logged_in()
+    }
+
+    /// 断网冷启动时 nav 尚未返回，已保存的会话仍能读回本账号的本地资料。
+    pub fn local_account_mid(&self) -> Option<u64> {
+        self.nav().mid.or_else(|| {
+            self.client.cookie_value("SESSDATA")?;
+            self.client.cookie_value("DedeUserID")?.parse().ok()
+        })
     }
 
     pub fn nav(&self) -> client::NavState {
@@ -432,7 +441,11 @@ impl Source {
 
     /// 收藏夹列表。
     pub async fn fav_folders(&self) -> Result<Vec<sync::FavFolder>, BiliError> {
-        self.client.fav_folders().await
+        self.client.fav_folders(false).await
+    }
+
+    pub async fn all_fav_folders(&self) -> Result<Vec<sync::FavFolder>, BiliError> {
+        self.client.fav_folders(true).await
     }
 
     /// 收藏夹列表页的四宫格封面。
@@ -1547,6 +1560,13 @@ mod wire {
             .unwrap_or_default()
     }
 
+    fn audio_backup(track: &serde_json::Value, primary: &str) -> Option<String> {
+        ["backupUrl", "backup_url"].iter()
+            .filter_map(|field| track[field].as_array()).flatten()
+            .filter_map(serde_json::Value::as_str)
+            .find(|url| !url.is_empty() && *url != primary).map(str::to_string)
+    }
+
     pub fn audio_streams(value: &serde_json::Value) -> Result<Vec<AudioStream>, BiliError> {
         let audio = value["data"]["dash"]["audio"]
             .as_array()
@@ -1562,6 +1582,7 @@ mod wire {
                     .or_else(|| a["base_url"].as_str())?
                     .to_string();
                 Some(AudioStream {
+                    backup: audio_backup(a, &url),
                     quality,
                     url,
                     bandwidth: a["bandwidth"].as_u64().unwrap_or(0),
@@ -1586,6 +1607,7 @@ mod wire {
                 _ => Quality::K192,
             };
             return Ok(vec![AudioStream {
+                backup: audio_backup(first, url),
                 quality,
                 url: url.to_string(),
                 bandwidth,
@@ -1608,6 +1630,16 @@ mod tests {
         assert_eq!(xml_unescape("&amp;lt;"), "&lt;");
         // 没有 & 的串原样返回，不复制。
         assert_eq!(xml_unescape("普通弹幕"), "普通弹幕");
+    }
+
+    #[test]
+    fn 音轨换线路使用其他地址() {
+        let data = serde_json::json!({"data":{"dash":{"audio":[{
+            "id": 30280, "baseUrl": "https://primary.test/a", "backupUrl": [],
+            "backup_url": ["https://primary.test/a", "https://backup.test/a"]
+        }]}}});
+        let audio = wire::audio_streams(&data).unwrap();
+        assert_eq!(audio[0].backup.as_deref(), Some("https://backup.test/a"));
     }
 
     #[test]

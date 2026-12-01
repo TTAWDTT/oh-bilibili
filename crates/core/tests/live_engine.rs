@@ -1133,3 +1133,44 @@ fn 观看页元信息带出字幕轨() {
         assert!(cues.iter().all(|c| c.end_ms >= c.at_ms), "结束时间不该早于开始");
     });
 }
+
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "访问 B 站公开视频及其备用线路"]
+async fn 换线路保留原长视频分集和暂停点() {
+    use bilimusic_core::{engine::WatchOptions, tickets::Payload};
+    let dir = TestDir::new("diagnostics");
+    let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
+    engine.set_volume(0.0);
+    let key = bilimusic_model::TrackKey::from_provider("BV1z7sV6vEHx");
+    let mut paths = Vec::new();
+    for backup in [false, true] {
+        let view = engine.open_watch_page_with_options(
+            &key, "http://127.0.0.1:9", Some(1), Some(2_178_000),
+            WatchOptions { paused: true, backup_line: backup, ..Default::default() },
+        ).await.unwrap();
+        assert!(view.has_backup);
+        assert_eq!(view.on_backup, backup);
+        assert_eq!(view.current_page, 1);
+        assert_eq!(view.resume_ms, 2_178_000);
+        let handle = view.manifest_url.rsplit('/').next().unwrap();
+        let Some(Payload::Doc(doc)) = engine.redeem_stream(handle) else { panic!("缺少清单") };
+        let mut hosts = Vec::new();
+        for entry in doc.split("<BaseURL>").skip(1) {
+            let (local, _) = entry.split_once("</BaseURL>").unwrap();
+            let ticket = local.rsplit('/').next().unwrap();
+            let Some(Payload::Url(url)) = engine.redeem_stream(ticket) else { panic!("缺少分片票据") };
+            hosts.push(reqwest::Url::parse(&url).unwrap().host_str().unwrap().to_owned());
+        }
+        assert!(!hosts.is_empty());
+        paths.push(hosts);
+        tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let snap = engine.snapshot();
+                if snap.phase == "paused" && snap.position_ms.abs_diff(2_178_000) < 1_000 { break; }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }).await.expect("音轨应停在 36:18");
+    }
+    assert_ne!(paths[0], paths[1], "切换后分片应来自另一条 CDN 线路");
+}

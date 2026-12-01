@@ -33,7 +33,7 @@ const EXTERNAL_SITES: { label: string; icon: IconName; url: string }[] = [
  *
  * 空输入显示历史与热搜，输入后显示当前词和真实联想词。
  */
-function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string) => void }) {
+function SearchSuggest({ query, local, onScope, onPick }: { query: string; local: boolean; onScope: () => void; onPick: (word: string) => void }) {
   const history = useSearchHistory((state) => state.items)
   const clear = useSearchHistory((state) => state.clear)
   const [trending, setTrending] = useState<HotSearchItem[]>([])
@@ -52,7 +52,7 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
 
   useEffect(() => {
     setSuggestions({ query: trimmed, terms: [] })
-    if (!trimmed) return
+    if (!trimmed || local) return
     let cancelled = false
     const timeout = window.setTimeout(() => {
       void ipc.searchSuggest(trimmed)
@@ -65,9 +65,10 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
       cancelled = true
       window.clearTimeout(timeout)
     }
-  }, [trimmed])
+  }, [trimmed, local])
 
   useEffect(() => {
+    if (local) return
     let cancelled = false
     void ipc
       .hotSearch()
@@ -78,10 +79,16 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [local])
 
+  const scopeButton = (
+    <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onScope}
+      className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] hover:bg-[var(--ga0)]">
+      <Icon name="search" size={14} />{local ? '搜索全站' : '搜索本地资料'}
+    </button>
+  )
   if (trimmed) {
-    const terms = suggestions.query === trimmed ? suggestions.terms.slice(0, 8) : []
+    const terms = !local && suggestions.query === trimmed ? suggestions.terms.slice(0, 8) : []
     const pattern = new RegExp(`(${trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig')
     return (
       <div
@@ -96,8 +103,9 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
           className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] hover:bg-[var(--ga0)]"
         >
           <Icon name="search" size={14} className="shrink-0 text-[var(--text-3)]" />
-          <span className="truncate">搜索 “{trimmed}”</span>
+          <span className="truncate">{local ? '搜索本地资料' : '搜索'} “{trimmed}”</span>
         </button>
+        {scopeButton}
         {terms.map((word) => (
           <button
             key={word}
@@ -118,7 +126,6 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
     )
   }
 
-  if (history.length === 0 && trending.length === 0) return null
 
   return (
     /* 按下时挡掉 input 的 blur，动作仍走 onClick，键盘与辅助技术也能触发 */
@@ -127,7 +134,8 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
       onKeyDown={moveInPanel}
       className="bili-suggest absolute left-0 right-0 top-[calc(100%+6px)] z-30 max-h-[min(360px,calc(100vh-80px))] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-2 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.25)]"
     >
-      {history.length > 0 ? (
+      {scopeButton}
+      {!local && history.length > 0 ? (
         <div className="px-3 pb-1.5">
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[12px] text-[var(--text-3)]">搜索历史</span>
@@ -155,7 +163,7 @@ function SearchSuggest({ query, onPick }: { query: string; onPick: (word: string
           </div>
         </div>
       ) : null}
-      {trending.length > 0 ? (
+      {!local && trending.length > 0 ? (
         <div className={history.length > 0 ? 'mt-1 border-t border-hairline px-3 pt-2' : 'px-3'}>
           <div className="mb-1 text-[12px] text-[var(--text-3)]">大家都在搜</div>
           <div className="grid grid-cols-2 gap-x-3">
@@ -202,7 +210,8 @@ export function TitleBar() {
   const setUnread = useAppStore((state) => state.setMessageUnread)
   const currentQuery = useAppStore((state) => state.currentQuery)
   const [text, setText] = useState(currentQuery)
-  const target = parseWatchUrl(text.trim())
+  const local = useAppStore((state) => state.view.kind === 'search' && !!state.view.local)
+  const target = local ? null : parseWatchUrl(text.trim())
   const [opening, setOpening] = useState('')
   const [focused, setFocused] = useState(false)
   const [account, setAccount] = useState<Anchor | null>(null)
@@ -248,7 +257,7 @@ export function TitleBar() {
     if (!word) return
     setFocused(false)
     inputRef.current?.blur()
-    const link = word === text.trim() ? target : parseWatchUrl(word)
+    const link = local || word === text.trim() ? target : parseWatchUrl(word)
     setText(word)
     if (!link) {
       setQuery(word)
@@ -413,7 +422,7 @@ export function TitleBar() {
             }}
             onClick={() => setFocused(true)}
             onFocus={() => setFocused(true)}
-            placeholder="搜索视频、UP 主"
+            placeholder={local ? '搜索本地资料' : '搜索视频、UP 主'}
             aria-label="顶栏搜索"
             data-search-draft-changed={text.trim() !== currentQuery.trim() || undefined}
             className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)]"
@@ -450,7 +459,11 @@ export function TitleBar() {
           </button>
         </form>
         {focused && !target ? (
-          <SearchSuggest query={text} onPick={submit} />
+          <SearchSuggest query={text} local={local} onPick={submit} onScope={() => {
+            setQuery(text.trim(), !local)
+            if (text.trim()) { setFocused(false); inputRef.current?.blur() }
+            else inputRef.current?.focus()
+          }} />
         ) : null}
       </div>
 

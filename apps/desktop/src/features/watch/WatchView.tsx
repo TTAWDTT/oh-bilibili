@@ -209,6 +209,7 @@ export function WatchView({
     at: atMs,
     paused: audioPaused ?? false,
     source: audioPaused === undefined ? 'history' : 'audio',
+    backupLine: false,
   })
   const pageLoading = useRef(false)
   // 换 P 后播放器在页面顶部，显式回顶，别依赖数据重载把滚动容器撑矮这种副作用。
@@ -243,7 +244,7 @@ export function WatchView({
     setResume(null)
     setSeekSignal(null)
     pageLoading.current = true
-    setPendingResume({ at: resumeAtMs, paused: commentPaused ?? false, source: commentPaused === undefined ? 'history' : 'comment' })
+    setPendingResume({ at: resumeAtMs, paused: commentPaused ?? false, backupLine: false, source: commentPaused === undefined ? 'history' : 'comment' })
     setPage(no)
   }
   const [watchNote, setWatchNote] = useState<CommentNote | null>(null)
@@ -665,6 +666,7 @@ export function WatchView({
           localResume: localPage ? { page: localPage, position_ms: loadPagePos(track.key, localPage) ?? 0 } : undefined,
           paused: pendingResume.paused,
           continueAudio: pendingResume.source === 'audio',
+          backupLine: pendingResume.backupLine,
           preserveListenQueue: currentWatchSession(track.key) !== null
             || useAppStore.getState().history.at(-1)?.view.kind === 'watchLater',
         })
@@ -679,7 +681,10 @@ export function WatchView({
           setData(next)
         }
       } catch (e) {
-        if (!cancelled) setError(toWireError(e).message)
+        if (!cancelled) {
+          pageLoading.current = false
+          setError(toWireError(e).message)
+        }
       }
     })()
     return () => {
@@ -905,6 +910,14 @@ export function WatchView({
                 onPage={changePage}
                 resumeAt={pageLoading.current || resume?.key !== track.key ? null : resume.at}
                 commentSeek={pendingResume.source !== 'history'}
+                recovering={pendingResume.source === 'recovery' && pageLoading.current
+                  ? pendingResume.backupLine === data.on_backup ? '正在重新加载' : '正在切换线路'
+                  : null}
+                onRecover={(backupLine, at, paused) => {
+                  pageLoading.current = true
+                  setPage(data.current_page)
+                  setPendingResume({ at, paused, source: 'recovery', backupLine })
+                }}
                 chapters={chapters}
               />
             </div>

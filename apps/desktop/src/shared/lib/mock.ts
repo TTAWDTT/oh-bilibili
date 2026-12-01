@@ -1,5 +1,5 @@
 import type { DownloadView, QrStatus, Track, WatchContinuation, WireError } from './contract'
-import type { HistoryEntry, PlaybackResume } from './ipc'
+import type { HistoryEntry, LocalSearchCatalog, PlaybackResume, SearchGroup } from './ipc'
 import { DISCOVERY_REGIONS } from './discoveryRegions'
 import { CATALOG, avatarArt, buildLyrics, findTrack, registerTrack } from './mockCatalog'
 import { REAL_COVERS } from './realCovers'
@@ -240,6 +240,8 @@ function documentStem(name: string): string {
     .slice(0, 80) || '截图'
 }
 
+const localSearchCloud = new Map<number, SearchGroup[]>()
+
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   ensureClock()
   // 队列相关命令都在 player 侧实现
@@ -410,6 +412,9 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return Array.from({ length: 6 }, (_, i) => CATALOG[(start + i + 1) % CATALOG.length])
     }
     case 'fav_folders': {
+      if (new URLSearchParams(location.search).has('favManyFolders')) {
+        return Array.from({length: args.all ? 101 : 100}, (_, index) => ({ id: index + 1, title: `收藏夹 ${index + 1}`, count: 1, cover: null }))
+      }
       // 三个夹子（含一个空夹）用来验宽窗目录与切夹记忆；默认只有一个两页的夹子。
       if (new URLSearchParams(window.location.search).has('favThree')) {
         return [
@@ -659,6 +664,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       })
     }
     case 'fav_tracks': {
+      if (new URLSearchParams(location.search).has('favManyFolders')) return { tracks: CATALOG.slice(0,1), has_more: false }
       // `?favError` 让第一页失败，用来验「失败」与「空夹」没有混在一起。
       if (new URLSearchParams(window.location.search).has('favError')) {
         throw fail('internal', '预览：收藏夹读取失败')
@@ -698,6 +704,31 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'history_clear':
       state.historyCleared = true
       return null
+    case 'local_search_catalog': {
+      const rows = await mockInvoke('library_history_timed', { limit: 500 }) as HistoryEntry[]
+      const library: LocalSearchCatalog['library'] = rows.map((row) => ({
+        track: row.track, in_history: true, page: row.page_no ?? null, position_ms: row.position_ms, downloaded: false,
+      }))
+      for (const download of state.downloads.filter((d) => d.state === 'done')) {
+        const row = library.find((item) => item.track.key === download.key)
+        if (row) row.downloaded = true
+        else library.push({ track: trackOf(download.key), in_history: false, page: null, position_ms: 0, downloaded: true })
+      }
+      return {
+        library,
+        seasons: mockSeasonFollowList().map((follow) => ({
+          label: follow.title, tracks: mockSeasonFollowOpen(follow.id).detail.season.episodes.map((ep) => trackOf(ep.key)),
+        })),
+        cloud_changed: false,
+        cloud: state.auth.user ? localSearchCloud.get(state.auth.user.mid) ?? null : null,
+        note_tracks: (args.note_keys as string[]).flatMap((key) => findTrack(key) ?? []),
+      } satisfies LocalSearchCatalog
+    }
+    case 'save_local_search_cloud': {
+      if (state.auth.user?.mid !== num(args, 'mid')) throw fail('needs_login', '登录账号已改变')
+      localSearchCloud.set(num(args, 'mid'), args.groups as SearchGroup[])
+      return null
+    }
     case 'library_history_timed': {
       // 预览模式造三个不同日期的记录，用来验证「今天 / 昨天 / 更早」分组。
       if (state.historyCleared) return []
@@ -1257,10 +1288,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
                 { mid: 9004, name: '一个很长的合作成员昵称用来验证换行', face: null, title: '动画' },
               ],
         // 预览模式不真的取流，播放器会落到错误层；这里给一个不存在的本机地址。
-        manifest_url: `http://127.0.0.1:1/m/${track.key}-${currentPage}.mpd`,
+        manifest_url: `http://127.0.0.1:1/m/${track.key}-${currentPage}${args.backup_line ? '-backup' : ''}.mpd`,
+        has_backup: !new URLSearchParams(location.search).has('singleLine'),
+        on_backup: Boolean(args.backup_line),
         // 观看页拿到的 duration 是当前这一 P 的时长，不是整条投稿的总长。
         duration_ms: pages.find((entry) => entry.no === currentPage)?.duration_ms ?? track.duration_ms ?? 30_000,
-        qualities: [{ id: 80, label: '1080P', height: 1080, bandwidth: 2_400_000 }],
+        qualities: [
+          { id: 80, label: '1080P', width: 1920, height: 1080, bandwidth: 2_400_000 },
+          { id: 64, label: '720P', width: 1280, height: 720, bandwidth: 1_200_000 },
+        ],
         audio_quality: 192,
       }
     }

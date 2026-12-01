@@ -326,6 +326,21 @@ pub struct AuthSnapshot {
     pub user: Option<AuthUser>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchGroup {
+    pub label: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalSearchCatalog {
+    pub library: Vec<bilimusic_store::SearchHistoryDownload>,
+    pub seasons: Vec<SearchGroup>,
+    pub cloud: Option<Vec<SearchGroup>>,
+    pub cloud_changed: bool,
+    pub note_tracks: Vec<Track>,
+}
+
 /// 观看页显示的统计。
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct WatchStats {
@@ -380,6 +395,8 @@ pub struct WatchView {
     pub staff: Vec<StaffView>,
     /// 清单的完整地址，已经带上本机代理端口。
     pub manifest_url: String,
+    pub has_backup: bool,
+    pub on_backup: bool,
     pub duration_ms: u64,
     pub qualities: Vec<crate::dash_bridge::QualityOption>,
     pub audio_quality: Option<u16>,

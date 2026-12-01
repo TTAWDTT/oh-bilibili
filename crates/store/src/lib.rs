@@ -21,6 +21,15 @@ pub struct HistoryEntry {
     pub page_duration_ms: Option<u64>,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct SearchHistoryDownload {
+    pub track: Track,
+    pub in_history: bool,
+    pub page: Option<u32>,
+    pub position_ms: u64,
+    pub downloaded: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("数据库错误：{0}")]
@@ -480,6 +489,26 @@ impl Library {
                     page_duration_ms: row.get::<_, Option<i64>>(11)?.map(|ms| ms.max(0) as u64),
                 })
             })?;
+            rows.collect()
+        })
+    }
+
+    pub fn search_history_downloads(&self) -> Result<Vec<SearchHistoryDownload>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TRACK_COLUMNS}, h.id IS NOT NULL, h.page_no, coalesce(h.position_ms, 0), d.track_id IS NOT NULL
+                 FROM tracks t LEFT JOIN history h ON h.track_id = t.id
+                 LEFT JOIN downloads d ON d.track_id = t.id AND d.state = 'done'
+                 WHERE h.id IS NOT NULL OR d.track_id IS NOT NULL
+                 ORDER BY h.played_at DESC, t.id"
+            ))?;
+            let rows = stmt.query_map([], |row| Ok(SearchHistoryDownload {
+                track: row_to_track(row)?,
+                in_history: row.get(7)?,
+                page: row.get(8)?,
+                position_ms: row.get::<_, i64>(9)?.max(0) as u64,
+                downloaded: row.get(10)?,
+            }))?;
             rows.collect()
         })
     }
@@ -1021,6 +1050,27 @@ mod tests {
 
     fn lib() -> Library {
         Library::open_in_memory().expect("内存库应该能开")
+    }
+
+    #[test]
+    fn 本地搜索读取全部历史并合并已完成下载() -> Result<()> {
+        let library = lib();
+        for index in 0..501 {
+            let track = track(&index.to_string());
+            let id = library.upsert_track(&track)?;
+            library.push_history(id, 45_000, Some((2, 180_000)))?;
+        }
+        library.save_download(&track("0"), Some("/audio0"), "done", None)?;
+        library.save_download(&track("local"), Some("/audio"), "done", None)?;
+        library.save_download(&track("pending"), None, "queued", None)?;
+        let rows = library.search_history_downloads()?;
+        assert_eq!(rows.len(), 502);
+        let history = rows.iter().find(|row| row.track.key == track("0").key).unwrap();
+        assert!(history.in_history && history.downloaded);
+        assert_eq!((history.page, history.position_ms), (Some(2), 45_000));
+        let local = rows.iter().find(|row| row.track.key == track("local").key).unwrap();
+        assert!(local.downloaded && !local.in_history);
+        Ok(())
     }
 
     #[test]
