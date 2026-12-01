@@ -4531,8 +4531,8 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn fav_folders(&self) -> Result<Vec<bilimusic_bili::sync::FavFolder>, WireError> {
-        Ok(self.source.fav_folders().await?)
+    pub async fn fav_folders(&self, all: bool) -> Result<Vec<bilimusic_bili::sync::FavFolder>, WireError> {
+        if all { Ok(self.source.all_fav_folders().await?) } else { Ok(self.source.fav_folders().await?) }
     }
 
     pub async fn fav_covers(&self, folder_id: i64, limit: u32) -> Result<Vec<String>, WireError> {

@@ -15,6 +15,9 @@ assert.equal(hit.excerpt, '实验中的误差')
 assert.equal(searchLocal(catalog,{BVTest:'P2 [07:37]'},'长视频')[0].excerpt, '')
 assert.deepEqual(hit.bookmarks.map((b) => [b.page, b.at]), [[2,75000],[3,123000]])
 assert.deepEqual([hit.page, hit.progress], [3,123000])
+for (const term of ['01:15', 'P2 [01:15]', '1:15']) {
+  assert.deepEqual(searchLocal(catalog,notes,term)[0].bookmarks.map((b) => [b.page,b.at]), [[2,75000]])
+}
 assert.equal(searchLocal(catalog,notes,'物理')[0].track.key, track.key)
 assert.equal(searchLocal(catalog,notes,'公开课')[0].track.key, track.key)
 assert.equal(searchLocal(catalog,notes,'bvtest')[0].track.key, track.key)

@@ -322,8 +322,8 @@ export function spaceProfile(mid: number): Promise<SpaceProfile> {
 export type FavFolder = { id: number; title: string; count: number; cover: string | null }
 
 /** 当前账号的收藏夹。 */
-export function favFolders(): Promise<FavFolder[]> {
-  return call<FavFolder[]>('fav_folders', {})
+export function favFolders(all = false): Promise<FavFolder[]> {
+  return call<FavFolder[]>('fav_folders', { all })
 }
 
 /** 收藏夹列表页的四宫格封面。 */

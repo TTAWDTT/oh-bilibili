@@ -401,6 +401,9 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return Array.from({ length: 6 }, (_, i) => CATALOG[(start + i + 1) % CATALOG.length])
     }
     case 'fav_folders': {
+      if (new URLSearchParams(location.search).has('favManyFolders')) {
+        return Array.from({length: args.all ? 101 : 100}, (_, index) => ({ id: index + 1, title: `收藏夹 ${index + 1}`, count: 1, cover: null }))
+      }
       // 三个夹子（含一个空夹）用来验宽窗目录与切夹记忆；默认只有一个两页的夹子。
       if (new URLSearchParams(window.location.search).has('favThree')) {
         return [
@@ -650,6 +653,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       })
     }
     case 'fav_tracks': {
+      if (new URLSearchParams(location.search).has('favManyFolders')) return { tracks: CATALOG.slice(0,1), has_more: false }
       // `?favError` 让第一页失败，用来验「失败」与「空夹」没有混在一起。
       if (new URLSearchParams(window.location.search).has('favError')) {
         throw fail('internal', '预览：收藏夹读取失败')

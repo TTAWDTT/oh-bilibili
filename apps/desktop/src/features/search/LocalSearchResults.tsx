@@ -12,7 +12,7 @@ import { savedVideoNotes } from '../watch/videoNoteStore'
 import { searchLocal } from './localSearch'
 
 async function syncAccount(mid: number): Promise<ipc.SearchGroup[]> {
-  const [later, folders] = await Promise.all([ipc.watchLaterList(), ipc.favFolders()])
+  const [later, folders] = await Promise.all([ipc.watchLaterList(), ipc.favFolders(true)])
   const groups = [{ label: '稍后再看', tracks: later }]
   for (const folder of folders) {
     const { tracks, complete } = await collectFavTracks((page) => ipc.favTracks(folder.id, page))

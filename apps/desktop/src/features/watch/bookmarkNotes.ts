@@ -2,7 +2,7 @@ import type { Track } from '../../shared/lib/contract'
 import { formatTime } from '../../shared/lib/format.ts'
 import { timestampMs } from './commentTime.ts'
 
-export type VideoBookmark = { page: number; at: number; label: string; remark: string }
+export type VideoBookmark = { page: number; at: number; label: string; remark: string; source: string }
 
 const BOOKMARK = /(?:\bP(\d+)[ \t]*)?\[((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)\]/g
 
@@ -26,6 +26,7 @@ export function parseBookmarks(
       bookmarks.push({
         page,
         at,
+        source: line.slice(match.index, remarkEnd).trim(),
         label: `${pageCount > 1 ? `P${page} ` : ''}${formatTime(at)}${remark ? ` ${remark}` : ''}`,
         remark,
       })

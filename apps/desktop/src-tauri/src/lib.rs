@@ -964,9 +964,10 @@ struct FavFolderView {
 #[tauri::command(rename_all = "snake_case")]
 async fn fav_folders(
     engine: tauri::State<'_, Arc<Engine>>,
+    all: Option<bool>,
 ) -> Result<Vec<FavFolderView>, WireError> {
     Ok(engine
-        .fav_folders()
+        .fav_folders(all.unwrap_or(false))
         .await?
         .into_iter()
         .map(|f| FavFolderView {

@@ -15,6 +15,11 @@ export async function checkLocalSearch(page, web, wait, check) {
   await search('独家实验')
   await wait(`${results}.textContent.includes('收藏 · 长标题')`)
   check('按书签备注能同时找到历史、稍后再看、收藏、追更和笔记来源', await page.evaluate(`['书签','笔记','稍后再看','合集 · 预览合集','历史'].every(label=>${results}.textContent.includes(label))`))
+  for (const term of ['01:15', 'P2 [01:15]', '1:15']) {
+    await search(term)
+    check(`搜「${term}」得到可点的时间码`, await wait(`[...${results}.querySelectorAll('button')].some(b => b.textContent.trim()==='P2 1:15 独家实验')`))
+  }
+  await search('独家实验')
   await page.clickExactText('P2 1:15 独家实验')
   check('点时间码打开第二 P 的 1:15', await wait("performance.getEntriesByName('comment-page-ready').at(-1)?.detail.at===75000 && performance.getEntriesByName('comment-page-ready').at(-1).detail.page===2"))
   await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().goBack())")
@@ -30,4 +35,11 @@ export async function checkLocalSearch(page, web, wait, check) {
   check('同步中断后旧收藏快照仍可搜索', await wait(`${results}.querySelector('article')?.textContent.includes('收藏 95')`))
   await page.evaluate("import('/src/features/auth/authStore.ts').then(m=>m.useAuthStore.getState().logout())")
   check('退出登录后隐藏该账号的收藏快照', await wait(`${results}?.textContent.includes('本地没有找到') && !${results}.textContent.includes('默认收藏夹')`))
+  await page.evaluate(`location.href=${JSON.stringify(web+'?loggedIn=1&favManyFolders=1')}`)
+  await wait("document.querySelector('[data-track-card]')")
+  await page.evaluate(`${input}.focus()`)
+  await page.clickExactText('搜索本地资料')
+  await search('收藏夹 101')
+  check('完整目录包含第 101 个收藏夹', await wait(`${results}.querySelector('article')?.textContent.includes('收藏夹 101')`))
+
 }

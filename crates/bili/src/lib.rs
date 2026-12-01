@@ -440,7 +440,11 @@ impl Source {
 
     /// 收藏夹列表。
     pub async fn fav_folders(&self) -> Result<Vec<sync::FavFolder>, BiliError> {
-        self.client.fav_folders().await
+        self.client.fav_folders(false).await
+    }
+
+    pub async fn all_fav_folders(&self) -> Result<Vec<sync::FavFolder>, BiliError> {
+        self.client.fav_folders(true).await
     }
 
     /// 收藏夹列表页的四宫格封面。

@@ -57,8 +57,10 @@ export function searchLocal(catalog: LocalSearchCatalog, notes: Record<string, s
   return [...entries.values()].filter((hit) => {
     const note = notes[hit.track.key] ?? ''
     const whole = [hit.track.title, hit.track.artist, hit.track.key, ...hit.sources].some(matches)
-    if (!whole && !matches(note) && !hit.bookmarks.some((bookmark) => matches(bookmark.label))) return false
-    if (!whole) hit.bookmarks = hit.bookmarks.filter((bookmark) => matches(bookmark.label))
+    if (!whole) {
+      hit.bookmarks = hit.bookmarks.filter((bookmark) => matches(bookmark.label) || matches(bookmark.source))
+      if (!matches(note) && !hit.bookmarks.length) return false
+    }
     const lines = note.split('\n').filter((line) => line.trim() && (whole || matches(line)))
     const plain = lines.find((line) => parseBookmarks(line, null, 1).length === 0)
     hit.excerpt = (plain ?? (hit.bookmarks.length === 0 ? lines[0] : ''))?.trim() ?? ''
