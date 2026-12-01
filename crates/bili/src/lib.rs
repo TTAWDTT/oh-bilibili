@@ -418,6 +418,10 @@ impl Source {
 
     /// 稍后再看列表。
     pub async fn watch_later_list(&self) -> Result<Vec<Track>, BiliError> {
+        Ok(self.watch_later_entries().await?.into_iter().map(|entry| entry.track).collect())
+    }
+
+    pub async fn watch_later_entries(&self) -> Result<Vec<sync::WatchLaterEntry>, BiliError> {
         self.client.watch_later_tracks().await
     }
 

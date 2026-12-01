@@ -4708,7 +4708,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
-    if (process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only')) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
     if (DYNAMIC_RETURN) process.exitCode = 1
     return
@@ -4754,6 +4754,11 @@ async function main() {
     if (process.argv.includes('--diagnostics-only')) {
       const { checkDiagnostics } = await import('./playback-diagnostics-smoke.mjs')
       await checkDiagnostics(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--watch-later-organize-only')) {
+      const { checkLaterOrganizer } = await import('./watch-later-organize-smoke.mjs')
+      await checkLaterOrganizer(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--timeline-zoom-only')) {
