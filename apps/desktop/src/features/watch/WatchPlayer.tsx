@@ -323,6 +323,7 @@ export function WatchPlayer({
    * 不在每次进视频都白拉一份 JSON——多数字幕轨是 AI 生成的长列表。
    */
   const [subTrack, setSubTrack] = useState<string | null>(null)
+  const lastSubtitleLanguage = useRef<string | null>(null)
   const [subCues, setSubCues] = useState<ipc.SubtitleCue[] | null>(null)
   /** 搜索面板开着。关掉后台词和搜索词都留着，菜单里的导出还要按搜索词筛。 */
   const [subSearchOpen, setSubSearchOpen] = useState(false)
@@ -696,6 +697,7 @@ export function WatchPlayer({
     audioLive.current = false
     // 字幕属于上一条：换片就该关掉，别把上一部的台词挂在新画面上。
     setSubTrack(null)
+    lastSubtitleLanguage.current = null
     setMenu(null)
     // 时间与续播提示也属于上一条，跟着清单一起换掉。
     setNow(0)
@@ -872,7 +874,8 @@ export function WatchPlayer({
   const duration = data.duration_ms || track.duration_ms || 0
   useWatchMouseShortcuts((action) => {
     if (action === 'subtitles') {
-      if (subtitleTracks.length) setSubTrack((current) => current === null ? subtitleTracks[0]!.lan : null)
+      const selected = subtitleTracks.find((track) => track.lan === lastSubtitleLanguage.current) ?? subtitleTracks[0]
+      if (selected) setSubTrack((current) => current === null ? selected.lan : null)
       return
     }
     if (duration && usePlayerStore.getState().snapshot?.track?.key === track.key) {
@@ -1906,6 +1909,7 @@ export function WatchPlayer({
                       key={t.lan}
                       type="button"
                       onClick={() => {
+                        lastSubtitleLanguage.current = t.lan
                         setSubTrack(t.lan)
                         finishMenuSelection()
                       }}

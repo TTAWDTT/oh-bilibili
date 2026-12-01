@@ -38,7 +38,7 @@ export async function checkMouseShortcuts(page, wait, check, openSettings, openV
     && document.querySelector('[data-watch-mouse=forward]').value === 'seekForward'`))
   await select('back', 'system')
   await select('forward', 'subtitles')
-  await openVideo()
+  await openVideo('?seasonNone=1&bilingualSubtitles=1')
   check('默认侧键在观看页也交给系统', !await cancelProbe(3))
   const hasSubtitles = `document.querySelector('[data-watch-player] button[aria-label="字幕"]')`
   await wait(hasSubtitles)
@@ -46,6 +46,19 @@ export async function checkMouseShortcuts(page, wait, check, openSettings, openV
   await wait(`${hasSubtitles}?.classList.contains('text-[var(--accent)]')`)
   await clickSide('forward')
   check('侧键按一次开字幕，再按一次关字幕', await wait(`!${hasSubtitles}?.classList.contains('text-[var(--accent)]')`))
+  const english = `[...document.querySelectorAll('[data-watch-menu] button')].find((button) => button.textContent.trim() === '英语')`
+  await page.evaluate(`${hasSubtitles}.click()`)
+  await wait(english)
+  await page.evaluate(`${english}.click()`)
+  await clickSide('forward')
+  await wait(`!${hasSubtitles}?.classList.contains('text-[var(--accent)]')`)
+  await clickSide('forward')
+  await wait(`${hasSubtitles}?.classList.contains('text-[var(--accent)]')`)
+  await page.evaluate(`${hasSubtitles}.click()`)
+  await wait(english)
+  check('侧键重开字幕后仍选中英语', await page.evaluate(`${english}.classList.contains('text-[var(--accent)]')`))
+  await page.evaluate(`document.querySelector('[data-watch-menu] summary').click()`)
+  check('侧键重开后双语导出仍以英语为主', await page.evaluate(`[...document.querySelectorAll('[data-watch-menu] button')].some((button) => button.textContent.trim() === '英语 + 中文（中国）')`))
   await openSettings()
   await select('forward', 'system')
 }
