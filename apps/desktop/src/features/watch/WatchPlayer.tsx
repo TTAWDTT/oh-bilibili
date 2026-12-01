@@ -20,6 +20,7 @@ import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
 import { usePlayerStore } from '../player/playerStore'
 import { VolumeControl } from '../player/VolumeControl'
+import { AudioEffectsButton } from '../player/AudioEffectsButton'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -2154,11 +2155,14 @@ export function WatchPlayer({
             ) : null}
           </div>
 
+          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
           <span
             className="flex shrink-0 items-center"
             style={{ ['--text-2' as string]: 'rgb(255 255 255 / 0.85)' }}
           >
-            <VolumeControl compact />
+            <VolumeControl compact>
+              <span className="col-span-2 border-t border-white/15 sm:hidden"><AudioEffectsButton labeled /></span>
+            </VolumeControl>
           </span>
 
           {/* B 站播放器在这两个位置摆的是「网页全屏」和「全屏」。

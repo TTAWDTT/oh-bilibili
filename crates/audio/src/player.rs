@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::io::SeekFrom;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -21,6 +21,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
+use crate::effects::{OutputEffects, LEVEL, VOICE};
 use crate::indexed_mp4::{IndexedMp4, SegmentIndex};
 use crate::AudioError;
 use crate::{Clock, Media, SharedClock};
@@ -173,6 +174,7 @@ pub struct Player {
     tx: Sender<Cmd>,
     clock: SharedClock,
     volume_bits: Arc<AtomicU32>,
+    effects: Arc<AtomicU8>,
     lifecycle: Arc<Lifecycle>,
     device_rate: u32,
     _thread: JoinHandle<()>,
@@ -189,10 +191,12 @@ impl Player {
         let thread_clock = clock.clone();
         let thread_lifecycle = lifecycle.clone();
         let thread_volume = volume_bits.clone();
+        let effects = Arc::new(AtomicU8::new(0));
+        let thread_effects = effects.clone();
         let handle = std::thread::Builder::new()
             .name("bilimusic-audio".into())
             .spawn(move || {
-                run_engine(rx, thread_clock, thread_volume, thread_lifecycle, ready_tx);
+                run_engine(rx, thread_clock, thread_volume, thread_effects, thread_lifecycle, ready_tx);
             })
             .map_err(|e| AudioError::Device(e.to_string()))?;
 
@@ -204,6 +208,7 @@ impl Player {
             tx,
             clock,
             volume_bits,
+            effects,
             lifecycle,
             device_rate,
             _thread: handle,
@@ -289,6 +294,11 @@ impl Player {
     /// 设置播放倍速。0.5 到 2.0，超范围会被夹住。
     pub fn set_speed(&self, speed: f64) {
         let _ = self.tx.send(Cmd::SetSpeed(speed));
+    }
+
+    pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
+        let flags = u8::from(normalize) * LEVEL | u8::from(voice) * VOICE;
+        self.effects.store(flags, Ordering::Relaxed);
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -473,6 +483,7 @@ fn run_engine(
     rx: Receiver<Cmd>,
     clock: SharedClock,
     volume_bits: Arc<AtomicU32>,
+    effects: Arc<AtomicU8>,
     lifecycle: Arc<Lifecycle>,
     ready_tx: Sender<Result<u32, AudioError>>,
 ) {
@@ -502,6 +513,7 @@ fn run_engine(
 
     let cb_clock = clock.clone();
     let cb_volume = volume_bits.clone();
+    let mut processor = OutputEffects::new(device_rate, device_channels);
     let cb_lifecycle = lifecycle.clone();
     let cb_flush_requested = flush_requested.clone();
     let cb_flush_done = flush_done.clone();
@@ -511,6 +523,7 @@ fn run_engine(
             let requested = cb_flush_requested.load(Ordering::Acquire);
             if cb_flush_done.load(Ordering::Relaxed) != requested {
                 consumer.clear();
+                processor.reset();
                 cb_flush_done.store(requested, Ordering::Release);
             }
             let gain = f32::from_bits(cb_volume.load(Ordering::Relaxed));
@@ -526,9 +539,7 @@ fn run_engine(
             if cb_lifecycle.on_output(written) {
                 cb_clock.set_playing(false);
             }
-            for s in out.iter_mut().take(written) {
-                *s *= gain;
-            }
+            processor.process(&mut out[..written], effects.load(Ordering::Relaxed), gain);
             for s in out.iter_mut().skip(written) {
                 *s = 0.0;
             }

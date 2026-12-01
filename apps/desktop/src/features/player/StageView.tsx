@@ -19,6 +19,7 @@ import { thumbWide } from '../../shared/lib/thumb'
 import { StageLyrics } from './StageLyrics'
 import { useStageCoverMorph } from './stageCoverMorph'
 import { VolumeControl } from './VolumeControl'
+import { AudioEffectsButton } from './AudioEffectsButton'
 
 /**
  * 整屏舞台。播放时点封面进入，退出后回到列表。
@@ -364,6 +365,7 @@ export function StageView() {
           >
             <Icon name={repeat === 'one' ? 'repeatOne' : 'repeat'} size={18} />
           </button>
+          <AudioEffectsButton />
           <span className="ml-1 sm:ml-3">
             <VolumeControl compact />
           </span>

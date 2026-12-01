@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Slider } from '../../shared/ui/Slider'
 import { Icon } from '../../shared/ui/Icon'
 import { usePlayerStore } from './playerStore'
 import './volume-control.css'
 
-export function VolumeControl({ compact = false }: { compact?: boolean }) {
+export function VolumeControl({ compact = false, children }: { compact?: boolean; children?: ReactNode }) {
   const volume = usePlayerStore((state) => state.snapshot?.volume ?? 0.7)
   const setVolume = usePlayerStore((state) => state.setVolume)
   const [draft, setDraft] = useState<number | null>(null)
@@ -50,6 +50,7 @@ export function VolumeControl({ compact = false }: { compact?: boolean }) {
           ariaValueText={percentage}
         />
         {compact && <span data-volume-value aria-hidden="true">{percentage}</span>}
+        {children}
       </div>
     </div>
   )
