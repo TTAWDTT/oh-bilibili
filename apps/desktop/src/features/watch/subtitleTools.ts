@@ -1,4 +1,4 @@
-import type { SubtitleCue } from '../../shared/lib/ipc'
+import type { SubtitleCue, SubtitleTrack } from '../../shared/lib/ipc'
 
 export type MatchPart = { text: string; hit: boolean }
 
@@ -38,12 +38,44 @@ function srtTime(ms: number): string {
 /** SRT 里空行是块分隔符，台词内部的换行要折掉。 */
 const oneLine = (text: string): string => text.replace(/\s*\r?\n\s*/g, ' ')
 
-/** SRT：序号从 1 起，块之间空一行，行尾一律 CRLF。 */
+function srtBlock(index: number, start: number, end: number, text: string): string {
+  return `${index + 1}\r\n${srtTime(start)} --> ${srtTime(end)}\r\n${text}\r\n`
+}
+
 export function toSrt(cues: SubtitleCue[]): string {
   return cues
-    .map((cue, index) =>
-      `${index + 1}\r\n${srtTime(cue.at_ms)} --> ${srtTime(cue.end_ms ?? cue.at_ms)}\r\n${oneLine(cue.text)}\r\n`)
+    .map((cue, index) => srtBlock(index, cue.at_ms, cue.end_ms ?? cue.at_ms, oneLine(cue.text)))
     .join('\r\n')
+}
+
+export function subtitleLanguage(track: SubtitleTrack): string {
+  return track.lan.toLowerCase().replace(/^ai-/, '').split('-')[0]!
+}
+
+export function toBilingualSrt(primary: SubtitleCue[], secondary: SubtitleCue[], query: string): string {
+  const filtered = query.trim() !== ''
+  const tracks = [filterCues(primary, query), secondary]
+  // 两轨断句常常不同。按每次字幕出现或消失的时间切段，保留两边原有的时间。
+  const changes = tracks.flatMap((track, index) => track.flatMap((cue) =>
+    cue.end_ms > cue.at_ms ? [
+      { time: cue.at_ms, index, cue, start: true },
+      { time: cue.end_ms, index, cue, start: false },
+    ] : [],
+  )).sort((a, b) => a.time - b.time)
+  const active = [new Set<SubtitleCue>(), new Set<SubtitleCue>()]
+  const blocks: string[] = []
+  let previous = 0
+  for (const change of changes) {
+    if (change.time > previous && (!filtered || active[0]!.size > 0)) {
+      const lines = active.flatMap((track) => [...track].map((cue) => oneLine(cue.text)))
+      if (lines.length) blocks.push(srtBlock(blocks.length, previous, change.time, lines.join('\r\n')))
+    }
+    const track = active[change.index]!
+    if (change.start) track.add(change.cue)
+    else track.delete(change.cue)
+    previous = change.time
+  }
+  return blocks.join('\r\n')
 }
 
 /** 纯文本：每行「[mm:ss] 台词」。 */
