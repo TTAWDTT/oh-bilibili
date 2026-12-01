@@ -3883,7 +3883,6 @@ async function checkLiveRooms(page) {
   if (unique.size !== allRooms.length) console.log({ firstPage, allRooms })
 }
 
-/** 三连要等三项真实回执都确认后才报完成；这里用 mock 的关系状态验成功路径。 */
 async function checkTriple(page) {
   const waitFor = async (expression, timeout = 8000) => {
     const deadline = Date.now() + timeout
@@ -3910,12 +3909,21 @@ async function checkTriple(page) {
     page.mouseEvent({ type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 })
   const release = (point) =>
     page.mouseEvent({ type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 })
+  const confirmedToast = "document.body.innerText.includes('点赞、投币、收藏都已确认')"
+  const chargeCircles = "[...document.querySelectorAll('.bili-tri-charge circle')]"
+  const holdUntil = async (point, expression) => {
+    if (!point) return false
+    await press(point)
+    const reached = await waitFor(expression)
+    await release(point)
+    return reached
+  }
   const tripleState = () =>
     page.evaluate(`(() => ({
       like: document.querySelector('.bili-tri-btn[aria-label="取消点赞"]') !== null,
       coin: document.querySelector('.bili-tri-btn[aria-label="投币"]')?.getAttribute('aria-pressed') === 'true',
       fav: document.querySelector('.bili-tri-btn[aria-label="取消收藏"]') !== null,
-      toast: document.body.innerText.includes('点赞、投币、收藏都已确认'),
+      toast: ${confirmedToast},
       burst: document.querySelectorAll('.bili-tri-celebrate').length,
     }))()`)
 
@@ -3937,22 +3945,25 @@ async function checkTriple(page) {
 
   const longReady = await resetWatch()
   const longPoint = await likePoint()
+  let longConfirmed = false
   if (longPoint) {
     await press(longPoint)
+    const pressedAt = performance.now()
     await sleep(100)
-    const charging = await page.evaluate(`document.querySelectorAll('.bili-tri-charge').length === 3 &&
+    const beforeCharge = await page.evaluate(`${chargeCircles}.length === 0`)
+    const charging = `${chargeCircles}.length === 3 &&
       document.querySelectorAll('.bili-tri-celebrate').length === 0 &&
-      !document.querySelector('.bili-tri-btn[aria-pressed="true"]')`)
-    check('长按时三枚图标蓄力，未提交前不点亮', charging)
-    await sleep(550)
+      !document.querySelector('.bili-tri-btn[aria-pressed="true"]')`
+    const ringsAppeared = await waitFor(charging, 400)
+    await sleep(Math.max(0, 600 - (performance.now() - pressedAt)))
+    const stillCharging = await page.evaluate(charging)
+    check('起手后出现三枚蓄力圈，约 600 毫秒时图标仍未点亮', beforeCharge && ringsAppeared && stillCharging)
+    longConfirmed = await waitFor(confirmedToast, 1200)
     await release(longPoint)
   }
-  const longConfirmed = await waitFor(
-    `document.body.innerText.includes('点赞、投币、收藏都已确认')`,
-  )
   const longState = await tripleState()
   check(
-    '按住越过 550ms 触发三连，松手不会取消点赞',
+    '蓄满后松手前完成三连，松手保留点赞',
     longReady && longPoint && longConfirmed && longState.like && longState.coin && longState.fav && longState.burst === 3,
   )
 
@@ -3981,39 +3992,25 @@ async function checkTriple(page) {
     return !!like && !!next
   })()`)
   await sleep(900)
-  const changedToast = await page.evaluate(
-    `document.body.innerText.includes('点赞、投币、收藏都已确认')`,
-  )
+  const changedToast = await page.evaluate(confirmedToast)
   check('按住时换稿取消本次三连', changedReady && changed && !changedToast)
 
   const failReady = await resetWatch('&failCoin=1')
   const counts = () => page.evaluate(`[...document.querySelectorAll('.bili-tri-btn')].map(el => Number(el.textContent.trim()))`)
   const beforeFail = await counts()
-  const failPoint = await likePoint()
-  if (failPoint) {
-    await press(failPoint)
-    await sleep(650)
-    await release(failPoint)
-  }
-  const partial = await waitFor(
+  const partial = await holdUntil(await likePoint(),
     `document.body.innerText.includes('未确认：投币') && document.body.innerText.includes('已确认：点赞、收藏')`,
   )
   const failed = await tripleState()
-  check('投币失败只保留点赞、收藏；不播放三连动效', failReady && partial &&
-    failed.like && !failed.coin && failed.fav && !failed.toast && failed.burst === 0)
+  check('蓄满触发庆祝，投币失败只回滚投币', failReady && partial &&
+    failed.like && !failed.coin && failed.fav && !failed.toast && failed.burst === 3)
 
   const afterFail = await counts()
-  check('部分成功的点赞和收藏数字随回执增加', afterFail[0] === beforeFail[0] + 1 &&
+  check('投币失败后点赞和收藏保留增量，投币恢复原值', afterFail[0] === beforeFail[0] + 1 &&
     afterFail[1] === beforeFail[1] && afterFail[2] === beforeFail[2] + 1)
 
   await page.evaluate(`history.replaceState(null, '', ${JSON.stringify(`${WEB}?loggedIn=1`)})`)
-  const retryPoint = await likePoint()
-  if (retryPoint) {
-    await press(retryPoint)
-    await sleep(650)
-    await release(retryPoint)
-  }
-  const recovered = await waitFor(`document.body.innerText.includes('点赞、投币、收藏都已确认')`)
+  const recovered = await holdUntil(await likePoint(), confirmedToast)
   const afterRetry = await counts()
   check('重试只补缺少的两枚币', recovered && afterRetry[0] === afterFail[0] &&
     afterRetry[1] === afterFail[1] + 2 && afterRetry[2] === afterFail[2])
@@ -4026,13 +4023,7 @@ async function checkTriple(page) {
   const afterCoin = await counts()
   check('投一枚并同时点赞后，两项数字同步增加', oneCoinReady &&
     afterCoin[0] === beforeCoin[0] + 1 && afterCoin[1] === beforeCoin[1] + 1)
-  const topUpPoint = await likePoint()
-  if (topUpPoint) {
-    await press(topUpPoint)
-    await sleep(650)
-    await release(topUpPoint)
-  }
-  const toppedUp = await waitFor(`document.body.innerText.includes('点赞、投币、收藏都已确认')`)
+  const toppedUp = await holdUntil(await likePoint(), confirmedToast)
   const afterTopUp = await counts()
   check('已投一枚时三连只补一枚', toppedUp && afterTopUp[0] === afterCoin[0] &&
     afterTopUp[1] === afterCoin[1] + 1 && afterTopUp[2] === afterCoin[2] + 1)
@@ -4046,10 +4037,10 @@ async function checkTriple(page) {
   await page.emulateMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }])
   const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
   await page.keyEvent({ ...enter, type: 'keyDown' })
-  await sleep(120)
-  const still = await page.evaluate(`getComputedStyle(document.querySelector('.bili-tri-charge circle')).animationName === 'none'`)
+  const still = await waitFor(`${chargeCircles}.length === 3 &&
+    ${chargeCircles}.every(circle => getComputedStyle(circle).animationName === 'none')`, 500)
   await page.keyEvent({ ...enter, type: 'keyDown', autoRepeat: true })
-  const keyConfirmed = await waitFor(`document.body.innerText.includes('点赞、投币、收藏都已确认')`)
+  const keyConfirmed = await waitFor(confirmedToast)
   await page.keyEvent({ ...enter, type: 'keyUp' })
   const afterKey = await tripleState()
   check('按住回车触发三连，按键重复和松开不反转', keyConfirmed && afterKey.like && afterKey.coin && afterKey.fav)
