@@ -1068,6 +1068,12 @@ export function downloadEnqueue(key: string): Promise<DownloadView> {
   return call<DownloadView>('download_enqueue', { key })
 }
 
+export type DownloadPolicy = { limit_mib: number; keep_recent: number }
+export type DownloadSpace = { policy: DownloadPolicy; sizes: Record<string, number>; heard: string[] }
+export const downloadSpace = () => call<DownloadSpace>('download_space', {})
+export const downloadSetPolicy = (policy: DownloadPolicy) => call<void>('download_set_policy', { policy })
+export const downloadRename = (key: string, name: string) => call<void>('download_rename', { key, name })
+
 export function downloadsList(): Promise<DownloadView[]> {
   return call<DownloadView[]>('downloads_list', {})
 }

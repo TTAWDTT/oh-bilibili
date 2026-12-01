@@ -64,6 +64,9 @@ export function useBootstrap(): void {
         case 'download':
           useDownloadsStore.getState().upsert(event.view)
           break
+        case 'downloads_changed':
+          void useDownloadsStore.getState().load()
+          break
         case 'library_changed':
           useLibraryStore.getState().refresh()
           break

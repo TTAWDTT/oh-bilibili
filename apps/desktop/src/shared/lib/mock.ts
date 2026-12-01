@@ -1937,6 +1937,22 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
     case 'download_reveal':
       return null
+    case 'download_space': {
+      const done = state.downloads.filter(item => item.state === 'done')
+      return {
+        sizes: Object.fromEntries(done.map((item, i) => [item.key, (i + 1) * 3700000])),
+        heard: done.filter(item => (state.historyPositions.get(item.key) ?? 0) > 0).map(item => item.key),
+        policy: JSON.parse(localStorage.getItem('preview.downloadPolicy') ?? '{"limit_mib":0,"keep_recent":0}'),
+      }
+    }
+    case 'download_set_policy':
+      localStorage.setItem('preview.downloadPolicy', JSON.stringify(args.policy))
+      return null
+    case 'download_rename': {
+      const item = state.downloads.find(item => item.key === str(args, 'key'))
+      if (item?.path) item.path = item.path.replace(/[^/]+(\.[^.]+)$/, str(args, 'name') + '$1')
+      return null
+    }
     case 'downloads_list':
       return state.downloads.map((item) => ({ ...item }))
     case 'sync_now':

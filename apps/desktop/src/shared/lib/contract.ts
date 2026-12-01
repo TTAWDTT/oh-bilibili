@@ -350,6 +350,7 @@ export type AppEvent =
   | { type: 'auth_changed'; auth: AuthSnapshot }
   | { type: 'notice'; error: WireError; op: string }
   | { type: 'download'; view: DownloadView }
+  | { type: 'downloads_changed' }
   | { type: 'library_changed' }
 
 export const EVENT_CHANNEL = 'bilimusic://event'

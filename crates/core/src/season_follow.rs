@@ -333,6 +333,7 @@ mod tests {
 
     fn episode(key: &str, duration_ms: u64) -> SeasonEpisodeView {
         SeasonEpisodeView {
+            published_at: None,
             key: key.to_string(),
             title: format!("标题 {key}"),
             cover: Some(format!("https://i0.hdslb.com/{key}.jpg")),

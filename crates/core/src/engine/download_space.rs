@@ -1,0 +1,235 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const SETTING: &str = "download_space";
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub struct DownloadPolicy {
+    pub limit_mib: u32,
+    pub keep_recent: u32,
+}
+
+#[derive(Serialize)]
+pub struct DownloadSpace {
+    pub policy: DownloadPolicy,
+    pub sizes: BTreeMap<String, u64>,
+    pub heard: Vec<String>,
+}
+
+fn sizes(items: &[DownloadView]) -> BTreeMap<String, u64> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let metadata = std::fs::metadata(item.path.as_ref()?).ok()?;
+            metadata
+                .is_file()
+                .then(|| (item.key.clone(), metadata.len()))
+        })
+        .collect()
+}
+
+impl DownloadPolicy {
+    pub(super) fn remaining(&self, items: &[DownloadView]) -> Option<u64> {
+        (self.limit_mib > 0).then(|| {
+            (u64::from(self.limit_mib) * 1_048_576)
+                .saturating_sub(sizes(items).values().sum::<u64>())
+        })
+    }
+}
+
+pub(super) fn older_episodes(
+    follows: &[crate::season_follow::StoredSeasonFollow],
+    keep: u32,
+) -> HashSet<&str> {
+    let mut older = HashSet::new();
+    let mut protected = HashSet::new();
+    if keep == 0 {
+        return older;
+    }
+    for follow in follows {
+        if follow.work_count != Some(follow.episodes.len())
+            || follow.episodes.iter().any(|e| e.published_at.is_none())
+        {
+            protected.extend(follow.episodes.iter().map(|e| e.key.as_str()));
+            continue;
+        }
+        let mut episodes: Vec<_> = follow.episodes.iter().collect();
+        episodes.sort_by_key(|e| e.published_at);
+        let split = episodes.len().saturating_sub(keep as usize);
+        older.extend(episodes[..split].iter().map(|e| e.key.as_str()));
+        protected.extend(episodes[split..].iter().map(|e| e.key.as_str()));
+    }
+    older.retain(|key| !protected.contains(key));
+    older
+}
+
+impl Engine {
+    pub(super) fn download_policy(&self) -> Result<DownloadPolicy, WireError> {
+        match self.library.get_setting(SETTING)? {
+            Some(text) => {
+                serde_json::from_str(&text).map_err(|e| WireError::internal(e.to_string()))
+            }
+            None => Ok(DownloadPolicy::default()),
+        }
+    }
+
+    pub(super) fn allowed_download(
+        &self,
+        key: &str,
+        items: &[DownloadView],
+    ) -> Result<Option<u64>, WireError> {
+        let policy = self.download_policy()?;
+        if policy.keep_recent > 0 {
+            let follows = crate::season_follow::load(&self.library)?;
+            let (base, _) = download_part(key).unwrap_or((key, 1));
+            if older_episodes(&follows, policy.keep_recent).contains(base) {
+                return Err(WireError::input(
+                    "keep_recent",
+                    "这期早于合集保留范围，可在下载空间设置中调整",
+                ));
+            }
+        }
+        Ok(policy.remaining(items))
+    }
+
+    pub fn download_space(&self) -> Result<DownloadSpace, WireError> {
+        let items = self.downloads();
+        let sizes = sizes(&items);
+        let current = self.snapshot();
+
+        let mut heard = Vec::new();
+        for item in items.iter().filter(|item| item.state == "done") {
+            if current.local
+                && current.phase != "ended"
+                && current
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| t.key.as_opaque() == item.key)
+            {
+                continue;
+            }
+            let (base, page) = download_part(&item.key).unwrap_or((&item.key, 1));
+            if self.library.heard_part(base, page)?
+                || (item.key != base && self.library.heard_part(&item.key, 1)?)
+            {
+                heard.push(item.key.clone());
+            }
+        }
+        Ok(DownloadSpace {
+            policy: self.download_policy()?,
+            sizes,
+            heard,
+        })
+    }
+
+    pub fn set_download_policy(&self, policy: DownloadPolicy) -> Result<(), WireError> {
+        {
+            let _downloads = lock(&self.downloads);
+            self.library.set_setting(
+                SETTING,
+                &serde_json::to_string(&policy).map_err(|e| WireError::internal(e.to_string()))?,
+            )?;
+        }
+        self.trim_older_downloads(
+            &crate::season_follow::load(&self.library)?,
+            policy.keep_recent,
+        )
+    }
+
+    pub(super) fn trim_older_downloads(
+        &self,
+        follows: &[crate::season_follow::StoredSeasonFollow],
+        keep: u32,
+    ) -> Result<(), WireError> {
+        if keep == 0 {
+            return Ok(());
+        }
+        let old = older_episodes(follows, keep);
+
+        let current = self.snapshot();
+        for item in self.downloads() {
+            let (base, _) = download_part(&item.key).unwrap_or((&item.key, 1));
+            if item.state == "done"
+                && old.contains(base)
+                && !(current.local
+                    && current.phase != "ended"
+                    && current
+                        .track
+                        .as_ref()
+                        .is_some_and(|t| t.key.as_opaque() == item.key))
+            {
+                self.download_delete_audio(&item.key)?;
+                self.emit(AppEvent::DownloadsChanged);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rename_download(&self, key: &str, name: &str) -> Result<(), WireError> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.ends_with('.')
+            || name
+                .chars()
+                .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        {
+            return Err(WireError::input("name", "请输入不含路径或特殊符号的文件名"));
+        }
+        let mut items = lock(&self.downloads);
+        let item = items
+            .iter_mut()
+            .find(|item| item.key == key && item.state == "done")
+            .ok_or_else(|| WireError::input("key", "没有这条已完成的下载"))?;
+        let old = Path::new(
+            item.path
+                .as_deref()
+                .ok_or_else(|| WireError::input("key", "没有音频文件"))?,
+        );
+        let mut filename = std::ffi::OsString::from(name);
+        if let Some(ext) = old.extension() {
+            filename.push(".");
+            filename.push(ext);
+        }
+        let new = old.with_file_name(filename);
+        if new == old {
+            return Ok(());
+        }
+        if new.exists() {
+            return Err(WireError::input("name", "同名文件已经存在"));
+        }
+        std::fs::rename(old, &new).map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
+        let text = new.to_string_lossy().into_owned();
+        if let Err(err) = self.library.update_download(key, Some(&text), "done", None) {
+            std::fs::rename(&new, old)
+                .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
+            return Err(err.into());
+        }
+        item.path = Some(text);
+        Ok(())
+    }
+}
+
+pub(super) fn accept_download(
+    path: PathBuf,
+    dir: &Path,
+    available: Option<u64>,
+    staged: bool,
+) -> std::io::Result<PathBuf> {
+    let bytes = path.metadata()?.len();
+    if available.is_some_and(|limit| bytes > limit) {
+        return Err(std::io::Error::other("下载空间不足，请清理文件或调高上限"));
+    }
+    if !staged {
+        return Ok(path);
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("没有音频文件名"))?;
+    let target = dir.join(name);
+    if target.exists() {
+        return Err(std::io::Error::other("下载目录已有同名文件"));
+    }
+    std::fs::rename(&path, &target)?;
+    Ok(target)
+}

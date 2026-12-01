@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use bilimusic_model::{Millis, PageCursor, Track, TrackId, TrackKey};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Debug, serde::Serialize)]
 pub struct HistoryEntry {
@@ -529,6 +529,14 @@ impl Library {
         })
     }
 
+    pub fn heard_part(&self, key: &str, page: u32) -> Result<bool> {
+        self.with(|conn| conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM heard_parts p JOIN tracks t ON p.track_id=t.id
+             WHERE t.provider_key=?1 AND p.page=?2)",
+            params![key, page], |row| row.get(0),
+        ))
+    }
+
     /// 批量查历史进度：右栏一条请求就能给所有推荐画上「看过没有」。
     pub fn history_positions(&self, provider_keys: &[String]) -> Result<Vec<(String, u64)>> {
         if provider_keys.is_empty() {
@@ -893,7 +901,7 @@ impl Migration {
 }
 
 /// 只追加。已经发布的迁移不许改，改了会让老用户的库停在半路。
-const MIGRATIONS: [Migration; 8] = [
+const MIGRATIONS: [Migration; 9] = [
     Migration::Sql(
         r#"
 CREATE TABLE tracks (
@@ -1007,6 +1015,21 @@ ALTER TABLE downloads ADD COLUMN error TEXT;
         "ALTER TABLE history ADD COLUMN page_no INTEGER;
          ALTER TABLE history ADD COLUMN page_duration_ms INTEGER;",
     ),
+    Migration::Sql(r#"
+CREATE TABLE heard_parts (
+  track_id INTEGER NOT NULL REFERENCES history(track_id) ON DELETE CASCADE,
+  page INTEGER NOT NULL,
+  PRIMARY KEY (track_id, page)
+);
+INSERT INTO heard_parts SELECT track_id, coalesce(page_no, 1) FROM history WHERE position_ms > 0;
+CREATE TRIGGER heard_part_insert AFTER INSERT ON history WHEN NEW.position_ms > 0 BEGIN
+  INSERT OR IGNORE INTO heard_parts VALUES (NEW.track_id, coalesce(NEW.page_no, 1));
+END;
+CREATE TRIGGER heard_part_progress AFTER UPDATE OF position_ms, page_no ON history
+WHEN NEW.position_ms > 0 AND (OLD.position_ms <= 0 OR OLD.page_no IS NOT NEW.page_no) BEGIN
+  INSERT OR IGNORE INTO heard_parts VALUES (NEW.track_id, coalesce(NEW.page_no, 1));
+END;
+"#),
 ];
 
 fn complete_v4_track_metadata(tx: &Transaction<'_>) -> rusqlite::Result<()> {

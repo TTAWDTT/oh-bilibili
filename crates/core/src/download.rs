@@ -35,7 +35,14 @@ fn find_in(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
 }
 
 pub fn audio(helper: &Path, dir: &Path, url: &str) -> io::Result<PathBuf> {
+    audio_with_limit(helper, dir, url, None)
+}
+
+pub fn audio_with_limit(helper: &Path, dir: &Path, url: &str, available: Option<u64>) -> io::Result<PathBuf> {
     let mut command = Command::new(helper);
+    if let Some(limit) = available {
+        command.args(["--max-filesize", &limit.to_string()]);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -71,7 +78,9 @@ pub fn audio(helper: &Path, dir: &Path, url: &str) -> io::Result<PathBuf> {
             let path = dir.join(name);
             (path.parent() == Some(dir) && path.is_file()).then_some(path)
         });
-    output_path.ok_or_else(|| io::Error::other("yt-dlp 未返回下载文件"))
+    output_path.ok_or_else(|| io::Error::other(if available.is_some() {
+        "未下载音频，请检查剩余下载空间"
+    } else { "yt-dlp 未返回下载文件" }))
 }
 
 #[cfg(all(test, unix))]

@@ -11,6 +11,7 @@ import { Modal } from '../../shared/ui/Modal'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Icon } from '../../shared/ui/Icon'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { DownloadSpaceTools, fileSize } from './DownloadSpaceTools'
 import { useDownloadsStore } from './downloadsStore'
 
 const STATE: Record<DownloadState, { label: string; tone: string }> = {
@@ -34,6 +35,28 @@ export function DownloadsView() {
   const retry = useDownloadsStore((state) => state.retry)
   const focusSearch = useAppStore((state) => state.focusSearch)
   const [deleting, setDeleting] = useState<DownloadView | null>(null)
+
+  const [space, setSpace] = useState<ipc.DownloadSpace | null>(null)
+  const [sort, setSort] = useState('added')
+  const [renaming, setRenaming] = useState<DownloadView | null>(null)
+  const [filename, setFilename] = useState('')
+  useEffect(() => {
+    let closed = false
+    if (items) void ipc.downloadSpace().then(data => { if (!closed) setSpace(data) })
+      .catch(cause => { if (!closed) reportActionError('读取下载空间', cause) })
+    return () => { closed = true }
+  }, [items])
+  const ordered = items && space && sort !== 'added' ? [...items].sort((a, b) =>
+    ((space.sizes[b.key] ?? 0) - (space.sizes[a.key] ?? 0)) * (sort === 'large' ? 1 : -1)) : items
+  const rename = async (): Promise<void> => {
+    if (!renaming) return
+    try {
+      await ipc.downloadRename(renaming.key, filename)
+      setRenaming(null)
+      await useDownloadsStore.getState().load()
+      toastDone('文件已改名')
+    } catch (cause) { reportActionError('文件改名', cause) }
+  }
 
   useEffect(() => {
     void useDownloadsStore.getState().load()
@@ -118,6 +141,7 @@ export function DownloadsView() {
         >
           已下载
         </PageTitle>
+        {space && <DownloadSpaceTools space={space} sort={sort} onSort={setSort} onRefresh={useDownloadsStore.getState().load} />}
         {items === null ? (
           <BiliLoader compact label="正在取下载…" />
         ) : items.length === 0 ? (
@@ -135,7 +159,7 @@ export function DownloadsView() {
               <span className="flex-1">曲目</span>
               <span className="w-16 text-right">进度</span>
             </div>
-            {items.map((item) => {
+            {ordered?.map((item) => {
               const meta = STATE[item.state]
               return (
                 <div key={item.key} className="group flex items-center gap-2 border-b border-hairline px-4 py-3">
@@ -170,6 +194,7 @@ export function DownloadsView() {
                         className="t mt-1.5 flex max-w-full items-center gap-1 text-left text-[12px] text-[var(--text-2)] hover:text-[var(--text-2)]"
                       >
                         <Icon name="copy" size={11} className="shrink-0" />
+                        <span className="shrink-0">{space?.sizes[item.key] !== undefined ? fileSize(space.sizes[item.key]!) : null}</span>
                         <span className="truncate">{item.path}</span>
                       </button>
                     ) : null}
@@ -211,6 +236,9 @@ export function DownloadsView() {
                         <Icon name="play" size={13} />
                       </button>
                     ) : null}
+                    {item.state === 'done' && item.path && <button type="button" aria-label={`文件改名 ${item.title}`} title="文件改名"
+                      onClick={() => { setRenaming(item); setFilename(item.path!.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '')) }}
+                      className="rounded px-1 text-[12px] hover:bg-[var(--hover)]">改名</button>}
                     {item.state === 'done' ? (
                       <button
                         type="button"
@@ -255,6 +283,13 @@ export function DownloadsView() {
           </>
         )}
       </div>
+      <Modal open={renaming !== null} title="文件改名" description={null} onClose={() => setRenaming(null)} width="max-w-sm">
+        <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void rename() }}>
+          <input aria-label="文件名（保留扩展名）" autoFocus required value={filename} onChange={e => setFilename(e.target.value)}
+            className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-2 py-1" />
+          <button type="submit" disabled={!filename.trim()} className="rounded border border-[var(--line)] px-3 text-[13px]">保存</button>
+        </form>
+      </Modal>
       <Modal
         open={deleting !== null}
         title="删除本地音频？"
