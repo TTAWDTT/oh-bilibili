@@ -2065,6 +2065,32 @@ impl Engine {
         self.emit(event);
     }
 
+    /// 把封面拉到本地，给系统媒体面板用。它只认文件路径，且不会带 B 站要求的 Referer。
+    pub async fn cache_cover(&self, url: &str, dir: &Path) -> Option<PathBuf> {
+        let local = url.trim_start_matches("file://");
+        if !url.starts_with("http") {
+            return Some(PathBuf::from(local));
+        }
+        let file_name = url.rsplit('/').next().unwrap_or("cover");
+        let path = dir.join(file_name.split('?').next().unwrap_or(file_name));
+        if path.exists() {
+            return Some(path);
+        }
+        std::fs::create_dir_all(dir).ok()?;
+        let bytes = self
+            .http
+            .get(url)
+            .header("Referer", bilimusic_bili::client::REFERER)
+            .send()
+            .await
+            .ok()?
+            .bytes()
+            .await
+            .ok()?;
+        std::fs::write(&path, &bytes).ok()?;
+        Some(path)
+    }
+
     /// 推一次完整快照。相位或模式变了就调它，界面不必轮询。
     fn emit_state(&self) {
         self.emit(AppEvent::State {

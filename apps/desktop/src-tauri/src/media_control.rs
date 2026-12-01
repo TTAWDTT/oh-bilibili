@@ -17,8 +17,8 @@ use bilimusic_core::wire::{AppEvent, PlayerSnapshot};
 
 pub struct MediaSession {
     controls: Mutex<MediaControls>,
+    engine: Arc<Engine>,
     cache_dir: PathBuf,
-    http: reqwest::Client,
 }
 
 impl MediaSession {
@@ -33,11 +33,14 @@ impl MediaSession {
             hwnd,
         };
         let mut controls = MediaControls::new(config)?;
-        controls.attach(move |event| handle_event(event, engine.clone()))?;
+        controls.attach({
+            let engine = engine.clone();
+            move |event| handle_event(event, engine.clone())
+        })?;
         Ok(Self {
             controls: Mutex::new(controls),
+            engine,
             cache_dir,
-            http: reqwest::Client::new(),
         })
     }
 
@@ -47,7 +50,7 @@ impl MediaSession {
             return;
         };
         let cover_path = match track.cover.as_deref() {
-            Some(cover) => self.cover_file(cover).await,
+            Some(cover) => self.engine.cache_cover(cover, &self.cache_dir).await,
             None => None,
         };
         let cover_url = cover_path
@@ -76,30 +79,6 @@ impl MediaSession {
         let _ = controls.set_playback(MediaPlayback::Stopped);
     }
 
-    async fn cover_file(&self, cover: &str) -> Option<PathBuf> {
-        let local = cover.trim_start_matches("file://");
-        if !cover.starts_with("http") {
-            return Some(PathBuf::from(local));
-        }
-        let file_name = cover.rsplit('/').next().unwrap_or("cover");
-        let path = self.cache_dir.join(file_name.split('?').next().unwrap_or(file_name));
-        if path.exists() {
-            return Some(path);
-        }
-        let _ = std::fs::create_dir_all(&self.cache_dir);
-        let bytes = self
-            .http
-            .get(cover)
-            .header("Referer", bilimusic_bili::client::REFERER)
-            .send()
-            .await
-            .ok()?
-            .bytes()
-            .await
-            .ok()?;
-        std::fs::write(&path, &bytes).ok()?;
-        Some(path)
-    }
 }
 
 fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {

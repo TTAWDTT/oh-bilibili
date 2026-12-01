@@ -18,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 bilimusic-core = { path = "../../../crates/core" }
 bilimusic-model = { path = "../../../crates/model" }
-bilimusic-bili = { path = "../../../crates/bili" }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
