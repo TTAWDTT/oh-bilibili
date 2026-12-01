@@ -176,6 +176,21 @@ mod download_restore_tests {
         include_bytes!("../../audio/tests/fixtures/fragmented.m4s")
     }
 
+    #[test]
+    fn 打开曲库和设置音量不占用输出设备() {
+        let dir = temp_dir("browse-before-audio");
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        assert_eq!(engine.snapshot().phase, "idle");
+        engine.set_volume(0.35);
+        let player = lock(&engine.player);
+        assert_eq!(player.volume(), 0.35);
+        assert_eq!(player.device_rate(), 0);
+        assert_eq!(player.clock().position_ms(), 0);
+        drop(player);
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn 离线本地搜索只读保存会话对应的账号() {
         let dir = temp_dir("local-search-account");
