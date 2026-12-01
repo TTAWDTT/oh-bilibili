@@ -146,6 +146,10 @@ export function playerShuffle(on: boolean): Promise<PlayerSnapshot> {
   return call<PlayerSnapshot>('player_shuffle', { on })
 }
 
+export function queueAppend(tracks: Track[]): Promise<QueueView> {
+  return call<QueueView>('queue_append', { tracks })
+}
+
 export function queueState(): Promise<QueueView> {
   return call<QueueView>('queue_state', {})
 }
@@ -627,6 +631,12 @@ export function danmaku(key: string): Promise<string[]> {
 /** 视频详情元信息。 */
 export function videoMeta(key: string): Promise<import('./contract').VideoMeta> {
   return call<import('./contract').VideoMeta>('video_meta', { key })
+}
+
+export type InboxTags = { category: string | null; season: { id: number; title: string } | null }
+
+export function inboxTags(key: string): Promise<InboxTags> {
+  return call<InboxTags>('inbox_tags', { key })
 }
 
 /** 简介里的站内素材预览：标题、封面与 UP。 */
