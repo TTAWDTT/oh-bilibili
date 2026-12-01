@@ -5,6 +5,7 @@
 
 mod mv;
 mod media_control;
+mod preload_network;
 mod system;
 
 use std::sync::Arc;
@@ -530,6 +531,23 @@ async fn watch_open(
             },
         )
         .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn watch_preload_next(
+    engine: tauri::State<'_, Arc<Engine>>,
+    key: String,
+    page: u32,
+    video: Option<bilimusic_core::engine::VideoHint>,
+    policy: preload_network::Policy,
+) -> Result<(), WireError> {
+    let permitted = tokio::task::spawn_blocking(move || policy.allows(preload_network::uses_wifi))
+        .await
+        .unwrap_or(false);
+    if permitted {
+        engine.preload_next_page(&TrackKey::from_provider(key), page, video).await?;
+    }
+    Ok(())
 }
 
 /// 取一条可播放的 mp4。返回的是本机句柄地址，远端直链不出这一层。
@@ -1567,6 +1585,7 @@ pub fn run() {
             season_follow_download_active,
             mv_source,
             watch_open,
+            watch_preload_next,
             watch_comments,
             watch_replies,
             watch_dialog,
