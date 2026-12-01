@@ -229,7 +229,7 @@ mod download_restore_tests {
     #[tokio::test]
     async fn 离线本地搜索只读保存会话对应的账号() {
         let dir = temp_dir("local-search-account");
-        let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
         let groups = vec![crate::wire::SearchGroup { label: "收藏 · 物理".into(), tracks: vec![track("BVNOTE")] }];
         let serialized = serde_json::to_string(&groups).unwrap();
         engine.library.set_setting("local_search_cloud_17", &serialized).unwrap();
@@ -1808,7 +1808,9 @@ mod queue_restore_tests {
             .save_download(&first, audio.to_str(), "done", None)
             .unwrap();
 
-        let engine = Engine::new(&db).unwrap();
+        drop(library);
+        let engine = Engine::open(&db).unwrap();
+        engine.restore_downloads();
         let mut rich = first.clone();
         rich.pages = Some(3);
         engine.remember(&rich);
@@ -1856,22 +1858,17 @@ mod queue_restore_tests {
         assert_eq!(persisted["position_ms"], 0);
     }
 
-    #[tokio::test]
-    async fn 移除加载中的曲目保持续播点() {
+    #[test]
+    fn 移除加载中的曲目保持续播点() {
         let a = track("BV1");
         let b = track("BV2");
         let c = track("BV3");
         let saved = SavedQueue::new(&[a.clone(), b.clone(), c.clone()]);
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open(&saved.db()).unwrap();
+        engine.restore_queue();
         assert_eq!(engine.snapshot().position_ms, 65_000);
 
-        let play = engine.toggle_or_load();
-        tokio::pin!(play);
-        tokio::select! {
-            biased;
-            result = &mut play => panic!("加载提前结束: {result:?}"),
-            () = std::future::ready(()) => {}
-        }
+        engine.begin_load(&a, false);
         assert_eq!(engine.snapshot().phase, "loading");
 
         let queue = engine.queue_remove(a.key.as_opaque()).unwrap();
@@ -1888,13 +1885,7 @@ mod queue_restore_tests {
         assert_eq!(engine.seek(18_000).position_ms, 18_000);
         assert_eq!(saved.persisted()["position_ms"], 0);
 
-        let switch = engine.play_key(&b.key);
-        tokio::pin!(switch);
-        tokio::select! {
-            biased;
-            result = &mut switch => panic!("加载提前结束: {result:?}"),
-            () = std::future::ready(()) => {}
-        }
+        engine.begin_load(&b, false);
         let snapshot = engine.snapshot();
         assert_eq!(snapshot.phase, "loading");
         assert_eq!(snapshot.track.as_ref(), Some(&b));
