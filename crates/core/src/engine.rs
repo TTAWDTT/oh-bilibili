@@ -193,7 +193,7 @@ mod download_restore_tests {
 
     #[tokio::test]
     #[ignore = "需要真实声卡输出"]
-    async fn 本地音频设备错误后可用播放按钮续播() {
+    async fn 本地音频设备错误后可用播放按钮重试() {
         let folder = temp_dir("retry-local-output");
         let db = folder.join("library.sqlite");
         let audio = folder.join("saved.m4s");
@@ -2581,6 +2581,7 @@ impl Engine {
                 *st = std::mem::replace(&mut *st, PlayerState::Idle)
                     .fail(crate::state::Fault::Network(err.message().to_string()));
                 drop(st);
+                self.emit_state();
                 self.emit(AppEvent::Notice {
                     error: err.clone(),
                     op: "播放".into(),
@@ -3317,7 +3318,9 @@ impl Engine {
         resume_page: Option<u32>,
         backup_line: bool,
     ) -> Result<Prepared, WireError> {
-        lock(&self.player).connect_output().map_err(|e| WireError::internal(e.to_string()))?;
+        lock(&self.player)
+            .connect_output()
+            .map_err(|e| WireError::internal(e.to_string()))?;
         let mut detail = self.source.detail(key).await?;
         // 多 P 视频的 `detail.cid` 是第一 P。观看页切到第 N P 时音轨也得跟着换，
         // 否则听到的仍是 P1 的声音，播到 P1 结尾就当成整集播完。
@@ -3463,19 +3466,31 @@ impl Engine {
     /// 队列是从快照恢复的，音频从未加载过；这种状态下 `player.play()` 是空操作，
     /// 用户点了播放键会觉得「点了没反应」。
     pub async fn toggle_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
-        if lock(&self.state).phase() == "ended" {
+        let (phase, failed) = {
+            let state = lock(&self.state);
+            let failed = match &*state {
+                PlayerState::Faulted { track, .. } => Some(track.clone()),
+                _ => None,
+            };
+            (state.phase(), failed)
+        };
+        if phase == "ended" {
             return self.replay().await;
         }
-        // 先取出 key 再 await：MutexGuard 不能跨 await 存活。
-        let idle_key = {
-            let idle = lock(&self.state).phase() == "idle";
-            if idle {
-                lock(&self.queue)
-                    .current()
-                    .map(|entry| entry.track.key.clone())
-            } else {
-                None
+        if let Some(key) = failed {
+            if self.is_local_track(&key) {
+                return self.start_local(&key, true);
             }
+            let track = self.track_of(&key)?;
+            return self.start_playback(&track, false, None, None, false).await;
+        }
+        // 先取出 key 再 await：MutexGuard 不能跨 await 存活。
+        let idle_key = if phase == "idle" {
+            lock(&self.queue)
+                .current()
+                .map(|entry| entry.track.key.clone())
+        } else {
+            None
         };
         if let Some(key) = idle_key {
             return self.play_key(&key).await;
