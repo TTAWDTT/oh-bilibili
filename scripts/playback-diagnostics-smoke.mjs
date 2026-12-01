@@ -40,6 +40,8 @@ export async function checkDiagnostics(page, web, wait, check) {
   await wait(`window.loads.length > ${count} && window.__ohBilibiliWatch.state().ready`)
   check('重新加载后仍为原线路、分 P、位置和暂停', await page.evaluate(`window.loads.at(-1).includes('-backup.mpd') && ${opens}.at(-1).detail.page === 1 && ${opens}.at(-1).detail.at === 45000 && ${opens}.at(-1).detail.paused`))
 
+  check('重载后仍固定 720P，自动画质不会切回高档', await page.evaluate(`window.variants.find(v => v.active).height === 720 && !window.playbackTestPlayer.getConfiguration().abr.enabled`))
+
   await page.evaluate(`window.playbackTestPlayer.dispatchEvent(Object.assign(new Event('buffering'),{buffering:true}))`)
   check('没有当前位置的缓冲时显示等待网络', await wait(`${status} === '正在等网络送来画面'`))
   await page.evaluate(`${panel}.querySelector('[aria-label="关闭播放诊断"]').click()`)

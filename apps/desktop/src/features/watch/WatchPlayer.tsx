@@ -783,7 +783,10 @@ export function WatchPlayer({
             .filter((t) => (t.height ?? 0) < preferred)
             .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]
           const match = exact ?? lower
-          if (match) player.selectVariantTrack(match, true)
+          if (match) {
+            player.configure?.({ abr: { enabled: false } })
+            player.selectVariantTrack(match, true)
+          }
           // 没有匹配到就没有「退档成功」可言，别再把它当成当前档。
           else wantHeight.current = 0
         }
