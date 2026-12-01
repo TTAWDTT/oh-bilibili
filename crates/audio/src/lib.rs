@@ -232,6 +232,10 @@ impl Clock {
             .fetch_add(frames * speed / 1000, Ordering::Relaxed);
     }
 
+    pub(crate) fn speed(&self) -> f64 {
+        self.speed_milli.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
     /// 设置倍速。只影响时钟推进速度，不影响声卡输出。
     pub fn set_speed(&self, speed: f64) {
         let milli = (speed.clamp(0.5, 2.0) * 1000.0) as u64;

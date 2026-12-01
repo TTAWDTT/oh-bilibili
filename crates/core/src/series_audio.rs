@@ -30,7 +30,6 @@ impl AudioProfile {
     pub fn apply(&self, player: &Player) {
         player.set_audio_effects(self.normalize, self.voice);
         player.set_speed(self.speed as f64);
-        player.clock().set_speed(self.speed as f64);
     }
 }
 

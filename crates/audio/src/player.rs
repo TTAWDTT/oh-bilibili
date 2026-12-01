@@ -7,8 +7,7 @@ use std::borrow::Cow;
 use std::io::SeekFrom;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -171,48 +170,67 @@ fn request_flush(requested: &AtomicU64, done: &AtomicU64) {
 }
 
 pub struct Player {
-    tx: Sender<Cmd>,
+    output: Mutex<Option<Sender<Cmd>>>,
     clock: SharedClock,
     volume_bits: Arc<AtomicU32>,
     effects: Arc<AtomicU8>,
     lifecycle: Arc<Lifecycle>,
-    device_rate: u32,
-    _thread: JoinHandle<()>,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            output: Mutex::default(),
+            clock: Arc::default(),
+            volume_bits: Arc::new(AtomicU32::new(0.7f32.to_bits())),
+            effects: Arc::default(),
+            lifecycle: Arc::default(),
+        }
+    }
+}
+
+fn default_output() -> Option<cpal::Device> {
+    cpal::default_host().default_output_device()
 }
 
 impl Player {
     pub fn start() -> Result<Player, AudioError> {
-        let clock: SharedClock = Arc::new(Clock::default());
-        let volume_bits = Arc::new(AtomicU32::new(0.7f32.to_bits()));
-        let lifecycle = Arc::new(Lifecycle::default());
+        let player = Self::default();
+        player.connect_output()?;
+        Ok(player)
+    }
+
+    pub fn connect_output(&self) -> Result<(), AudioError> {
+        self.connect(default_output).map(|_| ())
+    }
+
+    fn connect(&self, device: fn() -> Option<cpal::Device>) -> Result<Sender<Cmd>, AudioError> {
+        let mut output = self.output.lock().unwrap();
+        if let Some(tx) = output.as_ref() {
+            return Ok(tx.clone());
+        }
         let (tx, rx) = channel();
-        let (ready_tx, ready_rx) = channel::<Result<u32, AudioError>>();
-
-        let thread_clock = clock.clone();
-        let thread_lifecycle = lifecycle.clone();
-        let thread_volume = volume_bits.clone();
-        let effects = Arc::new(AtomicU8::new(0));
-        let thread_effects = effects.clone();
-        let handle = std::thread::Builder::new()
+        let (ready_tx, ready_rx) = channel();
+        let clock = self.clock.clone();
+        let volume = self.volume_bits.clone();
+        let effects = self.effects.clone();
+        let lifecycle = self.lifecycle.clone();
+        std::thread::Builder::new()
             .name("bilimusic-audio".into())
-            .spawn(move || {
-                run_engine(rx, thread_clock, thread_volume, thread_effects, thread_lifecycle, ready_tx);
-            })
+            .spawn(move || run_engine(rx, clock, volume, effects, lifecycle, device(), ready_tx))
             .map_err(|e| AudioError::Device(e.to_string()))?;
-
-        let device_rate = ready_rx
+        let rate = ready_rx
             .recv()
             .map_err(|e| AudioError::Device(e.to_string()))??;
+        self.clock.reset(rate);
+        *output = Some(tx.clone());
+        Ok(tx)
+    }
 
-        Ok(Player {
-            tx,
-            clock,
-            volume_bits,
-            effects,
-            lifecycle,
-            device_rate,
-            _thread: handle,
-        })
+    fn send(&self, cmd: Cmd) {
+        if let Some(tx) = self.output.lock().unwrap().as_ref() {
+            let _ = tx.send(cmd);
+        }
     }
 
     pub fn clock(&self) -> SharedClock {
@@ -222,7 +240,7 @@ impl Player {
     /// 立即把共享时钟归零。切歌开始到新流加载完成之间，旧时钟还会被
     /// 上层快照读到，先归零才不会把上一条的位置显示到新视频上。
     pub fn reset_clock(&self) {
-        self.clock.reset(self.device_rate);
+        self.clock.reset(self.clock.sample_rate());
     }
 
     /// 取走「自然播放到结尾」标记。
@@ -254,50 +272,56 @@ impl Player {
     }
 
     pub fn device_rate(&self) -> u32 {
-        self.device_rate
+        self.clock.sample_rate()
     }
 
     pub fn load(&self, media: Media) -> Result<(), AudioError> {
-        self.load_source(media, false)
+        self.load_source(media, false, default_output)
     }
 
     pub fn load_local(&self, media: Media) -> Result<(), AudioError> {
-        self.load_source(media, true)
+        self.load_source(media, true, default_output)
     }
 
-    fn load_source(&self, media: Media, measure_duration: bool) -> Result<(), AudioError> {
+    fn load_source(
+        &self,
+        media: Media,
+        measure_duration: bool,
+        device: fn() -> Option<cpal::Device>,
+    ) -> Result<(), AudioError> {
+        let tx = self.connect(device)?;
         self.lifecycle.reset_load();
-        self.tx
-            .send(Cmd::Load {
-                media,
-                measure_duration,
-            })
-            .map_err(|_| AudioError::Device("音频线程已退出".into()))
+        tx.send(Cmd::Load {
+            media,
+            measure_duration,
+        })
+        .map_err(|_| AudioError::Device("音频线程已退出".into()))
     }
     pub fn play(&self) {
         self.lifecycle.set_paused(false);
-        let _ = self.tx.send(Cmd::Play);
+        self.send(Cmd::Play);
     }
     pub fn pause(&self) {
         self.lifecycle.set_paused(true);
-        let _ = self.tx.send(Cmd::Pause);
+        self.send(Cmd::Pause);
     }
     pub fn stop(&self) {
         self.lifecycle.set_paused(false);
         self.lifecycle.reset_load();
-        let _ = self.tx.send(Cmd::Stop);
+        self.send(Cmd::Stop);
     }
     pub fn seek(&self, position_ms: u64) {
-        let _ = self.tx.send(Cmd::Seek(position_ms, None));
+        self.send(Cmd::Seek(position_ms, None));
     }
     pub fn seek_with_receipt(&self, position_ms: u64) -> Receiver<Result<(), AudioError>> {
         let (done, finished) = channel();
-        let _ = self.tx.send(Cmd::Seek(position_ms, Some(done)));
+        self.send(Cmd::Seek(position_ms, Some(done)));
         finished
     }
     /// 设置播放倍速。0.5 到 2.0，超范围会被夹住。
     pub fn set_speed(&self, speed: f64) {
-        let _ = self.tx.send(Cmd::SetSpeed(speed));
+        self.clock.set_speed(speed);
+        self.send(Cmd::SetSpeed(speed));
     }
 
     pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
@@ -316,7 +340,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.tx.send(Cmd::Shutdown);
+        self.send(Cmd::Shutdown);
     }
 }
 
@@ -489,13 +513,13 @@ fn run_engine(
     volume_bits: Arc<AtomicU32>,
     effects: Arc<AtomicU8>,
     lifecycle: Arc<Lifecycle>,
+    device: Option<cpal::Device>,
     ready_tx: Sender<Result<u32, AudioError>>,
 ) {
-    let host = cpal::default_host();
-    let device = match host.default_output_device() {
+    let device = match device {
         Some(d) => d,
         None => {
-            let _ = ready_tx.send(Err(AudioError::Device("没有可用的输出设备".into())));
+            let _ = ready_tx.send(Err(AudioError::Device("没有可用的输出设备，请连接耳机或扬声器后重试".into())));
             return;
         }
     };
@@ -581,7 +605,7 @@ fn run_engine(
     let mut resampler = LinearResampler::new(device_rate as f64, device_channels);
     // 倍速通过缩放重采样率实现：1.5 倍速就是让解码输出按 1.5 倍速被消费。
     let mut base_rate: f64 = device_rate as f64;
-    let mut speed: f64 = 1.0;
+    let mut speed = clock.speed();
 
     loop {
         while let Ok(cmd) = rx.try_recv() {
@@ -931,6 +955,56 @@ mod resampler_tests {
         let mut expected = vec![0.0; SAMPLES];
         assert_eq!(consumer.pop_slice(&mut expected), SAMPLES);
         assert_eq!(output, expected);
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn fixture() -> Media {
+        Media::new(Cursor::new(include_bytes!("../tests/fixtures/fragmented.m4s").as_slice()))
+    }
+
+    #[test]
+    fn 播放时没有声卡会返回错误并保持原进度() {
+        let player = Player::default();
+        player.set_volume(0.35);
+        let err = player.load_source(fixture(), false, || None).unwrap_err();
+        assert!(err.to_string().contains("没有可用的输出设备"));
+        assert_eq!(player.device_rate(), 0);
+        assert_eq!(player.volume(), 0.35);
+        assert_eq!(player.clock().position_ms(), 0);
+        assert!(!player.clock().is_playing());
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 接入输出设备后可按原设置重试播放() {
+        let player = Player::default();
+        player.set_volume(0.0);
+        player.set_audio_effects(true, true);
+        player.set_speed(1.5);
+        player.pause();
+        assert!(player.load_source(fixture(), false, || None).is_err());
+        player.load(fixture()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !player.ready_while_paused() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(player.clock().position_ms(), 0);
+        assert!(!player.clock().is_playing());
+        assert_eq!(player.volume(), 0.0);
+        assert_eq!(player.effects.load(Ordering::Relaxed), LEVEL | VOICE);
+        assert_eq!(player.clock().speed(), 1.5);
+        player.play();
+        while player.clock().position_ms() < 100 {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.is_started());
     }
 }
 

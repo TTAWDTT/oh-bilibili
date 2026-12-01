@@ -176,6 +176,56 @@ mod download_restore_tests {
         include_bytes!("../../audio/tests/fixtures/fragmented.m4s")
     }
 
+    #[test]
+    fn 打开曲库和设置音量不占用输出设备() {
+        let dir = temp_dir("browse-before-audio");
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        assert_eq!(engine.snapshot().phase, "idle");
+        engine.set_volume(0.35);
+        let player = lock(&engine.player);
+        assert_eq!(player.volume(), 0.35);
+        assert_eq!(player.device_rate(), 0);
+        assert_eq!(player.clock().position_ms(), 0);
+        drop(player);
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "需要真实声卡输出"]
+    async fn 本地音频设备错误后可用播放按钮重试() {
+        let folder = temp_dir("retry-local-output");
+        let db = folder.join("library.sqlite");
+        let audio = folder.join("saved.m4s");
+        std::fs::write(&audio, audio_fixture()).unwrap();
+        let song = track("BVRetryLocal");
+        let library = Library::open(&db).unwrap();
+        library
+            .save_download(&song, audio.to_str(), "done", None)
+            .unwrap();
+        let engine = Engine::open(&db).unwrap();
+        engine.restore_downloads();
+        engine.set_volume(0.0);
+        engine.remember(&song);
+        engine.begin_load(&song, true);
+        {
+            let mut state = lock(&engine.state);
+            *state = std::mem::replace(&mut *state, crate::state::PlayerState::Idle)
+                .fail(crate::state::Fault::Decode("没有可用的输出设备".into()));
+        }
+        assert_eq!(engine.snapshot().phase, "faulted");
+        let retry = engine.toggle_or_load().await.unwrap();
+        assert_eq!(retry.phase, "loading");
+        assert!(retry.local);
+        assert_eq!(retry.track.unwrap().key, song.key);
+        wait_for(|| engine.promote_loading()).await;
+        assert_eq!(engine.snapshot().phase, "playing");
+        engine.pause();
+        assert_eq!(engine.snapshot().phase, "paused");
+        drop(engine);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn 离线本地搜索只读保存会话对应的账号() {
         let dir = temp_dir("local-search-account");
@@ -2145,13 +2195,12 @@ impl Engine {
         let source = Source::new()?;
         let cookie_file = db_path.with_file_name("cookies.json");
         load_cookies(&source, &cookie_file);
-        let player = Player::start().map_err(|e| WireError::internal(e.to_string()))?;
         let (events, _) = tokio::sync::broadcast::channel(256);
         Ok(Arc::new(Engine {
             cookie_file,
             source,
             library,
-            player: Mutex::new(player),
+            player: Mutex::new(Player::default()),
             queue: Mutex::new(Queue::default()),
             state: Mutex::new(PlayerState::Idle),
             local_track: Mutex::new(None),
@@ -2532,6 +2581,7 @@ impl Engine {
                 *st = std::mem::replace(&mut *st, PlayerState::Idle)
                     .fail(crate::state::Fault::Network(err.message().to_string()));
                 drop(st);
+                self.emit_state();
                 self.emit(AppEvent::Notice {
                     error: err.clone(),
                     op: "播放".into(),
@@ -3268,6 +3318,9 @@ impl Engine {
         resume_page: Option<u32>,
         backup_line: bool,
     ) -> Result<Prepared, WireError> {
+        lock(&self.player)
+            .connect_output()
+            .map_err(|e| WireError::internal(e.to_string()))?;
         let mut detail = self.source.detail(key).await?;
         // 多 P 视频的 `detail.cid` 是第一 P。观看页切到第 N P 时音轨也得跟着换，
         // 否则听到的仍是 P1 的声音，播到 P1 结尾就当成整集播完。
@@ -3413,19 +3466,31 @@ impl Engine {
     /// 队列是从快照恢复的，音频从未加载过；这种状态下 `player.play()` 是空操作，
     /// 用户点了播放键会觉得「点了没反应」。
     pub async fn toggle_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
-        if lock(&self.state).phase() == "ended" {
+        let (phase, failed) = {
+            let state = lock(&self.state);
+            let failed = match &*state {
+                PlayerState::Faulted { track, .. } => Some(track.clone()),
+                _ => None,
+            };
+            (state.phase(), failed)
+        };
+        if phase == "ended" {
             return self.replay().await;
         }
-        // 先取出 key 再 await：MutexGuard 不能跨 await 存活。
-        let idle_key = {
-            let idle = lock(&self.state).phase() == "idle";
-            if idle {
-                lock(&self.queue)
-                    .current()
-                    .map(|entry| entry.track.key.clone())
-            } else {
-                None
+        if let Some(key) = failed {
+            if self.is_local_track(&key) {
+                return self.start_local(&key, true);
             }
+            let track = self.track_of(&key)?;
+            return self.start_playback(&track, false, None, None, false).await;
+        }
+        // 先取出 key 再 await：MutexGuard 不能跨 await 存活。
+        let idle_key = if phase == "idle" {
+            lock(&self.queue)
+                .current()
+                .map(|entry| entry.track.key.clone())
+        } else {
+            None
         };
         if let Some(key) = idle_key {
             return self.play_key(&key).await;
@@ -6081,8 +6146,7 @@ mod offline_boot_tests {
         let db = temp_db();
         let started = Instant::now();
         let engine = Engine::new(&db).expect("断网不该挡住启动");
-        // 这条守的是「不要等 20 秒的 HTTP 超时」，不是启动性能指标：
-        // 声卡初始化在慢机器或设备繁忙时本身就要几秒。
+        // 这里检查启动是否等到 20 秒的 HTTP 超时。
         assert!(
             started.elapsed() < Duration::from_secs(15),
             "Engine::new 不该等网络，实际 {:?}",
