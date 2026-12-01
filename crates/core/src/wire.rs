@@ -173,6 +173,7 @@ pub struct SeasonView {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SeasonEpisodeView {
+    pub published_at: Option<u64>,
     pub key: String,
     pub title: String,
     pub cover: Option<String>,
@@ -451,4 +452,5 @@ pub enum AppEvent {
         view: serde_json::Value,
     },
     LibraryChanged,
+    DownloadsChanged,
 }

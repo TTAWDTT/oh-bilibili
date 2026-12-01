@@ -100,6 +100,7 @@ pub struct SeasonEpisode {
     pub title: String,
     pub cover: Option<String>,
     pub duration_ms: u64,
+    pub published_at: Option<u64>,
     pub views: Option<u64>,
 }
 
@@ -1433,6 +1434,7 @@ mod wire {
                 };
                 let arc = &ep["arc"];
                 episodes.push(SeasonEpisode {
+                    published_at: arc["pubdate"].as_u64().filter(|time| *time > 0),
                     bvid: bvid.to_string(),
                     title: search::strip_tags(ep["title"].as_str().unwrap_or("（无标题）")),
                     cover: norm_cover(arc["pic"].as_str().unwrap_or("")),

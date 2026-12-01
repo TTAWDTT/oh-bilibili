@@ -24,6 +24,7 @@ use crate::wire::{
     SleepTimer, SyncOutcome, WatchView, WireError,
 };
 
+pub mod download_space;
 mod next_page;
 pub use next_page::VideoHint;
 
@@ -131,6 +132,7 @@ mod watch_gate_tests {
 
 #[cfg(test)]
 mod download_restore_tests {
+    include!("engine/download_space_tests.rs");
     use super::{download_key_of, lock, restored_download, Engine};
     use std::time::{Duration, Instant};
     use bilimusic_model::{Track, TrackKey};
@@ -276,6 +278,7 @@ mod download_restore_tests {
             season: Some(SeasonRef {
                 id: 17, title: "访谈".into(), work_count: Some(2),
                 episodes: vec![SeasonEpisode {
+                    published_at: None,
                     bvid: second.key.as_opaque().into(), title: second.title.clone(),
                     cover: None, duration_ms: 0, views: None,
                 }],
@@ -404,6 +407,7 @@ mod download_restore_tests {
             episodes: [first.clone(), second.clone()]
                 .iter()
                 .map(|track| crate::wire::SeasonEpisodeView {
+                    published_at: None,
                     key: track.key.as_opaque().into(),
                     title: track.title.clone(),
                     cover: None,
@@ -480,6 +484,7 @@ mod download_restore_tests {
             episodes: [first.clone(), second.clone()]
                 .iter()
                 .map(|track| crate::wire::SeasonEpisodeView {
+                    published_at: None,
                     key: track.key.as_opaque().into(),
                     title: track.title.clone(),
                     cover: None,
@@ -1710,6 +1715,7 @@ mod queue_restore_tests {
             work_count: Some(2),
             episodes: vec![
                 crate::wire::SeasonEpisodeView {
+                    published_at: None,
                     key: first.key.as_opaque().into(),
                     title: first.title.clone(),
                     cover: None,
@@ -1718,6 +1724,7 @@ mod queue_restore_tests {
                     current: false,
                 },
                 crate::wire::SeasonEpisodeView {
+                    published_at: None,
                     key: second.key.as_opaque().into(),
                     title: second.title.clone(),
                     cover: None,
@@ -5084,6 +5091,7 @@ impl Engine {
         }
         if changed {
             crate::season_follow::save(&self.library, &follows)?;
+            self.trim_older_downloads(&follows, self.download_policy()?.keep_recent)?;
         }
         Ok(crate::season_follow::SeasonFollowRefresh {
             items: self.season_summaries(&follows)?,
@@ -5118,6 +5126,7 @@ impl Engine {
         );
         if open.refreshed {
             crate::season_follow::save(&self.library, &follows)?;
+            self.trim_older_downloads(&follows, self.download_policy()?.keep_recent)?;
         }
         self.season_summaries(std::slice::from_ref(&follows[index]))?;
         Ok(open)
@@ -5173,7 +5182,10 @@ impl Engine {
             .filter(|download| matches!(download.state.as_str(), "done" | "queued" | "running"))
             .map(|download| download.key.clone())
             .collect();
-        let tracks = crate::season_follow::download_selection(follow, &history, &active_keys);
+        let mut tracks = crate::season_follow::download_selection(follow, &history, &active_keys);
+        let keep = self.download_policy()?.keep_recent;
+        let older = download_space::older_episodes(&follows, keep);
+        tracks.retain(|track| !older.contains(track.key.as_opaque()));
         for track in &tracks {
             self.remember_persisted(track);
         }
@@ -5495,7 +5507,7 @@ impl Engine {
             path: None,
             error: None,
         };
-        let retry_path = {
+        let (retry_path, available) = {
             let mut list = lock(&self.downloads);
             let existing = list.iter().find(|d| d.key == view.key);
             if let Some(existing) = existing {
@@ -5505,13 +5517,23 @@ impl Engine {
                     return Ok(current);
                 }
             }
+            let policy = self.download_policy()?;
+            if policy.keep_recent > 0 {
+                let follows = crate::season_follow::load(&self.library)?;
+                let (base, _) = download_part(&view.key).unwrap_or((&view.key, 1));
+                if download_space::older_episodes(&follows, policy.keep_recent).contains(base) {
+                    return Err(WireError::input("keep_recent", "这期早于合集保留范围，可在下载空间设置中调整"));
+                }
+            }
+            let available = policy.remaining(&list);
+            if available == Some(0) { return Err(WireError::input("limit", "下载空间已满，请清理文件或调高上限")); }
             let retry_path = existing
                 .filter(|d| d.state == "failed")
                 .and_then(|d| d.path.clone());
             self.library.save_download(track, retry_path.as_deref(), "running", None)?;
             list.retain(|d| d.key != view.key);
             list.push(view.clone());
-            retry_path
+            (retry_path, available)
         };
         self.emit(AppEvent::Download {
             view: serde_json::to_value(&view).unwrap_or(serde_json::Value::Null),
@@ -5521,6 +5543,7 @@ impl Engine {
         let view_key = view.key.clone();
 
         tokio::task::spawn_blocking(move || {
+            let mut staging = None;
             let result = retry_path
                 .as_deref()
                 .map_or(Ok(()), remove_undecodable_download)
@@ -5531,8 +5554,19 @@ impl Engine {
                     )
                 })
                 .and_then(|()| {
-                    crate::download::audio(&helper, &dir, &url).map_err(|e| (None, e.to_string()))
+                    if available.is_none() { return crate::download::audio(&helper, &dir, &url).map_err(|e| (None, e.to_string())); }
+                    let temp = tempfile::Builder::new().prefix(".oh-bilibili-").tempdir_in(&dir).map_err(|e| (None, e.to_string()))?;
+                    let result = crate::download::audio_with_limit(&helper, temp.path(), &url, available);
+                    staging = Some(temp);
+                    result.map_err(|e| (None, e.to_string()))
                 });
+            let mut list = lock(&engine.downloads);
+            let result = result.and_then(|path| {
+                if staging.is_none() { return Ok(path); }
+                let available = engine.download_policy().map_err(|e| (None, e.to_string()))?.remaining(&list);
+                download_space::publish_staged(path, &dir, available).map_err(|e| (None, e.to_string()))
+            });
+            drop(staging);
             let (state, path, error) = match result {
                 Ok(path) => {
                     let result = File::open(&path)
@@ -5558,7 +5592,6 @@ impl Engine {
                 state,
                 error.as_deref(),
             );
-            let mut list = lock(&engine.downloads);
             if let Some(item) = list.iter_mut().find(|d| d.key == view_key) {
                 item.state = state.to_string();
                 item.progress = if state == "done" { 1.0 } else { 0.0 };
@@ -5920,6 +5953,7 @@ fn season_view(
             .episodes
             .iter()
             .map(|episode| crate::wire::SeasonEpisodeView {
+                published_at: episode.published_at,
                 key: episode.bvid.clone(),
                 title: episode.title.clone(),
                 cover: episode.cover.clone(),

@@ -9,6 +9,7 @@ mod preload_network;
 mod system;
 
 use std::sync::Arc;
+use bilimusic_core::engine::download_space::{DownloadPolicy, DownloadSpace};
 
 use bilimusic_core::engine::Engine;
 use bilimusic_core::engine::DownloadView;
@@ -1365,6 +1366,21 @@ fn download_remove_record(
 }
 
 /// 删文件是单独的意图：界面只有在用户确认删除音频后才调用它。
+#[tauri::command]
+fn download_space(engine: tauri::State<'_, Arc<Engine>>) -> Result<DownloadSpace, WireError> {
+    engine.download_space()
+}
+
+#[tauri::command]
+fn download_set_policy(engine: tauri::State<'_, Arc<Engine>>, policy: DownloadPolicy) -> Result<(), WireError> {
+    engine.set_download_policy(policy)
+}
+
+#[tauri::command]
+fn download_rename(engine: tauri::State<'_, Arc<Engine>>, key: String, name: String) -> Result<(), WireError> {
+    engine.rename_download(&key, &name)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn download_delete_audio(
     engine: tauri::State<'_, Arc<Engine>>,
@@ -1740,6 +1756,9 @@ pub fn run() {
             auth_poll,
             auth_logout,
             downloads_list,
+            download_space,
+            download_set_policy,
+            download_rename,
             danmaku_send,
             download_remove_record,
             download_delete_audio,
