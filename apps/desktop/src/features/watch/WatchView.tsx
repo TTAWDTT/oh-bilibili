@@ -170,17 +170,16 @@ export function WatchView({
   const refresh = useReactionStore((st) => st.refresh)
   // 点赞与收藏的计数偏移放在这里：画面上的三连和下方信息区是同一份状态，
   // 各算一份就会出现「上面点了、下面的数字没动」。
-  const [likeDelta, setLikeDelta] = useState(0)
+  const [likeBeforeChange, setLikeBeforeChange] = useState<boolean | null>(null)
   const [favDelta, setFavDelta] = useState(0)
   const [coinDelta, setCoinDelta] = useState(0)
   const [fansDelta, setFansDelta] = useState(0)
   // 三连庆祝的场次：自增一次播一遍，0 表示还没播过。
   const [burst, setBurst] = useState(0)
-  const trackKeyRef = useRef(track.key)
-  trackKeyRef.current = track.key
   const tripleBusy = useRef(false)
   const coins = useReactionStore((st) => st.coins[track.key] ?? 0)
   const liked = useReactionStore((st) => st.liked[track.key] ?? false)
+  const likeDelta = Number(liked) - Number(likeBeforeChange ?? liked)
   const faved = useReactionStore((st) => st.faved[track.key] ?? false)
   const [page, setPage] = useState(startPage)
   /** 中窄窗的选集面板。宽窗用右栏目录，影院用播放器自带的选集。 */
@@ -358,7 +357,7 @@ export function WatchView({
   }, [track.key, data])
 
   useEffect(() => {
-    setLikeDelta(0)
+    setLikeBeforeChange(null)
     setFavDelta(0)
     setCoinDelta(0)
     setBurst(0)
@@ -448,75 +447,77 @@ export function WatchView({
       .catch(() => toastDone(next ? '关注失败' : '取消关注失败', '登录后再试'))
   }
 
-  const like = async (): Promise<boolean | null> => {
-    const before = useReactionStore.getState().liked[track.key] ?? false
-    const next = await useReactionStore.getState().toggleLike(track)
-    if (trackKeyRef.current !== track.key) return null
-    if (next !== null && next !== before) setLikeDelta((n) => n + (next ? 1 : -1))
-    return next
+  const like = (): void => {
+    const st = useReactionStore.getState()
+    setLikeBeforeChange((previous) => previous ?? st.liked[track.key] ?? false)
+    void st.toggleLike(track)
   }
 
-  const coin = (count: number, alsoLike: boolean, quiet = false): void => {
+  const coin = (count: number, alsoLike: boolean): void => {
+    if (tripleBusy.current) return
+    if (alsoLike) {
+      const before = useReactionStore.getState().liked[track.key] ?? false
+      setLikeBeforeChange((previous) => previous ?? before)
+    }
     void useReactionStore
       .getState()
       .addCoin(track, count, alsoLike)
       .then((ok) => {
         if (!ok) return
         setCoinDelta((n) => n + count)
-        if (alsoLike && !liked) setLikeDelta((n) => n + 1)
-        if (!quiet) toastDone('投币成功', alsoLike ? '同时点了个赞' : null)
+        toastDone('投币成功', alsoLike ? '同时点了个赞' : null)
       })
   }
 
-  /** 长按点赞：把三连补成「都有了」，三项回执都确认后才播放完成动画。 */
   const triple = async (): Promise<void> => {
     if (tripleBusy.current) return
-    const key = track.key
     const st = useReactionStore.getState()
-    const needLike = !(st.liked[track.key] ?? false)
-    const needFav = !(st.faved[track.key] ?? false)
-    const haveCoins = st.coins[track.key] ?? 0
-    const needCoin = haveCoins < 2
-    if (!needLike && !needFav && !needCoin) {
+    const needLike = !st.liked[track.key]
+    const needFav = !st.faved[track.key]
+    const coinCount = 2 - (st.coins[track.key] ?? 0)
+    if (!needLike && !needFav && coinCount === 0) {
       toastDone('已经三连过了')
       return
     }
-    tripleBusy.current = true
-    try {
-      const likeOk = !needLike || (await st.toggleLike(track)) === true
-      // 点赞是单独的一项写入，投币只补足差额。
-      const coinOk = !needCoin || await st.addCoin(track, 2 - haveCoins, false)
-      const favOk = !needFav || (await st.toggleFav(track)) === true
-      if (!likeOk || !coinOk || !favOk) {
-        await st.refresh([key]).catch(() => {})
-      }
-      if (trackKeyRef.current !== key) return
-      const state = useReactionStore.getState()
-      const nowLiked = state.liked[key] ?? false
-      const nowCoins = state.coins[key] ?? 0
-      const nowFaved = state.faved[key] ?? false
-      if (needLike && nowLiked) setLikeDelta((n) => n + 1)
-      if (needCoin && nowCoins !== haveCoins) setCoinDelta((n) => n + nowCoins - haveCoins)
-      if (needFav && nowFaved) setFavDelta((n) => n + 1)
 
-      if (nowLiked && nowCoins >= 2 && nowFaved) {
-        setBurst((n) => n + 1)
-        toastDone('一键三连', '点赞、投币、收藏都已确认')
-        return
-      }
-      const results = [
-        { label: '点赞', ok: nowLiked },
-        { label: '投币', ok: nowCoins >= 2 },
-        { label: '收藏', ok: nowFaved },
-      ]
-      const failed = results.filter((item) => !item.ok).map((item) => item.label)
-      const done = results.filter((item) => item.ok).map((item) => item.label)
+    tripleBusy.current = true
+    if (needLike) setLikeBeforeChange((previous) => previous ?? false)
+    if (coinCount > 0) setCoinDelta((n) => n + coinCount)
+    if (needFav) setFavDelta((n) => n + 1)
+    setBurst((n) => n + 1)
+    const operations = [
+      { label: '点赞', result: needLike ? st.toggleLike(track, 'triple') : true },
+      {
+        label: '投币',
+        result: coinCount > 0 ? st.addCoin(track, coinCount, false, 'triple').then((ok) => {
+          if (!ok) setCoinDelta((n) => n - coinCount)
+          return ok
+        }) : true,
+      },
+      {
+        label: '收藏',
+        result: needFav ? st.toggleFav(track, 'triple').then((ok) => {
+          if (ok !== true) setFavDelta((n) => n - 1)
+          return ok
+        }) : true,
+      },
+    ]
+    const results = await Promise.allSettled(operations.map(({ result }) => result))
+    tripleBusy.current = false
+    const failed: string[] = []
+    const done: string[] = []
+    operations.forEach(({ label }, index) => {
+      const result = results[index]
+      if (result?.status === 'fulfilled' && result.value === true) done.push(label)
+      else failed.push(label)
+    })
+    if (failed.length) {
       toastWarn(
         `未确认：${failed.join('、')}`,
         done.length > 0 ? `已确认：${done.join('、')}` : '这次没有动作确认成功',
       )
-    } finally {
-      tripleBusy.current = false
+    } else {
+      toastDone('一键三连', '点赞、投币、收藏都已确认')
     }
   }
 
@@ -532,6 +533,7 @@ export function WatchView({
 
   /** 已收藏是取消，未收藏才弹收藏夹。 */
   const openFav = (): void => {
+    if (tripleBusy.current) return
     if (faved) {
       fav()
       return

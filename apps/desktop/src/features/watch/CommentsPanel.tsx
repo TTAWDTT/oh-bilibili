@@ -273,9 +273,13 @@ function CommentMedalBadge({ medal }: { medal: CommentMedal }) {
   )
 }
 
+type ReplyChanges = ReadonlyMap<string, Comment | null>
+
 /** 一条评论，含楼中楼预览。一级评论可以回复。 */
 const CommentRow = memo(function CommentRow({
   c,
+  rootId = c.id,
+  replyChanges,
   depth = 0,
   trackKey,
   ownerMid,
@@ -292,13 +296,15 @@ const CommentRow = memo(function CommentRow({
   onReadNote,
 }: {
   c: Comment
+  rootId?: string
+  replyChanges?: ReplyChanges | undefined
   depth?: number
   trackKey: string
   ownerMid?: number | null | undefined
-  onReply?: ((c: Comment) => void) | undefined
-  onDelete?: ((c: Comment) => void) | undefined
+  onReply?: ((c: Comment, root: string) => void) | undefined
+  onDelete?: ((c: Comment, root: string) => void) | undefined
   /** 楼中楼里某一条能删时给按钮；根节点把同一个回调继续传下去。 */
-  deleteFor?: ((c: Comment) => ((c: Comment) => void) | undefined) | undefined
+  deleteFor?: ((c: Comment) => ((c: Comment, root: string) => void) | undefined) | undefined
   replyComposer?: ReactNode
   /** 楼中楼里某一条要展开回复框时用；根节点把同一个回调继续传下去。 */
   replyComposerFor?: ((c: Comment) => ReactNode) | undefined
@@ -438,7 +444,14 @@ const CommentRow = memo(function CommentRow({
     void loadReplies(null)
   }
 
-  const shownReplies = depth === 0 && repliesOpen ? loadedReplies : c.replies
+  const replies = repliesOpen ? loadedReplies : c.replies
+  const shownReplies = replyChanges
+    ? [
+        ...replies.filter((reply) => replyChanges.get(reply.id) !== null),
+        ...[...replyChanges.values()].filter((reply): reply is Comment =>
+          reply !== null && !replies.some(({ id }) => id === reply.id)),
+      ]
+    : replies
 
   return (
     <li
@@ -454,8 +467,7 @@ const CommentRow = memo(function CommentRow({
           <Avatar src={c.avatar} alt={c.author} size={24} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
-            {c.medal ? <CommentMedalBadge medal={c.medal} /> : null}
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             {c.mid > 0 ? (
               <button
                 type="button"
@@ -465,13 +477,14 @@ const CommentRow = memo(function CommentRow({
                 onFocus={(event) => onAuthorHover?.(c, event.currentTarget)}
                 onBlur={onAuthorHide}
                 title={`看 ${c.author} 的空间`}
-                className="t min-w-0 truncate text-left text-[12px] text-[var(--text-2)] hover:text-[var(--accent)]"
+                className="t max-w-full truncate text-left text-[12px] text-[var(--text-2)] hover:text-[var(--accent)]"
               >
                 {c.author}
               </button>
             ) : (
-              <span className="truncate text-[12px] text-[var(--text-2)]">{c.author}</span>
+              <span className="max-w-full truncate text-[12px] text-[var(--text-2)]">{c.author}</span>
             )}
+            {c.medal ? <CommentMedalBadge medal={c.medal} /> : null}
             {c.level > 0 ? <LevelBadge level={c.level} /> : null}
             {c.vip ? (
               <span className="shrink-0 rounded-[2px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
@@ -488,79 +501,10 @@ const CommentRow = memo(function CommentRow({
                 UP主
               </span>
             ) : null}
-            {/* B 站评论头行右侧是「拇指 数」+「拇指朝下」两颗灰图标，
-                即使 0 赞也留着位置，一排评论扫下来才是同一个形状。 */}
-            <span className="num ml-auto flex shrink-0 items-center gap-3 text-[11px] text-[var(--text-3)]">
-              <span className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  aria-pressed={liked}
-                  aria-label={liked ? '取消点赞' : '点赞'}
-                  title={liked ? '取消点赞' : '点赞'}
-                  onClick={() => void toggleLike()}
-                  className={`t press flex items-center gap-0.5 rounded-[3px] ${
-                    liked ? 'text-[var(--accent)]' : 'hover:text-[var(--accent)]'
-                  }`}
-                >
-                  <Icon name={liked ? 'thumbFilled' : 'thumb'} size={12} />
-                  {likes > 0 ? formatCount(likes) : null}
-                </button>
-                {c.up_liked ? (
-                  <span title="UP主觉得很赞" className="ml-0.5 text-[var(--accent)]">
-                    <Icon name="thumb" size={12} />
-                  </span>
-                ) : null}
-              </span>
-              <button
-                type="button"
-                aria-pressed={disliked}
-                aria-label={disliked ? '取消点踩' : '点踩'}
-                title={disliked ? '取消点踩' : '点踩'}
-                onClick={() => void toggleDislike()}
-                className={`t press rounded-[3px] ${
-                  disliked ? 'text-[var(--accent)]' : 'hover:text-[var(--accent)]'
-                }`}
-              >
-                <Icon name="thumbDown" size={12} />
-              </button>
-            </span>
-            <span className="num shrink-0 text-[11px] text-[var(--text-3)]">{formatRelative(c.at)}</span>
-            {c.location ? (
-              <span className="num hidden shrink-0 text-[11px] text-[var(--text-3)] md:inline">
-                {c.location}
-              </span>
-            ) : null}
-            {depth > 0 && onDialog && (c.parent ?? 0) !== (c.root ?? 0) && (c.dialog ?? 0) > 0 ? (
-              <button
-                type="button"
-                onClick={() => onDialog(c)}
-                className="t press shrink-0 text-[11px] text-[var(--accent)] hover:underline"
-              >
-                查看对话
-              </button>
-            ) : null}
-            {onReply ? (
-              <button
-                type="button"
-                onClick={() => onReply(c)}
-                className="t press shrink-0 text-[11px] text-[var(--text-3)] hover:text-[var(--accent)]"
-              >
-                回复
-              </button>
-            ) : null}
-            {onDelete ? (
-              <button
-                type="button"
-                onClick={() => onDelete(c)}
-                className="t press shrink-0 text-[11px] text-[var(--text-3)] hover:text-[var(--accent)]"
-              >
-                删除
-              </button>
-            ) : null}
           </div>
           <p
             ref={textRef}
-            className={`mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-[var(--text-1)] ${
+            className={`selectable mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-[var(--text-1)] ${
               expanded ? '' : 'line-clamp-6'
             }`}
           >
@@ -612,15 +556,81 @@ const CommentRow = memo(function CommentRow({
               ))}
             </div>
           ) : null}
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-3)]">
+            <span className="num shrink-0">{formatRelative(c.at)}</span>
+            {c.location ? (
+              <span className="num shrink-0">{c.location}</span>
+            ) : null}
+            <span className="flex items-center gap-0.5">
+              <button
+                type="button"
+                aria-pressed={liked}
+                aria-label={liked ? '取消点赞' : '点赞'}
+                title={liked ? '取消点赞' : '点赞'}
+                onClick={() => void toggleLike()}
+                className={`t press flex items-center gap-0.5 rounded-[3px] ${
+                  liked ? 'text-[var(--accent)]' : 'hover:text-[var(--accent)]'
+                }`}
+              >
+                <Icon name={liked ? 'thumbFilled' : 'thumb'} size={12} />
+                {likes > 0 ? formatCount(likes) : null}
+              </button>
+              {c.up_liked ? (
+                <span title="UP主觉得很赞" className="ml-0.5 text-[var(--accent)]">
+                  <Icon name="thumb" size={12} />
+                </span>
+              ) : null}
+            </span>
+            <button
+              type="button"
+              aria-pressed={disliked}
+              aria-label={disliked ? '取消点踩' : '点踩'}
+              title={disliked ? '取消点踩' : '点踩'}
+              onClick={() => void toggleDislike()}
+              className={`t press rounded-[3px] ${
+                disliked ? 'text-[var(--accent)]' : 'hover:text-[var(--accent)]'
+              }`}
+            >
+              <Icon name="thumbDown" size={12} />
+            </button>
+            {depth > 0 && onDialog && (c.parent ?? 0) !== (c.root ?? 0) && (c.dialog ?? 0) > 0 ? (
+              <button
+                type="button"
+                onClick={() => onDialog(c)}
+                className="t press shrink-0 text-[11px] text-[var(--accent)] hover:underline"
+              >
+                查看对话
+              </button>
+            ) : null}
+            {onReply ? (
+              <button
+                type="button"
+                onClick={() => onReply(c, rootId)}
+                className="t press shrink-0 text-[11px] text-[var(--text-3)] hover:text-[var(--accent)]"
+              >
+                回复
+              </button>
+            ) : null}
+            {onDelete ? (
+              <button
+                type="button"
+                onClick={() => onDelete(c, rootId)}
+                className="t press shrink-0 text-[11px] text-[var(--text-3)] hover:text-[var(--accent)]"
+              >
+                删除
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
       {replyComposer ? <div className="mt-2 pl-8">{replyComposer}</div> : null}
-      {c.replies.length > 0 || (depth === 0 && c.reply_count > 0) ? (
+      {shownReplies.length > 0 || (depth === 0 && c.reply_count > 0) ? (
         <ul className="mt-1 pl-8">
           {shownReplies.map((r) => (
             <CommentRow
               key={r.id || `${c.id}-${r.author}-${r.text.slice(0, 8)}`}
               c={r}
+              rootId={rootId}
               depth={depth + 1}
               trackKey={trackKey}
               ownerMid={ownerMid}
@@ -636,7 +646,7 @@ const CommentRow = memo(function CommentRow({
               onAuthorHide={onAuthorHide}
             />
           ))}
-          {depth === 0 && (c.reply_count > c.replies.length || repliesOpen) ? (
+          {depth === 0 && (c.reply_count > shownReplies.length || repliesOpen) ? (
             <li className="mt-1 flex flex-wrap items-center gap-3 text-[11px]">
               {repliesOpen ? (
                 <>
@@ -767,7 +777,7 @@ function DialogRow({
             </span>
           ) : null}
         </div>
-        <p className="mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-[var(--text-1)]">
+        <p className="selectable mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-[var(--text-1)]">
           <CommentText
             text={c.text}
             emotes={c.emotes}
@@ -942,6 +952,7 @@ export function CommentsPanel({
     import.meta.env.DEV && new URLSearchParams(window.location.search).has('onlyUp'),
   )
   const [items, setItems] = useState<Comment[]>([])
+  const [replyChanges, setReplyChanges] = useState<ReadonlyMap<string, ReplyChanges>>(() => new Map())
   const [total, setTotal] = useState(0)
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -962,6 +973,7 @@ export function CommentsPanel({
   /** 图挂了的代号。表情图来自远端，个别 404 时不该在面板里留一个碎图。 */
   const [brokenEmotes, setBrokenEmotes] = useState<ReadonlySet<string>>(new Set())
   const [emojiOpen, setEmojiOpen] = useState(false)
+  const emojiRef = useRef<HTMLDivElement | null>(null)
   const [photo, setPhoto] = useState<{ pictures: string[]; index: number } | null>(null)
 
   useEffect(() => {
@@ -1025,6 +1037,25 @@ export function CommentsPanel({
     el.style.height = 'auto'
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 112)}px`
   }, [draft])
+
+  useEffect(() => {
+    if (!emojiOpen) return
+    const onOutside = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !emojiRef.current?.contains(event.target)) setEmojiOpen(false)
+    }
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setEmojiOpen(false)
+    }
+    document.addEventListener('pointerdown', onOutside, true)
+    document.addEventListener('keydown', onEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', onOutside, true)
+      document.removeEventListener('keydown', onEscape, true)
+    }
+  }, [emojiOpen])
 
   useEffect(() => {
     if (!emojiOpen || emotes !== null) return
@@ -1144,6 +1175,7 @@ export function CommentsPanel({
     loadingRef.current = false
     scannedRef.current = 0
     setItems([])
+    setReplyChanges(new Map())
     setReplyTo(null)
     setTotal(0)
     cursorRef.current = null
@@ -1174,6 +1206,17 @@ export function CommentsPanel({
     const box = boxRef.current
     if (!box || loading || !hasMore) return
     if (box.scrollHeight - box.scrollTop - box.clientHeight < COMMENT_PREFETCH_PX) void load()
+  }
+
+  const changeReply = (root: string, id: string, reply: Comment | null): void => {
+    setReplyChanges((previous) => {
+      const thread = new Map(previous.get(root))
+      thread.set(id, reply)
+      return new Map(previous).set(root, thread)
+    })
+    setItems((previous) => previous.map((comment) => comment.id === root
+      ? { ...comment, reply_count: Math.max(0, comment.reply_count + (reply ? 1 : -1)) }
+      : comment))
   }
 
   const submit = async (): Promise<void> => {
@@ -1221,20 +1264,7 @@ export function CommentsPanel({
           location: null,
         }
         if (target) {
-          // 回复挂回原楼：一级评论补预览，楼中楼只加根评论的回复数。
-          const rootId = String(target.root)
-          setItems((prev) =>
-            prev.map((c) => {
-              if (c.id !== rootId) return c
-              const replies =
-                target.id === target.root
-                  ? [...c.replies, fresh].slice(0, 3)
-                  : c.replies.map((r) =>
-                      r.id === target.id ? { ...r, replies: [...r.replies, fresh].slice(0, 3) } : r,
-                    )
-              return { ...c, reply_count: c.reply_count + 1, replies }
-            }),
-          )
+          changeReply(target.root, fresh.id, fresh)
         } else {
           // 列表按热度排，刚发的没有热度，刷新也翻不到。直接插到顶部，
           // 用户才看得到自己刚发的东西，也才有地方删。
@@ -1249,7 +1279,7 @@ export function CommentsPanel({
     }
   }
 
-  const remove = async (c: Comment): Promise<void> => {
+  const remove = async (c: Comment, root: string): Promise<void> => {
     try {
       await ipc.commentDel(trackKey, c.id)
       setMine((prev) => {
@@ -1257,9 +1287,12 @@ export function CommentsPanel({
         next.delete(c.id)
         return next
       })
-      cursorRef.current = null
-      setItems([])
-      await load()
+      if (root !== c.id) {
+        changeReply(root, c.id, null)
+      } else {
+        setItems((previous) => previous.filter((comment) => comment.id !== c.id))
+      }
+      setTotal((previous) => Math.max(0, previous - 1))
     } catch (e) {
       setError(toWireError(e).message)
     }
@@ -1274,8 +1307,8 @@ export function CommentsPanel({
   }, [onSeek])
 
   const timeSource = useMemo(() => ({ trackKey, pages }), [trackKey, pages])
-  const openReply = useCallback((target: Comment) => {
-    setReplyTo({ id: target.id, root: target.root ? String(target.root) : target.id, author: target.author })
+  const openReply = useCallback((target: Comment, root: string) => {
+    setReplyTo({ id: target.id, root, author: target.author })
   }, [])
   const openPhoto = useCallback((pictures: string[], index: number) => setPhoto({ pictures, index }), [])
   const openDialog = useCallback((target: Comment) => {
@@ -1321,7 +1354,7 @@ export function CommentsPanel({
           aria-label={reply ? `回复 @${reply.author}` : '发评论'}
           className="max-h-28 min-h-8 min-w-0 flex-1 resize-none rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2 py-1.5 text-[12px] leading-5 outline-none focus:border-[var(--accent)]"
         />
-        <div className="relative shrink-0">
+        <div ref={emojiRef} className="relative shrink-0">
           <button
             type="button"
             aria-label="表情"
@@ -1510,6 +1543,7 @@ export function CommentsPanel({
             <CommentRow
               key={c.id}
               c={c}
+              replyChanges={replyChanges.get(c.id)}
               trackKey={trackKey}
               ownerMid={ownerMid}
               onReply={openReply}
