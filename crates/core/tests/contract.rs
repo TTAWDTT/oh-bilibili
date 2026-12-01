@@ -90,6 +90,8 @@ fn 播放快照的字段_ts_侧都有() {
         duration_ms: 269_000,
         volume: 0.7,
         speed: 1.0,
+        normalize: false,
+        voice: false,
         repeat: "off".into(),
         shuffle: false,
         quality_kbps: Some(192),

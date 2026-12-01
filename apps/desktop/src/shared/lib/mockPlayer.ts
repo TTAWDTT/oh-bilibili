@@ -13,6 +13,7 @@ import {
   state,
   step,
   trackOf,
+  updateMockAudio,
 } from './mockEngine'
 
 export function playerCommand(command: string, args: Record<string, unknown>): PlayerSnapshot | QueueView {
@@ -137,8 +138,14 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
       state.repeat = mode
       return snapshot()
     }
+    case 'player_audio_effect': {
+      const effect = str(args, 'effect')
+      if (effect !== 'voice' && effect !== 'normalize') throw fail('input', '未知音效')
+      updateMockAudio({ [effect]: bool(args, 'enabled') })
+      return snapshot()
+    }
     case 'player_speed':
-      state.speed = Math.min(2, Math.max(0.5, num(args, 'speed') || 1))
+      updateMockAudio({ speed: clamp(num(args, 'speed'), 0.5, 2) }, args.import_default === true)
       return snapshot()
     case 'player_sleep': {
       const endsAt = args.ends_at_ms

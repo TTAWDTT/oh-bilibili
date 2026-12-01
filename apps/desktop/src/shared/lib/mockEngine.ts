@@ -19,7 +19,6 @@ export type MockState = {
   position: number
   duration: number
   volume: number
-  speed: number
   repeat: RepeatMode
   sleep: SleepTimer | null
   shuffle: boolean
@@ -90,7 +89,6 @@ export const state: MockState = {
   position: 0,
   duration: 0,
   volume: 0.72,
-  speed: 1,
   repeat: 'off',
   sleep: null,
   shuffle: false,
@@ -165,6 +163,23 @@ function currentTrack(): Track | null {
   return state.index === null ? null : findTrack(state.keys[state.index] ?? '')
 }
 
+type MockAudioSettings = Pick<PlayerSnapshot, 'speed' | 'normalize' | 'voice'>
+const audioProfiles = new Map<string, MockAudioSettings>()
+const audioDefaults: MockAudioSettings = { speed: 1, normalize: false, voice: false }
+
+function audioScope(track: Track | null): string {
+  if (!track) return ''
+  if (!new URLSearchParams(location.search).has('seasonNone')) return 'season:1'
+  return previewPages(track).length > 1 ? track.key : ''
+}
+
+export function updateMockAudio(patch: Partial<MockAudioSettings>, importDefault = false): void {
+  const scope = importDefault ? '' : audioScope(currentTrack())
+  if (importDefault && audioProfiles.has(scope)) return
+  const previous = audioProfiles.get(scope) ?? audioProfiles.get('') ?? audioDefaults
+  audioProfiles.set(scope, { ...previous, ...patch })
+}
+
 export function snapshot(): PlayerSnapshot {
   const track = currentTrack()
   return {
@@ -176,7 +191,7 @@ export function snapshot(): PlayerSnapshot {
     position_ms: Math.round(state.position),
     duration_ms: state.duration,
     volume: state.volume,
-    speed: state.speed ?? 1,
+    ...(audioProfiles.get(audioScope(track)) ?? audioProfiles.get('') ?? audioDefaults),
     repeat: state.repeat,
     sleep: state.sleep,
     shuffle: state.shuffle,

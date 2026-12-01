@@ -19,6 +19,7 @@ import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
 import { usePlayerStore } from '../player/playerStore'
 import { VolumeControl } from '../player/VolumeControl'
+import { AudioEffectsButton } from '../player/AudioEffectsButton'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -2104,6 +2105,7 @@ export function WatchPlayer({
             ) : null}
           </div>
 
+          <AudioEffectsButton />
           <span
             className="flex shrink-0 items-center"
             style={{ ['--text-2' as string]: 'rgb(255 255 255 / 0.85)' }}
