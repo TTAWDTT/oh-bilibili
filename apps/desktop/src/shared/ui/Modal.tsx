@@ -20,10 +20,16 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     closeRef.current = onClose
   }, [onClose])
 
+  /** 打开那一刻的焦点。effect 跑的时候 autoFocus 子元素已经抢走焦点，所以要在这之前记。 */
+  const wasOpen = useRef(open)
+  const focusBeforeOpen = useRef<HTMLElement | null>(null)
+  if (open && !wasOpen.current) focusBeforeOpen.current = document.activeElement as HTMLElement | null
+  wasOpen.current = open
+
   useEffect(() => {
     if (!open) return
-    // 记住打开前的焦点，关闭后还回去，键盘用户不会「跳到页面顶部」
-    const previous = document.activeElement as HTMLElement | null
+    // 关闭后把焦点还回去，键盘用户不会「跳到页面顶部」
+    const previous = focusBeforeOpen.current
 
     const focusables = (): HTMLElement[] => {
       const panel = panelRef.current
@@ -64,7 +70,10 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     }
 
     document.addEventListener('keydown', onKey)
-    const timer = window.setTimeout(() => panelRef.current?.focus(), 0)
+    // 子元素带 autoFocus 时 React 已经聚焦好了，别再把焦点抢回面板本身。
+    const timer = window.setTimeout(() => {
+      if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus()
+    }, 0)
     return () => {
       document.removeEventListener('keydown', onKey)
       window.clearTimeout(timer)

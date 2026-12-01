@@ -6,6 +6,8 @@ const SHORTCUTS: ReadonlyArray<{ keys: readonly string[]; label: string; detail:
   { keys: ['↑', '↓'], label: '音量 ±5%', detail: '和 B 站播放器同一档步长' },
   { keys: ['D'], label: '开关弹幕', detail: '设置会记住，重开还是这个状态' },
   { keys: ['B'], label: '记下当前时间', detail: '输入框和弹窗里不触发' },
+  { keys: ['/'], label: '搜索字幕', detail: '只在观看页生效，输入框和弹窗里不触发' },
+  { keys: [isMacOS ? '⌘' : 'Ctrl', 'F'], label: '搜索字幕', detail: '' },
   { keys: ['M'], label: '静音 / 恢复', detail: '再按一次回到静音前的音量' },
   { keys: [isMacOS ? '⌘' : 'Ctrl', 'K'], label: '聚焦搜索框', detail: '任何页面都直接回到搜索' },
   { keys: ['F'], label: '全屏播放', detail: '窗口进系统全屏' },

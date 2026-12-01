@@ -178,6 +178,8 @@ function followTracks(mid: number): Track[] | null {
 
 /** 预览里发出去的评论，按视频 key 存着，刷新评论列表时插到最前面。 */
 const sentComments = new Map<string, { text: string; at: number; id: string }[]>()
+/** 预览里写不了磁盘，导出的字幕留在内存里，冒烟脚本据此核对内容。 */
+export const savedSubtitles: { name: string; content: string; extension: string }[] = []
 let dynamicLoaded = false
 /** 历史的假时间戳固定在一次会话里：同一条记录每次查回来 played_at 都一样。 */
 const HISTORY_EPOCH = Date.now()
@@ -226,6 +228,14 @@ function eightPartTrack(track: Track): Track {
   const result = { ...track, pages: 8 }
   registerTrack(result)
   return result
+}
+
+/** 和真机 screenshot_stem 同一套清洗，预览里不算 Windows 设备名。 */
+function documentStem(name: string): string {
+  return name
+    .replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 80) || '截图'
 }
 
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
@@ -581,7 +591,10 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'watch_meta':
       return {
         online: 128,
-        subtitles: [{ lan: 'zh-CN', label: '中文（中国）' }],
+        // `?noSubtitles` 造一条没有字幕轨的视频，用来验菜单项和搜索面板的空态。
+        subtitles: new URLSearchParams(window.location.search).has('noSubtitles')
+          ? []
+          : [{ lan: 'zh-CN', label: '中文（中国）' }],
         chapters: [
           { at_ms: 5_000, title: '开场' },
           { at_ms: 15_000, title: '副歌' },
@@ -609,6 +622,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         ],
       }
     case 'watch_subtitles':
+      if (new URLSearchParams(window.location.search).has('noSubtitles')) return []
       return [
         { at_ms: 0, end_ms: 2400, text: '预览字幕第一句' },
         { at_ms: 2600, end_ms: 5200, text: '预览字幕第二句' },
@@ -1436,7 +1450,16 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'save_screenshot':
       return `~/Pictures/oh-bilibili/${str(args, 'name')}.png`
     case 'save_note_markdown':
-      return `~/Documents/oh-bilibili/${str(args, 'name').replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80) || '截图'}.md`
+      return `~/Documents/oh-bilibili/${documentStem(str(args, 'name'))}.md`
+    case 'save_subtitle_text': {
+      const extension = str(args, 'extension')
+      if (extension !== 'srt' && extension !== 'txt') throw fail('input', '字幕只能导出成 srt 或 txt')
+      const name = str(args, 'name')
+      const content = str(args, 'content')
+      if (!content.trim()) throw fail('input', '没有可导出的字幕')
+      savedSubtitles.push({ name, content, extension })
+      return `~/Documents/oh-bilibili/${documentStem(name)}.${extension}`
+    }
     case 'comment_del': {
       const list = sentComments.get(str(args, 'key'))
       if (list) sentComments.set(str(args, 'key'), list.filter((c) => c.id !== str(args, 'rpid')))

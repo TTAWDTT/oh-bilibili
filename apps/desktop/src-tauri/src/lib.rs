@@ -1385,6 +1385,16 @@ fn save_screenshot(app: tauri::AppHandle, bytes: Vec<u8>, name: String) -> Resul
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// 笔记和字幕都落在文稿目录的 `oh-bilibili` 文件夹里，建不出来就一起报错。
+fn documents_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, WireError> {
+    let dir = app.path().document_dir()
+        .map_err(|e| WireError::internal(format!("找不到文稿目录：{e}")))?
+        .join("oh-bilibili");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| WireError::internal(format!("建不了 oh-bilibili 目录：{e}")))?;
+    Ok(dir)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn save_note_markdown(
     app: tauri::AppHandle,
@@ -1394,14 +1404,30 @@ fn save_note_markdown(
     if content.trim().is_empty() {
         return Err(WireError::input("content", "笔记是空的"));
     }
-    let dir = app.path().document_dir()
-        .map_err(|e| WireError::internal(format!("找不到文稿目录：{e}")))?
-        .join("oh-bilibili");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| WireError::internal(format!("建不了笔记目录：{e}")))?;
+    let dir = documents_dir(&app)?;
     let path = dir.join(format!("{}.md", screenshot_stem(&name)));
     std::fs::write(&path, content)
         .map_err(|e| WireError::internal(format!("写不了笔记：{e}")))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 字幕导出：目录与文件名清洗和笔记共用，扩展名只认 SRT 和纯文本。
+#[tauri::command(rename_all = "snake_case")]
+fn save_subtitle_text(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+    extension: String,
+) -> Result<String, WireError> {
+    if !matches!(extension.as_str(), "srt" | "txt") {
+        return Err(WireError::input("extension", "字幕只能导出成 srt 或 txt"));
+    }
+    if content.trim().is_empty() {
+        return Err(WireError::input("content", "没有可导出的字幕"));
+    }
+    let path = documents_dir(&app)?.join(format!("{}.{}", screenshot_stem(&name), extension));
+    std::fs::write(&path, content)
+        .map_err(|e| WireError::internal(format!("写不了字幕：{e}")))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1646,6 +1672,7 @@ pub fn run() {
             open_external,
             save_screenshot,
             save_note_markdown,
+            save_subtitle_text,
             download_enqueue,
             sync_now,
         ])
