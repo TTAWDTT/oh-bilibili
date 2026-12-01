@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bilimusic_bili::client::SessionCookies;
 use bilimusic_core::Engine;
 
 const LIVE_COOKIES_ENV: &str = "BILIMUSIC_LIVE_COOKIES";
@@ -43,7 +44,7 @@ impl Drop for TestDir {
     }
 }
 
-fn live_cookies(required: bool) -> Option<PathBuf> {
+fn stage_live_cookies(dir: &Path, required: bool) {
     let Some(path) = std::env::var_os(LIVE_COOKIES_ENV).map(PathBuf::from) else {
         if required {
             panic!(
@@ -53,28 +54,53 @@ fn live_cookies(required: bool) -> Option<PathBuf> {
         } else {
             println!("未设置 {LIVE_COOKIES_ENV}，以游客态运行");
         }
-        return None;
+        return;
     };
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+    copy_live_cookie_file(&path, dir);
+}
+
+fn copy_live_cookie_file(path: &Path, dir: &Path) {
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|error| {
         panic!(
             "{LIVE_COOKIES_ENV} 指向的凭据文件读不了（{}）：{error}",
             path.display()
         )
     });
-    serde_json::from_str::<Vec<(String, String)>>(&raw).unwrap_or_else(|error| {
+    let mut session: SessionCookies = serde_json::from_str(&raw).unwrap_or_else(|error| {
         panic!(
-            "{LIVE_COOKIES_ENV} 必须是 cookies.json 的 [(name, value)] 数组（{}）：{error}",
+            "{LIVE_COOKIES_ENV} 必须是有效的 cookies.json（{}）：{error}",
             path.display()
         )
     });
-    Some(path)
+    // 测试使用临时副本，续期确认会让原凭据文件失效。
+    session.refresh_token = None;
+    let mut file = tempfile::NamedTempFile::new_in(dir).expect("创建测试登录文件");
+    serde_json::to_writer(&mut file, &session).expect("复制登录态");
+    file.persist(dir.join("cookies.json")).expect("保存登录态");
 }
 
-fn stage_live_cookies(dir: &Path, required: bool) {
-    let Some(source) = live_cookies(required) else {
-        return;
-    };
-    std::fs::copy(source, dir.join("cookies.json")).expect("复制登录态");
+#[test]
+fn 实机凭据文件兼容旧数组和带续期令牌的对象() {
+    let dir = TestDir::new("cookies-format");
+    let path = dir.join("source.json");
+    for (raw, expected_cookie) in [
+        (r#"[["SESSDATA","old"]]"#, "old"),
+        (
+            r#"{"cookies":[["SESSDATA","new"]],"refresh_token":"renew"}"#,
+            "new",
+        ),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        copy_live_cookie_file(&path, &dir);
+        let staged = std::fs::read(dir.join("cookies.json")).unwrap();
+        let staged: SessionCookies = serde_json::from_slice(&staged).unwrap();
+        assert_eq!(
+            staged.cookies,
+            [("SESSDATA".into(), expected_cookie.into())]
+        );
+        assert!(staged.refresh_token.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
 }
 
 fn require_live_login(engine: &Engine) {

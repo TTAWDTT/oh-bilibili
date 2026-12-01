@@ -198,6 +198,14 @@ impl Source {
         self.client.refresh_nav().await
     }
 
+    pub async fn refresh_session_and_save(
+        &self,
+        save: impl FnOnce(&client::SessionCookies) -> std::io::Result<()>,
+    ) -> Result<client::NavState, BiliError> {
+        let _ = self.client.renew_session(save).await;
+        self.refresh_session().await
+    }
+
     /// 搜索并排序。返回的 Track 里已经不含任何 B 站标识。
     pub async fn search(&self, query: &SearchQuery) -> Result<Vec<Track>, BiliError> {
         self.search_ordered(query, bilimusic_model::SearchOrder::TotalRank)
@@ -1153,6 +1161,21 @@ impl Source {
 
     pub fn import_cookies(&self, pairs: &[(String, String)]) {
         self.client.import_cookies(pairs);
+    }
+
+    pub fn export_session(&self) -> client::SessionCookies {
+        self.client.export_session()
+    }
+
+    pub fn save_session(
+        &self,
+        save: impl FnOnce(&client::SessionCookies) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.client.save_session(save)
+    }
+
+    pub fn import_session(&self, session: client::SessionCookies) {
+        self.client.import_session(session);
     }
 
     /// 拉这条视频的真实弹幕，带时间戳。

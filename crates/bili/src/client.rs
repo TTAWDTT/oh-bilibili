@@ -19,9 +19,20 @@ pub const API: &str = "https://api.bilibili.com";
 pub const LIVE_API: &str = "https://api.live.bilibili.com";
 pub const PASSPORT: &str = "https://passport.bilibili.com";
 pub const REFERER: &str = "https://www.bilibili.com/";
+pub(crate) const COOKIE_REFRESH: &str = "/x/passport-login/web/cookie/refresh";
+pub(crate) const CONFIRM_REFRESH: &str = "/x/passport-login/web/confirm/refresh";
 
 /// 密钥缓存的寿命。nav 的 key 每天换一次，取 30 分钟足够稳也不浪费请求。
 const KEY_TTL: Duration = Duration::from_secs(30 * 60);
+const RISK_COOLDOWN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const LOCAL_FIXTURE_HEADER: &str = "x-bilimusic-test";
+
+#[derive(Clone, Copy)]
+enum WbiLane {
+    General,
+    Play,
+}
 
 fn session_origin(url: &reqwest::Url) -> bool {
     url.scheme() == "https"
@@ -41,12 +52,69 @@ pub struct NavState {
     pub coins: f64,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(from = "CookieFile")]
+pub struct SessionCookies {
+    pub cookies: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CookieFile {
+    Session {
+        cookies: Vec<(String, String)>,
+        refresh_token: Option<String>,
+    },
+    Legacy(Vec<(String, String)>),
+}
+
+impl From<CookieFile> for SessionCookies {
+    fn from(file: CookieFile) -> Self {
+        match file {
+            CookieFile::Session {
+                cookies,
+                refresh_token,
+            } => Self {
+                cookies,
+                refresh_token,
+            },
+            CookieFile::Legacy(cookies) => Self {
+                cookies,
+                refresh_token: None,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct CookieJar {
+    entries: HashMap<String, String>,
+    refresh_token: Option<String>,
+}
+
+impl CookieJar {
+    fn snapshot(&self) -> SessionCookies {
+        SessionCookies {
+            cookies: self
+                .entries
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            refresh_token: self.refresh_token.clone(),
+        }
+    }
+}
+
 pub struct Client {
     http: reqwest::Client,
-    jar: RwLock<HashMap<String, String>>,
+    jar: RwLock<CookieJar>,
     /// 指纹只取一次。并发请求同时发现罐里没有 buvid3 时，只让一个真的发请求。
     fingerprint: tokio::sync::Mutex<()>,
-    keys: tokio::sync::Mutex<Option<(WbiKeys, Instant)>>,
+    pub(crate) cookie_refresh: tokio::sync::Mutex<()>,
+    keys: RwLock<Option<(WbiKeys, Instant)>>,
+    nav_refresh: tokio::sync::Mutex<()>,
     gate: tokio::sync::Mutex<Option<Instant>>,
     /// 播放专用的闸门，与通用闸门分开。
     ///
@@ -63,6 +131,8 @@ pub struct Client {
     /// B 站会通过 Set-Cookie 轮换 SESSDATA；只存在内存里不写盘的话，
     /// 重启后加载的是登录当天的旧 cookie，一旦被轮换就会被判未登录。
     cookies_dirty: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    test_origin: Option<String>,
 }
 
 impl Client {
@@ -75,8 +145,12 @@ impl Client {
             // 页面才能在几秒内进入自己的错误与重试状态。
             .connect_timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().last().is_some_and(session_origin)
-                    && attempt.url().scheme() != "https"
+                let from_session = attempt.previous().last().is_some_and(session_origin);
+                let renewal = attempt.previous().first().is_some_and(|url| {
+                    session_origin(url) && matches!(url.path(), COOKIE_REFRESH | CONFIRM_REFRESH)
+                });
+                if (from_session && attempt.url().scheme() != "https")
+                    || (renewal && !session_origin(attempt.url()))
                 {
                     return attempt.stop();
                 }
@@ -86,15 +160,19 @@ impl Client {
             .map_err(|e| BiliError::Network(e.to_string()))?;
         Ok(Client {
             http,
-            jar: RwLock::new(HashMap::new()),
+            jar: RwLock::new(CookieJar::default()),
             fingerprint: tokio::sync::Mutex::new(()),
-            keys: tokio::sync::Mutex::new(None),
+            cookie_refresh: tokio::sync::Mutex::new(()),
+            keys: RwLock::new(None),
+            nav_refresh: tokio::sync::Mutex::new(()),
             gate: tokio::sync::Mutex::new(None),
             play_gate: tokio::sync::Mutex::new(None),
             relation_gate: tokio::sync::Mutex::new(None),
             cooldown: tokio::sync::Mutex::new(None),
             nav: RwLock::new(NavState::default()),
             cookies_dirty: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            test_origin: None,
         })
     }
 
@@ -108,20 +186,38 @@ impl Client {
 
     fn cookie_header(&self) -> String {
         let jar = self.jar.read().expect("cookie 罐被毒化");
-        let mut pairs: Vec<String> = jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let mut pairs: Vec<String> = jar
+            .entries
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
         pairs.sort();
         pairs.join("; ")
     }
 
     fn session_request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
         let request = self.http.request(method, url);
-        if reqwest::Url::parse(url).is_ok_and(|url| session_origin(&url)) {
+        #[cfg(test)]
+        let request = if self.test_origin.is_some() {
+            request.header(LOCAL_FIXTURE_HEADER, "1")
+        } else {
+            request
+        };
+        if reqwest::Url::parse(url).is_ok_and(|url| self.accepts_cookies(&url)) {
             let cookie = self.cookie_header();
             if !cookie.is_empty() {
                 return request.header(reqwest::header::COOKIE, cookie);
             }
         }
         request
+    }
+
+    fn accepts_cookies(&self, url: &reqwest::Url) -> bool {
+        #[cfg(test)]
+        if self.test_origin.as_deref() == Some(url.origin().ascii_serialization().as_str()) {
+            return true;
+        }
+        session_origin(url)
     }
 
     /// 发请求。DNS 被坏解析器拖住时 reqwest 自己的 timeout 不一定会触发，
@@ -135,29 +231,51 @@ impl Client {
         }
     }
 
-    pub fn set_cookie(&self, name: &str, value: &str) {
-        if let Ok(mut jar) = self.jar.write() {
-            jar.insert(name.to_string(), value.to_string());
-        }
-    }
-
     pub fn cookie_value(&self, name: &str) -> Option<String> {
-        self.jar.read().ok()?.get(name).cloned()
+        self.jar.read().ok()?.entries.get(name).cloned()
     }
 
     /// 导出 cookie，交给上层落盘。
     pub fn export_cookies(&self) -> Vec<(String, String)> {
-        self.jar
-            .read()
-            .map(|jar| jar.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default()
+        self.export_session().cookies
+    }
+
+    pub fn export_session(&self) -> SessionCookies {
+        self.jar.read().expect("cookie 罐").snapshot()
+    }
+
+    pub(crate) fn save_session(
+        &self,
+        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let jar = self.jar.read().expect("cookie 罐");
+        save(&jar.snapshot())
+    }
+
+    pub fn import_session(&self, session: SessionCookies) {
+        let mut jar = self.jar.write().expect("cookie 罐");
+        jar.entries.extend(session.cookies);
+        jar.refresh_token = session.refresh_token;
+    }
+
+    pub(crate) fn refresh_token(&self) -> Option<String> {
+        self.jar.read().ok()?.refresh_token.clone()
+    }
+
+    pub(crate) fn set_refresh_token(&self, token: Option<String>) {
+        let mut jar = self.jar.write().expect("cookie 罐");
+        if jar.refresh_token != token {
+            jar.refresh_token = token;
+            self.cookies_dirty
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// 导入上次落盘的 cookie。登录态靠这个跨重启保留。
     pub fn import_cookies(&self, pairs: &[(String, String)]) {
         if let Ok(mut jar) = self.jar.write() {
             for (k, v) in pairs {
-                jar.insert(k.clone(), v.clone());
+                jar.entries.insert(k.clone(), v.clone());
             }
         }
     }
@@ -167,7 +285,8 @@ impl Client {
             // 只清登录态。buvid3/buvid4/b_nut 是设备指纹，属于这台机器而不是账号，
             // 退出登录后保留它们——否则本会话内所有需要指纹的接口都会变成 -412。
             let keep = ["buvid3", "buvid4", "b_nut", "buvid_fp"];
-            jar.retain(|k, _| keep.contains(&k.as_str()));
+            jar.entries.retain(|k, _| keep.contains(&k.as_str()));
+            jar.refresh_token = None;
         }
         if let Ok(mut nav) = self.nav.write() {
             *nav = NavState::default();
@@ -185,7 +304,7 @@ impl Client {
         }
         let v = self
             .send_json(
-                &format!("{API}/x/frontend/finger/spi"),
+                &self.endpoint(API, "/x/frontend/finger/spi"),
                 Duration::ZERO,
                 false,
                 false,
@@ -202,11 +321,20 @@ impl Client {
 
     /// 拉 nav，刷新登录态与 wbi 密钥。
     pub async fn refresh_nav(&self) -> Result<NavState, BiliError> {
-        // nav 在未登录时返回 code=-101，但 data 里仍然有 wbi 密钥，所以这里放行。
+        self.wait_cooldown().await?;
+        self.ensure_fingerprint().await?;
+        self.gate(Duration::from_millis(200)).await;
+        let _refresh = self.nav_refresh.lock().await;
+        self.fetch_nav().await
+    }
+
+    async fn fetch_nav(&self) -> Result<NavState, BiliError> {
         let v = self
-            .get_json_allowing_guest(
-                &format!("{API}/x/web-interface/nav"),
-                Duration::from_millis(200),
+            .send_json(
+                &self.endpoint(API, "/x/web-interface/nav"),
+                Duration::ZERO,
+                true,
+                false,
             )
             .await?;
         let data = &v["data"];
@@ -225,29 +353,47 @@ impl Client {
             data["wbi_img"]["img_url"].as_str().unwrap_or_default(),
             data["wbi_img"]["sub_url"].as_str().unwrap_or_default(),
         ) {
-            *self.keys.lock().await = Some((keys, Instant::now()));
+            *self.keys.write().expect("WBI 密钥缓存") = Some((keys, Instant::now()));
         }
         Ok(nav)
     }
 
-    async fn wbi_keys(&self) -> Result<WbiKeys, BiliError> {
-        {
-            let guard = self.keys.lock().await;
-            if let Some((keys, at)) = guard.as_ref() {
-                if at.elapsed() < KEY_TTL {
-                    return Ok(keys.clone());
-                }
-            }
-        }
-        self.refresh_nav().await?;
-        let guard = self.keys.lock().await;
-        guard
+    fn cached_wbi_keys(&self) -> Option<WbiKeys> {
+        self.keys
+            .read()
+            .ok()?
             .as_ref()
-            .map(|(k, _)| k.clone())
-            .ok_or_else(|| BiliError::Api {
-                code: -1,
-                message: "拿不到 wbi 密钥".into(),
-            })
+            .filter(|(_, at)| at.elapsed() < KEY_TTL)
+            .map(|(keys, _)| keys.clone())
+    }
+
+    async fn wbi_keys(&self, lane: WbiLane) -> Result<WbiKeys, BiliError> {
+        if let Some(keys) = self.cached_wbi_keys() {
+            return Ok(keys);
+        }
+        if matches!(lane, WbiLane::General) {
+            self.wait_cooldown().await?;
+            self.gate(Duration::from_millis(200)).await;
+        }
+        self.ensure_fingerprint().await?;
+        let _refresh = self.nav_refresh.lock().await;
+        if let Some(keys) = self.cached_wbi_keys() {
+            return Ok(keys);
+        }
+        if matches!(lane, WbiLane::General) {
+            self.wait_cooldown().await?;
+        }
+        self.fetch_nav().await?;
+        self.cached_wbi_keys().ok_or_else(|| BiliError::Api {
+            code: -1,
+            message: "拿不到 wbi 密钥".into(),
+        })
+    }
+
+    pub(crate) fn endpoint(&self, origin: &str, path: &str) -> String {
+        #[cfg(test)]
+        let origin = self.test_origin.as_deref().unwrap_or(origin);
+        format!("{origin}{path}")
     }
 
     /// 全局串行闸门。B 站对并发很敏感，这里宁可慢。
@@ -350,7 +496,7 @@ impl Client {
             .header("Accept-Language", "zh-CN,zh;q=0.9");
         let resp = self.send(req).await?;
         let status = resp.status();
-        if session_origin(resp.url()) {
+        if self.accepts_cookies(resp.url()) {
             self.absorb_cookies(resp.headers());
         }
         let body = resp
@@ -373,22 +519,26 @@ impl Client {
             Err(_) => {
                 let head: String = body.chars().take(120).collect();
                 if status == 412 {
-                    self.set_cooldown(Duration::from_secs(60)).await;
+                    self.set_cooldown(RISK_COOLDOWN).await;
                 }
                 return Err(BiliError::Blocked { status, head });
             }
         };
 
-        match value["code"].as_i64().unwrap_or(0) {
+        let code = value["code"].as_i64().unwrap_or(0);
+        match code {
             0 => Ok(value),
             -101 if allow_guest => Ok(value),
             -101 => Err(BiliError::NeedsLogin(
                 value["message"].as_str().unwrap_or("未登录").into(),
             )),
             -352 | -412 => {
-                self.set_cooldown(Duration::from_secs(60)).await;
+                if code == -352 {
+                    *self.keys.write().expect("WBI 密钥缓存") = None;
+                }
+                self.set_cooldown(RISK_COOLDOWN).await;
                 Err(BiliError::RateLimited {
-                    retry_after: Duration::from_secs(60),
+                    retry_after: RISK_COOLDOWN,
                     message: value["message"].as_str().unwrap_or("风控").into(),
                 })
             }
@@ -401,19 +551,44 @@ impl Client {
 
     /// 取原始字节。弹幕接口给的是压缩流，需要调用方自己解。
     pub async fn get_bytes(&self, url: &str, min_interval: Duration) -> Result<Vec<u8>, BiliError> {
-        self.wait_cooldown().await?;
-        self.ensure_fingerprint().await?;
-        self.gate(min_interval).await;
-        let req = self
-            .session_request(reqwest::Method::GET, url)
-            .header("Referer", REFERER)
-            .header("User-Agent", UA);
-        let resp = self.send(req).await?;
+        let resp = self.get_raw(url, min_interval).await?;
         Ok(resp.bytes().await.map_err(|e| BiliError::Network(e.to_string()))?.to_vec())
     }
 
     /// 取原始文本。弹幕接口返回的是 XML，不是 JSON。
     pub async fn get_text(&self, url: &str, min_interval: Duration) -> Result<String, BiliError> {
+        let resp = self.get_raw(url, min_interval).await?;
+        resp.text()
+            .await
+            .map_err(|e| BiliError::Network(e.to_string()))
+    }
+
+    pub(crate) async fn get_raw(
+        &self,
+        url: &str,
+        min_interval: Duration,
+    ) -> Result<reqwest::Response, BiliError> {
+        let resp = self.send_session_get(url, min_interval).await?;
+        match resp.status() {
+            reqwest::StatusCode::PRECONDITION_FAILED => {
+                self.set_cooldown(RISK_COOLDOWN).await;
+                Err(BiliError::RateLimited {
+                    retry_after: RISK_COOLDOWN,
+                    message: "B 站返回 HTTP 412".into(),
+                })
+            }
+            status if !status.is_success() => {
+                Err(BiliError::Network(format!("B 站返回 HTTP {status}")))
+            }
+            _ => Ok(resp),
+        }
+    }
+
+    pub(crate) async fn send_session_get(
+        &self,
+        url: &str,
+        min_interval: Duration,
+    ) -> Result<reqwest::Response, BiliError> {
         self.wait_cooldown().await?;
         self.ensure_fingerprint().await?;
         self.gate(min_interval).await;
@@ -421,50 +596,79 @@ impl Client {
             .session_request(reqwest::Method::GET, url)
             .header("Referer", REFERER)
             .header("User-Agent", UA);
-        let resp = self.send(req).await?;
-        resp.text().await.map_err(|e| BiliError::Network(e.to_string()))
+        self.send(req).await
     }
 
     /// 把响应里的 Set-Cookie 收进罐里。登录靠的就是这一步。
     fn absorb_cookies(&self, headers: &reqwest::header::HeaderMap) {
-        let mut dropped = false;
+        let mut changed = false;
         let mut jar = match self.jar.write() {
             Ok(j) => j,
             Err(_) => return,
         };
-        for raw in headers.get_all("set-cookie").iter() {
-            let Ok(text) = raw.to_str() else { continue };
-            let pair = text.split(';').next().unwrap_or_default();
-            let Some((name, value)) = pair.split_once('=') else {
-                continue;
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                continue;
-            }
-            let new_value = value.trim().to_string();
-            if jar.get(name) != Some(&new_value) {
-                jar.insert(name.to_string(), new_value);
-                dropped = true;
+        for (name, value) in Self::response_cookies(headers) {
+            if jar.entries.get(name).map(String::as_str) != Some(value) {
+                jar.entries.insert(name.to_owned(), value.to_owned());
+                changed = true;
             }
         }
         drop(jar);
-        if dropped {
+        if changed {
             self.cookies_dirty
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
-    /// 记一条 cookie，值真的变了才置脏。供 absorb_cookies 与测试共用。
-    fn remember(&self, name: &str, value: &str) -> bool {
+    fn response_cookies(
+        headers: &reqwest::header::HeaderMap,
+    ) -> impl Iterator<Item = (&str, &str)> {
+        headers.get_all("set-cookie").iter().filter_map(|raw| {
+            let pair = raw.to_str().ok()?.split(';').next()?;
+            let (name, value) = pair.split_once('=')?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| (name, value.trim()))
+        })
+    }
+
+    pub(crate) fn rotate_session(
+        &self,
+        old_token: &str,
+        new_token: String,
+        headers: &reqwest::header::HeaderMap,
+        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
+    ) -> Option<String> {
+        let cookies: HashMap<_, _> = Self::response_cookies(headers).collect();
+        cookies.get("SESSDATA").filter(|value| !value.is_empty())?;
+        let csrf = cookies
+            .get("bili_jct")
+            .filter(|value| !value.is_empty())?
+            .to_string();
         let mut jar = self.jar.write().expect("cookie 罐");
-        if jar.get(name) == Some(&value.to_string()) {
-            return false;
+        if jar.refresh_token.as_deref() != Some(old_token) {
+            return None;
         }
-        jar.insert(name.to_string(), value.to_string());
+        let mut renewed = CookieJar {
+            entries: jar.entries.clone(),
+            refresh_token: Some(new_token),
+        };
+        renewed.entries.extend(
+            cookies
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value.to_owned())),
+        );
+        save(&renewed.snapshot()).ok()?;
+        *jar = renewed;
+        Some(csrf)
+    }
+
+    pub fn set_cookie(&self, name: &str, value: &str) {
+        let mut jar = self.jar.write().expect("cookie 罐");
+        if jar.entries.get(name).map(String::as_str) == Some(value) {
+            return;
+        }
+        jar.entries.insert(name.to_string(), value.to_string());
         self.cookies_dirty
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        true
     }
 
     /// 取走「变脏」标记：返回 true 就说明该落盘了。
@@ -487,6 +691,23 @@ impl Client {
         url: &str,
         body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
     ) -> Result<Value, BiliError> {
+        let resp = self.send_session_post(url, body).await?;
+        let status = resp.status();
+        if self.accepts_cookies(resp.url()) {
+            self.absorb_cookies(resp.headers());
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| BiliError::Network(e.to_string()))?;
+        self.classify(status.as_u16(), &body, false).await
+    }
+
+    pub(crate) async fn send_session_post(
+        &self,
+        url: &str,
+        body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, BiliError> {
         self.wait_cooldown().await?;
         self.ensure_fingerprint().await?;
         self.gate(Duration::from_millis(400)).await;
@@ -496,16 +717,7 @@ impl Client {
             .header("Referer", REFERER)
             .header("Origin", "https://www.bilibili.com")
             .header("Accept", "application/json, text/plain, */*");
-        let resp = self.send(body(req)).await?;
-        let status = resp.status();
-        if session_origin(resp.url()) {
-            self.absorb_cookies(resp.headers());
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| BiliError::Network(e.to_string()))?;
-        self.classify(status.as_u16(), &body, false).await
+        self.send(body(req)).await
     }
 
     /// 签名版 GET：先拿密钥，再拼查询串。
@@ -524,12 +736,16 @@ impl Client {
         base: &str,
         params: &[(&str, String)],
     ) -> Result<String, BiliError> {
-        let keys = self.wbi_keys().await?;
+        let keys = self.wbi_keys(WbiLane::General).await?;
+        Ok(Self::sign_url(base, params, &keys))
+    }
+
+    fn sign_url(base: &str, params: &[(&str, String)], keys: &WbiKeys) -> String {
         let wts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        Ok(format!("{base}?{}", keys.sign(params, wts)))
+        format!("{base}?{}", keys.sign(params, wts))
     }
 
     /// 同上，但走播放专用闸门：换歌不该排在弹幕和相关推荐后面。
@@ -539,8 +755,9 @@ impl Client {
         params: Vec<(&str, String)>,
         min_interval: Duration,
     ) -> Result<Value, BiliError> {
-        let url = self.signed_url(base, &params).await?;
         self.gate_play(min_interval).await;
+        let keys = self.wbi_keys(WbiLane::Play).await?;
+        let url = Self::sign_url(base, &params, &keys);
         // 闸门已经过完了，这里用零间隔再走一遍完整流程（含 cookie 吸收），
         // 但不吃别的接口留下的冷却。
         self.get_json_inner(&url, Duration::ZERO, false, false, true)
@@ -550,6 +767,163 @@ impl Client {
     async fn set_cooldown(&self, dur: Duration) {
         let mut guard = self.cooldown.lock().await;
         *guard = Some(Instant::now() + dur);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod http_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    pub(crate) async fn local_client(
+        mut respond: impl FnMut(&str, &str, &str) -> (u16, Vec<&'static str>, String) + Send + 'static,
+    ) -> Client {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Client::new().unwrap();
+        client.test_origin = Some(format!("http://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut request = String::new();
+                if reader.read_line(&mut request).await.unwrap() == 0 {
+                    continue;
+                }
+                let path = request.split_whitespace().nth(1).unwrap();
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let length = headers
+                    .lines()
+                    .find_map(|header| {
+                        let (key, value) = header.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or_default();
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                let from_test = headers.lines().any(|header| {
+                    header.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case(LOCAL_FIXTURE_HEADER) && value.trim() == "1"
+                    })
+                });
+                let (status, extra_headers, body) = if from_test {
+                    respond(path, &headers, std::str::from_utf8(&body).unwrap())
+                } else {
+                    (404, vec![], String::new())
+                };
+                let mut response = format!(
+                    "HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len(),
+                );
+                for header in extra_headers {
+                    response.push_str(header);
+                    response.push_str("\r\n");
+                }
+                response.push_str("\r\n");
+                response.push_str(&body);
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        client
+    }
+
+    #[tokio::test]
+    async fn 播歌共用一次签名刷新并绕过普通请求冷却() {
+        let nav_requests = Arc::new(AtomicUsize::new(0));
+        let requests = nav_requests.clone();
+        let client = local_client(move |path, _, _| {
+            let body = match path {
+                "/x/frontend/finger/spi" => r#"{"code":0,"data":{"b_3":"guest-3","b_4":"guest-4"}}"#.to_owned(),
+                "/x/web-interface/nav" => {
+                    let key = if requests.fetch_add(1, Ordering::Relaxed) == 0 { 'a' } else { 'f' };
+                    format!(
+                        r#"{{"code":-101,"data":{{"wbi_img":{{"img_url":"https://img.invalid/{}.png","sub_url":"https://img.invalid/{}.png"}}}}}}"#,
+                        key.to_string().repeat(32),
+                        "0123456789abcdef".repeat(2),
+                    )
+                }
+                "/risk" => r#"{"code":-352}"#.to_owned(),
+                path if path.starts_with("/play?") => serde_json::json!({
+                    "code": 0,
+                    "signature": path.split('&').find(|part| part.starts_with("w_rid=")),
+                }).to_string(),
+                _ => panic!("意外的请求 {path}"),
+            };
+            (200, vec![], body)
+        }).await;
+        let play = client.endpoint(API, "/play");
+        let first = client.signed_get_play(&play, vec![], Duration::ZERO);
+        let second = client.signed_get_play(&play, vec![], Duration::ZERO);
+        let (first, second) = tokio::join!(first, second);
+        let first = first.unwrap();
+        assert!(first["signature"].is_string());
+        assert!(second.unwrap()["signature"].is_string());
+        assert_eq!(nav_requests.load(Ordering::Relaxed), 1);
+        assert_eq!(client.cookie_value("buvid3").as_deref(), Some("guest-3"));
+        assert_eq!(client.cookie_value("buvid4").as_deref(), Some("guest-4"));
+        assert!(client.take_cookies_dirty());
+
+        let risk = client.endpoint(API, "/risk");
+        assert!(matches!(
+            client.get_json(&risk, Duration::ZERO).await,
+            Err(BiliError::RateLimited { .. })
+        ));
+        let _general_gate = client.gate.lock().await;
+        assert!(matches!(
+            client.signed_get(&play, vec![], Duration::ZERO).await,
+            Err(BiliError::RateLimited { .. }),
+        ));
+        let current = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.signed_get_play(&play, vec![], Duration::ZERO),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_ne!(current["signature"], first["signature"]);
+        assert_eq!(nav_requests.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn 弹幕返回_http_错误而非_html() {
+        let client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"b_3":"guest"}}"#.to_owned(),
+            ),
+            "/missing" => (404, vec![], "<html>not found</html>".to_owned()),
+            "/blocked" => (412, vec![], "<html>blocked</html>".to_owned()),
+            "/ok" => (200, vec![], "<i>xml</i>".to_owned()),
+            _ => panic!("意外的请求 {path}"),
+        })
+        .await;
+        let endpoint = |path| client.endpoint(API, path);
+        assert_eq!(
+            client
+                .get_text(&endpoint("/ok"), Duration::ZERO)
+                .await
+                .unwrap(),
+            "<i>xml</i>"
+        );
+        assert!(matches!(
+            client.get_text(&endpoint("/missing"), Duration::ZERO).await,
+            Err(BiliError::Network(message)) if message.contains("404"),
+        ));
+        assert!(matches!(
+            client.get_bytes(&endpoint("/blocked"), Duration::ZERO).await,
+            Err(BiliError::RateLimited { message, .. }) if message.contains("412"),
+        ));
     }
 }
 
@@ -594,10 +968,10 @@ mod cookie_dirty_tests {
         assert!(!client.take_cookies_dirty(), "干净状态不该是脏的");
 
         // 同一个值重复下发不算变化
-        client.remember("SESSDATA", "old");
+        client.set_cookie("SESSDATA", "old");
         assert!(!client.take_cookies_dirty(), "值没变不该标脏");
 
-        client.remember("SESSDATA", "new");
+        client.set_cookie("SESSDATA", "new");
         assert!(client.take_cookies_dirty(), "值变了要标脏");
         assert!(!client.take_cookies_dirty(), "取走之后要复位");
     }

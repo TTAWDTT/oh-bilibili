@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bilimusic_audio::{probe_audio, AudioError, Media, Player};
+use bilimusic_bili::client::SessionCookies;
 use bilimusic_bili::media::RemoteMedia;
 use bilimusic_bili::{PageRef, Source};
 use bilimusic_model::{Millis, Quality, SearchQuery, Track, TrackKey};
@@ -2207,7 +2208,11 @@ impl Engine {
             repeat: Mutex::new("off".into()),
             sleep: Mutex::new(None),
             events,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(12))
+                .build()
+                .map_err(|error| WireError::internal(error.to_string()))?,
             downloads: Mutex::new(Vec::new()),
             season_follow_gate: tokio::sync::Mutex::new(()),
             season_downloads: Mutex::new(HashSet::new()),
@@ -2236,9 +2241,7 @@ impl Engine {
                 else {
                     return;
                 };
-                if rt.block_on(engine.source.refresh_session()).is_ok() {
-                    engine.emit(AppEvent::AuthChanged { auth: engine.auth() });
-                }
+                let _ = rt.block_on(engine.refresh_session());
             })
             .ok();
     }
@@ -2275,23 +2278,41 @@ impl Engine {
         if !url.starts_with("http") {
             return Some(PathBuf::from(local));
         }
-        let file_name = url.rsplit('/').next().unwrap_or("cover");
-        let path = dir.join(file_name.split('?').next().unwrap_or(file_name));
-        if path.exists() {
-            return Some(path);
+        let url = reqwest::Url::parse(url).ok()?;
+        let file_name = url
+            .path_segments()?
+            .next_back()
+            .filter(|name| !name.is_empty())?;
+        let path = dir.join(file_name);
+        let mut prefix = [0; 12];
+        if let Ok(mut file) = File::open(&path) {
+            use std::io::Read;
+            if file.read_exact(&mut prefix).is_ok() && is_cover_image(&prefix) {
+                return Some(path);
+            }
         }
-        std::fs::create_dir_all(dir).ok()?;
-        let bytes = self
+        let response = self
             .http
             .get(url)
             .header("Referer", bilimusic_bili::client::REFERER)
             .send()
             .await
-            .ok()?
-            .bytes()
-            .await
             .ok()?;
-        std::fs::write(&path, &bytes).ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        if !is_cover_image(&bytes) {
+            return None;
+        }
+        std::fs::create_dir_all(dir).ok()?;
+        let mut temp = tempfile::Builder::new()
+            .prefix(".cover-")
+            .tempfile_in(dir)
+            .ok()?;
+        std::io::Write::write_all(&mut temp, &bytes).ok()?;
+        temp.persist(&path).ok()?;
+        prune_covers(dir, &path);
         Some(path)
     }
 
@@ -4995,7 +5016,9 @@ impl Engine {
 
     /// 重新拉一次设备指纹与登录态。网络恢复后由设置页触发，不用重启。
     pub async fn refresh_session(&self) -> Result<AuthSnapshot, WireError> {
-        self.source.refresh_session().await?;
+        self.source
+            .refresh_session_and_save(|session| self.write_cookies(session))
+            .await?;
         let auth = self.auth();
         self.emit(AppEvent::AuthChanged { auth: auth.clone() });
         Ok(auth)
@@ -5003,10 +5026,22 @@ impl Engine {
 
     /// 把当前 cookie 写进应用数据目录。含登录令牌，只存本机。
     fn persist_cookies(&self) {
-        let pairs = self.source.export_cookies();
-        if let Ok(json) = serde_json::to_string(&pairs) {
-            let _ = std::fs::write(&self.cookie_file, json);
-        }
+        let _ = self
+            .source
+            .save_session(|session| self.write_cookies(session));
+    }
+
+    fn write_cookies(&self, session: &SessionCookies) -> std::io::Result<()> {
+        let dir = self
+            .cookie_file
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut file, session)?;
+        file.as_file().sync_all()?;
+        file.persist(&self.cookie_file)?;
+        Ok(())
     }
 
     pub async fn danmaku_colored(
@@ -5939,6 +5974,128 @@ fn replace_queue_if_untouched(
     true
 }
 
+fn is_cover_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"GIF8")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+        || matches!(
+            bytes.get(4..12),
+            Some(b"ftypavif" | b"ftypavis" | b"ftypheic")
+        )
+}
+
+const COVER_CACHE_LIMIT: usize = 200;
+
+fn prune_covers(dir: &Path, current: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut other: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path == current || entry.file_name().to_string_lossy().starts_with(".cover-") {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            metadata.is_file().then(|| (metadata.modified().ok(), path))
+        })
+        .collect();
+    let excess = (other.len() + 1).saturating_sub(COVER_CACHE_LIMIT);
+    if excess > 0 {
+        other.sort_unstable();
+        for (_, path) in other.into_iter().take(excess) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod media_cover_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    fn cover_origin(status: &str, body: &'static [u8]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test.png", listener.local_addr().unwrap());
+        let status = status.to_owned();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read(&mut [0; 4096]).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn 错误响应和空封面不落盘() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("library.sqlite")).unwrap();
+        let covers = dir.path().join("media-covers");
+        for (status, body) in [
+            ("403 Forbidden", PNG),
+            ("404 Not Found", PNG),
+            ("200 OK", b"<html>blocked</html>"),
+            ("200 OK", b""),
+        ] {
+            assert!(engine
+                .cache_cover(&cover_origin(status, body), &covers)
+                .await
+                .is_none());
+            assert!(!covers.join("test.png").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn 原子替换封面并淘汰最旧文件() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("library.sqlite")).unwrap();
+        let covers = dir.path().join("media-covers");
+        std::fs::create_dir(&covers).unwrap();
+        for index in 0..COVER_CACHE_LIMIT {
+            std::fs::write(covers.join(format!("cover-{index}")), PNG).unwrap();
+        }
+        let oldest = covers.join("cover-0");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&oldest)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+
+        let expected = covers.join("test.png");
+        #[cfg(unix)]
+        let outside = {
+            let outside = dir.path().join("old-response");
+            std::fs::write(&outside, b"<html>blocked</html>").unwrap();
+            std::os::unix::fs::symlink(&outside, &expected).unwrap();
+            outside
+        };
+        let path = engine
+            .cache_cover(&cover_origin("200 OK", PNG), &covers)
+            .await
+            .unwrap();
+        assert_eq!(path, expected);
+        assert_eq!(std::fs::read(path).unwrap(), PNG);
+        assert!(!oldest.exists());
+        assert_eq!(
+            std::fs::read_dir(&covers).unwrap().count(),
+            COVER_CACHE_LIMIT
+        );
+        #[cfg(unix)]
+        assert_eq!(std::fs::read(outside).unwrap(), b"<html>blocked</html>");
+    }
+}
+
 fn bangumi_view(item: bilimusic_bili::sync::BangumiItem) -> crate::wire::BangumiView {
     crate::wire::BangumiView {
         url: format!("https://www.bilibili.com/bangumi/play/ss{}", item.season_id),
@@ -5959,10 +6116,59 @@ fn load_cookies(source: &Source, path: &std::path::Path) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
     };
-    let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(&raw) else {
+    let Ok(session) = serde_json::from_str(&raw) else {
         return;
     };
-    source.import_cookies(&pairs);
+    source.import_session(session);
+}
+
+#[cfg(test)]
+mod saved_session_tests {
+    use super::*;
+
+    #[test]
+    fn 登录文件兼容旧数组并保留新的续期令牌() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let file = dir.path().join("cookies.json");
+        for (raw, expected_token) in [
+            (r#"[["buvid3","guest"],["SESSDATA","old"]]"#, None),
+            (
+                r#"{"cookies":[["buvid3","guest"],["SESSDATA","old"]]}"#,
+                None,
+            ),
+            (
+                r#"{"cookies":[["buvid3","guest"],["SESSDATA","old"]],"refresh_token":"renew"}"#,
+                Some("renew"),
+            ),
+        ] {
+            std::fs::write(&file, raw).unwrap();
+            let engine = Engine::open(&db).unwrap();
+            let session = engine.source.export_session();
+            assert_eq!(session.refresh_token.as_deref(), expected_token);
+            assert!(session
+                .cookies
+                .iter()
+                .any(|(name, value)| name == "SESSDATA" && value == "old"));
+            assert!(session
+                .cookies
+                .iter()
+                .any(|(name, value)| name == "buvid3" && value == "guest"));
+
+            engine.persist_cookies();
+            drop(engine);
+            let reopened = Engine::open(&db).unwrap();
+            assert_eq!(
+                reopened.source.export_session().refresh_token.as_deref(),
+                expected_token
+            );
+            assert!(!reopened
+                .source
+                .export_cookies()
+                .iter()
+                .any(|(name, _)| name == "refresh_token"));
+        }
+    }
 }
 
 /// 把一条落盘记录还原成界面状态。`missing` 只活在内存里：文件回来时
