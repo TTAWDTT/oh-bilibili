@@ -24,3 +24,13 @@ export function setWatchSeekHandler(next: WatchSeek | null): void {
 export function seekCurrentWatch(atMs: number, page: number): void {
   seekHandler?.(atMs, page)
 }
+
+let bookmarkHandler: (() => void) | null = null
+
+export function setBookmarkHandler(next: (() => void) | null): void {
+  bookmarkHandler = next
+}
+
+export function addCurrentBookmark(): void {
+  bookmarkHandler?.()
+}

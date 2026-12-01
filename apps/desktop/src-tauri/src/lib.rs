@@ -1371,6 +1371,26 @@ fn save_screenshot(app: tauri::AppHandle, bytes: Vec<u8>, name: String) -> Resul
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn save_note_markdown(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+) -> Result<String, WireError> {
+    if content.trim().is_empty() {
+        return Err(WireError::input("content", "笔记是空的"));
+    }
+    let dir = app.path().document_dir()
+        .map_err(|e| WireError::internal(format!("找不到文稿目录：{e}")))?
+        .join("oh-bilibili");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| WireError::internal(format!("建不了笔记目录：{e}")))?;
+    let path = dir.join(format!("{}.md", screenshot_stem(&name)));
+    std::fs::write(&path, content)
+        .map_err(|e| WireError::internal(format!("写不了笔记：{e}")))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn downloads_list(engine: tauri::State<'_, Arc<Engine>>) -> Vec<DownloadView> {
     engine
         .downloads()
@@ -1578,6 +1598,7 @@ pub fn run() {
             download_open_dir,
             open_external,
             save_screenshot,
+            save_note_markdown,
             download_enqueue,
             sync_now,
         ])

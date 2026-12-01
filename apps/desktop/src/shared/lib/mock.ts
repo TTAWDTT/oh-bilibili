@@ -1154,6 +1154,20 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       if (commentJumps) performance.mark('comment-page-ready', { detail: { page: part.no, paused: args.paused, at: args.resume_at } })
       const currentPage = part.no
       state.watchPage = { key: track.key, page: part }
+      if (!args.preserve_listen_queue) {
+        state.keys = [track.key]
+        state.index = 0
+      } else {
+        const existing = state.keys.indexOf(track.key)
+        if (existing >= 0) {
+          state.index = existing
+        } else {
+          const at = state.index === null ? 0 : state.index + 1
+          state.keys.splice(at, 0, track.key)
+          state.index = at
+        }
+      }
+      state.mode = 'watch'
       setDuration(part.duration_ms)
       if (args.continue_audio) {
         state.mode = 'watch'
@@ -1180,7 +1194,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         current_page: currentPage,
         resume_ms: resume,
         // 预览给一个三集合集：换成别的视频时把当前这条换进第一集，右栏合集能验到。
-        season: {
+        season: new URLSearchParams(window.location.search).has('seasonNone') ? null : {
           id: 1,
           title: '预览合集 · 精选现场',
           work_count: 3,
@@ -1421,6 +1435,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return null
     case 'save_screenshot':
       return `~/Pictures/oh-bilibili/${str(args, 'name')}.png`
+    case 'save_note_markdown':
+      return `~/Documents/oh-bilibili/${str(args, 'name').replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80) || '截图'}.md`
     case 'comment_del': {
       const list = sentComments.get(str(args, 'key'))
       if (list) sentComments.set(str(args, 'key'), list.filter((c) => c.id !== str(args, 'rpid')))
