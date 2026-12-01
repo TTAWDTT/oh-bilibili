@@ -14,6 +14,7 @@ import { filterDanmaku } from '../player/danmakuFilter'
 import type { DanmakuItem } from '../player/DanmakuField'
 import { DanmakuBeats } from '../player/DanmakuBeats'
 import { useDanmakuSettings } from '../player/danmakuSettings'
+import { bindingLabel, useShortcutSettings } from '../settings/shortcutSettings'
 import { useAuthStore } from '../auth/authStore'
 import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
@@ -27,8 +28,10 @@ import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
 import { filterCues, subtitleLanguage, toBilingualSrt, toPlainText, toSrt } from './subtitleTools'
 import { setSubtitleSearchHandler } from './watchActions'
+import { useWatchMouseShortcuts } from './watchMouseShortcuts'
 import './watch-player.css'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
+import { isMacOS } from '../../shared/lib/runtime'
 import type { ShakaGlobal, ShakaPlayer } from './shaka'
 
 /** 观看页的倍速档位，和 B 站播放器一致。 */
@@ -320,6 +323,7 @@ export function WatchPlayer({
    * 不在每次进视频都白拉一份 JSON——多数字幕轨是 AI 生成的长列表。
    */
   const [subTrack, setSubTrack] = useState<string | null>(null)
+  const lastSubtitleLanguage = useRef<string | null>(null)
   const [subCues, setSubCues] = useState<ipc.SubtitleCue[] | null>(null)
   /** 搜索面板开着。关掉后台词和搜索词都留着，菜单里的导出还要按搜索词筛。 */
   const [subSearchOpen, setSubSearchOpen] = useState(false)
@@ -693,6 +697,7 @@ export function WatchPlayer({
     audioLive.current = false
     // 字幕属于上一条：换片就该关掉，别把上一部的台词挂在新画面上。
     setSubTrack(null)
+    lastSubtitleLanguage.current = null
     setMenu(null)
     // 时间与续播提示也属于上一条，跟着清单一起换掉。
     setNow(0)
@@ -867,6 +872,16 @@ export function WatchPlayer({
   }, [controlsVisible, subTrack, subSearchOpen])
 
   const duration = data.duration_ms || track.duration_ms || 0
+  useWatchMouseShortcuts((action) => {
+    if (action === 'subtitles') {
+      const selected = subtitleTracks.find((track) => track.lan === lastSubtitleLanguage.current) ?? subtitleTracks[0]
+      if (selected) setSubTrack((current) => current === null ? selected.lan : null)
+      return
+    }
+    if (duration && usePlayerStore.getState().snapshot?.track?.key === track.key) {
+      void seekTo((localPlayhead() + (action === 'seekBack' ? -5_000 : 30_000)) / duration)
+    }
+  })
   const percent = Math.min(100, (now / Math.max(1, duration)) * 100)
   /** 拖动时进度条与时间跟着指针走，松手才真的落位。 */
   const shownPercent = scrub === null ? percent : scrub * 100
@@ -1005,6 +1020,8 @@ export function WatchPlayer({
   /** 右键菜单的位置；null 表示没开。 */
   const [shotMenu, setShotMenu] = useState<{ x: number; y: number } | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
+  const shortcutBindings = useShortcutSettings()
+  const playKey = bindingLabel(shortcutBindings.playPause, isMacOS)
   /** 镜像画面只翻转视频元素，弹幕和字幕保持正向。 */
   const [mirror, setMirror] = useState(false)
   const [statsOn, setStatsOn] = useState(false)
@@ -1507,7 +1524,7 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             播放 / 暂停
-            <span className="text-[11px] text-white/35">空格</span>
+            <span className="text-[11px] text-white/35">{playKey}</span>
           </button>
           <button
             type="button"
@@ -1541,7 +1558,9 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             网页全屏
-            <span className="text-[11px] text-white/35">W</span>
+            <span className="text-[11px] text-white/35">
+              {bindingLabel(shortcutBindings.webFullscreen, isMacOS)}
+            </span>
           </button>
           <button
             type="button"
@@ -1553,7 +1572,9 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             全屏
-            <span className="text-[11px] text-white/35">F</span>
+            <span className="text-[11px] text-white/35">
+              {bindingLabel(shortcutBindings.fullscreen, isMacOS)}
+            </span>
           </button>
           <button
             type="button"
@@ -1622,19 +1643,28 @@ export function WatchPlayer({
       >
         <dl className="text-[13px]">
           {[
-            ['空格', '播放 / 暂停'],
-            ['← / →', '后退 / 前进 5 秒'],
-            ['↑ / ↓', '音量 ±5%'],
-            ['M', '静音'],
-            ['D', '弹幕开 / 关'],
-            ['F', '全屏 / 退出'],
-            ['W', '网页全屏 / 退出'],
+            [bindingLabel(shortcutBindings.playPause, isMacOS), '播放 / 暂停'],
+            [
+              `${bindingLabel(shortcutBindings.seekBack, isMacOS)} / ${bindingLabel(shortcutBindings.seekForward, isMacOS)}`,
+              '后退 / 前进 5 秒',
+            ],
+            [
+              `${bindingLabel(shortcutBindings.volumeDown, isMacOS)} / ${bindingLabel(shortcutBindings.volumeUp, isMacOS)}`,
+              '音量 ±5%',
+            ],
+            [bindingLabel(shortcutBindings.mute, isMacOS), '静音'],
+            [bindingLabel(shortcutBindings.danmaku, isMacOS), '弹幕开 / 关'],
+            [bindingLabel(shortcutBindings.fullscreen, isMacOS), '全屏 / 退出'],
+            [bindingLabel(shortcutBindings.webFullscreen, isMacOS), '网页全屏 / 退出'],
+            [bindingLabel(shortcutBindings.favorite, isMacOS), '收藏'],
+            [bindingLabel(shortcutBindings.bookmark, isMacOS), '记下当前时间'],
+            [bindingLabel(shortcutBindings.search, isMacOS), '聚焦搜索框'],
             ['/', '搜索字幕'],
             ['Esc', '退出全屏或收起右栏'],
             ['右键', '截图 / 快捷键'],
           ].map(([key, action]) => (
             <div
-              key={key}
+              key={action}
               className="flex items-center justify-between gap-4 border-t border-hairline py-2 first:border-t-0"
             >
               <dt className="num shrink-0 rounded-[3px] border border-hairline bg-[var(--panel-raised)] px-1.5 py-0.5 text-[11px] text-[var(--text-2)]">
@@ -1790,7 +1820,7 @@ export function WatchPlayer({
             type="button"
             onClick={togglePlay}
             aria-label={playing ? '暂停' : '播放'}
-            title={playing ? '暂停（空格）' : '播放（空格）'}
+            title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-white/15"
           >
             <Icon name={playing ? 'pause' : 'play'} size={23} />
@@ -1879,6 +1909,7 @@ export function WatchPlayer({
                       key={t.lan}
                       type="button"
                       onClick={() => {
+                        lastSubtitleLanguage.current = t.lan
                         setSubTrack(t.lan)
                         finishMenuSelection()
                       }}
@@ -2117,7 +2148,7 @@ export function WatchPlayer({
             type="button"
             onClick={() => setStageMode(!cinema || osFullscreen, false)}
             aria-label={cinema && !osFullscreen ? '退出网页全屏' : '网页全屏'}
-            title="网页全屏（W）"
+            title={`网页全屏（${bindingLabel(shortcutBindings.webFullscreen, isMacOS)}）`}
             className={`hidden h-[22px] w-9 shrink-0 items-center justify-center rounded-[4px] md:flex ${
               cinema && !osFullscreen ? 'text-[var(--accent)]' : 'hover:bg-white/15'
             }`}
@@ -2131,7 +2162,7 @@ export function WatchPlayer({
             type="button"
             onClick={() => (osFullscreen ? setStageMode(false, false) : setStageMode(true, true))}
             aria-label={osFullscreen ? '退出全屏' : '全屏'}
-            title="全屏（F）"
+            title={`全屏（${bindingLabel(shortcutBindings.fullscreen, isMacOS)}）`}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] hover:bg-white/15"
           >
             <Icon name={osFullscreen ? 'close' : 'fullscreen'} size={22} />
