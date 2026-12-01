@@ -140,6 +140,18 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     case 'player_speed':
       state.speed = Math.min(2, Math.max(0.5, num(args, 'speed') || 1))
       return snapshot()
+    case 'player_sleep': {
+      const endsAt = args.ends_at_ms
+      state.sleep = bool(args, 'end_of_track')
+        ? { kind: 'end_of_track' }
+        : typeof endsAt === 'number' ? { kind: 'minutes', ends_at_ms: endsAt } : null
+      if (state.sleep?.kind === 'minutes' && Date.now() >= state.sleep.ends_at_ms) {
+        state.sleep = null
+        if (state.phase === 'playing' || state.phase === 'loading') state.phase = 'paused'
+        emit({ type: 'state', snapshot: snapshot() })
+      }
+      return snapshot()
+    }
     case 'player_shuffle':
       state.shuffle = bool(args, 'on')
       return snapshot()

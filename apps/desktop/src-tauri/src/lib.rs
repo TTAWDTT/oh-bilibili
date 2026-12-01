@@ -701,6 +701,20 @@ fn player_repeat(engine: tauri::State<'_, Arc<Engine>>, mode: String) -> PlayerS
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn player_sleep(
+    engine: tauri::State<'_, Arc<Engine>>,
+    ends_at_ms: Option<u64>,
+    end_of_track: bool,
+) -> PlayerSnapshot {
+    let timer = if end_of_track {
+        Some(bilimusic_core::wire::SleepTimer::EndOfTrack)
+    } else {
+        ends_at_ms.map(|ends_at_ms| bilimusic_core::wire::SleepTimer::Minutes { ends_at_ms })
+    };
+    engine.set_sleep(timer)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn player_shuffle(engine: tauri::State<'_, Arc<Engine>>, on: bool) -> PlayerSnapshot {
     engine.set_shuffle(on)
 }
@@ -1457,7 +1471,7 @@ pub fn run() {
             let ticker = engine.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                ticker.emit_progress();
+                ticker.heartbeat();
             });
 
             Ok(())
@@ -1529,6 +1543,7 @@ pub fn run() {
             player_volume,
             player_speed,
             player_repeat,
+            player_sleep,
             player_shuffle,
             queue_state,
             queue_move,

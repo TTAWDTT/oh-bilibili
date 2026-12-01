@@ -20,7 +20,7 @@ use crate::lyrics::{self, LyricDoc};
 use crate::state::{LoadToken, PlayerState, Prepared, Queue};
 use crate::wire::{
     AppEvent, AuthSnapshot, AuthUser, HistoryEntry, HistoryResume, PlayerSnapshot, QueueView,
-    SyncOutcome, WatchView, WireError,
+    SleepTimer, SyncOutcome, WatchView, WireError,
 };
 
 const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下载";
@@ -681,6 +681,94 @@ mod download_restore_tests {
         assert_eq!(engine.downloads()[0].state, "missing");
         assert!(engine.play_local(&local.key).is_err());
         assert_eq!(engine.snapshot().phase, "ended");
+        drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "需要声卡输出"]
+    async fn 睡眠定时到期暂停并清空_播完当前停住不重播() {
+        use crate::wire::SleepTimer;
+        use crate::engine::unix_time_ms;
+
+        let dir = temp_dir("sleep-timer");
+        let path = dir.join("本地音频.m4a");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/local-playback.m4a")).unwrap();
+        let local = track("BV1SLEEP");
+        {
+            let library = Library::open(&dir.join("library.sqlite")).unwrap();
+            library
+                .save_download(&local, Some(path.to_str().unwrap()), "done", None)
+                .unwrap();
+        }
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        engine.restore_downloads();
+        engine.set_volume(0.0);
+        engine.play_local(&local.key).unwrap();
+        wait_for(|| engine.promote_loading()).await;
+        assert_eq!(engine.snapshot().phase, "playing");
+
+        let soon = unix_time_ms() as u64 + 60_000;
+        assert_eq!(
+            engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: soon })).sleep,
+            Some(SleepTimer::Minutes { ends_at_ms: soon }),
+        );
+        assert_eq!(engine.snapshot().phase, "playing", "未到点不打断播放");
+
+        let passed = unix_time_ms() as u64 - 1;
+        let fired = engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: passed }));
+        assert_eq!(fired.sleep, None, "到点后清掉定时");
+        assert_eq!(fired.phase, "paused", "到点后暂停");
+        engine.heartbeat();
+        assert_eq!(engine.snapshot().phase, "paused", "心跳不会重复触发");
+
+        engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: passed }));
+        assert_eq!(engine.snapshot().sleep, None, "本来就暂停时到期也只清掉定时");
+
+        engine.set_repeat("one");
+        engine.set_sleep(Some(SleepTimer::EndOfTrack));
+        engine.play_local(&local.key).unwrap();
+        wait_for(|| engine.reached_track_end()).await;
+        engine.finish_track().await;
+        let stopped = engine.snapshot();
+        assert_eq!(stopped.phase, "ended", "播完当前后停住");
+        assert_eq!(stopped.sleep, None, "播完当前后清掉定时");
+        assert_eq!(
+            engine.toggle().phase, "playing",
+            "停住后按播放可以从头重播"
+        );
+
+        engine.set_repeat("off");
+        drop(engine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn 睡眠定时_没在播时到期只清掉定时() {
+        use crate::engine::unix_time_ms;
+        use crate::wire::SleepTimer;
+
+        let dir = temp_dir("sleep-idle");
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let soon = unix_time_ms() as u64 + 60_000;
+        assert_eq!(
+            engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: soon })).sleep,
+            Some(SleepTimer::Minutes { ends_at_ms: soon })
+        );
+        engine.heartbeat();
+        assert_eq!(
+            engine.snapshot().sleep,
+            Some(SleepTimer::Minutes { ends_at_ms: soon }),
+            "没到点心跳不动定时"
+        );
+
+        let passed = unix_time_ms() as u64 - 1;
+        let fired = engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: passed }));
+        assert_eq!(fired.sleep, None, "已过期的定时不保留");
+        assert_eq!(fired.phase, "idle", "没在播时到期不改相位");
+        assert_eq!(engine.set_sleep(Some(SleepTimer::EndOfTrack)).sleep, Some(SleepTimer::EndOfTrack));
+        assert_eq!(engine.set_sleep(None).sleep, None, "可以取消");
+
         drop(engine);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1847,6 +1935,7 @@ pub struct Engine {
     /// 必须换成用户正在看的那一 P，否则每一集放的都是 P1 的声音。
     page: Mutex<Option<(TrackKey, PageRef)>>,
     repeat: Mutex<String>,
+    sleep: Mutex<Option<SleepTimer>>,
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
     downloads: Mutex<Vec<DownloadView>>,
@@ -1913,6 +2002,7 @@ impl Engine {
             listen_bookmark: Mutex::new(None),
             page: Mutex::new(None),
             repeat: Mutex::new("off".into()),
+            sleep: Mutex::new(None),
             events,
             http: reqwest::Client::new(),
             downloads: Mutex::new(Vec::new()),
@@ -3326,6 +3416,43 @@ impl Engine {
         self.snapshot()
     }
 
+    /// 设置或取消睡眠定时。截止时间已经过去的定时立即生效。
+    pub fn set_sleep(&self, timer: Option<SleepTimer>) -> PlayerSnapshot {
+        *lock(&self.sleep) = timer;
+        self.fire_sleep_if_due();
+        self.snapshot()
+    }
+
+    /// 引擎心跳：先看到没到睡眠定时，再发进度。
+    pub fn heartbeat(&self) {
+        self.fire_sleep_if_due();
+        self.emit_progress();
+    }
+
+    fn fire_sleep_if_due(&self) {
+        let due = match *lock(&self.sleep) {
+            Some(SleepTimer::Minutes { ends_at_ms }) => unix_time_ms() as u64 >= ends_at_ms,
+            _ => false,
+        };
+        if !due {
+            return;
+        }
+        *lock(&self.sleep) = None;
+        // 和 pause() 用同一把尺子：声卡时钟。卡顿时状态还是 playing、时钟已停，
+        // 只看状态会漏掉补推快照，界面的倒计时就不会消失。
+        let clock_playing = lock(&self.player).clock().is_playing();
+        self.pause();
+        if !clock_playing {
+            if lock(&self.state).phase() == "playing" {
+                let mut st = lock(&self.state);
+                let current = std::mem::replace(&mut *st, PlayerState::Idle);
+                *st = current.pause();
+            }
+            // pause() 只在时钟真的在走时推快照；本来暂停或卡住也要让界面拿到「定时已清」。
+            self.emit_state();
+        }
+    }
+
     pub fn snapshot(&self) -> PlayerSnapshot {
         let state = lock(&self.state).clone();
         let mut track = self.snapshot_track(&state);
@@ -3352,6 +3479,7 @@ impl Engine {
             shuffle: lock(&self.queue).shuffle(),
             quality_kbps: quality,
             mode: *lock(&self.mode),
+            sleep: *lock(&self.sleep),
         }
     }
 
@@ -3557,6 +3685,16 @@ impl Engine {
 
     async fn finish_track(self: &Arc<Self>) {
         self.persist_history_progress();
+        // 「播完当前」排在单集循环和自动连播之前：这条播完就停，不再重播也不切下一首。
+        if *lock(&self.sleep) == Some(SleepTimer::EndOfTrack) {
+            *lock(&self.sleep) = None;
+            lock(&self.player).pause();
+            let mut st = lock(&self.state);
+            *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+            drop(st);
+            self.emit_state();
+            return;
+        }
         let local = lock(&self.local_track).clone();
         let repeat_one = *lock(&self.repeat) == "one";
         if let Some(key) = local.as_ref() {

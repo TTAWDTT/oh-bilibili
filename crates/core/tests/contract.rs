@@ -93,6 +93,7 @@ fn 播放快照的字段_ts_侧都有() {
         repeat: "off".into(),
         shuffle: false,
         quality_kbps: Some(192),
+        sleep: None,
     };
     let value = serde_json::to_value(&snapshot).expect("可序列化");
     let declared = ts_fields(&contract(), "PlayerSnapshot");

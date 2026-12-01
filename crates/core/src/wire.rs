@@ -116,6 +116,14 @@ impl From<bilimusic_store::StoreError> for WireError {
     }
 }
 
+/// 睡眠定时。截止时间用墙钟，系统休眠醒来后仍按真实时间到期。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SleepTimer {
+    Minutes { ends_at_ms: u64 },
+    EndOfTrack,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSnapshot {
     pub page: Option<bilimusic_bili::PageRef>,
@@ -132,6 +140,7 @@ pub struct PlayerSnapshot {
     pub quality_kbps: Option<u16>,
     /// 同一个会话的两个渲染目标。看与听共用位置与队列，只有画面这一项不同。
     pub mode: PlayMode,
+    pub sleep: Option<SleepTimer>,
 }
 
 /// 渲染目标。它不属于领域实体，属于会话。

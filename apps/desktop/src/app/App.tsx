@@ -25,6 +25,7 @@ import { BackToTop } from '../shared/ui/BackToTop'
 import { TitleBar } from './TitleBar'
 import { useBootstrap } from './useBootstrap'
 import { useShortcuts } from './useShortcuts'
+import { useSleepTimerNotices } from '../features/player/sleepTimer'
 import { WatchView } from '../features/watch/WatchView'
 import { HomeView } from '../features/home/HomeView'
 import { RankingView } from '../features/home/RankingView'
@@ -255,6 +256,7 @@ function FocusRestore() {
 export default function App() {
   useBootstrap()
   useShortcuts()
+  useSleepTimerNotices()
   const view = useAppStore((state) => state.view)
   const rail = useAppStore((state) => state.rail)
   const setRail = useAppStore((state) => state.setRail)
