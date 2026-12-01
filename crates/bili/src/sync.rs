@@ -17,6 +17,13 @@ pub const FOLLOW_PAGE_SIZE: u32 = 50;
 /// 收藏夹名。产品要求固定这个名字，用户 B 站里能看到同一个夹子。
 pub const DEFAULT_FOLDER: &str = "哔哩哔哩 music";
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchLaterEntry {
+    #[serde(flatten)]
+    pub track: bilimusic_model::Track,
+    pub progress_seconds: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FavTrackPage {
     pub tracks: Vec<bilimusic_model::Track>,
@@ -777,7 +784,7 @@ impl Client {
     }
 
     /// 稍后再看列表。一条响应就带全卡片数据，不需要逐条查详情。
-    pub async fn watch_later_tracks(&self) -> Result<Vec<bilimusic_model::Track>, BiliError> {
+    pub async fn watch_later_tracks(&self) -> Result<Vec<WatchLaterEntry>, BiliError> {
         use bilimusic_model::{Millis, Track, TrackKey};
 
         let v = self
@@ -794,7 +801,7 @@ impl Client {
             .filter_map(|m| {
                 let bvid = m["bvid"].as_str().filter(|s| !s.is_empty())?;
                 let duration = m["duration"].as_u64().filter(|d| *d > 0);
-                Some(Track {
+                let track = Track {
                     key: TrackKey::from_provider(bvid),
                     title: m["title"].as_str().unwrap_or_default().to_string(),
                     artist: m["owner"]["name"].as_str().unwrap_or_default().to_string(),
@@ -812,7 +819,8 @@ impl Client {
                     tname: m["tname"].as_str().map(|s| s.to_string()),
                     typeid: None,
                     pages: m["videos"].as_u64().map(|n| n as u32),
-                })
+                };
+                Some(WatchLaterEntry { track, progress_seconds: m["progress"].as_i64() })
             })
             .collect())
     }

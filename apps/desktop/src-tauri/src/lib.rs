@@ -303,8 +303,8 @@ async fn following(
 #[tauri::command(rename_all = "snake_case")]
 async fn watch_later_list(
     engine: tauri::State<'_, Arc<Engine>>,
-) -> Result<Vec<bilimusic_model::Track>, WireError> {
-    engine.watch_later_list().await
+) -> Result<Vec<bilimusic_core::wire::WatchLaterEntry>, WireError> {
+    engine.watch_later_entries().await
 }
 
 /// 首页推荐。

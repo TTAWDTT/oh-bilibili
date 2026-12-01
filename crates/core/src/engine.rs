@@ -3103,11 +3103,15 @@ impl Engine {
 
     /// 稍后再看列表。
     pub async fn watch_later_list(&self) -> Result<Vec<bilimusic_model::Track>, WireError> {
-        let tracks = self.source.watch_later_list().await?;
-        for t in &tracks {
-            self.remember(t);
+        Ok(self.watch_later_entries().await?.into_iter().map(|entry| entry.track).collect())
+    }
+
+    pub async fn watch_later_entries(&self) -> Result<Vec<bilimusic_bili::sync::WatchLaterEntry>, WireError> {
+        let entries = self.source.watch_later_entries().await?;
+        for entry in &entries {
+            self.remember(&entry.track);
         }
-        Ok(tracks)
+        Ok(entries)
     }
 
     /// 首页推荐。风控拒绝时返回空列表，界面显示「换一批」。
