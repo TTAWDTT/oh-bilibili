@@ -34,7 +34,8 @@ export function SubtitleSearchModal({
     <Modal open={open} title="搜索字幕" description={null} onClose={onClose} width="max-w-lg">
       <input
         autoFocus
-        type="search"
+        type="text"
+        inputMode="search"
         value={query}
         onChange={(event) => onQuery(event.target.value)}
         placeholder="搜台词"
@@ -51,10 +52,10 @@ export function SubtitleSearchModal({
             {results.length} 条结果
           </div>
           <ol className="mt-1 max-h-[50vh] overflow-y-auto pb-1">
-            {results.map((cue) => {
+            {results.map((cue, index) => {
               const on = cue.at_ms === activeAt
               return (
-                <li key={cue.at_ms}>
+                <li key={`${cue.at_ms}-${index}`}>
                   <button
                     type="button"
                     data-subtitle-row

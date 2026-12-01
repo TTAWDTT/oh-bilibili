@@ -58,10 +58,9 @@ export function useShortcuts(): void {
         return
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-        // 和 ⌘K 一样：模态开着就让路。只在观看页接，别的地方不拦。
-        if (modalOpen || useAppStore.getState().view.kind !== 'watch') return
-        event.preventDefault()
-        openSubtitleSearch()
+        // 只在观看页、没有模态、焦点不在输入框时才接；别的地方留给系统查找。
+        if (modalOpen || useAppStore.getState().view.kind !== 'watch' || target === 'text') return
+        if (openSubtitleSearch()) event.preventDefault()
         return
       }
       if (event.key === 'Escape') {
@@ -134,8 +133,7 @@ export function useShortcuts(): void {
         event.preventDefault()
         addCurrentBookmark()
       } else if (key === '/' && useAppStore.getState().view.kind === 'watch') {
-        event.preventDefault()
-        openSubtitleSearch()
+        if (openSubtitleSearch()) event.preventDefault()
       } else if (key === 'm' && player.snapshot?.track) {
         // M 静音；再按一次回到静音前的音量。
         event.preventDefault()

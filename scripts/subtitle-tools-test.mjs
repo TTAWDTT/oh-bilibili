@@ -17,6 +17,16 @@ assert.equal(
 )
 assert.equal(srt.replace(/\r\n/g, '').includes('\n'), false, 'SRT 行尾只用 CRLF')
 assert.equal(toSrt([]), '', '没有台词时是空文件')
+assert.equal(
+  toSrt([{ at_ms: 0, end_ms: 1000, text: '第一行\n\n第二行' }]),
+  '1\r\n00:00:00,000 --> 00:00:01,000\r\n第一行 第二行\r\n',
+  '台词里的空行不能拆成两个 SRT 块',
+)
+assert.equal(
+  toSrt([{ at_ms: 5000, end_ms: undefined, text: '缺结束时间' }]),
+  '1\r\n00:00:05,000 --> 00:00:05,000\r\n缺结束时间\r\n',
+  '缺 end_ms 时用 at_ms 兜底',
+)
 
 assert.equal(
   toPlainText(cues),

@@ -1456,6 +1456,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       if (extension !== 'srt' && extension !== 'txt') throw fail('input', '字幕只能导出成 srt 或 txt')
       const name = str(args, 'name')
       const content = str(args, 'content')
+      if (!content.trim()) throw fail('input', '没有可导出的字幕')
       savedSubtitles.push({ name, content, extension })
       return `~/Documents/oh-bilibili/${documentStem(name)}.${extension}`
     }

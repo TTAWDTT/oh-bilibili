@@ -20,10 +20,16 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     closeRef.current = onClose
   }, [onClose])
 
+  /** 打开那一刻的焦点。effect 跑的时候 autoFocus 子元素已经抢走焦点，所以要在这之前记。 */
+  const wasOpen = useRef(open)
+  const focusBeforeOpen = useRef<HTMLElement | null>(null)
+  if (open && !wasOpen.current) focusBeforeOpen.current = document.activeElement as HTMLElement | null
+  wasOpen.current = open
+
   useEffect(() => {
     if (!open) return
-    // 记住打开前的焦点，关闭后还回去，键盘用户不会「跳到页面顶部」
-    const previous = document.activeElement as HTMLElement | null
+    // 关闭后把焦点还回去，键盘用户不会「跳到页面顶部」
+    const previous = focusBeforeOpen.current
 
     const focusables = (): HTMLElement[] => {
       const panel = panelRef.current

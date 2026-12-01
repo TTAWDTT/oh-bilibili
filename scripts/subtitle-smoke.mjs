@@ -7,6 +7,9 @@ export async function checkSubtitles(page, web, wait, check) {
   }
   const byText = (text) => `[...document.querySelectorAll('button')]
     .find((button) => button.getClientRects().length && button.textContent.trim() === ${JSON.stringify(text)})`
+  /** 导出项会带「（匹配 N 条）」后缀，按前缀找。 */
+  const byTextPrefix = (text) => `[...document.querySelectorAll('button')]
+    .find((button) => button.getClientRects().length && button.textContent.trim().startsWith(${JSON.stringify(text)}))`
   const keyEvent = async (params) => {
     await page.cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...params })
     await page.cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...params })
@@ -15,7 +18,7 @@ export async function checkSubtitles(page, web, wait, check) {
   const escape = () => keyEvent({ key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
   const openSearch = () => keyEvent({ key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, modifiers: 4 })
   const dialog = `document.querySelector('[role="dialog"][aria-label="搜索字幕"]')`
-  const searchInput = `${dialog}.querySelector('input[type="search"]')`
+  const searchInput = `${dialog}.querySelector('input[placeholder="搜台词"]')`
   const rows = `[...document.querySelectorAll('[data-subtitle-row]')]`
   const count = `document.querySelector('[data-subtitle-count]').textContent`
   const subtitleButton = element('[data-watch-player] button[aria-label="字幕"]')
@@ -35,7 +38,7 @@ export async function checkSubtitles(page, web, wait, check) {
   const exportFromMenu = async (label) => {
     await click(subtitleButton)
     const before = await savedCount()
-    await click(byText(label))
+    await click(byTextPrefix(label))
     const deadline = Date.now() + 8000
     while (Date.now() < deadline && (await savedCount()) === before) await sleep(50)
     return page.evaluate(`${saved}.then((list) => list.at(-1))`)
@@ -114,6 +117,17 @@ export async function checkSubtitles(page, web, wait, check) {
   await wait(`!${dialog}`)
   check('Esc 关闭搜索面板', true)
 
+  check('Esc 关闭后焦点回到字幕按钮', await page.evaluate(`document.activeElement === ${subtitleButton}`))
+
+  await click(subtitleButton)
+  await wait(byTextPrefix('导出 SRT'))
+  check(
+    '有搜索词时导出项标出匹配数',
+    await page.evaluate(`[...document.querySelectorAll('button')].some((button) => button.textContent.trim() === '导出 SRT（匹配 1 条）')`),
+  )
+  await escape()
+  await wait(`!${byTextPrefix('导出 SRT')}`)
+
   const filteredSrt = await exportFromMenu('导出 SRT')
   check(
     '有搜索词时 SRT 只含匹配行',
@@ -121,6 +135,12 @@ export async function checkSubtitles(page, web, wait, check) {
   )
   const filteredTxt = await exportFromMenu('导出文本')
   check('有搜索词时文本只含匹配行', filteredTxt?.content === '[00:02] 预览字幕第二句')
+
+  // 焦点在输入框里时，⌘F 留给系统查找。
+  await page.evaluate(`document.querySelector('input[aria-label="顶栏搜索"]')?.focus()`)
+  await openSearch()
+  check('输入框里 ⌘F 不打开字幕搜索', await page.evaluate(`!${dialog}`))
+  await page.evaluate(`document.activeElement?.blur()`)
 
   await openSearch()
   await wait(`!!${dialog}`)

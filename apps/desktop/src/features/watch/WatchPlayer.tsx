@@ -948,11 +948,12 @@ export function WatchPlayer({
     if (subCues === null) void loadSubCues(subTrack).catch(() => {})
   }
 
+  const matchedCues = subCues && subQuery ? filterCues(subCues, subQuery) : null
   const exportSubtitles = async (extension: 'srt' | 'txt'): Promise<void> => {
     finishMenuSelection()
     try {
       const cues = subCues ?? (await loadSubCues(subTrack))
-      const lines = filterCues(cues, subQuery)
+      const lines = subQuery ? filterCues(cues, subQuery) : cues
       const content = extension === 'srt' ? toSrt(lines) : toPlainText(lines)
       const path = await ipc.saveSubtitleText(`${track.title} [${track.key}]`, content, extension)
       toastDone('字幕已导出', path)
@@ -1878,10 +1879,10 @@ export function WatchPlayer({
                     搜索字幕
                   </button>
                   <button type="button" onClick={() => void exportSubtitles('srt')} className={SUBTITLE_TOOL_ITEM}>
-                    导出 SRT
+                    导出 SRT{matchedCues ? `（匹配 ${matchedCues.length} 条）` : ''}
                   </button>
                   <button type="button" onClick={() => void exportSubtitles('txt')} className={SUBTITLE_TOOL_ITEM}>
-                    导出文本
+                    导出文本{matchedCues ? `（匹配 ${matchedCues.length} 条）` : ''}
                   </button>
                 </div>
               ) : null}

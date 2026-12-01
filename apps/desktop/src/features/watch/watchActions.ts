@@ -41,6 +41,8 @@ export function setSubtitleSearchHandler(next: (() => void) | null): void {
   subtitleSearchHandler = next
 }
 
-export function openSubtitleSearch(): void {
-  subtitleSearchHandler?.()
+export function openSubtitleSearch(): boolean {
+  if (!subtitleSearchHandler) return false
+  subtitleSearchHandler()
+  return true
 }

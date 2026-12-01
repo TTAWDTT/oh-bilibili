@@ -35,10 +35,14 @@ function srtTime(ms: number): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')},${String(total % 1000).padStart(3, '0')}`
 }
 
+/** SRT 里空行是块分隔符，台词内部的换行要折掉。 */
+const oneLine = (text: string): string => text.replace(/\s*\r?\n\s*/g, ' ')
+
 /** SRT：序号从 1 起，块之间空一行，行尾一律 CRLF。 */
 export function toSrt(cues: SubtitleCue[]): string {
   return cues
-    .map((cue, index) => `${index + 1}\r\n${srtTime(cue.at_ms)} --> ${srtTime(cue.end_ms)}\r\n${cue.text}\r\n`)
+    .map((cue, index) =>
+      `${index + 1}\r\n${srtTime(cue.at_ms)} --> ${srtTime(cue.end_ms ?? cue.at_ms)}\r\n${oneLine(cue.text)}\r\n`)
     .join('\r\n')
 }
 
@@ -48,7 +52,7 @@ export function toPlainText(cues: SubtitleCue[]): string {
     .map((cue) => {
       const total = Math.max(0, Math.floor(cue.at_ms / 1000))
       const time = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
-      return `[${time}] ${cue.text}`
+      return `[${time}] ${oneLine(cue.text)}`
     })
     .join('\n')
 }
