@@ -475,18 +475,21 @@ impl Client {
     ///
     /// 走 web 端的 `created/list`（`list-all` 不带封面）：一次请求就能给每个夹子配一张图，
     /// 列表页不用先给用户看一片灰格子。四宫格拼图由 `fav_covers` 在后台补。
-    pub async fn fav_folders(&self) -> Result<Vec<FavFolder>, BiliError> {
+    pub async fn fav_folders(&self, all: bool) -> Result<Vec<FavFolder>, BiliError> {
         let mid = self
             .logged_in_mid()
             .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?;
-        let v = self
-            .get_json(
-                &format!("{API}/x/v3/fav/folder/created/list?up_mid={mid}&pn=1&ps=100&web_location=333.1387"),
-                std::time::Duration::from_millis(400),
-            )
-            .await?;
+        let url = if all {
+            format!("{API}/x/v3/fav/folder/created/list-all?up_mid={mid}&rid=0")
+        } else {
+            format!("{API}/x/v3/fav/folder/created/list?up_mid={mid}&pn=1&ps=100&web_location=333.1387")
+        };
+        let v = self.get_json(&url, std::time::Duration::from_millis(400)).await?;
         let Some(list) = v["data"]["list"].as_array() else {
-            return Ok(Vec::new());
+            if !all || v["data"]["count"].as_u64() == Some(0) {
+                return Ok(Vec::new());
+            }
+            return Err(BiliError::Parse("收藏夹目录缺少列表".into()));
         };
         Ok(list
             .iter()
@@ -1482,26 +1485,8 @@ impl Client {
 
     /// 找收藏夹，没有就建一个。返回 media_id。
     pub async fn ensure_fav_folder(&self, name: &str) -> Result<i64, BiliError> {
-        let mid = self
-            .logged_in_mid()
-            .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?;
-        let v = self
-            .get_json(
-                &format!(
-                    "{API}/x/v3/fav/folder/created/list-all?up_mid={mid}&rid=0"
-                ),
-                std::time::Duration::from_millis(300),
-            )
-            .await?;
-
-        if let Some(list) = v["data"]["list"].as_array() {
-            for item in list {
-                if item["title"].as_str() == Some(name) {
-                    if let Some(id) = item["id"].as_i64() {
-                        return Ok(id);
-                    }
-                }
-            }
+        if let Some(folder) = self.fav_folders(true).await?.into_iter().find(|folder| folder.title == name) {
+            return Ok(folder.id);
         }
 
         let csrf = self

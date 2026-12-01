@@ -1,5 +1,6 @@
-import type { PlayerSnapshot, QueueView } from './contract'
+import type { PlayerSnapshot, QueueView, Track } from './contract'
 import type { PlaybackResume } from './ipc'
+import { findTrack, registerTrack } from './mockCatalog'
 import { clamp } from './format'
 import { bool, num, str, strArray } from './mockArgs'
 import {
@@ -164,6 +165,15 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
       return snapshot()
     case 'queue_state':
       return queueView()
+    case 'queue_append': {
+      for (const track of args.tracks as Track[]) {
+        if (state.keys.includes(track.key)) continue
+        if (!findTrack(track.key)) registerTrack(track)
+        state.keys.push(track.key)
+      }
+      if (state.index === null && state.keys.length) state.index = 0
+      return queueView()
+    }
     case 'queue_move': {
       const from = str(args, 'from')
       const to = str(args, 'to')

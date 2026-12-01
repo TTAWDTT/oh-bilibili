@@ -180,6 +180,14 @@ impl Source {
         self.client.is_logged_in()
     }
 
+    /// 断网冷启动时 nav 尚未返回，已保存的会话仍能读回本账号的本地资料。
+    pub fn local_account_mid(&self) -> Option<u64> {
+        self.nav().mid.or_else(|| {
+            self.client.cookie_value("SESSDATA")?;
+            self.client.cookie_value("DedeUserID")?.parse().ok()
+        })
+    }
+
     pub fn nav(&self) -> client::NavState {
         self.client.nav_snapshot()
     }
@@ -433,7 +441,11 @@ impl Source {
 
     /// 收藏夹列表。
     pub async fn fav_folders(&self) -> Result<Vec<sync::FavFolder>, BiliError> {
-        self.client.fav_folders().await
+        self.client.fav_folders(false).await
+    }
+
+    pub async fn all_fav_folders(&self) -> Result<Vec<sync::FavFolder>, BiliError> {
+        self.client.fav_folders(true).await
     }
 
     /// 收藏夹列表页的四宫格封面。

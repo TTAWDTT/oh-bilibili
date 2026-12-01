@@ -87,7 +87,7 @@ export async function checkHighlights(page, web, wait, check) {
   await page.evaluate(`(${article}).querySelector('button').click()`)
   await wait("document.querySelector('[data-watch-player]') && performance.getEntriesByName('comment-page-ready').some(e=>e.detail.page===2 && e.detail.at===5000)")
   check('重开后从 P2 第 5 秒观看', true)
-  await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().goBack())")
+  await page.evaluate("document.querySelector('button[aria-label=返回]').click()")
   await wait(article)
   await page.evaluate(`(${article}).querySelector('button[aria-label^=移除]').click()`)
   await wait("document.querySelector('[role=dialog][aria-label=\"移除名场面？\"]')")

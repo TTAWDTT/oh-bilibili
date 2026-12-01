@@ -146,6 +146,10 @@ export function playerShuffle(on: boolean): Promise<PlayerSnapshot> {
   return call<PlayerSnapshot>('player_shuffle', { on })
 }
 
+export function queueAppend(tracks: Track[]): Promise<QueueView> {
+  return call<QueueView>('queue_append', { tracks })
+}
+
 export function queueState(): Promise<QueueView> {
   return call<QueueView>('queue_state', {})
 }
@@ -185,6 +189,23 @@ export function libraryCreate(name: string): Promise<Playlist> {
 
 export function libraryAdd(playlistId: number, key: string): Promise<null> {
   return call<null>('library_add', { playlist_id: playlistId, key })
+}
+
+export type SearchGroup = { label: string; tracks: Track[] }
+export type LocalSearchCatalog = {
+  library: { track: Track; in_history: boolean; page: number | null; position_ms: number; downloaded: boolean }[]
+  seasons: SearchGroup[]
+  cloud: SearchGroup[] | null
+  cloud_changed: boolean
+  note_tracks: Track[]
+}
+
+export function localSearchCatalog(noteKeys: string[]): Promise<LocalSearchCatalog> {
+  return call<LocalSearchCatalog>('local_search_catalog', { note_keys: noteKeys })
+}
+
+export function saveLocalSearchCloud(mid: number, groups: SearchGroup[]): Promise<void> {
+  return call<void>('save_local_search_cloud', { mid, groups })
 }
 
 export type HistoryEntry = {
@@ -305,8 +326,8 @@ export function spaceProfile(mid: number): Promise<SpaceProfile> {
 export type FavFolder = { id: number; title: string; count: number; cover: string | null }
 
 /** 当前账号的收藏夹。 */
-export function favFolders(): Promise<FavFolder[]> {
-  return call<FavFolder[]>('fav_folders', {})
+export function favFolders(all = false): Promise<FavFolder[]> {
+  return call<FavFolder[]>('fav_folders', { all })
 }
 
 /** 收藏夹列表页的四宫格封面。 */
@@ -627,6 +648,12 @@ export function danmaku(key: string): Promise<string[]> {
 /** 视频详情元信息。 */
 export function videoMeta(key: string): Promise<import('./contract').VideoMeta> {
   return call<import('./contract').VideoMeta>('video_meta', { key })
+}
+
+export type InboxTags = { category: string | null; season: { id: number; title: string } | null }
+
+export function inboxTags(key: string): Promise<InboxTags> {
+  return call<InboxTags>('inbox_tags', { key })
 }
 
 /** 简介里的站内素材预览：标题、封面与 UP。 */

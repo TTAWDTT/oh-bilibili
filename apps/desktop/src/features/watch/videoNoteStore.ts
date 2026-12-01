@@ -9,7 +9,17 @@ type VideoNoteStore = {
   append: (key: string, at: number, page: number, pageCount: number) => boolean
 }
 
-const noteKey = (key: string): string => `oh-bilibili:watch-note:${key}`
+const prefix = 'oh-bilibili:watch-note:'
+const noteKey = (key: string): string => prefix + key
+
+export function savedVideoNotes(): Record<string, string> {
+  const notes: Record<string, string> = {}
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (key?.startsWith(prefix)) notes[key.slice(prefix.length)] = localStorage.getItem(key) ?? ''
+  }
+  return notes
+}
 
 export const useVideoNoteStore = create<VideoNoteStore>()((set, get) => ({
   notes: {},
