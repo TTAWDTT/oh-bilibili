@@ -1479,6 +1479,7 @@ pub fn run() {
                 #[cfg(not(windows))]
                 None,
             )
+            .inspect_err(|error| eprintln!("系统媒体控制起不来：{error:?}"))
             .ok();
             if let Some(media) = media {
                 let media = std::sync::Arc::new(media);
