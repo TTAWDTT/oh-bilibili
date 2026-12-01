@@ -147,6 +147,30 @@ export async function checkSubtitles(page, web, wait, check) {
   check('⌘F 打开搜索面板并保留搜索词', await page.evaluate(`${searchInput}.value === '第二句' && ${rows}.length === 1`))
   await escape()
 
+  await click(subtitleButton)
+  check('单语轨不显示双语导出', await page.evaluate(`!document.querySelector('[data-watch-menu] details')`))
+  await escape()
+  await openVideo('seasonNone=1&bilingualSubtitles=1')
+  await wait(subtitleButton)
+  await keyEvent({ key: '/', code: 'Slash', windowsVirtualKeyCode: 191 })
+  await wait(`${rows}.length === 2`)
+  await page.cdp('Input.insertText', { text: '第二句' })
+  await wait(`${rows}.length === 1`)
+  await escape()
+  await click(subtitleButton)
+  await click(element('[data-watch-menu] summary'))
+  await click(byText('中文（中国） + 英语'))
+  for (let attempts = 0; (await savedCount()) === 0 && attempts < 100; attempts++) await sleep(50)
+  const bilingual = await page.evaluate(`${saved}.then((list) => list.at(-1))`)
+  check('双语导出保留语言、P号和搜索命中对应的两行台词',
+    bilingual.name.includes('P1 zh-CN+en-US') && bilingual.extension === 'srt' &&
+    bilingual.content === '1\r\n00:00:02,600 --> 00:00:05,200\r\n预览字幕第二句\r\nSecond line\r\n')
+  await click(subtitleButton)
+  await click(byText('英语'))
+  await click(subtitleButton)
+  await click(element('[data-watch-menu] summary'))
+  check('选英语字幕后导出顺序反过来', await page.evaluate(`!!${byText('英语 + 中文（中国）')}`))
+
   await openVideo('seasonNone=1&noSubtitles=1')
   // 字幕按钮要等 watch_meta 回来才决定出不出现，章节列表来自同一次响应，拿它当「已经回来」的信号。
   await wait(`[...document.querySelectorAll('button')].some((button) => button.textContent.includes('开场'))`)

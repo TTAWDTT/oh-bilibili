@@ -25,7 +25,7 @@ import { Modal } from '../../shared/ui/Modal'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
-import { filterCues, toPlainText, toSrt } from './subtitleTools'
+import { filterCues, subtitleLanguage, toBilingualSrt, toPlainText, toSrt } from './subtitleTools'
 import { setSubtitleSearchHandler } from './watchActions'
 import './watch-player.css'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
@@ -67,7 +67,6 @@ const QUALITY_KEY = 'bilimusic.quality'
 const QUALITY_ID_KEY = 'bilimusic.quality.id'
 const QUALITY_AUTO_KEY = 'bilimusic.quality.auto'
 
-/** 字幕菜单里不选轨、只做一件事的三项：搜索、导出 SRT、导出文本。 */
 const SUBTITLE_TOOL_ITEM = 't press px-3 py-1 text-left text-[12px] text-white/85 hover:bg-white/10'
 
 /** 没手动选过档就是自动；手选一次以后按那一档走，直到用户点回「自动」。 */
@@ -946,6 +945,29 @@ export function WatchPlayer({
     setMenu(null)
     setSubSearchOpen(true)
     if (subCues === null) void loadSubCues(subTrack).catch(() => {})
+  }
+
+  const primaryTrack = subtitleTracks.find((track) => track.lan === subTrack)
+    ?? subtitleTracks.find((track) => track.lan.startsWith('zh')) ?? subtitleTracks[0]
+  const translations = primaryTrack
+    ? subtitleTracks.filter((track) => subtitleLanguage(track) !== subtitleLanguage(primaryTrack))
+    : []
+  const exportBilingual = async (primary: ipc.SubtitleTrack, secondary: ipc.SubtitleTrack): Promise<void> => {
+    finishMenuSelection()
+    try {
+      const [original, translation] = await Promise.all([
+        subCues ?? ipc.watchSubtitles(track.key, primary.lan, cid),
+        ipc.watchSubtitles(track.key, secondary.lan, cid),
+      ])
+      const empty = original.length === 0 ? primary : translation.length === 0 ? secondary : null
+      if (empty) throw new Error(`「${empty.label || empty.lan}」没有可导出的台词`)
+      const content = toBilingualSrt(original, translation, subQuery)
+      const name = `[${track.key} P${currentPage} ${primary.lan}+${secondary.lan}] ${track.title}`
+      const path = await ipc.saveSubtitleText(name, content, 'srt')
+      toastDone('双语字幕已导出', path)
+    } catch (cause) {
+      toastFailure('导出双语字幕', cause)
+    }
   }
 
   const matchedCues = subCues && subQuery ? filterCues(subCues, subQuery) : null
@@ -1881,6 +1903,20 @@ export function WatchPlayer({
                   <button type="button" onClick={() => void exportSubtitles('srt')} className={SUBTITLE_TOOL_ITEM}>
                     导出 SRT{matchedCues ? `（匹配 ${matchedCues.length} 条）` : ''}
                   </button>
+                  {primaryTrack && translations.length > 0 && (
+                    <details>
+                      <summary className={`${SUBTITLE_TOOL_ITEM} cursor-pointer`}>
+                        导出双语 SRT{matchedCues ? `（匹配 ${matchedCues.length} 条）` : ''}
+                      </summary>
+                      {translations.map((other) => (
+                        <button key={other.lan} type="button"
+                          onClick={() => void exportBilingual(primaryTrack, other)}
+                          className={`${SUBTITLE_TOOL_ITEM} block w-full pl-5`}>
+                          {primaryTrack.label || primaryTrack.lan} + {other.label || other.lan}
+                        </button>
+                      ))}
+                    </details>
+                  )}
                   <button type="button" onClick={() => void exportSubtitles('txt')} className={SUBTITLE_TOOL_ITEM}>
                     导出文本{matchedCues ? `（匹配 ${matchedCues.length} 条）` : ''}
                   </button>

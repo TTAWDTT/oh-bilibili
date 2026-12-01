@@ -594,7 +594,11 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         // `?noSubtitles` 造一条没有字幕轨的视频，用来验菜单项和搜索面板的空态。
         subtitles: new URLSearchParams(window.location.search).has('noSubtitles')
           ? []
-          : [{ lan: 'zh-CN', label: '中文（中国）' }],
+          : [
+              { lan: 'zh-CN', label: '中文（中国）' },
+              ...(new URLSearchParams(window.location.search).has('bilingualSubtitles')
+                ? [{ lan: 'en-US', label: '英语' }] : []),
+            ],
         chapters: [
           { at_ms: 5_000, title: '开场' },
           { at_ms: 15_000, title: '副歌' },
@@ -622,6 +626,10 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         ],
       }
     case 'watch_subtitles':
+      if (args.lan === 'en-US') return [
+        { at_ms: 0, end_ms: 2400, text: 'First line' },
+        { at_ms: 2600, end_ms: 5200, text: 'Second line' },
+      ]
       if (new URLSearchParams(window.location.search).has('noSubtitles')) return []
       return [
         { at_ms: 0, end_ms: 2400, text: '预览字幕第一句' },

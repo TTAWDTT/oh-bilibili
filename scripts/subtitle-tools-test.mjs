@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { filterCues, splitMatches, toPlainText, toSrt } from '../apps/desktop/src/features/watch/subtitleTools.ts'
+import { filterCues, splitMatches, subtitleLanguage, toBilingualSrt, toPlainText, toSrt } from '../apps/desktop/src/features/watch/subtitleTools.ts'
 
 const cues = [
   { at_ms: 0, end_ms: 2400, text: '预览字幕第一句' },
@@ -57,5 +57,19 @@ assert.deepEqual(
 assert.deepEqual(splitMatches('abc', ''), [{ text: 'abc', hit: false }], '空关键词不切')
 assert.deepEqual(splitMatches('abc', 'x'), [{ text: 'abc', hit: false }], '没命中不切')
 assert.deepEqual(splitMatches('字幕', '字幕'), [{ text: '字幕', hit: true }], '整句命中')
+
+const early = { at_ms: 0, end_ms: 2000, text: '甲' }
+const late = { at_ms: 2000, end_ms: 3000, text: '乙' }
+const translation = [{ at_ms: 1000, end_ms: 4000, text: 'One\nline' }]
+assert.equal(toBilingualSrt([early, late], translation, ''), [
+  '1\r\n00:00:00,000 --> 00:00:01,000\r\n甲\r\n',
+  '2\r\n00:00:01,000 --> 00:00:02,000\r\n甲\r\nOne line\r\n',
+  '3\r\n00:00:02,000 --> 00:00:03,000\r\n乙\r\nOne line\r\n',
+  '4\r\n00:00:03,000 --> 00:00:04,000\r\nOne line\r\n',
+].join('\r\n'), '两轨分句不同或只有一轨说话时保留各自的时间')
+assert.equal(toBilingualSrt([early, late], translation, '乙'),
+  '1\r\n00:00:02,000 --> 00:00:03,000\r\n乙\r\nOne line\r\n', '只导出匹配的原文及同时出现的译文')
+assert.equal(toBilingualSrt([early], translation, '丙'), '')
+assert.equal(subtitleLanguage({ lan: 'ai-zh', label: 'AI 中文' }), subtitleLanguage({ lan: 'zh-CN', label: '中文' }))
 
 console.log('subtitle tools ok')
