@@ -143,6 +143,12 @@ fn handle(
         );
         return Ok(());
     }
+    if let Some((start, end, total, mut body)) = range.as_deref()
+        .and_then(|range| engine.preloaded_video_range(client, &target, range)) {
+        write!(stream, "HTTP/1.1 206 Partial Content\r\ncontent-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\naccess-control-allow-origin: *\r\nconnection: close\r\n\r\n", end - start + 1)?;
+        std::io::copy(&mut body, &mut stream)?;
+        return Ok(());
+    }
     let mut req = client
         .get(&target)
         .header("User-Agent", UA)

@@ -24,6 +24,9 @@ use crate::wire::{
     SleepTimer, SyncOutcome, WatchView, WireError,
 };
 
+mod next_page;
+pub use next_page::VideoHint;
+
 const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下载";
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -2058,6 +2061,7 @@ pub struct Engine {
     restoring: Mutex<Option<(usize, usize)>>,
     /// 最近一次清空前的完整队列。只保留一层，供界面上的「撤销」使用。
     cleared_queue: Mutex<Option<Queue>>,
+    preloaded_page: Mutex<Option<next_page::PreloadedPage>>,
     watch_gate: WatchGate,
 }
 
@@ -2119,6 +2123,7 @@ impl Engine {
             tickets: crate::tickets::Tickets::new(),
             started_at: std::time::Instant::now(),
             last_transport_at: Mutex::new(std::time::Instant::now()),
+            preloaded_page: Mutex::new(None),
             watch_gate: WatchGate::default(),
         }))
     }
@@ -2678,7 +2683,13 @@ impl Engine {
         // 模式切到「看」这一步也要让界面知道：底部播放条、右栏歌词
         // 都按模式决定是否出现，不给它们新快照就会停在「听」的旧状态。
         self.emit_state();
-        let video = self.source.dash_video_at(key, page_cid).await?;
+        let cached = lock(&self.preloaded_page).as_ref()
+            .filter(|page| page.matches(key, page_cid.unwrap_or(detail.cid)))
+            .map(|page| page.video.clone());
+        let video = match cached {
+            Some(tracks) => tracks,
+            None => self.source.dash_video_at(key, page_cid).await?,
+        };
         let origin = proxy_origin.trim_end_matches('/').to_string();
         let engine = self;
         let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
@@ -3199,13 +3210,20 @@ impl Engine {
         // 入库与卡片都从 known 取，不写回的话历史里的头像会一直是空的——
         // 队列里那份来自列表接口，字段没这么全。
         lock(&self.known).insert(key.as_opaque().to_string(), detail.track.clone());
-        let streams = self.source.streams(&detail).await?;
-        let best = streams.first().ok_or_else(|| WireError::internal("没有可用音轨"))?;
-        // 阻塞 HTTP 客户端必须在阻塞线程池里建，否则它的内部 runtime 会在
-        // async 上下文里被丢弃，直接 panic。
-        let url = best.url.clone();
+        let cached = lock(&self.preloaded_page).as_ref()
+            .filter(|page| page.matches(key, detail.cid))
+            .map(|page| (page.audio.clone(), page.audio_prefix.clone()));
+        let (best, prefix) = match cached {
+            Some(audio) => audio,
+            None => {
+                let best = self.source.streams(&detail).await?.into_iter().next()
+                    .ok_or_else(|| WireError::internal("没有可用音轨"))?;
+                (best, None)
+            }
+        };
+        let url = best.url;
         let headers = self.source.stream_headers();
-        let media = tokio::task::spawn_blocking(move || RemoteMedia::open(url, headers))
+        let media = tokio::task::spawn_blocking(move || RemoteMedia::open_with_prefix(url, headers, prefix))
             .await
             .map_err(|e| WireError::internal(e.to_string()))?
             .map_err(WireError::internal)?;
