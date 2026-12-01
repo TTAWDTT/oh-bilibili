@@ -1,6 +1,5 @@
 //! 真实声卡验证：加载一段真实音轨，看位置是否被回调推进。
 //!
-//! 这些测试**会通过扬声器放声音**，所以在 CI 与任何安静场合都必须跳过。
 //! 只有显式设置 `BILIMUSIC_AUDIO_TESTS=1` 才会真正执行：
 //!
 //! ```sh
@@ -11,17 +10,19 @@ use std::time::Duration;
 
 use bilimusic_audio::{Media, Player};
 
-/// 没有显式开启就直接跳过，避免在开会/深夜等场合突然出声。
 fn audio_tests_enabled() -> bool {
     std::env::var("BILIMUSIC_AUDIO_TESTS").is_ok_and(|v| v == "1")
 }
 
 /// 显式开启这一组测试时才要求真实长样本；缺了就是环境没配好，不能算通过。
-fn sample_path() -> &'static std::path::Path {
-    let path = std::path::Path::new("../../testdata/sample.m4s");
+fn sample_path() -> std::path::PathBuf {
+    let path = std::env::var_os("BILIMUSIC_AUDIO_SAMPLE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "../../testdata/sample.m4s".into());
     assert!(
         path.exists(),
-        "已设置 BILIMUSIC_AUDIO_TESTS=1，但缺少 testdata/sample.m4s"
+        "已设置 BILIMUSIC_AUDIO_TESTS=1，但缺少长音轨 {}",
+        path.display()
     );
     path
 }
@@ -29,15 +30,11 @@ fn sample_path() -> &'static std::path::Path {
 #[test]
 fn 解码结束后时钟仍播完缓冲() {
     if !audio_tests_enabled() {
-        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1（这个测试会出声）");
+        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1");
         return;
     }
     let path = sample_path();
-    let Ok(player) = Player::start() else {
-        eprintln!("跳过：当前环境打不开输出设备");
-        return;
-    };
-
+    let player = Player::start().expect("真实声卡可用");
     player.set_volume(0.0);
     let file = std::fs::File::open(path).expect("fixture 可读");
     player.load(Media::new(file)).expect("加载成功");
@@ -75,15 +72,11 @@ fn 解码结束后时钟仍播完缓冲() {
 #[test]
 fn 加载前暂停不会在加载后自己起播() {
     if !audio_tests_enabled() {
-        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1（这个测试会出声）");
+        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1");
         return;
     }
     let path = sample_path();
-    let Ok(player) = Player::start() else {
-        eprintln!("跳过：当前环境打不开输出设备");
-        return;
-    };
-
+    let player = Player::start().expect("真实声卡可用");
     player.set_volume(0.0);
     player.pause();
     let file = std::fs::File::open(path).expect("fixture 可读");
@@ -105,15 +98,11 @@ fn 加载前暂停不会在加载后自己起播() {
 #[test]
 fn 尾部缓冲暂停后仍能继续播完() {
     if !audio_tests_enabled() {
-        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1（这个测试会出声）");
+        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1");
         return;
     }
     let path = sample_path();
-    let Ok(player) = Player::start() else {
-        eprintln!("跳过：当前环境打不开输出设备");
-        return;
-    };
-
+    let player = Player::start().expect("真实声卡可用");
     player.set_volume(0.0);
     let file = std::fs::File::open(path).expect("fixture 可读");
     player.load(Media::new(file)).expect("加载成功");
@@ -148,14 +137,12 @@ fn 尾部缓冲暂停后仍能继续播完() {
 #[test]
 fn 播放时位置由声卡推进() {
     if !audio_tests_enabled() {
-        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1（这个测试会出声）");
+        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1");
         return;
     }
     let path = sample_path();
-    let Ok(player) = Player::start() else {
-        eprintln!("跳过：当前环境打不开输出设备");
-        return;
-    };
+    let player = Player::start().expect("真实声卡可用");
+    player.set_volume(0.0);
 
     let file = std::fs::File::open(path).expect("fixture 可读");
     player.load(Media::new(file)).expect("加载成功");
@@ -185,14 +172,12 @@ fn 播放时位置由声卡推进() {
 #[test]
 fn 位置推进速度等于真实时间() {
     if !audio_tests_enabled() {
-        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1（这个测试会出声）");
+        eprintln!("跳过：未设置 BILIMUSIC_AUDIO_TESTS=1");
         return;
     }
     let path = sample_path();
-    let Ok(player) = Player::start() else {
-        eprintln!("跳过：当前环境打不开输出设备");
-        return;
-    };
+    let player = Player::start().expect("真实声卡可用");
+    player.set_volume(0.0);
 
     let file = std::fs::File::open(path).expect("fixture 可读");
     player.load(Media::new(file)).expect("加载成功");

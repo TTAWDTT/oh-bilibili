@@ -27,7 +27,7 @@ impl Seek for CountingMedia {
     }
 }
 
-fn bilibili_fixture(segments: u16) -> Vec<u8> {
+pub(super) fn bilibili_fixture(segments: u16) -> Vec<u8> {
     let moof = CLIP.windows(4).position(|word| word == b"moof").unwrap() - 4;
     let mut fragment = CLIP[moof..].to_vec();
     let field = |name: &[u8; 4]| fragment.windows(4).position(|word| word == name).unwrap() + 8;

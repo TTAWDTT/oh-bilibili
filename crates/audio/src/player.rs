@@ -4,15 +4,22 @@
 //! 位置由回调按帧数推进，是全应用唯一的时间真值。
 
 use std::borrow::Cow;
-use std::io::SeekFrom;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::collections::VecDeque;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use ringbuf::traits::{Consumer, Observer, Producer, Split};
-use ringbuf::HeapRb;
+use cpal::traits::HostTrait;
+use ringbuf::traits::{Observer, Producer};
+#[cfg(test)]
+use ringbuf::{
+    traits::{Consumer, Split},
+    HeapRb,
+};
+use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo, SeekedTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -20,26 +27,27 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
-use crate::effects::{OutputEffects, LEVEL, VOICE};
+use crate::effects::{LEVEL, VOICE};
 use crate::indexed_mp4::{IndexedMp4, SegmentIndex};
+use crate::output::{Output, OutputControls};
+use crate::stretch::TimeStretch;
 use crate::AudioError;
-use crate::{Clock, Media, SharedClock};
-
-/// 环形缓冲容量，按 f32 样本计。约两秒双声道。
-// 4 秒缓冲（48kHz 双声道 × 4）：网络抖动时不容易欠载，
-// 欠载会直接表现为声音断续和进度落后。
-const RING_CAPACITY: usize = 48000 * 2 * 4;
+use crate::{Clock, Media, PlaybackSpeed, SharedClock};
 
 enum Cmd {
+    Connect {
+        rebuild: bool,
+        device: fn() -> Option<cpal::Device>,
+        done: Sender<Result<(), AudioError>>,
+    },
     Load {
         media: Media,
         measure_duration: bool,
     },
     Play,
-    Pause,
-    Seek(u64, Option<Sender<Result<(), AudioError>>>),
+    Seek(u64, Option<SeekReceipt>),
     /// 播放倍速，0.5..=2.0。
-    SetSpeed(f64),
+    SetSpeed(PlaybackSpeed),
     Stop,
     Shutdown,
 }
@@ -56,7 +64,7 @@ fn trace(message: &str) {
     }
 }
 
-fn advance_played(clock: &Clock, written_samples: usize, channels: usize) {
+pub(crate) fn advance_played(clock: &Clock, written_samples: usize, channels: usize) {
     if channels == 0 {
         return;
     }
@@ -71,14 +79,21 @@ fn advance_played(clock: &Clock, written_samples: usize, channels: usize) {
 /// `started` 只有在声卡真的取走第一批样本后才成立；`ended` 只有在解码器
 /// 已经读完、环形缓冲也排空后才成立。两个条件都不看墙钟或位置数字。
 #[derive(Default)]
-struct Lifecycle {
+pub(crate) struct Lifecycle {
     duration_ms: AtomicU64,
     armed: AtomicBool,
     started: AtomicBool,
-    eof_pending: AtomicBool,
-    ended: AtomicBool,
+    end: AtomicU8,
     failed: AtomicBool,
     paused: AtomicBool,
+}
+
+#[repr(u8)]
+enum End {
+    Open,
+    Draining,
+    Finished,
+    Observed,
 }
 
 impl Lifecycle {
@@ -86,21 +101,19 @@ impl Lifecycle {
         self.duration_ms.store(0, Ordering::Release);
         self.armed.store(false, Ordering::Release);
         self.started.store(false, Ordering::Release);
-        self.eof_pending.store(false, Ordering::Release);
-        self.ended.store(false, Ordering::Release);
+        self.clear_eof();
         self.failed.store(false, Ordering::Release);
     }
 
     fn clear_eof(&self) {
-        self.eof_pending.store(false, Ordering::Release);
-        self.ended.store(false, Ordering::Release);
+        self.end.store(End::Open as u8, Ordering::Release);
     }
 
     fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
     }
 
-    fn is_paused(&self) -> bool {
+    pub(crate) fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Acquire)
     }
 
@@ -115,20 +128,16 @@ impl Lifecycle {
     }
 
     fn mark_eof(&self) {
-        self.eof_pending.store(true, Ordering::Release);
+        self.transition_end(End::Open, End::Draining);
     }
 
     /// 声卡回调在每次 pop 之后调用。返回值表示这一次真的播完了。
-    fn on_output(&self, written: usize) -> bool {
+    pub(crate) fn on_output(&self, written: usize) -> bool {
         if written > 0 {
             self.mark_started(written);
             return false;
         }
-        if self.eof_pending.swap(false, Ordering::AcqRel) {
-            self.ended.store(true, Ordering::Release);
-            return true;
-        }
-        false
+        self.transition_end(End::Draining, End::Finished)
     }
 
     fn mark_failed(&self) {
@@ -143,34 +152,28 @@ impl Lifecycle {
         self.failed.load(Ordering::Acquire)
     }
 
+    fn is_ended(&self) -> bool {
+        self.end.load(Ordering::Acquire) >= End::Finished as u8
+    }
+
     fn peek_ended(&self) -> bool {
-        self.ended.load(Ordering::Acquire)
+        self.end.load(Ordering::Acquire) == End::Finished as u8
     }
 
     fn take_ended(&self) -> bool {
-        self.ended.swap(false, Ordering::AcqRel)
+        self.transition_end(End::Finished, End::Observed)
     }
-}
 
-/// 让声卡回调丢弃环形缓冲里还没播的旧样本。
-///
-/// 回调线程是唯一持有消费者的一端，所以用代际号握手：解码线程先请求、
-/// 等回调确认清空后再从新位置解码。否则 seek 之后会先响几秒旧位置的音频，
-/// 画面却已经跳走了。
-fn request_flush(requested: &AtomicU64, done: &AtomicU64) {
-    let next = requested.fetch_add(1, Ordering::AcqRel) + 1;
-    // 回调通常十毫秒级就会跑一次；设备异常时不能把命令线程永远挂在这里。
-    for _ in 0..100 {
-        if done.load(Ordering::Acquire) >= next {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(1));
+    fn transition_end(&self, from: End, to: End) -> bool {
+        self.end
+            .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
-    eprintln!("清空音频缓冲超时");
 }
 
 pub struct Player {
     output: Mutex<Option<Sender<Cmd>>>,
+    available: Arc<AtomicBool>,
     clock: SharedClock,
     volume_bits: Arc<AtomicU32>,
     effects: Arc<AtomicU8>,
@@ -181,6 +184,7 @@ impl Default for Player {
     fn default() -> Self {
         Self {
             output: Mutex::default(),
+            available: Arc::default(),
             clock: Arc::default(),
             volume_bits: Arc::new(AtomicU32::new(0.7f32.to_bits())),
             effects: Arc::default(),
@@ -204,25 +208,48 @@ impl Player {
         self.connect(default_output).map(|_| ())
     }
 
+    pub fn reconnect_output(&self) -> Receiver<Result<(), AudioError>> {
+        self.reconnect_with(default_output)
+    }
+
+    fn reconnect_with(
+        &self,
+        device: fn() -> Option<cpal::Device>,
+    ) -> Receiver<Result<(), AudioError>> {
+        if let Some(tx) = self.output.lock().unwrap().as_ref() {
+            return request_output(tx, true, device);
+        }
+        let (done, ready) = channel();
+        let _ = done.send(Ok(()));
+        ready
+    }
+
     fn connect(&self, device: fn() -> Option<cpal::Device>) -> Result<Sender<Cmd>, AudioError> {
         let mut output = self.output.lock().unwrap();
         if let Some(tx) = output.as_ref() {
+            if !self.available.load(Ordering::Acquire) {
+                request_output(tx, false, device)
+                    .recv()
+                    .map_err(|error| AudioError::Device(error.to_string()))??;
+            }
             return Ok(tx.clone());
         }
         let (tx, rx) = channel();
         let (ready_tx, ready_rx) = channel();
-        let clock = self.clock.clone();
-        let volume = self.volume_bits.clone();
-        let effects = self.effects.clone();
-        let lifecycle = self.lifecycle.clone();
+        let controls = OutputControls {
+            clock: self.clock.clone(),
+            volume: self.volume_bits.clone(),
+            effects: self.effects.clone(),
+            lifecycle: self.lifecycle.clone(),
+        };
+        let available = self.available.clone();
         std::thread::Builder::new()
             .name("bilimusic-audio".into())
-            .spawn(move || run_engine(rx, clock, volume, effects, lifecycle, device(), ready_tx))
+            .spawn(move || run_engine(rx, controls, available, device(), ready_tx))
             .map_err(|e| AudioError::Device(e.to_string()))?;
-        let rate = ready_rx
+        ready_rx
             .recv()
             .map_err(|e| AudioError::Device(e.to_string()))??;
-        self.clock.reset(rate);
         *output = Some(tx.clone());
         Ok(tx)
     }
@@ -303,7 +330,7 @@ impl Player {
     }
     pub fn pause(&self) {
         self.lifecycle.set_paused(true);
-        self.send(Cmd::Pause);
+        self.clock.set_playing(false);
     }
     pub fn stop(&self) {
         self.lifecycle.set_paused(false);
@@ -320,8 +347,12 @@ impl Player {
     }
     /// 设置播放倍速。0.5 到 2.0，超范围会被夹住。
     pub fn set_speed(&self, speed: f64) {
-        self.clock.set_speed(speed);
-        self.send(Cmd::SetSpeed(speed));
+        let speed = PlaybackSpeed::new(speed);
+        if let Some(tx) = self.output.lock().unwrap().as_ref() {
+            let _ = tx.send(Cmd::SetSpeed(speed));
+        } else {
+            self.clock.set_playback_speed(speed);
+        }
     }
 
     pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
@@ -344,6 +375,20 @@ impl Drop for Player {
     }
 }
 
+fn request_output(
+    tx: &Sender<Cmd>,
+    rebuild: bool,
+    device: fn() -> Option<cpal::Device>,
+) -> Receiver<Result<(), AudioError>> {
+    let (done, ready) = channel();
+    let _ = tx.send(Cmd::Connect {
+        rebuild,
+        device,
+        done,
+    });
+    ready
+}
+
 struct Session {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::Decoder>,
@@ -360,6 +405,36 @@ impl Session {
         let mut packet = self.format.next_packet()?;
         packet.ts += self.timestamp_offset;
         Ok(packet)
+    }
+
+    fn read_pcm(&mut self) -> symphonia::core::errors::Result<Option<PcmChunk>> {
+        use symphonia::core::errors::Error;
+
+        loop {
+            let packet = match self.next_packet() {
+                Ok(packet) => packet,
+                Err(Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    let spec = *decoded.spec();
+                    let mut samples = SampleBuffer::new(decoded.capacity() as u64, spec);
+                    samples.copy_interleaved_ref(decoded);
+                    return Ok(Some(PcmChunk {
+                        samples,
+                        channels: spec.channels.count(),
+                    }));
+                }
+                Err(Error::DecodeError(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn seek(&mut self, ms: u64) -> Result<SeekedTo, AudioError> {
@@ -507,259 +582,519 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
     })
 }
 
-fn run_engine(
-    rx: Receiver<Cmd>,
-    clock: SharedClock,
-    volume_bits: Arc<AtomicU32>,
-    effects: Arc<AtomicU8>,
-    lifecycle: Arc<Lifecycle>,
-    device: Option<cpal::Device>,
-    ready_tx: Sender<Result<u32, AudioError>>,
+struct PcmChunk {
+    samples: SampleBuffer<f32>,
+    channels: usize,
+}
+
+type SeekReceipt = Sender<Result<(), AudioError>>;
+
+enum DecodeCommand {
+    Read,
+    Seek(u64),
+}
+
+enum DecodeEvent {
+    Opened { sample_rate: u32, duration_ms: u64 },
+    Pcm(Option<PcmChunk>),
+    Seeked(Result<(), AudioError>),
+}
+
+struct DecodeSource {
+    source: Box<dyn MediaSource>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl DecodeSource {
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::other("音频解码已取消"));
+        }
+        Ok(())
+    }
+}
+
+impl Read for DecodeSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.check_cancelled()?;
+        self.source.read(buf)
+    }
+}
+
+impl Seek for DecodeSource {
+    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+        self.check_cancelled()?;
+        self.source.seek(target)
+    }
+}
+
+impl MediaSource for DecodeSource {
+    fn is_seekable(&self) -> bool {
+        self.source.is_seekable()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.source.byte_len()
+    }
+}
+
+fn run_decoder(
+    media: Media,
+    measure_duration: bool,
+    commands: Receiver<DecodeCommand>,
+    events: SyncSender<Result<DecodeEvent, AudioError>>,
+    engine: thread::Thread,
 ) {
-    let device = match device {
-        Some(d) => d,
-        None => {
-            let _ = ready_tx.send(Err(AudioError::Device("没有可用的输出设备，请连接耳机或扬声器后重试".into())));
+    let send = |event| {
+        let sent = events.send(event).is_ok();
+        engine.unpark();
+        sent
+    };
+    let mut session = match open_decoder(media, measure_duration) {
+        Ok(session) => session,
+        Err(error) => {
+            send(Err(error));
             return;
         }
     };
-    let supported = match device.default_output_config() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = ready_tx.send(Err(AudioError::Device(e.to_string())));
-            return;
-        }
-    };
-    let device_rate = supported.sample_rate();
-    let device_channels = supported.channels() as usize;
-    let config: cpal::StreamConfig = supported.config();
-
-    let rb = HeapRb::<f32>::new(RING_CAPACITY);
-    let (mut producer, mut consumer) = rb.split();
-    let flush_requested = Arc::new(AtomicU64::new(0));
-    let flush_done = Arc::new(AtomicU64::new(0));
-
-    let cb_clock = clock.clone();
-    let cb_volume = volume_bits.clone();
-    let mut processor = OutputEffects::new(device_rate, device_channels);
-    let cb_lifecycle = lifecycle.clone();
-    let cb_flush_requested = flush_requested.clone();
-    let cb_flush_done = flush_done.clone();
-    let stream = device.build_output_stream(
-        config,
-        move |out: &mut [f32], _| {
-            let requested = cb_flush_requested.load(Ordering::Acquire);
-            if cb_flush_done.load(Ordering::Relaxed) != requested {
-                consumer.clear();
-                processor.reset();
-                cb_flush_done.store(requested, Ordering::Release);
-            }
-            let gain = f32::from_bits(cb_volume.load(Ordering::Relaxed));
-            // 暂停时不要再吐缓冲：环里存着最多 2 秒已解码的音频，
-            // 无条件 pop 会让「点暂停」之后还继续响两秒——这就是暂停的延迟来源。
-            // 缓冲保持不动，恢复时正好从这里接上。
-            if cb_lifecycle.is_paused() || !cb_clock.is_playing() {
-                out.fill(0.0);
-                cb_clock.set_level(0.0);
-                return;
-            }
-            let written = consumer.pop_slice(out);
-            if cb_lifecycle.on_output(written) {
-                cb_clock.set_playing(false);
-            }
-            processor.process(&mut out[..written], effects.load(Ordering::Relaxed), gain);
-            for s in out.iter_mut().skip(written) {
-                *s = 0.0;
-            }
-            // RMS 才是「有多响」，取绝对值平均会虚高。
-            if written > 0 {
-                let mut sum = 0.0f32;
-                for s in out.iter().take(written) {
-                    sum += s * s;
-                }
-                cb_clock.set_level((sum / written as f32).sqrt());
-            } else {
-                cb_clock.set_level(0.0);
-            }
-            advance_played(&cb_clock, written, device_channels);
-        },
-        |err| eprintln!("音频输出错误: {err}"),
-        None,
-    );
-
-    let stream = match stream {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = ready_tx.send(Err(AudioError::Device(e.to_string())));
-            return;
-        }
-    };
-    if let Err(e) = stream.play() {
-        let _ = ready_tx.send(Err(AudioError::Device(e.to_string())));
+    if !send(Ok(DecodeEvent::Opened {
+        sample_rate: session.sample_rate,
+        duration_ms: session.duration_ms,
+    })) {
         return;
     }
-    let _ = ready_tx.send(Ok(device_rate));
+    for command in commands {
+        let event = match command {
+            DecodeCommand::Read => session
+                .read_pcm()
+                .map(DecodeEvent::Pcm)
+                .map_err(|error| AudioError::Decode(error.to_string())),
+            DecodeCommand::Seek(position_ms) => {
+                Ok(DecodeEvent::Seeked(session.seek(position_ms).map(|_| ())))
+            }
+        };
+        if !send(event) {
+            break;
+        }
+    }
+}
 
-    let mut decoder: Option<Session> = None;
-    let mut at_eof = false;
-    let mut resampler = LinearResampler::new(device_rate as f64, device_channels);
-    // 倍速通过缩放重采样率实现：1.5 倍速就是让解码输出按 1.5 倍速被消费。
-    let mut base_rate: f64 = device_rate as f64;
+struct Track {
+    commands: Sender<DecodeCommand>,
+    events: Receiver<Result<DecodeEvent, AudioError>>,
+    cancelled: Arc<AtomicBool>,
+    playback: Option<Playback>,
+    reading: bool,
+    pending_seeks: VecDeque<(u64, Option<SeekReceipt>)>,
+}
+
+impl Track {
+    fn open(media: Media, measure_duration: bool) -> Result<Self, AudioError> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let source = Media(Box::new(DecodeSource {
+            source: media.into_inner(),
+            cancelled: cancelled.clone(),
+        }));
+        let (commands, requests) = channel();
+        let (events, received) = sync_channel(1);
+        let engine = thread::current();
+        thread::Builder::new()
+            .name("bilimusic-decode".into())
+            .spawn(move || run_decoder(source, measure_duration, requests, events, engine))
+            .map_err(|error| AudioError::Decode(error.to_string()))?;
+        Ok(Self {
+            commands,
+            events: received,
+            cancelled,
+            playback: None,
+            reading: false,
+            pending_seeks: VecDeque::new(),
+        })
+    }
+
+    fn seek(&mut self, position_ms: u64, done: Option<SeekReceipt>) {
+        if self.commands.send(DecodeCommand::Seek(position_ms)).is_ok() {
+            self.pending_seeks.push_back((position_ms, done));
+        } else {
+            report_seek(done, Err(AudioError::NoTrack));
+        }
+    }
+
+    fn receive(
+        &mut self,
+        mut output: Option<&mut Output>,
+        controls: &OutputControls,
+        speed: PlaybackSpeed,
+    ) -> Result<(), AudioError> {
+        let clock = &controls.clock;
+        let lifecycle = &controls.lifecycle;
+        loop {
+            let event = match self.events.try_recv() {
+                Ok(event) => event?,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(AudioError::Decode("音频解码线程已退出".into()));
+                }
+            };
+            match event {
+                DecodeEvent::Opened {
+                    sample_rate,
+                    duration_ms,
+                } => {
+                    if let Some(output) = &mut output {
+                        output.resampler.set_source_rate(sample_rate as f64);
+                    }
+                    lifecycle.duration_ms.store(duration_ms, Ordering::Release);
+                    clock.seek_to_ms(0);
+                    self.playback = Some(Playback::new(sample_rate, speed));
+                    lifecycle.arm();
+                    clock.set_playing(!lifecycle.is_paused());
+                    trace("已加载并开始推进");
+                }
+                DecodeEvent::Pcm(chunk) => {
+                    self.reading = false;
+                    let playback = self.playback.as_mut().expect("decoder already opened");
+                    if let Some(chunk) = chunk {
+                        playback.append(chunk, clock.position_ns());
+                    } else {
+                        playback.eof = true;
+                    }
+                }
+                DecodeEvent::Seeked(result) => {
+                    let (position_ms, done) = self
+                        .pending_seeks
+                        .pop_front()
+                        .expect("requested decoder seek");
+                    let playback = self.playback.as_mut().expect("decoder already opened");
+                    lifecycle.clear_eof();
+                    if result.is_ok() {
+                        clock.seek_to_ms(position_ms);
+                        playback.reset(clock.position_ns(), speed);
+                        clock.set_playing(!lifecycle.is_paused());
+                    } else {
+                        playback.rewind(clock.position_ns(), speed);
+                    }
+                    report_seek(done, result);
+                }
+            }
+        }
+    }
+
+    fn fill(&mut self, output: &mut Output) -> Fill {
+        let Some(playback) = self
+            .playback
+            .as_mut()
+            .filter(|_| self.pending_seeks.is_empty())
+        else {
+            return Fill::Waiting;
+        };
+        let fill = playback.fill(output);
+        if matches!(fill, Fill::Waiting) && !self.reading {
+            self.reading = self.commands.send(DecodeCommand::Read).is_ok();
+        }
+        fill
+    }
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn report_seek(done: Option<SeekReceipt>, result: Result<(), AudioError>) {
+    if let Some(done) = done {
+        let _ = done.send(result);
+    } else if let Err(error) = result {
+        eprintln!("seek 失败: {error}");
+    }
+}
+
+fn run_engine(
+    rx: Receiver<Cmd>,
+    controls: OutputControls,
+    available: Arc<AtomicBool>,
+    device: Option<cpal::Device>,
+    ready: Sender<Result<(), AudioError>>,
+) {
+    let mut output = match Output::open(device, &controls) {
+        Ok(output) => {
+            available.store(true, Ordering::Release);
+            let _ = ready.send(Ok(()));
+            Some(output)
+        }
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    let clock = &controls.clock;
+    let lifecycle = &controls.lifecycle;
+    let mut track: Option<Track> = None;
     let mut speed = clock.speed();
 
     loop {
         while let Ok(cmd) = rx.try_recv() {
+            let flush = matches!(cmd, Cmd::Load { .. } | Cmd::Seek(..) | Cmd::Stop)
+                || matches!(cmd, Cmd::SetSpeed(next) if next != speed);
+            if flush {
+                if let Some(output) = &output {
+                    output.flush();
+                }
+            }
             match cmd {
+                Cmd::Connect {
+                    rebuild,
+                    device,
+                    done,
+                } => {
+                    let result = if rebuild || output.is_none() {
+                        rebuild_output(
+                            &mut output,
+                            &controls,
+                            &available,
+                            device,
+                            track.as_mut().and_then(|track| track.playback.as_mut()),
+                            speed,
+                        )
+                    } else {
+                        Ok(())
+                    };
+                    let _ = done.send(result);
+                }
                 Cmd::Load {
                     media,
                     measure_duration,
                 } => {
-                    // 旧曲目还可能在环里，换曲先清掉，别让上一首的尾巴接着响。
-                    resampler.pending.clear();
-                    request_flush(&flush_requested, &flush_done);
                     lifecycle.reset_load();
-                    at_eof = false;
-                    match open_decoder(media, measure_duration) {
-                        Ok(d) => {
-                            lifecycle.duration_ms.store(d.duration_ms, Ordering::Release);
-                            base_rate = d.sample_rate as f64;
-                            resampler.set_source_rate(base_rate * speed);
-                            lifecycle.arm();
-                            clock.reset(device_rate);
-                            clock.set_playing(!lifecycle.is_paused());
-                            trace("已加载并开始推进");
-                            decoder = Some(d);
-                        }
-                        Err(e) => {
-                            eprintln!("打开媒体失败: {e}");
+                    clock.set_playing(false);
+                    track = match Track::open(media, measure_duration) {
+                        Ok(track) => Some(track),
+                        Err(error) => {
+                            eprintln!("打开媒体失败: {error}");
                             lifecycle.mark_failed();
-                            clock.set_playing(false);
-                            decoder = None;
+                            None
+                        }
+                    };
+                }
+                Cmd::SetSpeed(next) if next != speed => {
+                    speed = next;
+                    clock.set_playback_speed(speed);
+                    if !lifecycle.is_ended() {
+                        if let Some(playback) =
+                            track.as_mut().and_then(|track| track.playback.as_mut())
+                        {
+                            lifecycle.clear_eof();
+                            playback.rewind(clock.position_ns(), speed);
                         }
                     }
                 }
-                Cmd::SetSpeed(next) => {
-                    // 0.5..=2.0，超出范围夹住；0 或负数会让重采样除零
-                    speed = next.clamp(0.5, 2.0);
-                    resampler.set_source_rate(base_rate * speed);
-                }
+                Cmd::SetSpeed(_) => {}
                 Cmd::Play => {
-                    lifecycle.set_paused(false);
-                    if !lifecycle.peek_ended() {
+                    if output.is_none() {
+                        let _ = rebuild_output(
+                            &mut output,
+                            &controls,
+                            &available,
+                            default_output,
+                            track.as_mut().and_then(|track| track.playback.as_mut()),
+                            speed,
+                        );
+                    }
+                    if !lifecycle.is_paused() && !lifecycle.is_ended() {
                         clock.set_playing(true);
                     }
                 }
-                Cmd::Pause => {
-                    lifecycle.set_paused(true);
-                    clock.set_playing(false);
-                }
                 Cmd::Seek(ms, done) => {
-                    let result = decoder.as_mut().ok_or(AudioError::NoTrack).and_then(|d| {
-                        resampler.pending.clear();
-                        request_flush(&flush_requested, &flush_done);
-                        d.seek(ms)?;
-                        at_eof = false;
-                        lifecycle.clear_eof();
-                        clock.seek_to_ms(ms);
-                        resampler.set_source_rate(base_rate * speed);
-                        if !lifecycle.is_paused() {
-                            clock.set_playing(true);
-                        }
-                        Ok(())
-                    });
-                    if let Some(done) = done {
-                        let _ = done.send(result);
-                    } else if let Err(error) = result {
-                        eprintln!("seek 失败: {error}");
+                    if let Some(track) = &mut track {
+                        track.seek(ms, done);
+                    } else {
+                        report_seek(done, Err(AudioError::NoTrack));
                     }
                 }
                 Cmd::Stop => {
-                    resampler.pending.clear();
-                    request_flush(&flush_requested, &flush_done);
-                    lifecycle.set_paused(false);
                     lifecycle.reset_load();
-                    decoder = None;
-                    at_eof = false;
+                    track = None;
                     clock.set_playing(false);
-                    clock.reset(device_rate);
+                    clock.seek_to_ms(0);
                 }
                 Cmd::Shutdown => return,
             }
+            if flush {
+                if let Some(output) = &mut output {
+                    if let Some(playback) = track.as_ref().and_then(|track| track.playback.as_ref())
+                    {
+                        output
+                            .resampler
+                            .set_source_rate(playback.sample_rate as f64);
+                    }
+                    output.release();
+                }
+            }
         }
 
-        if !clock.is_playing() {
-            std::thread::sleep(Duration::from_millis(8));
+        if output.as_ref().is_some_and(Output::failed) {
+            let _ = rebuild_output(
+                &mut output,
+                &controls,
+                &available,
+                default_output,
+                track.as_mut().and_then(|track| track.playback.as_mut()),
+                speed,
+            );
+        }
+
+        if let Some(current) = &mut track {
+            if let Err(error) = current.receive(output.as_mut(), &controls, speed) {
+                if current.playback.is_none() {
+                    eprintln!("打开媒体失败: {error}");
+                } else {
+                    trace(&format!("解码错误 {error}，位置 {}ms", clock.position_ms()));
+                }
+                if !lifecycle.is_started() {
+                    lifecycle.mark_failed();
+                }
+                clock.set_playing(false);
+                track = None;
+            }
+        }
+
+        if !clock.is_playing() || lifecycle.is_paused() {
+            thread::park_timeout(Duration::from_millis(8));
             continue;
         }
-
-        let Some(d) = decoder.as_mut() else {
-            std::thread::sleep(Duration::from_millis(8));
+        let (Some(output), Some(current)) = (output.as_mut(), track.as_mut()) else {
+            thread::park_timeout(Duration::from_millis(8));
             continue;
         };
 
-        if at_eof {
-            std::thread::sleep(Duration::from_millis(8));
-            continue;
-        }
-
-        // 缓冲够满就歇一会儿，别把 CPU 烧了。
-        if !resampler.flush_pending(&mut producer) || producer.vacant_len() < 4096 {
-            std::thread::sleep(Duration::from_millis(4));
-            continue;
-        }
-
-        let packet = match d.next_packet() {
-            Ok(p) => p,
-            Err(symphonia::core::errors::Error::IoError(ref e))
-                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                // 自然播到末尾：这是「该切歌」的信号
-                trace(&format!("EOF，位置 {}ms", clock.position_ms()));
+        match current.fill(output) {
+            Fill::Progress => {}
+            Fill::Full => thread::sleep(Duration::from_millis(4)),
+            Fill::Waiting => thread::park_timeout(Duration::from_millis(8)),
+            Fill::End => {
                 lifecycle.mark_eof();
-                at_eof = true;
-                continue;
-            }
-            Err(err) => {
-                // 已起播的读错误交给看门狗续播；首批样本前失败则直接报错，
-                // 否则引擎会永远停在 loading。
-                trace(&format!("解码错误 {err}，位置 {}ms", clock.position_ms()));
-                if !lifecycle.is_started() {
-                    lifecycle.mark_failed();
-                }
-                clock.set_playing(false);
-                decoder = None;
-                at_eof = false;
-                continue;
-            }
-        };
-        if packet.track_id() != d.track_id {
-            continue;
-        }
-        match d.decoder.decode(&packet) {
-            Ok(decoded) => {
-                let spec = *decoded.spec();
-                let capacity = decoded.capacity();
-                let mut sb = symphonia::core::audio::SampleBuffer::<f32>::new(
-                    capacity as u64,
-                    spec,
-                );
-                sb.copy_interleaved_ref(decoded);
-                resampler.push(sb.samples(), spec.channels.count(), &mut producer);
-            }
-            Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
-            Err(_) => {
-                if !lifecycle.is_started() {
-                    lifecycle.mark_failed();
-                }
-                clock.set_playing(false);
-                decoder = None;
-                at_eof = false;
+                thread::sleep(Duration::from_millis(8));
             }
         }
     }
 }
 
-struct LinearResampler {
+fn rebuild_output(
+    output: &mut Option<Output>,
+    controls: &OutputControls,
+    available: &AtomicBool,
+    device: fn() -> Option<cpal::Device>,
+    playback: Option<&mut Playback>,
+    speed: PlaybackSpeed,
+) -> Result<(), AudioError> {
+    if let Some(previous) = output.take() {
+        previous.flush();
+    }
+    available.store(false, Ordering::Release);
+    controls.clock.set_level(0.0);
+    let playback = playback.filter(|_| !controls.lifecycle.is_ended());
+    if playback.is_some() {
+        controls.lifecycle.clear_eof();
+    }
+    let mut replacement = Output::open(device(), controls)?;
+    if let Some(playback) = playback {
+        playback.rewind(controls.clock.position_ns(), speed);
+        replacement
+            .resampler
+            .set_source_rate(playback.sample_rate as f64);
+    }
+    *output = Some(replacement);
+    available.store(true, Ordering::Release);
+    Ok(())
+}
+
+enum Fill {
+    Progress,
+    Waiting,
+    Full,
+    End,
+}
+
+struct Playback {
+    sample_rate: u32,
+    samples: Vec<f32>,
+    channels: usize,
+    first_frame: usize,
+    origin_ns: u64,
+    eof: bool,
+    stretch: TimeStretch,
+}
+
+impl Playback {
+    fn new(sample_rate: u32, speed: PlaybackSpeed) -> Self {
+        Self {
+            sample_rate,
+            samples: Vec::new(),
+            channels: 0,
+            first_frame: 0,
+            origin_ns: 0,
+            eof: false,
+            stretch: TimeStretch::new(0, speed.ratio(), sample_rate),
+        }
+    }
+
+    fn reset(&mut self, origin_ns: u64, speed: PlaybackSpeed) {
+        self.samples.clear();
+        self.first_frame = 0;
+        self.origin_ns = origin_ns;
+        self.eof = false;
+        self.rewind(origin_ns, speed);
+    }
+
+    fn frame_at(&self, position_ns: u64) -> usize {
+        let elapsed = position_ns.saturating_sub(self.origin_ns);
+        ((elapsed as u128 * self.sample_rate as u128) / 1_000_000_000) as usize
+    }
+
+    fn rewind(&mut self, position_ns: u64, speed: PlaybackSpeed) {
+        let start = self.frame_at(position_ns).max(self.first_frame);
+        self.stretch = TimeStretch::new(start, speed.ratio(), self.sample_rate);
+    }
+
+    fn fill(&mut self, output: &mut Output) -> Fill {
+        let resampler = &mut output.resampler;
+        if !resampler.flush_pending(&mut output.producer)
+            || output.producer.vacant_len() < output.channels * 512
+        {
+            return Fill::Full;
+        }
+        if self.channels > 0 {
+            if let Some(samples) =
+                self.stretch
+                    .next(&self.samples, self.first_frame, self.channels, self.eof)
+            {
+                resampler.push(samples, self.channels, &mut output.producer);
+                return Fill::Progress;
+            }
+        }
+        if self.eof {
+            Fill::End
+        } else {
+            Fill::Waiting
+        }
+    }
+
+    fn append(&mut self, chunk: PcmChunk, position_ns: u64) {
+        self.channels = chunk.channels;
+        self.samples.extend_from_slice(chunk.samples.samples());
+        let keep = self
+            .frame_at(position_ns)
+            .saturating_sub(self.sample_rate as usize / 50);
+        if keep.saturating_sub(self.first_frame) >= 8192 {
+            let frames = (keep - self.first_frame).min(self.samples.len() / self.channels);
+            self.samples.drain(..frames * self.channels);
+            self.first_frame += frames;
+        }
+    }
+}
+
+pub(crate) struct LinearResampler {
     source_rate: f64,
     device_rate: f64,
     device_channels: usize,
@@ -769,7 +1104,7 @@ struct LinearResampler {
 }
 
 impl LinearResampler {
-    fn new(device_rate: f64, device_channels: usize) -> LinearResampler {
+    pub(crate) fn new(device_rate: f64, device_channels: usize) -> LinearResampler {
         LinearResampler {
             source_rate: device_rate,
             device_rate,
@@ -784,6 +1119,7 @@ impl LinearResampler {
         self.source_rate = rate;
         self.pos = 0.0;
         self.tail.clear();
+        self.pending.clear();
     }
 
     fn flush_pending(&mut self, producer: &mut impl Producer<Item = f32>) -> bool {
@@ -961,10 +1297,184 @@ mod resampler_tests {
 #[cfg(test)]
 mod output_tests {
     use super::*;
-    use std::io::Cursor;
+    use std::io::{self, Cursor, Read, Seek};
+    use std::time::Instant;
+
+    const CLIP: &[u8] = include_bytes!("../tests/fixtures/fragmented.m4s");
 
     fn fixture() -> Media {
-        Media::new(Cursor::new(include_bytes!("../tests/fixtures/fragmented.m4s").as_slice()))
+        Media::new(Cursor::new(CLIP))
+    }
+
+    struct StalledMedia {
+        data: Cursor<Vec<u8>>,
+        gate: Option<(Sender<()>, Mutex<Receiver<()>>)>,
+        dropped: Sender<()>,
+    }
+
+    impl Read for StalledMedia {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let until_stall = (CLIP.len() * 3 / 4).saturating_sub(self.data.position() as usize);
+            if let Some((waiting, release)) = self.gate.as_mut() {
+                if until_stall > 0 {
+                    let count = buf.len().min(until_stall);
+                    return self.data.read(&mut buf[..count]);
+                }
+                let _ = waiting.send(());
+                let _ = release.get_mut().unwrap().recv();
+                self.gate = None;
+            }
+            self.data.read(buf)
+        }
+    }
+
+    impl Seek for StalledMedia {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.data.seek(position)
+        }
+    }
+
+    impl Drop for StalledMedia {
+        fn drop(&mut self) {
+            let _ = self.dropped.send(());
+        }
+    }
+
+    fn load_stalled(player: &Player) -> (Sender<()>, Receiver<()>) {
+        let (waiting, blocked) = channel();
+        let (resume, release) = channel();
+        let (dropped, closed) = channel();
+        player
+            .load(Media::new(StalledMedia {
+                data: Cursor::new(super::indexed_playback_tests::bilibili_fixture(2)),
+                gate: Some((waiting, Mutex::new(release))),
+                dropped,
+            }))
+            .unwrap();
+        blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+        wait_until(Duration::from_secs(3), || {
+            player.clock().position_ms() >= 100
+        });
+        (resume, closed)
+    }
+
+    #[track_caller]
+    fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        while !ready() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 读包阻塞时切倍速和重连声卡仍能从原进度播放() {
+        let player = Player::start().unwrap();
+        player.set_volume(0.0);
+        let (resume, _closed) = load_stalled(&player);
+
+        let speed_changed_at = player.clock().position_ms();
+        let speed_requested = Instant::now();
+        player.set_speed(1.5);
+        wait_until(Duration::from_millis(250), || {
+            player.clock().speed().ratio() == 1.5
+        });
+        let speed_elapsed = speed_requested.elapsed();
+        assert!(speed_elapsed < Duration::from_millis(250));
+        wait_until(Duration::from_millis(300).saturating_sub(speed_elapsed), || {
+            player.clock().position_ms() >= speed_changed_at + 100
+        });
+        let buffered_play_elapsed = speed_requested.elapsed();
+        assert!(buffered_play_elapsed < Duration::from_millis(300));
+
+        player.pause();
+        let paused_at = player.clock().position_ms();
+        let reconnect_requested = Instant::now();
+        player
+            .reconnect_output()
+            .recv_timeout(Duration::from_millis(450))
+            .unwrap()
+            .unwrap();
+        let reconnect_elapsed = reconnect_requested.elapsed();
+        assert!(reconnect_elapsed < Duration::from_millis(450));
+        eprintln!(
+            "读包阻塞时切倍速 {speed_elapsed:?}，缓冲续播 {buffered_play_elapsed:?}，重连声卡 {reconnect_elapsed:?}"
+        );
+        let reconnected_at = player.clock().position_ms();
+        assert!(reconnected_at >= paused_at && reconnected_at - paused_at < 50);
+        assert!(player.ready_while_paused());
+        assert!(!player.clock().is_playing());
+
+        player.play();
+        wait_until(Duration::from_millis(300), || {
+            player.clock().position_ms() >= reconnected_at + 100
+        });
+        resume.send(()).unwrap();
+        wait_until(Duration::from_secs(8), || player.peek_ended());
+        let duration = crate::decode_all(fixture()).unwrap().duration_ms() * 2;
+        assert!(player.clock().position_ms().abs_diff(duration) < 120);
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 读包阻塞时可停止或换曲且旧媒体会释放() {
+        let player = Player::start().unwrap();
+        player.set_volume(0.0);
+        let (resume, closed) = load_stalled(&player);
+        let seek = player.seek_with_receipt(5500);
+        assert!(matches!(
+            seek.recv_timeout(Duration::from_millis(40)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+
+        player.stop();
+        wait_until(Duration::from_millis(250), || {
+            !player.clock().is_playing() && player.clock().position_ms() == 0
+        });
+        assert!(matches!(
+            seek.recv_timeout(Duration::from_millis(250)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+        resume.send(()).unwrap();
+        closed.recv_timeout(Duration::from_millis(500)).unwrap();
+
+        let (resume, closed) = load_stalled(&player);
+        player.pause();
+        player.load_local(fixture()).unwrap();
+        wait_until(Duration::from_millis(450), || player.ready_while_paused());
+        let duration = player.duration_ms();
+        assert!((4000..=6000).contains(&duration));
+        assert_eq!(player.clock().position_ms(), 0);
+
+        resume.send(()).unwrap();
+        closed.recv_timeout(Duration::from_millis(500)).unwrap();
+        player.play();
+        wait_until(Duration::from_millis(450), || {
+            player.clock().position_ms() >= 100
+        });
+        assert_eq!(player.duration_ms(), duration);
+
+        let (resume, closed) = load_stalled(&player);
+        let (dropped, drop_completed) = channel();
+        thread::spawn(move || {
+            drop(player);
+            let _ = dropped.send(());
+        });
+        drop_completed.recv_timeout(Duration::from_millis(250)).unwrap();
+        resume.send(()).unwrap();
+        closed.recv_timeout(Duration::from_millis(500)).unwrap();
+    }
+
+    #[test]
+    fn 初次播放前的设备切换不会打开声卡() {
+        let player = Player::default();
+        player
+            .reconnect_with(|| panic!("尚未播放，不应查询默认设备"))
+            .recv()
+            .unwrap()
+            .unwrap();
+        assert_eq!(player.device_rate(), 0);
     }
 
     #[test]
@@ -998,13 +1508,87 @@ mod output_tests {
         assert!(!player.clock().is_playing());
         assert_eq!(player.volume(), 0.0);
         assert_eq!(player.effects.load(Ordering::Relaxed), LEVEL | VOICE);
-        assert_eq!(player.clock().speed(), 1.5);
+        assert_eq!(player.clock().speed().ratio(), 1.5);
         player.play();
         while player.clock().position_ms() < 100 {
             assert!(std::time::Instant::now() < until);
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(player.is_started());
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 声卡暂时不可用后从原进度恢复() {
+        let player = Player::default();
+        player.set_volume(0.0);
+        player.set_speed(1.5);
+        player.set_audio_effects(true, false);
+        player.load(fixture()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.clock().position_ms() < 220 {
+            assert!(std::time::Instant::now() < deadline, "声卡没有输出");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        player.pause();
+        assert!(player.reconnect_with(|| None).recv().unwrap().is_err());
+        let paused_at = player.clock().position_ms();
+        player.reconnect_output().recv().unwrap().unwrap();
+        assert_eq!(player.clock().position_ms(), paused_at);
+        assert!(!player.clock().is_playing());
+        assert_eq!(player.clock().speed().ratio(), 1.5);
+        assert_eq!(player.volume(), 0.0);
+        assert_eq!(player.effects.load(Ordering::Relaxed), LEVEL);
+
+        player.play();
+        while player.clock().position_ms() < paused_at + 100 {
+            assert!(std::time::Instant::now() < deadline, "换声卡后播放没有继续");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = player.clock().position_ms();
+        player.reconnect_output().recv().unwrap().unwrap();
+        let after = player.clock().position_ms();
+        assert!(
+            after >= before && after - before < 100,
+            "{before}ms -> {after}ms"
+        );
+        assert!(player.clock().is_playing());
+    }
+
+    #[test]
+    #[ignore = "需要真实声卡输出"]
+    fn 播放中切倍速后按新倍速播完剩余音频() {
+        let player = Player::default();
+        player.set_volume(0.0);
+        player.set_speed(0.5);
+        player.load_local(fixture()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.clock().position_ms() < 500 {
+            assert!(std::time::Instant::now() < deadline, "声卡没有输出");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let switch_at = player.clock().position_ms();
+        let started = std::time::Instant::now();
+        player.set_speed(2.0);
+        while player.clock().speed().ratio() != 2.0 {
+            assert!(
+                started.elapsed() < Duration::from_millis(180),
+                "切换倍速太慢"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let expected = Duration::from_millis((player.duration_ms() - switch_at) / 2);
+        while !player.peek_ended() {
+            assert!(
+                started.elapsed() < expected + Duration::from_millis(400),
+                "仍在播放旧倍速的缓冲"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started.elapsed() >= expected.saturating_sub(Duration::from_millis(160)));
+        assert!(player.clock().position_ms().abs_diff(player.duration_ms()) < 120);
     }
 }
 

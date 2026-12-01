@@ -1,13 +1,14 @@
 //! 音频引擎。
 //!
 //! 这个 crate 只认识 `Read + Seek`，不认识 URL、Referer、cookie。
-//! 解码与输出分两个线程：解码线程往前推，声卡回调消费，中间是一个有界环形缓冲。
 
 use std::io::{Read, Seek, SeekFrom};
 
 mod effects;
 mod indexed_mp4;
+mod output;
 pub mod player;
+mod stretch;
 pub use player::{probe_audio, Player};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -192,7 +193,7 @@ pub fn decode_all(media: Media) -> Result<DecodedAudio, AudioError> {
 /// 播放进度。全应用只有声卡侧写它，UI 拿到的都是这里的投影。
 #[derive(Debug)]
 pub struct Clock {
-    frames: AtomicU64,
+    position_ns: AtomicU64,
     sample_rate: AtomicU64,
     playing: AtomicBool,
     /// 最近一帧的 RMS 响度（0..1），只有声卡回调写。
@@ -205,7 +206,7 @@ pub struct Clock {
 impl Default for Clock {
     fn default() -> Clock {
         Clock {
-            frames: Default::default(),
+            position_ns: Default::default(),
             sample_rate: Default::default(),
             playing: Default::default(),
             level: Default::default(),
@@ -217,40 +218,48 @@ impl Default for Clock {
 
 impl Clock {
     pub fn position_ms(&self) -> u64 {
-        let rate = self.sample_rate.load(Ordering::Relaxed);
-        if rate == 0 {
-            return 0;
-        }
-        self.frames.load(Ordering::Relaxed) * 1000 / rate
+        self.position_ns() / 1_000_000
+    }
+
+    pub(crate) fn position_ns(&self) -> u64 {
+        self.position_ns.load(Ordering::Relaxed)
     }
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
     }
     pub fn advance(&self, frames: u64) {
-        let speed = self.speed_milli.load(Ordering::Relaxed).max(1);
-        self.frames
-            .fetch_add(frames * speed / 1000, Ordering::Relaxed);
-    }
-
-    pub(crate) fn speed(&self) -> f64 {
-        self.speed_milli.load(Ordering::Relaxed) as f64 / 1000.0
-    }
-
-    /// 设置倍速。只影响时钟推进速度，不影响声卡输出。
-    pub fn set_speed(&self, speed: f64) {
-        let milli = (speed.clamp(0.5, 2.0) * 1000.0) as u64;
-        self.speed_milli.store(milli.max(1), Ordering::Relaxed);
-    }
-    pub fn reset(&self, sample_rate: u32) {
-        self.frames.store(0, Ordering::Relaxed);
-        self.sample_rate.store(sample_rate as u64, Ordering::Relaxed);
-    }
-    /// seek 之后重设位置。帧计数是唯一真值，所以这里直接换算成帧。
-    pub fn seek_to_ms(&self, ms: u64) {
         let rate = self.sample_rate.load(Ordering::Relaxed);
         if rate > 0 {
-            self.frames.store(ms * rate / 1000, Ordering::Relaxed);
+            let speed = self.speed_milli.load(Ordering::Relaxed);
+            self.position_ns.fetch_add(
+                (frames * speed * 1_000_000 + rate / 2) / rate,
+                Ordering::Relaxed,
+            );
         }
+    }
+
+    pub(crate) fn speed(&self) -> PlaybackSpeed {
+        PlaybackSpeed(self.speed_milli.load(Ordering::Relaxed))
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        self.set_playback_speed(PlaybackSpeed::new(speed));
+    }
+
+    pub(crate) fn set_playback_speed(&self, speed: PlaybackSpeed) {
+        self.speed_milli.store(speed.0, Ordering::Relaxed);
+    }
+    pub fn reset(&self, sample_rate: u32) {
+        self.position_ns.store(0, Ordering::Relaxed);
+        self.set_sample_rate(sample_rate);
+    }
+    pub(crate) fn set_sample_rate(&self, sample_rate: u32) {
+        self.sample_rate
+            .store(sample_rate as u64, Ordering::Relaxed);
+    }
+
+    pub fn seek_to_ms(&self, ms: u64) {
+        self.position_ns.store(ms * 1_000_000, Ordering::Relaxed);
     }
     pub fn set_playing(&self, playing: bool) {
         self.playing.store(playing, Ordering::Relaxed);
@@ -266,6 +275,19 @@ impl Clock {
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate.load(Ordering::Relaxed) as u32
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PlaybackSpeed(u64);
+
+impl PlaybackSpeed {
+    pub(crate) fn new(ratio: f64) -> Self {
+        Self(((ratio * 1000.0).round() as u64).clamp(500, 2000))
+    }
+
+    pub(crate) fn ratio(self) -> f64 {
+        self.0 as f64 / 1000.0
     }
 }
 
@@ -313,6 +335,26 @@ mod tests {
 #[cfg(test)]
 mod clock_tests {
     use super::Clock;
+
+    #[test]
+    fn 换声卡采样率不移动播放位置() {
+        let clock = Clock::default();
+        clock.reset(48_000);
+        clock.seek_to_ms(53_123);
+        clock.advance(24);
+        let before = clock.position_ns();
+
+        clock.set_sample_rate(44_100);
+        assert_eq!(clock.position_ns(), before);
+        clock.advance(1_323);
+        let after = clock.position_ns();
+        assert_eq!(after - before, 30_000_000);
+
+        clock.set_sample_rate(16_000);
+        assert_eq!(clock.position_ns(), after);
+        clock.advance(240);
+        assert_eq!(clock.position_ns() - after, 15_000_000);
+    }
 
     /// 倍速播放时媒体时间要按倍速推进，否则进度条会落后于声音。
     #[test]
