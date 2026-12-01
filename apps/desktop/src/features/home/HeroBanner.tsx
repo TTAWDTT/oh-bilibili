@@ -75,7 +75,7 @@ export function HeroBanner({
           data-focus-id={`hero:${current.key}`}
           aria-label={`观看 ${current.title}`}
           onClick={() => onOpen(current)}
-          className="group block w-full rounded-lg text-left"
+          className="no-press group block w-full rounded-lg text-left"
         >
           <span className="relative block aspect-video overflow-hidden rounded-lg bg-[var(--ga1)]">
             {slides.map((track, i) => (

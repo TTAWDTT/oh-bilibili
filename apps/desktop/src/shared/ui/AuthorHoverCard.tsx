@@ -161,7 +161,7 @@ export function AuthorHoverCard({
       onPointerLeave={() => { if (!panelRef.current?.contains(document.activeElement)) onHide() }}
       onFocus={onKeep}
       onBlur={onHide}
-      className="fixed z-[60] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-3 shadow-[0_8px_28px_rgba(0,0,0,0.18)]"
+      className="floating-panel fixed z-[60] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-3 shadow-[0_8px_28px_rgba(0,0,0,0.18)]"
       style={popoverStyle(hover.trigger.getBoundingClientRect(), height)}
     >
       <div className="flex items-start gap-2.5">

@@ -51,8 +51,7 @@ export function QrPanel({ state, url, svg }: QrPanelProps) {
       <div className="flex gap-4">
         <div className="relative flex h-[124px] w-[124px] shrink-0 items-center justify-center overflow-hidden border border-[var(--line)]">
           <span
-            className="absolute inset-2 rounded-full border border-dashed border-[var(--line)]"
-            style={{ animation: state === 'waiting' ? 'spin-slow 22s linear infinite' : undefined }}
+            className={`absolute inset-2 rounded-full border border-dashed border-[var(--line)] ${state === 'waiting' ? 'spin-slow' : ''}`}
           />
           <span className="absolute inset-7 rounded-full border border-[var(--line)]" />
           <span

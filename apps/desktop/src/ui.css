@@ -8,11 +8,6 @@
   background: var(--accent-soft);
 }
 
-.selectable {
-  user-select: text;
-  cursor: text;
-}
-
 /* 键盘焦点环必须可见：两条头发丝一样的白线在纯黑底上才分得清。 */
 :focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -431,10 +426,8 @@
   }
 }
 
-/* 弹幕：从右向左匀速穿过，带一点描边保证在封面背景上可读 */
 .danmaku {
   left: 100%;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.85);
   /* 单程、播完就停：条目的生命周期由组件按时间收走，不需要无限循环。
      无限循环会让每条在屏幕外的空档里白白重跑，位置也对不上时间。 */
   animation-name: danmaku-drift;
@@ -581,15 +574,6 @@
   animation-delay: calc(var(--i, 0) * 28ms);
 }
 
-/* 主按钮按下：缩到 0.96 再弹回，给指尖一个回应 */
-.bili-press {
-  transition: transform 120ms var(--ease);
-}
-
-.bili-press:active {
-  transform: scale(0.96);
-}
-
 /* 播放器里的滑杆：系统默认那根又粗又黑，和 B 站播放器的 2px 细线差得远。
    轨道 2px，圆点 10px，悬停再放大一点。 */
 .bili-range {
@@ -604,7 +588,7 @@
 .bili-range::-webkit-slider-runnable-track {
   height: 2px;
   border-radius: 999px;
-  background: rgb(255 255 255 / 0.28);
+  background: var(--range-track, var(--ga6));
 }
 
 .bili-range::-webkit-slider-thumb {
@@ -614,7 +598,7 @@
   margin-top: -4px;
   border: none;
   border-radius: 999px;
-  background: #fff;
+  background: var(--range-thumb, var(--accent-strong));
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
   transition: transform 120ms var(--ease);
 }
@@ -627,7 +611,7 @@
 .bili-range::-moz-range-track {
   height: 2px;
   border-radius: 999px;
-  background: rgb(255 255 255 / 0.28);
+  background: var(--range-track, var(--ga6));
 }
 
 .bili-range::-moz-range-thumb {
@@ -635,8 +619,69 @@
   height: 10px;
   border: none;
   border-radius: 999px;
-  background: #fff;
+  background: var(--range-thumb, var(--accent-strong));
 }
+
+.danmaku-settings-portal {
+  --dm-text: var(--text-1);
+  --dm-secondary: var(--text-2);
+  --dm-surface: var(--panel);
+  --dm-fill: var(--panel-raised);
+  --dm-line: var(--line);
+  --dm-hover: var(--ga2);
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+.danmaku-settings-portal[data-cinema="true"] {
+  --dm-text: white;
+  --dm-secondary: rgb(255 255 255 / 80%);
+  --dm-surface: #202226;
+  --dm-fill: rgb(255 255 255 / 10%);
+  --dm-line: rgb(255 255 255 / 16%);
+  --dm-hover: rgb(255 255 255 / 26%);
+  --range-track: #fff;
+  --range-thumb: #fff;
+}
+.danmaku-settings-portal [role="dialog"] {
+  pointer-events: auto;
+  max-height: min(390px, calc(100dvh - 24px));
+  color: var(--dm-text);
+  background: var(--dm-surface);
+  border-color: var(--dm-line);
+  overscroll-behavior: contain;
+}
+.danmaku-settings-panel {
+  display: grid;
+  gap: 7px;
+  padding: 0 12px 12px;
+}
+.danmaku-settings-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--dm-surface);
+  border-bottom: 1px solid var(--dm-line);
+  padding: 7px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.danmaku-settings-title button { display: grid; place-items: center; width: 28px; height: 28px; }
+.danmaku-setting-choice {
+  flex: 1;
+  padding-block: 6px;
+  border-radius: 4px;
+  background: var(--dm-fill);
+  color: var(--dm-secondary);
+  font-size: 12px;
+  line-height: 1;
+}
+.danmaku-setting-choice:hover { background: var(--dm-hover); }
+.danmaku-setting-choice[aria-pressed="true"] { background: var(--accent); color: white; }
 
 .bili-tri-btn {
   user-select: none;
@@ -810,26 +855,6 @@
   color: var(--accent);
 }
 
-/* 全局弹幕带：从右向左匀速穿过窗口顶部 */
-.bili-strip-item {
-  left: 100%;
-  /* 单程：条目的生命周期由组件按时间收走，无限循环会让动画与时间脱节 */
-  animation-name: bili-strip-drift;
-  animation-timing-function: linear;
-  animation-iteration-count: 1;
-  animation-fill-mode: both;
-  will-change: transform;
-}
-
-@keyframes bili-strip-drift {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(-190vw);
-  }
-}
-
 /* 搜索建议下拉：从输入框下方展开，带一点向下的滑入 */
 @keyframes bili-suggest-in {
   from { opacity: 0; transform: translateY(-4px); }
@@ -881,7 +906,7 @@
  * 密集网格会晃得人眼晕。视频网站的做法是封面内容动，卡片框不动。
  */
 .bili-card-cover {
-  transition: transform 260ms var(--ease);
+  transition: transform 260ms var(--ease), opacity 150ms var(--ease);
   /* 图片解码前是透明的，不铺底色就是一排白块。 */
   background: var(--panel-raised);
 }
@@ -889,6 +914,11 @@
 /* 所有封面（网格、右栏推荐、播放条）在图片到之前都铺这层灰。 */
 .cover-frame {
   background: var(--panel-raised);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cover-frame:not(.bili-card-cover) { transition: opacity 150ms var(--ease); }
+  .cover-frame[data-cover-loading] { opacity: 0; }
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -1001,14 +1031,12 @@ button:hover > .bili-channel-icon {
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 }
 
-/* ── 基础交互兜底 ─────────────────────────────────────
- * 审计发现 72 个按钮没有悬停或按下反馈，点了没反应等于「死的」。
- * 与其逐个补 class，不如在按钮这一层统一给：指针手型 + 按下回弹。
- * 需要更精细反馈的地方仍然用 .bili-press / .bili-icon-hover 覆盖。
- */
-button:not(:disabled),
-[role='button'] {
+button:where(:not(:disabled)),
+:where([role='button']) {
   cursor: pointer;
+}
+
+:where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press)) {
   transition:
     transform 160ms var(--spring),
     color 160ms var(--ease),
@@ -1017,9 +1045,14 @@ button:not(:disabled),
     opacity 160ms var(--ease);
 }
 
-button:not(:disabled):active,
-[role='button']:active {
-  transform: scale(0.97);
+@media (prefers-reduced-motion: no-preference) {
+  :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press)):active {
+    transform: scale(0.97);
+  }
+
+  .press-cover:active > .bili-card-cover {
+    transform: scale(1.015);
+  }
 }
 
 button:disabled {
@@ -1127,4 +1160,35 @@ select:focus-visible {
 .text-page-meta {
   font-size: 12.5px;
   line-height: 18px;
+}
+
+.lyrics-mask {
+  -webkit-mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
+}
+
+@keyframes modal-panel-in {
+  from { opacity: 0; transform: scale(0.98); }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+@keyframes floating-panel-in {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes spin-slow {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .modal-panel { animation: modal-panel-in 180ms var(--ease); }
+  .toast-in { animation: toast-in 180ms var(--ease); }
+  .floating-panel,
+  [data-watch-controls] > [data-watch-menu] > div {
+    animation: floating-panel-in 150ms var(--ease);
+  }
+  .spin-slow { animation: spin-slow 22s linear infinite; }
 }

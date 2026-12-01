@@ -1,4 +1,4 @@
-[data-watch-player], .watch-dm-toolbar, .watch-dm-portal {
+[data-watch-player], .watch-dm-toolbar {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
@@ -104,20 +104,12 @@
   flex: none;
   color: var(--text-2);
   --dm-text: var(--text-1);
-  --dm-secondary: var(--text-2);
-  --dm-surface: var(--panel);
   --dm-fill: var(--panel-raised);
-  --dm-line: var(--line);
-  --dm-hover: var(--ga2);
 }
 .watch-dm-tools[data-cinema="true"] {
   color: rgb(255 255 255 / 92%);
   --dm-text: white;
-  --dm-secondary: rgb(255 255 255 / 80%);
-  --dm-surface: #202226;
   --dm-fill: rgb(255 255 255 / 10%);
-  --dm-line: rgb(255 255 255 / 16%);
-  --dm-hover: rgb(255 255 255 / 26%);
 }
 .watch-dm-toggle, .watch-dm-settings {
   display: inline-flex;
@@ -154,42 +146,8 @@
 }
 .watch-dm-toggle[aria-pressed="true"] .watch-dm-indicator { background: var(--accent-strong); }
 .watch-dm-toggle[aria-pressed="true"] .watch-dm-indicator::after { transform: translateX(10px); }
-.watch-dm-portal {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  pointer-events: none;
-}
-/* 脱离正文滚动区域，靠近窗口顶边时也能盖住应用顶栏。 */
-.watch-dm-portal [role="dialog"] {
-  pointer-events: auto;
-  max-height: min(390px, calc(100dvh - 24px));
-  color: var(--dm-text);
-  background: var(--dm-surface);
-  border-color: var(--dm-line);
-  overscroll-behavior: contain;
-}
-.watch-dm-panel {
-  display: grid;
-  gap: 7px;
-  padding: 0 12px 12px;
-}
-.watch-dm-title {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--dm-surface);
-  border-bottom: 1px solid var(--dm-line);
-  padding: 7px 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-.watch-dm-title button { display: grid; place-items: center; width: 28px; height: 28px; }
 .watch-composer {
-  border: 1px solid var(--dm-line, var(--line));
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--panel-raised);
   overflow: hidden;
@@ -200,12 +158,15 @@
   border-radius: 0;
   background: transparent;
 }
-.watch-composer button[aria-label="发送"] {
+.watch-composer button[aria-label="发送"],
+.watch-cinema-discussion button[aria-label="发送"] {
   width: auto;
+  min-width: 48px;
   padding: 0 12px;
-  border-radius: 0;
+  white-space: nowrap;
   font-size: 12px;
 }
+.watch-composer button[aria-label="发送"] { border-radius: 0; }
 .watch-composer button[aria-label="发送"]:disabled {
   color: var(--text-3);
   background: transparent;

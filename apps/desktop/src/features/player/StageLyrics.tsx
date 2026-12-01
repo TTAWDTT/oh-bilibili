@@ -115,7 +115,7 @@ export function StageLyrics({
             }
           }
         }}
-        className="no-scrollbar lyrics-mask relative min-h-0 flex-1 overflow-y-auto px-3 pb-16 pt-12 outline-none"
+        className="selectable no-scrollbar lyrics-mask relative min-h-0 flex-1 overflow-y-auto px-3 pb-16 pt-12 outline-none"
       >
         {lines.map((line, index) => {
           if (!line.text.trim()) return null
@@ -131,7 +131,9 @@ export function StageLyrics({
               ref={(node) => {
                 rows.current[index] = node
               }}
-              onClick={() => {
+              onClick={(event) => {
+                const selection = window.getSelection()
+                if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
                 onSeek(line.at_ms)
                 setFollowing(true)
               }}
