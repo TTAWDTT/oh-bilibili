@@ -20,6 +20,7 @@ import { StageLyrics } from './StageLyrics'
 import { useStageCoverMorph } from './stageCoverMorph'
 import { Transport } from './Transport'
 import { VolumeControl } from './VolumeControl'
+import { AudioEffectsButton } from './AudioEffectsButton'
 
 /**
  * 整屏舞台。播放时点封面进入，退出后回到列表。
@@ -328,6 +329,7 @@ export function StageView() {
 
         <div className="mt-3 flex shrink-0 items-center justify-center gap-1 sm:gap-3">
           <Transport stage />
+          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
           <span className="ml-1 sm:ml-3">
             <VolumeControl compact />
           </span>

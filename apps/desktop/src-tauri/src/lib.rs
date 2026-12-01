@@ -687,8 +687,21 @@ async fn player_replay(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_speed(engine: tauri::State<'_, Arc<Engine>>, speed: f32) -> PlayerSnapshot {
-    engine.set_speed(speed)
+fn player_speed(engine: tauri::State<'_, Arc<Engine>>, speed: f32, import_default: Option<bool>) -> Result<PlayerSnapshot, WireError> {
+    if import_default == Some(true) {
+        engine.import_default_speed(speed)
+    } else {
+        engine.set_speed(speed)
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn player_audio_effect(
+    engine: tauri::State<'_, Arc<Engine>>,
+    effect: bilimusic_core::wire::AudioEffect,
+    enabled: bool,
+) -> Result<PlayerSnapshot, WireError> {
+    engine.set_audio_effect(effect, enabled)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1600,6 +1613,7 @@ pub fn run() {
             player_replay,
             player_volume,
             player_speed,
+            player_audio_effect,
             player_repeat,
             player_sleep,
             player_shuffle,

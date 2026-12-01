@@ -5,6 +5,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+mod effects;
 mod indexed_mp4;
 pub mod player;
 pub use player::{probe_audio, Player};

@@ -30,6 +30,8 @@ export type PlayerSnapshot = {
   duration_ms: number
   volume: number
   speed: number
+  normalize: boolean
+  voice: boolean
   repeat: RepeatMode
   shuffle: boolean
   quality_kbps: number | null

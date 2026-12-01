@@ -11,6 +11,7 @@ import { playbackSubtitle, useIsListening, useHasSession, usePlayerStore } from 
 import { rememberStageOrigin } from './stageCoverMorph'
 import { Transport } from './Transport'
 import { VolumeControl } from './VolumeControl'
+import { AudioEffectsButton } from './AudioEffectsButton'
 import { SleepTimerButton } from './sleepTimer'
 
 function RailToggle({
@@ -197,6 +198,7 @@ export function PlayerBar() {
         <span className="hidden md:block">
           <RailToggle tab="lyrics" active={rail === 'lyrics'} enabled={track !== null} />
         </span>
+        <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
         <SleepTimerButton />
         <RailToggle tab="queue" active={rail === 'queue'} count={queued} enabled={queued > 0} />
       </div>

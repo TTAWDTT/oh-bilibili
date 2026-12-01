@@ -21,6 +21,7 @@ import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingS
 import { usePlayerStore } from '../player/playerStore'
 import { MediaButton } from '../player/MediaButton'
 import { VolumeControl } from '../player/VolumeControl'
+import { AudioEffectsButton } from '../player/AudioEffectsButton'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -2151,6 +2152,7 @@ export function WatchPlayer({
             ) : null}
           </div>
 
+          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
           {/* B 站播放器在这两个位置摆的是「网页全屏」和「全屏」。
               桌面端也保留这个层次：前者只铺满窗口，后者再进系统全屏。 */}
           <button
