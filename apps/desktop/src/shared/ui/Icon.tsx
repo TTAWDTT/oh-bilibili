@@ -21,6 +21,13 @@ const ICONS = {
   libraryRecord: 'library-record',
   downloadTray: 'download-tray',
   settingsDial: 'settings-dial',
+  audioSliders: (
+    <g strokeWidth="1.85">
+      <path d="M3 7.5h4m5.5 0H21M3 16.5h9m5.5 0H21" />
+      <circle cx="9.7" cy="7.5" r="2.6" />
+      <circle cx="14.7" cy="16.5" r="2.6" />
+    </g>
+  ),
   uploadCloud: 'upload-cloud',
   shopParcel: 'shop-parcel',
   comicBook: 'comic-book',

@@ -19,7 +19,7 @@ export function AudioEffectsButton({ labeled = false }: { labeled?: boolean }) {
         onClick={() => setOpen(true)}
         className={`t press flex h-7 shrink-0 items-center justify-center rounded-[4px] hover:text-[var(--accent)] ${labeled ? 'w-full gap-2' : 'w-7'}`}
       >
-        <Icon name="settingsDial" size={16} />
+        <Icon name="audioSliders" size={16} />
         {labeled && <span>声音设置</span>}
       </button>
       <Modal open={open} onClose={() => setOpen(false)} title="声音设置" description={null} width="max-w-xs">

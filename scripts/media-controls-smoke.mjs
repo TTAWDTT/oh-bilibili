@@ -80,6 +80,16 @@ export async function checkMediaControls(page, web, wait, check) {
         return thumb.left >= popup.left && thumb.right <= popup.right && popup.left >= frame.left && popup.right <= frame.right
       })()`))
     }
+    if (width === 380) {
+      await page.evaluate(`(${watchPanel}).querySelector('[role=slider]').focus()`)
+      await page.keyEvent({type:'keyDown', key:'Tab', code:'Tab', windowsVirtualKeyCode:9})
+      await page.keyEvent({type:'keyUp', key:'Tab', code:'Tab', windowsVirtualKeyCode:9})
+      check('窄窗可用 Tab 进入单色的声音设置', await page.evaluate(`(() => {
+        const button = (${watchPanel}).querySelector('button[aria-label="声音设置"]')
+        return document.activeElement === button && getComputedStyle(button).visibility === 'visible'
+          && !!button.querySelector('svg') && !button.querySelector('img')
+      })()`))
+    }
     check(`${width} 像素下字幕避开时间轴，并保留切集和全屏`, await page.evaluate(`(() => {
       const row = ${watch}.getBoundingClientRect(), frame = document.querySelector('[data-watch-player]').getBoundingClientRect()
       const caption = document.querySelector('.watch-subtitle').getBoundingClientRect(), slider = document.querySelector('.watch-timeline').getBoundingClientRect()
