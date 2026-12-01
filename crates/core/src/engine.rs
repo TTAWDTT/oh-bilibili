@@ -1583,6 +1583,27 @@ mod queue_restore_tests {
     }
 
     #[test]
+    fn 收件箱追加队列去重并保留当前曲目的续播点() {
+        let current = track("BV1");
+        let next = track("BV2");
+        let last = track("BV3");
+        let saved = SavedQueue::new(std::slice::from_ref(&current));
+        let engine = Engine::new(&saved.db()).unwrap();
+        engine.set_shuffle(true);
+        let queue = engine.queue_append(vec![next.clone(), current.clone(), next.clone(), last.clone()]);
+        assert_eq!(queue.items, [current.clone(), next.clone(), last]);
+        assert_eq!(queue.index, Some(0));
+        assert_eq!(engine.track_of(&next.key).unwrap(), next);
+        assert!(engine.snapshot().shuffle);
+        assert_eq!(engine.snapshot().phase, "idle");
+        drop(engine);
+        let restored = Engine::new(&saved.db()).unwrap();
+        assert_eq!(restored.queue_view().items, queue.items);
+        assert_eq!(restored.snapshot().track, Some(current));
+        assert_eq!(restored.snapshot().position_ms, 65_000);
+    }
+
+    #[test]
     fn 播放前重排其他曲目保持续播点() {
         let a = track("BV1");
         let b = track("BV2");
@@ -4276,6 +4297,19 @@ impl Engine {
     fn tracks_for(&self, keys: &[String]) -> Vec<Track> {
         let known = lock(&self.known);
         keys.iter().filter_map(|k| known.get(k).cloned()).collect()
+    }
+
+    pub fn queue_append(&self, tracks: Vec<Track>) -> QueueView {
+        let mut queue = lock(&self.queue);
+        for track in tracks {
+            if queue.entry_id_of(track.key.as_opaque()).is_none() {
+                self.remember_persisted(&track);
+                queue.push_back(track);
+            }
+        }
+        drop(queue);
+        self.persist_queue();
+        self.queue_view()
     }
 
     /// 从队列里移除一首。移除的是当前项时，光标落到原位置的下一首。

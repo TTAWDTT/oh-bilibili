@@ -38,8 +38,10 @@ export type View =
   | { kind: 'profile' }
   | { kind: 'settings' }
 
-export type DynamicTab = 'all' | 'video' | 'opus'
+export type DynamicTab = 'all' | 'video' | 'opus' | 'inbox'
+export type InboxFilters = { unread: boolean; duration: string; category: string; season: string }
 export type DynamicReturn = {
+  inboxFilters?: InboxFilters
   tab: DynamicTab
   /** 当时选中的作者；返回时要还原同一个筛选。 */
   author: number | null

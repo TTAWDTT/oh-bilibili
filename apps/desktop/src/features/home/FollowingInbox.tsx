@@ -1,0 +1,176 @@
+import { useEffect, useState, type MouseEvent } from 'react'
+import type { InboxFilters } from '../../app/appStore'
+import { toastDone, toastFailure } from '../../app/notice'
+import { inboxGroups, readPosts, trackFromPost } from './followingInboxModel'
+import { toWireError } from '../../shared/lib/errors'
+import { formatDuration } from '../../shared/lib/format'
+import * as ipc from '../../shared/lib/ipc'
+import { Avatar } from '../../shared/ui/Avatar'
+import { Cover } from '../../shared/ui/Cover'
+import { usePlayerStore } from '../player/playerStore'
+
+const initialFilters: InboxFilters = { unread: false, duration: '', category: '', season: '' }
+const button = 't min-h-8 rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2.5 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50'
+const active = 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+const tagsByKey = new Map<string, ipc.InboxTags>()
+
+export function FollowingInbox({ account, items, restored, onOpen }: {
+  account: number | null
+  items: ipc.DynamicItem[]
+  restored: InboxFilters | undefined
+  onOpen: (item: ipc.DynamicItem, event: MouseEvent<HTMLButtonElement>, visible: ipc.DynamicItem[], filters: InboxFilters) => void
+}) {
+  const storageKey = 'bilimusic.followingInbox.read.' + (account ?? 'guest')
+  const [read, setRead] = useState(() => readPosts(storageKey))
+  const [filters, setFilters] = useState(restored ?? initialFilters)
+  const [expanded, setExpanded] = useState(Boolean(restored?.category || restored?.season))
+  const [selecting, setSelecting] = useState(false)
+  const [selected, setSelected] = useState(new Set<string>())
+  const [busy, setBusy] = useState(false)
+  const [tags, setTags] = useState(() => new Map(tagsByKey))
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const keys = items.map((item) => item.bvid).join(',')
+
+  useEffect(() => {
+    if (!expanded || !keys) return
+    let closed = false
+    setFailed(false)
+    async function loadTags() {
+      for (const key of keys.split(',')) {
+        if (closed) return
+        const existing = tagsByKey.get(key)
+        try {
+          const detail = existing ?? await ipc.inboxTags(key)
+          if (closed) return
+          tagsByKey.set(key, detail)
+          setTags((prev) => prev.get(key) === detail ? prev : new Map(prev).set(key, detail))
+        } catch (cause) {
+          if (closed) return
+          setFailed(true)
+          if (toWireError(cause).class === 'rate_limited') return
+        }
+      }
+    }
+    void loadTags()
+    return () => { closed = true }
+  }, [expanded, keys, attempt])
+
+  const { groups, categories, seasons } = inboxGroups(items, read, filters, tags)
+  const visible = [...groups.values()].flat()
+  const picked = visible.filter((item) => selected.has(item.bvid))
+  const allPicked = visible.length > 0 && picked.length === visible.length
+  const tagsMissing = items.some((item) => !tags.has(item.bvid))
+
+  function changeFilter(field: keyof InboxFilters, value: string | boolean) {
+    setFilters({ ...filters, [field]: value })
+    setSelected(new Set())
+  }
+
+  function markRead(posts: ipc.DynamicItem[]) {
+    const next = new Set([...read, ...posts.map((item) => item.bvid)])
+    setRead(next)
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...next]))
+    } catch (cause) {
+      toastFailure('保存已看记录', cause)
+    }
+  }
+
+  async function addPicked(destination: 'queue' | 'later') {
+    setBusy(true)
+    try {
+      if (destination === 'queue') {
+        const queue = await ipc.queueAppend(picked.map(trackFromPost))
+        usePlayerStore.setState({ queue })
+      } else {
+        for (const post of picked) {
+          await ipc.watchLaterSet(post.bvid, true)
+          setSelected((prev) => {
+            const next = new Set(prev)
+            next.delete(post.bvid)
+            return next
+          })
+        }
+      }
+      setSelected(new Set())
+      setSelecting(false)
+      toastDone(destination === 'queue' ? '已加入听视频队列' : '已加入稍后再看')
+    } catch (cause) {
+      toastFailure(destination === 'queue' ? '加入听视频队列' : '加入稍后再看', cause)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section aria-label="投稿收件箱" className="min-w-0 space-y-3">
+    <div className="rounded-[6px] bg-[var(--panel)] p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={button + (filters.unread ? ' ' + active : '')}
+          disabled={busy} aria-pressed={filters.unread} onClick={() => changeFilter('unread', !filters.unread)}>只看未看</button>
+        <select aria-label="投稿时长" className={button} value={filters.duration} disabled={busy}
+          onChange={(event) => changeFilter('duration', event.target.value)}>
+          <option value="">全部时长</option><option value="short">10 分钟以下</option>
+          <option value="medium">10 至 30 分钟</option><option value="long">30 分钟及以上</option>
+        </select>
+        <button type="button" className={button} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>分区与合集</button>
+        <button type="button" className={button + ' ml-auto'} aria-pressed={selecting} disabled={busy}
+          onClick={() => { setSelecting(!selecting); setSelected(new Set()) }}>{selecting ? '取消多选' : '多选'}</button>
+      </div>
+      {expanded && <div className="mt-2 flex flex-wrap items-center gap-2">
+        <select aria-label="投稿分区" className={button + ' max-w-full'} value={filters.category} disabled={busy}
+          onChange={(event) => changeFilter('category', event.target.value)}>
+          <option value="">全部分区</option>{[...categories].sort().map((name) => <option key={name}>{name}</option>)}
+        </select>
+        <select aria-label="所属合集" className={button + ' max-w-full'} value={filters.season} disabled={busy}
+          onChange={(event) => changeFilter('season', event.target.value)}>
+          <option value="">全部合集</option><option value="none">无合集</option>
+          {[...seasons].map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+        </select>
+        {failed ? <button type="button" className={button} onClick={() => setAttempt(attempt + 1)}>重试未取到的资料</button>
+          : tagsMissing && <span role="status" className="text-[12px] text-[var(--text-3)]">正在读取投稿资料…</span>}
+      </div>}
+      {selecting && <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2">
+        <label className="flex items-center gap-1.5 text-[12.5px]">
+          <input type="checkbox" aria-label="全选当前投稿" checked={allPicked} disabled={busy || !visible.length}
+            onChange={() => setSelected(allPicked ? new Set() : new Set(visible.map((item) => item.bvid)))} />
+          {picked.length ? '已选 ' + picked.length : '全选'}
+        </label>
+        <button type="button" className={button} disabled={!picked.length || busy}
+          onClick={() => { markRead(picked); setSelected(new Set()); setSelecting(false) }}>标为已看</button>
+        <button type="button" className={button} disabled={!picked.length || busy} onClick={() => void addPicked('later')}>稍后再看</button>
+        <button type="button" className={button} disabled={!picked.length || busy} onClick={() => void addPicked('queue')}>加入听视频队列</button>
+      </div>}
+    </div>
+    {[...groups].map(([mid, posts]) => <section key={mid} aria-label={posts[0]!.author + '的投稿'} className="rounded-[6px] bg-[var(--panel)] px-3">
+      <header className="flex items-center gap-2 border-b border-[var(--line)] py-2.5">
+        <Avatar src={posts[0]!.face} alt="" size={28} />
+        <h3 className="min-w-0 truncate text-[14px] font-medium">{posts[0]!.author}</h3>
+        <span className="ml-auto shrink-0 text-[12px] text-[var(--text-3)]">{posts.filter((post) => !read.has(post.bvid)).length} 条未看</span>
+      </header>
+      {posts.map((item) => <div key={item.id} data-dynamic-id={item.id} className="flex items-center gap-2 py-2">
+        {selecting && <input type="checkbox" aria-label={'选择 ' + item.title} checked={selected.has(item.bvid)} disabled={busy}
+          onChange={() => {
+            const next = new Set(selected)
+            if (next.has(item.bvid)) next.delete(item.bvid)
+            else next.add(item.bvid)
+            setSelected(next)
+          }} />}
+        <button type="button" data-dynamic-open="video" className="group flex min-w-0 flex-1 items-center gap-3 text-left"
+          onClick={(event) => { markRead([item]); onOpen(item, event, visible, filters) }}>
+          <Cover cover={item.cover} title={item.title} width={96} className="aspect-video w-[84px] shrink-0 rounded-[4px] sm:w-[108px]" />
+          <span className="min-w-0">
+            <span className="line-clamp-2 text-[14px] leading-5 text-[var(--text-1)] group-hover:text-[var(--accent)]">
+              {!read.has(item.bvid) && <span aria-label="未看" className="mr-1.5 inline-block size-1.5 align-middle rounded-full bg-[var(--accent)]" />}
+              {item.title}
+            </span>
+            <span className="mt-1 block truncate text-[12px] text-[var(--text-3)]">{item.pub_time} · {formatDuration(item.duration_ms)}</span>
+          </span>
+        </button>
+      </div>)}
+    </section>)}
+    {!visible.length && <p className="rounded-[6px] bg-[var(--panel)] py-8 text-center text-[13px] text-[var(--text-3)]">
+      {expanded && tagsMissing && !failed && (filters.season || filters.category) ? '正在筛选投稿…' : '没有符合条件的投稿'}
+    </p>}
+  </section>
+}
