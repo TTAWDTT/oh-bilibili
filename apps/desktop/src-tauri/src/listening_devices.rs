@@ -1,0 +1,248 @@
+use std::sync::{Arc, Mutex};
+
+use bilimusic_core::engine::{Engine, OutputRoute};
+use bilimusic_core::wire::{PlayMode, PlayerSnapshot, WireError};
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn listen_route_start(callback: extern "C" fn(u32)) -> i32;
+    fn listen_awake_create() -> u32;
+    fn listen_awake_release(assertion: u32);
+}
+
+fn headphones(kind: u32) -> Option<bool> {
+    match kind {
+        0 => None,
+        1 => Some(true),
+        _ => Some(false),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn watch_output(engine: Arc<Engine>) {
+    use std::sync::{mpsc, OnceLock};
+    static ROUTES: OnceLock<mpsc::Sender<u32>> = OnceLock::new();
+    extern "C" fn notify(route: u32) {
+        if let Some(queue) = ROUTES.get() {
+            let _ = queue.send(route);
+        }
+    }
+    let (sender, receiver) = mpsc::channel();
+    if ROUTES.set(sender).is_err() {
+        return;
+    }
+    let status = unsafe { listen_route_start(notify) };
+    if status != 0 {
+        eprintln!("系统输出设备通知注册失败：{status}");
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut route = OutputRoute::default();
+        for event in receiver {
+            route.apply(headphones(event), &engine);
+        }
+    });
+}
+
+#[cfg(any(windows, test))]
+struct EndpointEvent {
+    id: Option<Vec<u16>>,
+    lost: bool,
+}
+
+#[cfg(any(windows, test))]
+impl EndpointEvent {
+    fn update(self, current: &mut Option<Vec<u16>>) -> bool {
+        if self.lost {
+            if self.id != *current || current.is_none() {
+                return false;
+            }
+            *current = None;
+        } else {
+            *current = self.id;
+        }
+        true
+    }
+}
+
+#[cfg(windows)]
+pub fn watch_output(engine: Arc<Engine>) {
+    use std::sync::{mpsc, OnceLock};
+    extern "C" {
+        fn listen_route_start(callback: extern "C" fn(*const u16, usize, bool)) -> i32;
+        fn listen_endpoint_kind(id: *const u16) -> u32;
+    }
+    static ENDPOINTS: OnceLock<mpsc::Sender<EndpointEvent>> = OnceLock::new();
+    extern "C" fn notify(id: *const u16, len: usize, lost: bool) {
+        let endpoint = if id.is_null() {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts(id, len + 1) }.to_vec())
+        };
+        if let Some(queue) = ENDPOINTS.get() {
+            let _ = queue.send(EndpointEvent { id: endpoint, lost });
+        }
+    }
+    let (sender, receiver) = mpsc::channel();
+    if ENDPOINTS.set(sender).is_err() {
+        return;
+    }
+    let status = unsafe { listen_route_start(notify) };
+    if status != 0 {
+        eprintln!("系统输出设备通知注册失败：{status}");
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut route = OutputRoute::default();
+        let mut current = None;
+        for event in receiver {
+            if !event.update(&mut current) {
+                continue;
+            }
+            let id = current.as_ref().map_or(std::ptr::null(), |id| id.as_ptr());
+            route.apply(headphones(unsafe { listen_endpoint_kind(id) }), &engine);
+        }
+    });
+}
+
+#[derive(Default)]
+pub struct ListenPower(Mutex<PowerState>);
+
+#[derive(Default)]
+struct PowerState {
+    enabled: bool,
+    assertion: u32,
+}
+
+impl ListenPower {
+    pub fn new(engine: &Engine) -> Self {
+        let enabled = engine.listen_awake_preference(None).unwrap_or(false);
+        Self(Mutex::new(PowerState {
+            enabled,
+            assertion: 0,
+        }))
+    }
+
+    pub fn preference(&self, engine: &Engine, enabled: Option<bool>) -> Result<bool, WireError> {
+        let mut state = self.0.lock().unwrap();
+        if let Some(enabled) = enabled {
+            state.enabled = engine.listen_awake_preference(Some(enabled))?;
+            state.apply(&engine.snapshot());
+        }
+        Ok(state.enabled)
+    }
+
+    pub fn update(&self, snapshot: &PlayerSnapshot) {
+        self.0.lock().unwrap().apply(snapshot);
+    }
+}
+
+impl PowerState {
+    fn apply(&mut self, snapshot: &PlayerSnapshot) {
+        let active =
+            self.enabled && snapshot.mode == PlayMode::Listen && snapshot.phase == "playing";
+        #[cfg(target_os = "macos")]
+        match (active, self.assertion) {
+            (true, 0) => self.assertion = unsafe { listen_awake_create() },
+            (false, id) if id != 0 => {
+                unsafe { listen_awake_release(id) };
+                self.assertion = 0;
+            }
+            _ => {}
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (active, self.assertion);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losing_the_only_windows_endpoint_clears_the_route_once() {
+        let mut current = None;
+        let headphone = Some(vec![1, 0]);
+        let other = Some(vec![2, 0]);
+        assert!(EndpointEvent {
+            id: headphone.clone(),
+            lost: false
+        }
+        .update(&mut current));
+        assert!(!EndpointEvent {
+            id: other,
+            lost: true
+        }
+        .update(&mut current));
+        assert_eq!(current, headphone);
+        assert!(EndpointEvent {
+            id: headphone.clone(),
+            lost: true
+        }
+        .update(&mut current));
+        assert_eq!(current, None);
+        assert!(!EndpointEvent {
+            id: headphone.clone(),
+            lost: true
+        }
+        .update(&mut current));
+        assert!(EndpointEvent {
+            id: headphone.clone(),
+            lost: false
+        }
+        .update(&mut current));
+        assert_eq!(current, headphone);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "需要 Mac 声卡与系统电源管理"]
+    fn listening_assertion_reaches_power_management_and_releases_on_pause() {
+        let dir =
+            std::env::temp_dir().join(format!("oh-bili-listening-power-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.sqlite");
+        let engine = Engine::new(&path).unwrap();
+        let mut power = PowerState::default();
+        let mut snap = engine.snapshot();
+        snap.phase = "playing".into();
+        snap.mode = PlayMode::Listen;
+        power.apply(&snap);
+        assert_eq!(power.assertion, 0);
+        power.enabled = true;
+        power.apply(&snap);
+        assert_ne!(power.assertion, 0);
+        let holds_assertion = || {
+            let pm = std::process::Command::new("/usr/bin/pmset")
+                .args(["-g", "assertions"])
+                .output()
+                .unwrap();
+            assert!(pm.status.success());
+            let own = format!("pid {}(", std::process::id());
+            String::from_utf8_lossy(&pm.stdout).lines().any(|line| {
+                line.contains(&own)
+                    && line.contains("PreventUserIdleSystemSleep")
+                    && line.contains("oh-bilibili audio playback")
+            })
+        };
+        assert!(holds_assertion());
+        snap.phase = "paused".into();
+        power.apply(&snap);
+        assert_eq!(power.assertion, 0);
+        assert!(!holds_assertion());
+        snap.phase = "playing".into();
+        snap.mode = PlayMode::Watch;
+        power.apply(&snap);
+        assert_eq!(power.assertion, 0);
+        let settings = ListenPower::new(&engine);
+        assert!(!settings.preference(&engine, None).unwrap());
+        settings.preference(&engine, Some(true)).unwrap();
+        drop(engine);
+        let restored = Engine::new(&path).unwrap();
+        assert!(ListenPower::new(&restored)
+            .preference(&restored, None)
+            .unwrap());
+        drop(restored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
