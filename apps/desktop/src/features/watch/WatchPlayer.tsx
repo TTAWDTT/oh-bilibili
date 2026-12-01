@@ -11,6 +11,7 @@ import { watchUrl } from './watchUrl'
 import { canvasPng, recentQuotes, thumbnailOf } from './highlightFrame'
 import { HighlightCapture, type HighlightDraft } from './HighlightCapture'
 import { chaptersFrom, type Chapter } from '../../shared/lib/chapters'
+import type { SubtitleBounds } from '../player/danmakuSubtitles'
 import { DanmakuField } from '../player/DanmakuField'
 import { filterDanmaku } from '../player/danmakuFilter'
 import type { DanmakuItem } from '../player/DanmakuField'
@@ -392,6 +393,7 @@ export function WatchPlayer({
 
   const speed = usePlayerStore((state) => state.snapshot?.speed ?? 1)
   const setSpeed = usePlayerStore((state) => state.setSpeed)
+  const preferDanmaku = useDanmakuSettings((s) => s.preferDanmaku)
   const danmakuOn = useDanmakuSettings((s) => s.enabled)
   const danmakuOpacity = useDanmakuSettings((s) => s.opacity)
   const danmakuSize = useDanmakuSettings((s) => s.size)
@@ -955,6 +957,26 @@ export function WatchPlayer({
     return hit && at <= hit.end_ms ? hit : null
   })()
 
+  const subtitleRef = useRef<HTMLSpanElement>(null)
+  const [subtitleBounds, setSubtitleBounds] = useState<SubtitleBounds | null>(null)
+  const protectSubtitle = !!cue && danmakuOn && !preferDanmaku
+  useLayoutEffect(() => {
+    const frame = frameRef.current
+    const caption = subtitleRef.current
+    if (!protectSubtitle || !frame || !caption) return
+    const measure = () => {
+      const rect = caption.getBoundingClientRect()
+      const origin = frame.getBoundingClientRect()
+      setSubtitleBounds({ left: rect.left - origin.left, right: rect.right - origin.left,
+        top: rect.top - origin.top, bottom: rect.bottom - origin.top })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(caption)
+    observer.observe(frame)
+    return () => observer.disconnect()
+  }, [protectSubtitle, controlsVisible, cinema, osFullscreen])
+
   /** 在途的字幕请求编号。换轨、换 P 或再取一次时作废旧响应，迟到的默认轨不能盖掉刚选的轨。 */
   const subRequest = useRef(0)
   const loadSubCues = async (lan: string | null): Promise<ipc.SubtitleCue[]> => {
@@ -1270,6 +1292,7 @@ export function WatchPlayer({
         style={mirror ? { transform: 'scaleX(-1)' } : undefined} />
       <DanmakuField
         items={visibleDanmaku}
+        subtitle={protectSubtitle ? subtitleBounds : null}
         position={() => Math.round(localPlayhead())}
         playing={playing}
         enabled={danmakuOn}
@@ -1282,8 +1305,8 @@ export function WatchPlayer({
       />
       {/* 字幕压在画面下缘、控制条之上；关掉字幕就整块不渲染。 */}
       {cue ? (
-        <div className="watch-subtitle pointer-events-none absolute inset-x-0 z-[15] flex justify-center px-4">
-          <span
+        <div className={`watch-subtitle pointer-events-none absolute inset-x-0 flex justify-center px-4 ${danmakuOn && preferDanmaku ? 'z-[9]' : 'z-[15]'}`}>
+          <span ref={subtitleRef}
             className="max-w-[86%] rounded-[3px] bg-black/55 px-2 py-0.5 text-center leading-[1.45] text-white"
           >
             {cue.text}

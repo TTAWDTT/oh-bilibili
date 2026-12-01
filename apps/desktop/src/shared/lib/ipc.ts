@@ -803,8 +803,10 @@ export function following(page: number): Promise<[Followed[], number]> {
 }
 
 /** 稍后再看列表。 */
-export function watchLaterList(): Promise<Track[]> {
-  return call<Track[]>('watch_later_list', {})
+export type WatchLaterEntry = Track & { progress_seconds?: number | null }
+
+export function watchLaterList(): Promise<WatchLaterEntry[]> {
+  return call<WatchLaterEntry[]>('watch_later_list', {})
 }
 
 /** 首页推荐。风控拒绝时返回空列表。 */

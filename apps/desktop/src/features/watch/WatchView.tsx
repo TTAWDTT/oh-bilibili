@@ -1,3 +1,4 @@
+import { rememberFinishedPart } from '../../shared/lib/playbackProgress'
 import { useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '../../app/appStore'
@@ -385,7 +386,8 @@ export function WatchView({
       if (!snap || snap.track?.key !== track.key) return
       if (pageLoading.current || !data) return
       const no = data.current_page
-      if (snap.phase === 'ended') {
+      if (snap.phase === 'ended' && (!snap.page || snap.page.no === no)) {
+        rememberFinishedPart(track.key, no)
         clearPagePos(track.key, no)
         return
       }
@@ -397,8 +399,12 @@ export function WatchView({
       if (duration > 0 && at > duration - 10_000) return
       savePagePos(track.key, no, at)
     }
+    const unsubscribe = usePlayerStore.subscribe(({ snapshot }, previous) => {
+      if (snapshot?.phase === 'ended' && previous.snapshot?.phase !== 'ended') save()
+    })
     const timer = window.setInterval(save, 5000)
     return () => {
+      unsubscribe()
       window.clearInterval(timer)
       save()
     }

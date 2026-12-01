@@ -1,3 +1,4 @@
+import { isFinished } from '../../shared/lib/playbackProgress'
 import { Icon } from '../../shared/ui/Icon'
 import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone } from '../../app/notice'
@@ -523,9 +524,7 @@ function ProgressLine({ position, duration, finished }: { position: number; dura
 }
 
 /** 进度落在尾部 1 秒内才算播完；没有总时长就没有完成依据。 */
-function isFinished(position: number, duration: number): boolean {
-  return duration > 0 && position >= duration - 1_000
-}
+
 
 function playedClock(ms: number): string {
   return new Date(ms).toLocaleTimeString('zh-CN', {

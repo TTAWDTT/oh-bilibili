@@ -187,6 +187,9 @@ const HISTORY_EPOCH = Date.now()
 const inboxRetry = import.meta.env.DEV && new URLSearchParams(window.location.search).has('inboxRetry')
 let inboxRetryPending = inboxRetry
 const listError = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('listError') : null
+const laterKeys = new Set(CATALOG.slice(0, 9).map((track) => track.key))
+const laterOrganizer = import.meta.env.DEV && new URLSearchParams(location.search).has('laterOrganizer')
+let laterRemoveFailed = false
 const settledListFailures = new Set<string>()
 const followSlow = import.meta.env.DEV && new URLSearchParams(window.location.search).has('followSlow')
 const followFailPage = import.meta.env.DEV
@@ -642,6 +645,10 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         ],
       }
     case 'watch_subtitles':
+      if (new URLSearchParams(location.search).has('subtitlePriority')) return [
+        { at_ms: 0, end_ms: 3000, text: '字幕显示时固定弹幕避开这里' },
+        { at_ms: 4500, end_ms: 15000, text: '这是一句需要在窄窗换行的字幕。'.repeat(4) },
+      ]
       if (args.lan === 'en-US') return [
         { at_ms: 0, end_ms: 2400, text: 'First line' },
         { at_ms: 2600, end_ms: 5200, text: 'Second line' },
@@ -1511,9 +1518,18 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
             : [],
       }
     }
-    case 'watch_later_set':
-      // 预览里不真的写账号的稍后再看，界面会照常弹「已加入稍后再看」。
+    case 'watch_later_set': {
+      const key = str(args, 'key')
+      if (bool(args, 'on')) laterKeys.add(key)
+      else {
+        if (laterOrganizer && !laterRemoveFailed && key === CATALOG[2]!.key) {
+          laterRemoveFailed = true
+          throw fail('internal', '预览服务器暂时未移除这条视频')
+        }
+        laterKeys.delete(key)
+      }
       return null
+    }
     case 'open_external':
       return null
     case 'save_screenshot':
@@ -1724,12 +1740,22 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'space_stat':
       return [36, 1_240_000]
     case 'watch_later_list':
-      return CATALOG.slice(0, 9).map((track, index) =>
-        index === 0 ? eightPartTrack(track) : track,
-      )
+      return [...laterKeys].map((key) => {
+        const track = trackOf(key)
+        if (key === CATALOG[0]!.key) {
+          if (laterOrganizer) return { ...track, pages: 2, progress_seconds: -1 }
+          return eightPartTrack(track)
+        }
+        if (laterOrganizer && key === CATALOG[3]!.key) return { ...track, pages: null, progress_seconds: -1 }
+        const finished = laterOrganizer && (key === CATALOG[1]!.key || key === CATALOG[2]!.key)
+        return { ...track, pages: track.pages ?? 1, progress_seconds: finished ? -1 : 0 }
+      })
     case 'danmaku_send':
       return null
     case 'danmaku_colored': {
+      if (new URLSearchParams(location.search).has('subtitlePriority')) {
+        return Array.from({ length: 5 }, (_, i) => ({ secs: 0, text: `底部弹幕 ${i + 1}`, color: 0xffffff, mode: 4 }))
+      }
       // 造 12 条带时间点的弹幕（第 1~24 秒），用来验证「按时间轴出现」。
       const texts = [
         '爷青回', '这段真的顶', '耳机党狂喜', '循环第 8 遍了', '这就是 B 站',
