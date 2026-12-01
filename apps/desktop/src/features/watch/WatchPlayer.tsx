@@ -24,6 +24,7 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
+import { useTimelineZoom } from './useTimelineZoom'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
 import { filterCues, subtitleLanguage, toBilingualSrt, toPlainText, toSrt } from './subtitleTools'
@@ -882,10 +883,9 @@ export function WatchPlayer({
       void seekTo((localPlayhead() + (action === 'seekBack' ? -5_000 : 30_000)) / duration)
     }
   })
-  const percent = Math.min(100, (now / Math.max(1, duration)) * 100)
-  /** 拖动时进度条与时间跟着指针走，松手才真的落位。 */
-  const shownPercent = scrub === null ? percent : scrub * 100
+  const timeline = useTimelineZoom(duration, `${track.key}/${data.current_page}`, scrub !== null)
   const shownTime = scrub === null ? now : scrub * duration
+  const shownPercent = timeline.ratioAt(shownTime) * 100
   const shownChapter = chapterAt(shownTime)?.title
 
   // 冒烟脚本读的探针。无头预览取不到流，播放时钟始终是 0，seek 之后
@@ -1011,12 +1011,14 @@ export function WatchPlayer({
   /** 进度条悬停预览。整条视频的雪碧图只在第一次悬停时取，平时不发请求。 */
   const [shots, setShots] = useState<ipc.VideoShots | null>(null)
   const shotsAsked = useRef(false)
+  const [hoverAt, setHoverAt] = useState<number | null>(null)
   // 预览图按 P 分，换 P 要重新要；否则悬停显示的是上一集的时间轴。
   useEffect(() => {
     shotsAsked.current = false
     setShots(null)
-  }, [cid])
-  const [hoverAt, setHoverAt] = useState<number | null>(null)
+    setHoverAt(null)
+    setScrub(null)
+  }, [cid, track.key])
   /** 右键菜单的位置；null 表示没开。 */
   const [shotMenu, setShotMenu] = useState<{ x: number; y: number } | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
@@ -1154,7 +1156,15 @@ export function WatchPlayer({
     }
   }
 
-  const previewTime = (hoverAt ?? 0) * duration
+  const heatBySecond = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const line of visibleDanmaku) {
+      const second = Math.floor(line.at / 1000)
+      counts.set(second, (counts.get(second) ?? 0) + 1)
+    }
+    return counts
+  }, [visibleDanmaku])
+  const previewTime = timeline.timeAt(hoverAt ?? 0)
   const previewTile = hoverAt === null ? null : shotAt(Math.floor(previewTime / 1000))
 
   const danmakuTools = (
@@ -1695,10 +1705,11 @@ export function WatchPlayer({
 
         {/* 热度条和进度条各占一层：热度在上、进度条在下，热度不能溢出进度条自己的盒，
             WebKit 不会把命中区给溢出的绝对定位子元素。 */}
-        <div className="watch-timeline relative">
+        <div ref={timeline.timelineRef} className="watch-timeline relative">
           <DanmakuBeats
             items={visibleDanmaku}
-            durationMs={duration}
+            startMs={timeline.start}
+            durationMs={timeline.span}
             enabled={danmakuOn}
             resetKey={data.current_page}
             onSeek={(ms) => {
@@ -1714,7 +1725,8 @@ export function WatchPlayer({
           aria-label="播放进度"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round(shownPercent)}
+          aria-valuenow={Math.round(Math.min(100, 100 * shownTime / Math.max(1, duration)))}
+          title={duration >= 90_000 ? '滚轮缩放进度条，左右键逐秒定位' : undefined}
           aria-valuetext={`${formatTime(shownTime)} / ${formatTime(duration)}`}
           data-scrubbing={scrub !== null}
           tabIndex={0}
@@ -1733,7 +1745,7 @@ export function WatchPlayer({
               /* 不影响拖动 */
             }
             const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
-            setScrub(ratio)
+            setScrub(timeline.timeAt(ratio) / duration)
             setHoverAt(ratio)
             askShots()
           }}
@@ -1742,7 +1754,7 @@ export function WatchPlayer({
             const box = event.currentTarget.getBoundingClientRect()
             const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
             setScrub(null)
-            seekTo(ratio)
+            seekTo(timeline.timeAt(ratio) / duration)
             const inside = event.clientX >= box.left && event.clientX <= box.right &&
               event.clientY >= box.top && event.clientY <= box.bottom
             setHoverAt(inside ? ratio : null)
@@ -1757,24 +1769,24 @@ export function WatchPlayer({
               setHoverAt(null)
             }
           }}
-          // 标成 slider 就必须能被键盘操作：Home/End 跳到两端，
-          // 方向键按 5 秒走。缺这一段，读屏和纯键盘用户完全拖不动进度。
           onKeyDown={(event) => {
             if (!duration) return
             const step = event.shiftKey ? 30_000 : 5_000
-            const at = localPlayhead()
+            const fineStep = duration >= 90_000 && !event.shiftKey ? 1000 : step
+            const at = pendingSeek.current ? lastSeek.current ?? now : localPlayhead()
             const keys: Record<string, number | undefined> = {
               Home: 0,
               // 正好落在 duration 上会被解码器当成越界忽略，留 1.5 秒。
               End: Math.max(0, 1 - 1500 / duration),
-              ArrowLeft: (at - step) / duration,
+              ArrowLeft: (at - fineStep) / duration,
               ArrowDown: (at - step) / duration,
-              ArrowRight: (at + step) / duration,
+              ArrowRight: (at + fineStep) / duration,
               ArrowUp: (at + step) / duration,
             }
             const target = keys[event.key]
             if (target === undefined) return
             event.preventDefault()
+            if (timeline.zoomed && (target * duration < timeline.start || target * duration > timeline.end)) timeline.reset()
             seekTo(target)
           }}
           onMouseEnter={askShots}
@@ -1783,7 +1795,7 @@ export function WatchPlayer({
             const box = event.currentTarget.getBoundingClientRect()
             const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
             setHoverAt(ratio)
-            setScrub(current => current === null ? null : ratio)
+            setScrub(current => current === null ? null : timeline.timeAt(ratio) / duration)
           }}
           onMouseLeave={() => { if (scrub === null) setHoverAt(null) }}
           className="bili-progress watch-seek absolute inset-x-0 bottom-0 cursor-pointer touch-none"
@@ -1793,6 +1805,7 @@ export function WatchPlayer({
               key={previewTile?.image ?? ''}
               ratio={hoverAt}
               time={previewTime}
+              heat={danmakuOn ? heatBySecond.get(Math.floor(previewTime / 1000)) : undefined}
               chapter={chapterAt(previewTime)?.title}
               tile={previewTile}
               sheet={shots}
@@ -1801,14 +1814,14 @@ export function WatchPlayer({
           <span className="watch-seek-rail">
             <span className="watch-seek-fill" style={{ width: `${shownPercent}%` }} />
           </span>
-          {chapters.map((chapter) => (
+          {chapters.filter((chapter) => chapter.at >= timeline.start && chapter.at <= timeline.end).map((chapter) => (
             <span
               key={chapter.at}
               role="img"
               aria-label={chapter.title || formatTime(chapter.at)}
               title={chapter.title || formatTime(chapter.at)}
               className="watch-seek-chapter"
-              style={{ left: `${Math.min(100, (chapter.at / Math.max(1, duration)) * 100)}%` }}
+              style={{ left: `${timeline.ratioAt(chapter.at) * 100}%` }}
             />
           ))}
           <span className="watch-seek-thumb" style={{ left: `${shownPercent}%` }} />
@@ -1830,6 +1843,12 @@ export function WatchPlayer({
             <span className="text-white/70"> / {formatTime(duration)}</span>
           </span>
 
+          {timeline.zoomed && (
+            <button type="button" aria-label="恢复全片时间轴" title="恢复全片时间轴"
+              onClick={timeline.reset} className="num shrink-0 rounded px-1 text-[11px] text-white/85 hover:bg-white/15">
+              <span className="hidden sm:inline">{formatTime(timeline.start)}–{formatTime(timeline.end)} · </span>全片
+            </button>
+          )}
           <div className="watch-chapter-space min-w-0 flex-1">
             {shownChapter && <span title={shownChapter}>{shownChapter}</span>}
           </div>
