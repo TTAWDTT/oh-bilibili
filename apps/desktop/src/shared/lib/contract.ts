@@ -151,6 +151,8 @@ export type WatchView = {
   /** 联合投稿署名；单作者为空。 */
   staff: WatchStaff[]
   manifest_url: string
+  has_backup: boolean
+  on_backup: boolean
   duration_ms: number
   qualities: QualityOption[]
   audio_quality: number | null

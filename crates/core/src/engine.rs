@@ -1884,6 +1884,7 @@ mod queue_restore_tests {
 
 #[derive(Default)]
 pub struct WatchOptions {
+    pub backup_line: bool,
     pub paused: bool,
     pub preserve_listen_queue: bool,
     pub continue_audio: bool,
@@ -2317,7 +2318,7 @@ impl Engine {
             self.persist_queue();
             return Ok(snapshot);
         }
-        self.start_playback(&track, false, None, resume).await
+        self.start_playback(&track, false, None, resume, false).await
     }
 
     pub async fn play_queue_index(
@@ -2339,6 +2340,7 @@ impl Engine {
         paused: bool,
         watch_duration: Option<Millis>,
         history_resume: Option<HistoryResume>,
+        backup_line: bool,
     ) -> Result<PlayerSnapshot, WireError> {
         let key = &track.key;
         self.discard_resume_for_other_track(Some(key));
@@ -2350,7 +2352,7 @@ impl Engine {
             track: track.clone(),
         });
 
-        match self.fetch_and_load(key, token, history_resume.map(|r| r.page)).await {
+        match self.fetch_and_load(key, token, history_resume.map(|r| r.page), backup_line).await {
             Ok(prepared) => {
                 let resume = match history_resume {
                     Some(target) if self.active_page(key).is_some_and(|p| p.no == target.page) => target.position_ms,
@@ -2614,7 +2616,7 @@ impl Engine {
             let track = detail.track.clone();
             tokio::spawn(async move {
                 if engine.watch_gate.is_current(generation) {
-                    let _ = engine.start_playback(&track, options.paused, Some(duration), None).await;
+                    let _ = engine.start_playback(&track, options.paused, Some(duration), None, options.backup_line).await;
                 }
             });
         }
@@ -2622,6 +2624,10 @@ impl Engine {
         // 都按模式决定是否出现，不给它们新快照就会停在「听」的旧状态。
         self.emit_state();
         let video = self.source.dash_video_at(key, page_cid).await?;
+        let backup = bilimusic_bili::dash::backup_tracks(&video);
+        let has_backup = !backup.is_empty();
+        let on_backup = options.backup_line && has_backup;
+        let video = if on_backup { backup } else { video };
         let origin = proxy_origin.trim_end_matches('/').to_string();
         let engine = self;
         let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
@@ -2661,6 +2667,8 @@ impl Engine {
                 })
                 .collect(),
             manifest_url,
+            has_backup,
+            on_backup,
             duration_ms: duration.0,
             qualities,
             audio_quality: None,
@@ -3127,6 +3135,7 @@ impl Engine {
         key: &TrackKey,
         token: LoadToken,
         resume_page: Option<u32>,
+        backup_line: bool,
     ) -> Result<Prepared, WireError> {
         let mut detail = self.source.detail(key).await?;
         // 多 P 视频的 `detail.cid` 是第一 P。观看页切到第 N P 时音轨也得跟着换，
@@ -3146,7 +3155,7 @@ impl Engine {
         let best = streams.first().ok_or_else(|| WireError::internal("没有可用音轨"))?;
         // 阻塞 HTTP 客户端必须在阻塞线程池里建，否则它的内部 runtime 会在
         // async 上下文里被丢弃，直接 panic。
-        let url = best.url.clone();
+        let url = if backup_line { best.backup.as_ref().unwrap_or(&best.url) } else { &best.url }.clone();
         let headers = self.source.stream_headers();
         let media = tokio::task::spawn_blocking(move || RemoteMedia::open(url, headers))
             .await
@@ -3458,7 +3467,7 @@ impl Engine {
         let track = self.snapshot().track;
         let Some(track) = track else { return Ok(self.snapshot()) };
         *lock(&self.pending_resume) = None;
-        let snapshot = self.start_playback(&track, false, None, None).await?;
+        let snapshot = self.start_playback(&track, false, None, None, false).await?;
         let _ = self.library.set_history_position(track.key.as_opaque(), 0, self.active_page(&track.key).map(|p| (p.no, p.duration_ms)));
         Ok(snapshot)
     }
@@ -3762,7 +3771,7 @@ impl Engine {
                     let snapshot = engine.snapshot();
                     if let Some(track) = snapshot.track {
                         *lock(&engine.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
-                        let _ = rt.block_on(engine.start_playback(&track, false, None, None));
+                        let _ = rt.block_on(engine.start_playback(&track, false, None, None, false));
                     }
                 }
             });
