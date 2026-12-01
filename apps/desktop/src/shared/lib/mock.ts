@@ -626,6 +626,10 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         ],
       }
     case 'watch_subtitles':
+      if (new URLSearchParams(location.search).has('subtitlePriority')) return [
+        { at_ms: 0, end_ms: 3000, text: '字幕显示时固定弹幕避开这里' },
+        { at_ms: 4500, end_ms: 15000, text: '这是一句需要在窄窗换行的字幕。'.repeat(4) },
+      ]
       if (args.lan === 'en-US') return [
         { at_ms: 0, end_ms: 2400, text: 'First line' },
         { at_ms: 2600, end_ms: 5200, text: 'Second line' },
@@ -1673,6 +1677,9 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'danmaku_send':
       return null
     case 'danmaku_colored': {
+      if (new URLSearchParams(location.search).has('subtitlePriority')) {
+        return Array.from({ length: 5 }, (_, i) => ({ secs: 0, text: `底部弹幕 ${i + 1}`, color: 0xffffff, mode: 4 }))
+      }
       // 造 12 条带时间点的弹幕（第 1~24 秒），用来验证「按时间轴出现」。
       const texts = [
         '爷青回', '这段真的顶', '耳机党狂喜', '循环第 8 遍了', '这就是 B 站',

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { DanmakuLine } from '../../shared/lib/ipc'
 import { scheduleDanmaku, visibleDanmaku } from './danmakuMerge'
+import { subtitleMask, subtitleSafeLanes, type SubtitleBounds } from './danmakuSubtitles'
 import type { DanmakuItem, Flight } from './danmakuMerge'
 import './danmaku-field.css'
 export type { DanmakuItem } from './danmakuMerge'
@@ -30,6 +31,7 @@ export function DanmakuField({
   singleLine = false,
   mergeSame = false,
   playbackRate = 1,
+  subtitle = null,
 }: {
   items: DanmakuItem[]
   /** 返回当前位置（毫秒）。存进 ref，所以父组件不需要为它重渲染。 */
@@ -45,6 +47,7 @@ export function DanmakuField({
   /** 同一时段完全相同的滚动弹幕合成一条并累计条数。 */
   mergeSame?: boolean
   playbackRate?: number
+  subtitle?: SubtitleBounds | null
 }) {
   const positionRef = useRef(position)
   positionRef.current = position
@@ -89,6 +92,9 @@ export function DanmakuField({
   }, [enabled, schedule, playbackRate])
 
   const flights = enabled ? visibleDanmaku(schedule, frame.now, life) : []
+  const tops = Array.from({ length: lanes }, (_, lane) => inset + lane * laneStep)
+  const moves = subtitle ? subtitleSafeLanes(flights, tops, lineHeight, subtitle) : null
+  const mask = subtitle ? subtitleMask(subtitle) : undefined
 
   return (
     <div
@@ -99,12 +105,14 @@ export function DanmakuField({
         ['--dm-travel' as string]: `${box.width}px`,
         height: singleLine ? size * 1.75 : `${area * 100}%`,
         opacity,
+        maskImage: mask,
+        WebkitMaskImage: mask,
         fontSize: size,
         lineHeight: singleLine ? undefined : `${lineHeight}px`,
       }}
     >
       {flights.map(({ flight, count }) => {
-        const top = singleLine ? '6%' : inset + flight.lane * laneStep
+        const top = singleLine ? '6%' : tops[moves?.get(flight.id) ?? flight.lane]!
         const ink = { color: flight.color, textShadow: singleLine ? undefined : videoTextShadow(flight.color) }
         if (flight.mode === 4 || flight.mode === 5) {
           const bottomPinned = singleLine && flight.mode === 4

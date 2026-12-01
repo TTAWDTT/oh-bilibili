@@ -21,8 +21,9 @@ type DanmakuSettings = {
   sendColor: number
   /** 同一时段完全相同的滚动弹幕合成一条并计数；关掉恢复逐条。 */
   mergeSame: boolean
+  preferDanmaku: boolean
   setEnabled: (v: boolean) => void
-  patch: (part: Partial<Pick<DanmakuSettings, 'opacity' | 'size' | 'speed' | 'area'>>) => void
+  patch: (part: Partial<Pick<DanmakuSettings, 'opacity' | 'size' | 'speed' | 'area' | 'preferDanmaku'>>) => void
   setBlockWords: (words: string[]) => void
   toggleBlockType: (type: DanmakuBlockType) => void
   setSendColor: (color: number) => void
@@ -40,6 +41,7 @@ type Stored = Pick<
   | 'blockTypes'
   | 'sendColor'
   | 'mergeSame'
+  | 'preferDanmaku'
 >
 
 const DEFAULT_AREA = 0.25
@@ -69,6 +71,7 @@ function load(): Stored {
             ? v.sendColor
             : 0xffffff,
         mergeSame: v.mergeSame === true,
+        preferDanmaku: v.preferDanmaku === true,
       }
     }
   } catch {
@@ -84,6 +87,7 @@ function load(): Stored {
     blockTypes: [],
     sendColor: 0xffffff,
     mergeSame: false,
+    preferDanmaku: false,
   }
 }
 
@@ -106,6 +110,7 @@ function snapshot(state: DanmakuSettings): Stored {
     blockTypes: state.blockTypes,
     sendColor: state.sendColor,
     mergeSame: state.mergeSame,
+    preferDanmaku: state.preferDanmaku,
   }
 }
 
