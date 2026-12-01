@@ -34,12 +34,14 @@ export type View =
   | { kind: 'seasonFollow'; id: number }
   | { kind: 'following' }
   /** 搜索结果作为一页放进正文；顶栏输入框仍是唯一的入口。 */
-  | { kind: 'search'; query: string }
+  | { kind: 'search'; query: string; local?: boolean }
   | { kind: 'profile' }
   | { kind: 'settings' }
 
-export type DynamicTab = 'all' | 'video' | 'opus'
+export type DynamicTab = 'all' | 'video' | 'opus' | 'inbox'
+export type InboxFilters = { unread: boolean; duration: string; category: string; season: string }
 export type DynamicReturn = {
+  inboxFilters?: InboxFilters
   tab: DynamicTab
   /** 当时选中的作者；返回时要还原同一个筛选。 */
   author: number | null
@@ -132,7 +134,7 @@ type AppStore = SearchFilters & {
   toggleRail: (tab: RailTab) => void
   closeRail: () => void
   focusSearch: () => void
-  setHeroQuery: (q: string) => void
+  setHeroQuery: (q: string, local?: boolean) => void
   setSearchFilters: (update: Partial<SearchFilters>) => void
   setAuthOpen: (open: boolean) => void
   setStage: (open: boolean) => void
@@ -211,9 +213,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   toggleRail: (tab) => set({ rail: get().rail === tab ? null : tab }),
   closeRail: () => set({ rail: null }),
   focusSearch: () => set((state) => ({ searchFocus: state.searchFocus + 1 })),
-  setHeroQuery: (q) => {
+  setHeroQuery: (q, local) => {
     set({ currentQuery: q })
-    const view = { kind: 'search', query: q } as const
+    const current = get().view
+    const localScope = local ?? (current.kind === 'search' && current.local)
+    const view = { kind: 'search', query: q, ...(localScope ? { local: true } : {}) } as const
     if (get().view.kind === 'search') get().replace(view)
     else get().navigate(view)
   },

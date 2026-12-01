@@ -3571,8 +3571,8 @@ async function controlFit(page) {
 
 async function dynamicReturn(page) {
   const title = '起风了｜深夜卧室版'
-  const cardSelector = (name) => `[...document.querySelectorAll('article [role="button"]')].find(
-    (button) => button.textContent.includes(${JSON.stringify(name)}),
+  const cardSelector = (name) => `[...document.querySelectorAll('article [data-dynamic-open="video"]')].find(
+    (button) => button.getAttribute('aria-label') === '观看 ' + ${JSON.stringify(name)},
   )`
   const readCard = (name = title) => page.evaluate(`(async () => {
     await new Promise((resolve) => requestAnimationFrame(resolve))
@@ -3634,7 +3634,7 @@ async function dynamicReturn(page) {
   }
   const openWithEnter = async () => {
     await page.evaluate(`(${cardSelector(title)})?.focus({ preventScroll: true })`)
-    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }
     await page.keyEvent({ type: 'keyDown', ...enter })
     await page.keyEvent({ type: 'keyUp', ...enter })
     return page.clickExactText('返回')
@@ -4708,7 +4708,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
-    if (process.argv.includes('--subtitle-priority-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only')) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (process.argv.includes('--subtitle-priority-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
     if (DYNAMIC_RETURN) process.exitCode = 1
     return
@@ -4721,6 +4721,11 @@ async function main() {
 
   const page = await connect()
   try {
+    if (process.argv.includes('--following-inbox-only')) {
+      const { checkFollowingInbox } = await import('./following-inbox-smoke.mjs')
+      await checkFollowingInbox(page, WEB, watchUiWait(page), check)
+      return
+    }
     if (process.argv.includes('--media-controls-only')) {
       const { checkMediaControls } = await import('./media-controls-smoke.mjs')
       await checkMediaControls(page, WEB, watchUiWait(page), check)
@@ -4739,6 +4744,11 @@ async function main() {
     if (process.argv.includes('--subtitle-priority-only')) {
       const { checkSubtitlePriority } = await import('./subtitle-priority-smoke.mjs')
       await checkSubtitlePriority(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--local-search-only')) {
+      const { checkLocalSearch } = await import('./local-search-smoke.mjs')
+      await checkLocalSearch(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--shortcuts-only')) {
