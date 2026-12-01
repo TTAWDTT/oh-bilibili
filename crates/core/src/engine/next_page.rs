@@ -186,9 +186,15 @@ mod tests {
             for connection in listener.incoming() {
                 let mut stream = connection.unwrap();
                 let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
-                let first = lines.next().unwrap();
-                if first.contains("/done ") {
-                    break;
+                let Some(first) = lines.next() else { continue };
+                let path = first.split_whitespace().nth(1).unwrap_or_default();
+                match path {
+                    "/done" => break,
+                    "/audio" | "/low" | "/mid" | "/high" => {}
+                    _ => {
+                        write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        continue;
+                    }
                 }
                 let range = lines
                     .take_while(|line| !line.is_empty())
@@ -201,9 +207,8 @@ mod tests {
                 let (start, end) = range.split_once('-').unwrap();
                 let start: usize = start.parse().unwrap();
                 let end = end.parse::<usize>().unwrap().min(TOTAL - 1);
-                let path = first.split_whitespace().nth(1).unwrap().to_string();
                 let is_video = path != "/audio";
-                record.send((path, start, end)).unwrap();
+                record.send((path.to_owned(), start, end)).unwrap();
                 let data: Vec<u8> = (start..=end)
                     .map(|n| (n % 251) as u8 + u8::from(is_video))
                     .collect();
@@ -245,6 +250,8 @@ mod tests {
         let cid = 24;
         let key = TrackKey::from_provider("BV1preload");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let probe = client.get(format!("{origin}/")).send().await;
+        assert_eq!(probe.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
         let listening = PreloadedPage::prepare(
             key.clone(),
             cid,

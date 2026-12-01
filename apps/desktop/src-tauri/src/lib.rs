@@ -5,6 +5,7 @@
 
 mod mv;
 mod media_control;
+mod listening_devices;
 mod preload_network;
 mod system;
 
@@ -50,6 +51,11 @@ struct QrStatusView {
 
 /// MV 代理监听的端口，界面用它拼视频地址。
 struct MvPort(u16);
+
+#[tauri::command(rename_all = "snake_case")]
+fn listen_awake(engine: tauri::State<'_, Arc<Engine>>, power: tauri::State<'_, Arc<listening_devices::ListenPower>>, enabled: Option<bool>) -> Result<bool, WireError> {
+    power.preference(&engine, enabled)
+}
 
 #[tauri::command]
 fn mv_port(port: tauri::State<'_, MvPort>) -> u16 {
@@ -1554,12 +1560,30 @@ pub fn run() {
                 .map_err(|e| format!("MV 代理起不来：{e}"))?;
             app.manage(MvPort(mv_port));
             app.manage(engine.clone());
+            #[cfg(any(target_os = "macos", windows))]
+            listening_devices::watch_output(engine.clone());
+            let power = Arc::new(listening_devices::ListenPower::new(&engine));
+            app.manage(power.clone());
 
             // 引擎事件 -> 前端事件。全应用只有这一处 emit。
             let handle = app.handle().clone();
+            let power_engine = engine.clone();
             let mut rx = engine.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok(event) = rx.recv().await {
+                loop {
+                    let event = match rx.recv().await {
+                        Ok(event) => event,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            power.update(&power_engine.snapshot());
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    if let bilimusic_core::wire::AppEvent::State { snapshot } = &event {
+                        power.update(snapshot);
+                    } else if matches!(event, bilimusic_core::wire::AppEvent::Stopped) {
+                        power.update(&power_engine.snapshot());
+                    }
                     let _ = handle.emit(CHANNEL, &event);
                 }
             });
@@ -1606,6 +1630,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             health,
+            listen_awake,
             mv_port,
             danmaku,
             danmaku_colored,
