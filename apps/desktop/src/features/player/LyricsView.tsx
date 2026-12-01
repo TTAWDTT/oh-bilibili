@@ -172,7 +172,7 @@ export function LyricsView({ track }: { track: Track | null }) {
         <span>歌词</span>
         <span>{doc.source}</span>
       </div>
-      <div ref={scrollerRef} className="lyrics-mask min-h-0 flex-1 overflow-hidden px-5">
+      <div ref={scrollerRef} className="selectable lyrics-mask min-h-0 flex-1 overflow-hidden px-5">
         <div
           className="t relative aspect-square"
           style={{ transform: `translateY(${offset}px)` }}
@@ -189,7 +189,12 @@ export function LyricsView({ track }: { track: Track | null }) {
                 }}
                 className={isActive ? 'py-3' : 'py-2'}
               >
-                <button type="button" onClick={() => void seek(line.at_ms)} data-row="lyric"
+                <button type="button" data-row="lyric"
+                    onClick={(event) => {
+                      const selection = window.getSelection()
+                      if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
+                      void seek(line.at_ms)
+                    }}
                     className="t w-full text-center" tabIndex={-1}>
                   {isActive ? (
                     <span className="block text-[22px] font-medium leading-[1.5] tracking-[-0.01em] text-[var(--text-1)]">

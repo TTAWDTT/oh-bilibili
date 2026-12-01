@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DanmakuLine } from '../../shared/lib/ipc'
 import { scheduleDanmaku, visibleDanmaku } from './danmakuMerge'
 import { subtitleMask, subtitleSafeLanes, type SubtitleBounds } from './danmakuSubtitles'
@@ -10,6 +9,7 @@ export type { DanmakuItem } from './danmakuMerge'
 const LIFE_MS = 9000
 const LANES = 10
 const SPAWN_TICK_MS = 160
+const SEEK_TOLERANCE_MS = 750
 
 /**
  * 弹幕层本体。
@@ -49,8 +49,8 @@ export function DanmakuField({
   playbackRate?: number
   subtitle?: SubtitleBounds | null
 }) {
-  const positionRef = useRef(position)
-  positionRef.current = position
+  const clock = useRef({ position, playing, playbackRate })
+  clock.current = { position, playing, playbackRate }
   const boxRef = useRef<HTMLDivElement | null>(null)
   const [box, setBox] = useState({ width: 0, height: 0 })
 
@@ -79,17 +79,24 @@ export function DanmakuField({
   const [frame, setFrame] = useState({ now: 0, epoch: 0 })
   useEffect(() => {
     if (!enabled) return
-    let previous = positionRef.current()
-    setFrame((frame) => ({ now: previous, epoch: frame.epoch + 1 }))
+    let previous = clock.current.position()
+    let sampledAt = performance.now()
+    setFrame((frame) => ({ ...frame, now: previous }))
     const timer = window.setInterval(() => {
-      const now = positionRef.current()
-      if (now === previous) return
-      const seek = now < previous || now - previous > 2 * SPAWN_TICK_MS * playbackRate
+      const { position, playing, playbackRate } = clock.current
+      const now = position()
+      const sampled = performance.now()
+      const elapsed = sampled - sampledAt
+      sampledAt = sampled
+      const advance = now - previous
+      const expected = playing ? elapsed * Math.max(1, playbackRate) : 0
+      const seek = advance < -SEEK_TOLERANCE_MS || advance > expected + SEEK_TOLERANCE_MS
+      if (advance <= 0 && !seek) return
       previous = now
       setFrame((frame) => ({ now, epoch: frame.epoch + Number(seek) }))
     }, SPAWN_TICK_MS)
     return () => window.clearInterval(timer)
-  }, [enabled, schedule, playbackRate])
+  }, [enabled])
 
   const flights = enabled ? visibleDanmaku(schedule, frame.now, life) : []
   const tops = Array.from({ length: lanes }, (_, lane) => inset + lane * laneStep)
@@ -113,14 +120,14 @@ export function DanmakuField({
     >
       {flights.map(({ flight, count }) => {
         const top = singleLine ? '6%' : tops[moves?.get(flight.id) ?? flight.lane]!
-        const ink = { color: flight.color, textShadow: singleLine ? undefined : videoTextShadow(flight.color) }
+        const key = `${flight.id}:${flight.at}:${flight.mode}:${flight.text}`
         if (flight.mode === 4 || flight.mode === 5) {
           const bottomPinned = singleLine && flight.mode === 4
           return (
             <span
-              key={flight.id}
+              key={key}
               className="danmaku-pinned absolute left-1/2 -translate-x-1/2 whitespace-nowrap"
-              style={{ ...ink, top: bottomPinned ? undefined : top, bottom: bottomPinned ? '16%' : undefined }}
+              style={{ color: flight.color, top: bottomPinned ? undefined : top, bottom: bottomPinned ? '16%' : undefined }}
             >
               {flight.text}
             </span>
@@ -128,7 +135,7 @@ export function DanmakuField({
         }
         return (
           <ScrollingLine
-            key={`${frame.epoch}:${flight.id}`} flight={flight} count={count} now={frame.now} top={top} ink={ink}
+            key={`${frame.epoch}:${key}`} flight={flight} count={count} now={frame.now} top={top}
             playing={playing} playbackRate={playbackRate} life={life} merge={mergeSame}
           />
         )
@@ -138,20 +145,25 @@ export function DanmakuField({
 }
 
 function ScrollingLine({
-  flight, count, now, top, ink, playing, playbackRate, life, merge,
+  flight, count, now, top, playing, playbackRate, life, merge,
 }: {
-  flight: Flight; count: number; now: number; top: number | string; ink: CSSProperties
+  flight: Flight; count: number; now: number; top: number | string
   playing: boolean; playbackRate: number; life: number; merge: boolean
 }) {
-  // CSS 从入场时的媒体位置起跑，刷新计数时保持同一个动画实例。
+  const lineRef = useRef<HTMLSpanElement | null>(null)
   const [elapsed] = useState(() => now - flight.at)
+
+  useLayoutEffect(() => {
+    lineRef.current?.getAnimations()[0]?.updatePlaybackRate(playbackRate)
+  }, [playbackRate])
+
   return (
-    <span className="danmaku absolute whitespace-nowrap" style={{
+    <span ref={lineRef} className="danmaku absolute whitespace-nowrap" style={{
       top,
-      animationDuration: `${life / playbackRate}ms`,
-      animationDelay: `${-elapsed / playbackRate}ms`,
+      color: flight.color,
+      animationDuration: `${life}ms`,
+      animationDelay: `${-elapsed}ms`,
       animationPlayState: playing ? 'running' : 'paused',
-      ...ink,
     }}>
       {flight.text}
       {merge && flight.mode === 1 ? (
@@ -161,12 +173,6 @@ function ScrollingLine({
       ) : null}
     </span>
   )
-}
-
-function videoTextShadow(color: string): string {
-  const rgb = Number.parseInt(color.slice(1), 16)
-  const luminance = (rgb >> 16) * 0.213 + ((rgb >> 8) & 255) * 0.715 + (rgb & 255) * 0.072
-  return luminance < 64 ? '0 0 1px #fff, 0 1px 2px #fff' : '0 0 1px #000, 0 1px 2px #000'
 }
 
 /** 把接口返回的弹幕转成带毫秒时间轴的条目。 */

@@ -28,6 +28,10 @@ export function Cover({ cover, title, className, width }: CoverProps) {
     const src = width ? thumbWide(cover, width * 2) ?? cover : cover
     return (
       <img
+        key={src}
+        ref={(image) => {
+          if (image && !image.complete) image.dataset.coverLoading = ''
+        }}
         src={src}
         alt=""
         draggable={false}
@@ -38,6 +42,7 @@ export function Cover({ cover, title, className, width }: CoverProps) {
         // 解码放到别的线程：一屏几十张封面时，同步解码会卡住滚动的那一帧。
         decoding="async"
         className={`${className} cover-frame object-cover`}
+        onLoad={(event) => { delete event.currentTarget.dataset.coverLoading }}
         onError={() => setBroken(true)}
       />
     )

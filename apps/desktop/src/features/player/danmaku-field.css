@@ -1,15 +1,19 @@
-.video-danmaku {
+.video-danmaku,
+.stage-danmaku {
   font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.danmaku,
+.danmaku-pinned {
+  text-shadow:
+    -1px 0 rgb(0 0 0 / 90%), 1px 0 rgb(0 0 0 / 90%),
+    0 -1px rgb(0 0 0 / 90%), 0 1px rgb(0 0 0 / 90%),
+    0 2px 3px rgb(0 0 0 / 55%);
 }
 
 .video-danmaku .danmaku-pinned {
   max-width: calc(100% - 12px);
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.stage-danmaku .danmaku,
-.stage-danmaku .danmaku-pinned {
-  text-shadow: 0 0 3px #fff, 0 0 6px #fff, 0 0 1px #fff;
 }

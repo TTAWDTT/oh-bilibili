@@ -104,6 +104,12 @@ body {
   cursor: default;
 }
 
+.selectable {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
 /* 数字与时间：等宽且对齐，避免进度条两侧数字抖动 */
 .num {
   font-variant-numeric: tabular-nums;
