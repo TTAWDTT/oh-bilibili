@@ -164,7 +164,7 @@ export function PlayerBar() {
   return (
     // 三等分列宽让控制区真正落在窗口中线，两侧对称才不会显得偏。
     /* 只裁横向：进度条的悬停时间标签要能露到播放条上方，不能被整条裁掉。 */
-    <section className="relative z-20 flex h-14 shrink-0 items-center gap-2 overflow-x-clip border-t border-hairline bg-[var(--panel)] px-3 md:grid md:grid-cols-[minmax(0,1fr)_minmax(340px,1.7fr)_minmax(0,1fr)] md:gap-6">
+    <section className="relative z-20 flex h-[64px] shrink-0 items-center gap-1.5 overflow-x-clip border-t border-hairline bg-[var(--panel)] px-3 md:grid md:grid-cols-[minmax(0,1fr)_minmax(220px,1fr)_minmax(0,1fr)] md:gap-3">
       <AddToPlaylistModal track={track} open={adding} onClose={() => setAdding(false)} />
       <TrackInfo track={track} quality={snapshot?.quality_kbps ?? null} />
 
@@ -175,12 +175,12 @@ export function PlayerBar() {
         </div>
       </div>
 
-      <div className="flex min-w-0 shrink-0 items-center justify-end gap-2">
+      <div className="flex min-w-0 shrink-0 items-center justify-end gap-0.5 md:gap-1.5">
         {track ? <ReactionButtons track={track} size={15} className="hidden 2xl:flex" /> : null}
         <span className="hidden items-center gap-2 md:flex">
           <SpeedButton />
-          <VolumeControl />
         </span>
+        <span className="media-bar-volume"><VolumeControl compact /></span>
         <span className="hidden h-5 w-px bg-[var(--line)] md:block" />
         <button
           type="button"
@@ -198,7 +198,7 @@ export function PlayerBar() {
         <span className="hidden md:block">
           <RailToggle tab="lyrics" active={rail === 'lyrics'} enabled={track !== null} />
         </span>
-        <AudioEffectsButton />
+        <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
         <SleepTimerButton />
         <RailToggle tab="queue" active={rail === 'queue'} count={queued} enabled={queued > 0} />
       </div>

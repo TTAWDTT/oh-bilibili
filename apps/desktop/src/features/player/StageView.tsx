@@ -18,6 +18,7 @@ import { playbackSubtitle, usePlayerStore } from './playerStore'
 import { thumbWide } from '../../shared/lib/thumb'
 import { StageLyrics } from './StageLyrics'
 import { useStageCoverMorph } from './stageCoverMorph'
+import { Transport } from './Transport'
 import { VolumeControl } from './VolumeControl'
 import { AudioEffectsButton } from './AudioEffectsButton'
 
@@ -34,13 +35,8 @@ export function StageView() {
   const navigate = useAppStore((state) => state.navigate)
   const setStage = useAppStore((state) => state.setStage)
   const snapshot = usePlayerStore((state) => state.snapshot)
-  const toggle = usePlayerStore((state) => state.toggle)
   const next = usePlayerStore((state) => state.next)
   const prev = usePlayerStore((state) => state.prev)
-  const shuffle = usePlayerStore((state) => state.snapshot?.shuffle ?? false)
-  const repeat = usePlayerStore((state) => state.snapshot?.repeat ?? 'off')
-  const setShuffle = usePlayerStore((state) => state.setShuffle)
-  const cycleRepeat = usePlayerStore((state) => state.cycleRepeat)
   const [doc, setDoc] = useState<LyricDoc | null>(null)
   const [related, setRelated] = useState<Track[]>([])
   const [lyricsLoading, setLyricsLoading] = useState(false)
@@ -331,41 +327,9 @@ export function StageView() {
           </div>
         </div>
 
-        <div className="mt-3 flex shrink-0 items-center justify-center gap-4 text-[var(--text-2)] sm:gap-6">
-          <button
-            type="button"
-            aria-label={shuffle ? '关闭随机播放' : '随机播放'}
-            aria-pressed={shuffle}
-            onClick={() => setShuffle(!shuffle)}
-            className={['t press hover:text-[var(--text-1)]', shuffle ? 'text-[var(--accent)]' : ''].join(' ')}
-          >
-            <Icon name="shuffle" size={18} />
-          </button>
-          <button type="button" aria-label="上一首" onClick={() => void prev()} className="t press hover:text-[var(--text-1)]">
-            <Icon name="prev" size={22} />
-          </button>
-          <button
-            type="button"
-            aria-label={snapshot?.phase === 'playing' ? '暂停' : '播放'}
-            onClick={() => void toggle()}
-            // 阴影跟随强调色（蓝）。原来这条还留着旧主色的粉色，蓝按钮配粉影子。
-            className="bili-press flex h-12 w-12 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-[0_6px_20px_-6px_color-mix(in_oklab,var(--accent)_80%,transparent)]"
-          >
-            <Icon name={snapshot?.phase === 'playing' ? 'pause' : 'play'} size={22} />
-          </button>
-          <button type="button" aria-label="下一首" onClick={() => void next()} className="t press hover:text-[var(--text-1)]">
-            <Icon name="next" size={22} />
-          </button>
-          <button
-            type="button"
-            aria-label={repeat === 'off' ? '循环：关' : repeat === 'all' ? '循环：列表' : '循环：单曲'}
-            aria-pressed={repeat !== 'off'}
-            onClick={() => void cycleRepeat()}
-            className={['t press hover:text-[var(--text-1)]', repeat !== 'off' ? 'text-[var(--accent)]' : ''].join(' ')}
-          >
-            <Icon name={repeat === 'one' ? 'repeatOne' : 'repeat'} size={18} />
-          </button>
-          <AudioEffectsButton />
+        <div className="mt-3 flex shrink-0 items-center justify-center gap-1 sm:gap-3">
+          <Transport stage />
+          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
           <span className="ml-1 sm:ml-3">
             <VolumeControl compact />
           </span>

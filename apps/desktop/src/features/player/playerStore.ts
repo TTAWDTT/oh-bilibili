@@ -29,7 +29,8 @@ type PlayerStore = {
   next: () => Promise<void>
   prev: () => Promise<void>
   seek: (positionMs: number) => Promise<boolean>
-  setVolume: (volume: number) => Promise<void>
+  setVolume: (volume: number, persist?: boolean) => Promise<void>
+  toggleMute: () => Promise<void>
   setSpeed: (speed: number) => Promise<void>
   setAudioEffect: (effect: 'normalize' | 'voice', enabled: boolean) => Promise<void>
   cycleRepeat: () => Promise<void>
@@ -51,12 +52,13 @@ type PlayerStore = {
 const SPEED_KEY = 'bilimusic.speed'
 /** 上次的音量。引擎重新启动时也把用户的选择补回去。 */
 const VOLUME_KEY = 'bilimusic.volume'
+const AUDIBLE_VOLUME_KEY = 'bilimusic.audibleVolume'
 const CLEAR_UNDO_MS = 6000
 let clearUndoTimer: number | null = null
 
-function loadVolume(): number | null {
+function loadVolume(key = VOLUME_KEY): number | null {
   try {
-    const raw = localStorage.getItem(VOLUME_KEY)
+    const raw = localStorage.getItem(key)
     if (raw === null) return null
     const value = Number(raw)
     if (!Number.isFinite(value)) return null
@@ -67,6 +69,37 @@ function loadVolume(): number | null {
 }
 
 export const usePlayerStore = create<PlayerStore>()((set, get) => {
+  let audibleVolume = loadVolume(AUDIBLE_VOLUME_KEY) || loadVolume() || 0.7
+  let requestedVolume: { value: number; persist: boolean } | null = null
+  let sendingVolume: Promise<void> | null = null
+  const sendVolume = async (): Promise<void> => {
+    try {
+      while (requestedVolume !== null) {
+        const { value, persist } = requestedVolume
+        requestedVolume = null
+        try {
+          await ipc.playerVolume(value)
+        } catch (cause) {
+          toastFailure('调整音量', cause)
+          if (!requestedVolume) {
+            const actual = await ipc.playerState().catch(() => null)
+            const snapshot = get().snapshot
+            if (actual && snapshot && !requestedVolume) set({ snapshot: { ...snapshot, volume: actual.volume } })
+          }
+          continue
+        }
+        if (persist) {
+          if (value > 0) audibleVolume = value
+          try {
+            localStorage.setItem(VOLUME_KEY, String(value))
+            localStorage.setItem(AUDIBLE_VOLUME_KEY, String(audibleVolume))
+          } catch {}
+        }
+      }
+    } finally {
+      sendingVolume = null
+    }
+  }
   const apply = (next: PlayerSnapshot): void => {
     // 进度与快照一起换。换曲时只更新快照会让 progress 停在上一条的位置，
     // 观看页拿它判断声音是否真的起播，就会误判。
@@ -176,17 +209,18 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     setAudioEffect: async (effect, enabled) => {
       await run('调整音效', () => ipc.playerAudioEffect(effect, enabled))
     },
-    setVolume: async (volume) => {
+    setVolume: async (volume, persist = true) => {
       const value = Math.min(1, Math.max(0, volume))
       const current = get().snapshot
-      if (current) apply({ ...current, volume: value })
-      if (await run('调整音量', () => ipc.playerVolume(value))) {
-        try {
-          localStorage.setItem(VOLUME_KEY, String(value))
-        } catch {
-          // 隐私模式写不进去，只影响这次会话
-        }
-      }
+      if (current) set({ snapshot: { ...current, volume: value } })
+      requestedVolume = { value, persist }
+      sendingVolume ??= sendVolume()
+      await sendingVolume
+    },
+    toggleMute: async () => {
+      const current = get().snapshot?.volume ?? 0
+      if (current > 0) audibleVolume = current
+      await get().setVolume(current > 0 ? 0 : audibleVolume)
     },
     cycleRepeat: async () => {
       const order: readonly RepeatMode[] = ['off', 'all', 'one']

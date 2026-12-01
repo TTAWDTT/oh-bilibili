@@ -20,6 +20,7 @@ import { atPageEnd, usePreloadSettings } from './nextPagePreload'
 import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
 import { usePlayerStore } from '../player/playerStore'
+import { MediaButton } from '../player/MediaButton'
 import { VolumeControl } from '../player/VolumeControl'
 import { AudioEffectsButton } from '../player/AudioEffectsButton'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -1860,15 +1861,11 @@ export function WatchPlayer({
         </div>
 
         <div data-watch-controls className="flex items-center gap-0.5 sm:gap-1">
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={playing ? '暂停' : '播放'}
-            title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-white/15"
-          >
-            <Icon name={playing ? 'pause' : 'play'} size={23} />
-          </button>
+          <MediaButton primary icon={playing ? 'pause' : 'play'} label={playing ? '暂停' : '播放'}
+            title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`} onClick={togglePlay} />
+          {nextUp && <MediaButton icon="next" label={nextUp.page ? '下一 P' : '下一个视频'} title={nextUp.title}
+            className="media-watch-next" onClick={onNext} />}
+          <VolumeControl compact />
           <span data-watch-time className="num shrink-0 whitespace-nowrap text-[12px] text-white/90">
             {formatTime(shownTime)}
             <span className="text-white/70"> / {formatTime(duration)}</span>
@@ -2186,15 +2183,6 @@ export function WatchPlayer({
           </div>
 
           <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
-          <span
-            className="flex shrink-0 items-center"
-            style={{ ['--text-2' as string]: 'rgb(255 255 255 / 0.85)' }}
-          >
-            <VolumeControl compact>
-              <span className="col-span-2 border-t border-white/15 sm:hidden"><AudioEffectsButton labeled /></span>
-            </VolumeControl>
-          </span>
-
           {/* B 站播放器在这两个位置摆的是「网页全屏」和「全屏」。
               桌面端也保留这个层次：前者只铺满窗口，后者再进系统全屏。 */}
           <button

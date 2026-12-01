@@ -1,12 +1,15 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState } from 'react'
 import { Slider } from '../../shared/ui/Slider'
-import { Icon } from '../../shared/ui/Icon'
+import { AudioEffectsButton } from './AudioEffectsButton'
+import { MediaButton } from './MediaButton'
 import { usePlayerStore } from './playerStore'
 import './volume-control.css'
 
-export function VolumeControl({ compact = false, children }: { compact?: boolean; children?: ReactNode }) {
+export function VolumeControl({ compact = false }: { compact?: boolean }) {
   const volume = usePlayerStore((state) => state.snapshot?.volume ?? 0.7)
   const setVolume = usePlayerStore((state) => state.setVolume)
+  const toggleMute = usePlayerStore((state) => state.toggleMute)
+  const dragStart = useRef<number | null>(null)
   const [draft, setDraft] = useState<number | null>(null)
   const [pointerOver, setPointerOver] = useState(false)
   const shown = draft ?? volume
@@ -14,7 +17,7 @@ export function VolumeControl({ compact = false, children }: { compact?: boolean
 
   return (
     <div
-      className={`flex items-center text-[var(--text-2)] ${compact ? 'volume-compact relative' : 'gap-2'}`}
+      className={`media-volume flex items-center text-[var(--text-2)] ${compact ? 'volume-compact relative' : 'gap-2'}`}
       data-open={compact && (pointerOver || draft !== null) ? true : undefined}
       onPointerEnter={compact ? () => setPointerOver(true) : undefined}
       onPointerLeave={compact ? () => setPointerOver(false) : undefined}
@@ -23,34 +26,35 @@ export function VolumeControl({ compact = false, children }: { compact?: boolean
         setPointerOver(event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY)))
       } : undefined}
     >
-      <button
-        type="button"
-        aria-label={shown > 0 ? '静音' : '取消静音'}
-        title={shown > 0 ? '静音' : '取消静音'}
-        onClick={() => void setVolume(shown > 0 ? 0 : 0.7)}
-        className={`t press flex items-center justify-center rounded-[4px] hover:text-[var(--text-1)] ${
-          compact ? 'h-7 w-7' : 'h-6 w-6'
-        }`}
-      >
-        <Icon name={shown > 0 ? 'volume' : 'mute'} size={16} />
-      </button>
+      <MediaButton icon={shown === 0 ? 'mute' : shown < 0.5 ? 'volumeLow' : 'volume'}
+        label={shown > 0 ? '静音' : '取消静音'} onClick={() => void toggleMute()} />
       <div data-volume-panel={compact ? '' : undefined} className={compact ? undefined : 'w-[84px]'}>
         <Slider
           value={shown}
           label="音量"
           step={0.05}
           size="sm"
-          insetThumb={compact}
-          onChange={setDraft}
-          onCancel={() => setDraft(null)}
-          onCommit={(value) => {
+          insetThumb
+          onChange={(ratio) => {
+            const value = Math.round(ratio * 100) / 100
+            dragStart.current ??= volume
+            setDraft(value)
+            if (usePlayerStore.getState().snapshot?.volume !== value) void setVolume(value, false)
+          }}
+          onCancel={() => {
+            if (dragStart.current !== null) void setVolume(dragStart.current, false)
+            dragStart.current = null
             setDraft(null)
-            void setVolume(value)
+          }}
+          onCommit={(value) => {
+            dragStart.current = null
+            setDraft(null)
+            void setVolume(Math.round(value * 100) / 100)
           }}
           ariaValueText={percentage}
         />
         {compact && <span data-volume-value aria-hidden="true">{percentage}</span>}
-        {children}
+        {compact && <span className="col-span-2 border-t border-[var(--volume-edge,var(--line))] sm:hidden"><AudioEffectsButton labeled /></span>}
       </div>
     </div>
   )
