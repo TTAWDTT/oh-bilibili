@@ -43,7 +43,7 @@ export function WatchDanmakuTools({ cinema, open, onToggle, onClose, draftMode, 
   const {
     enabled, setEnabled, opacity, size, speed, area, patch,
     blockTypes, toggleBlockType, blockWords, setBlockWords,
-    mergeSame, setMergeSame, sendColor, setSendColor,
+    mergeSame, setMergeSame, preferDanmaku, sendColor, setSendColor,
   } = useDanmakuSettings()
   const danmakuKey = useShortcutLabel('danmaku')
   const [anchor, setAnchor] = useState<Anchor | null>(null)
@@ -182,26 +182,31 @@ export function WatchDanmakuTools({ cinema, open, onToggle, onClose, draftMode, 
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={mergeSame}
-                    onClick={() => setMergeSame(!mergeSame)}
-                    className="mt-2 flex w-full items-center justify-between border-t border-[var(--dm-line)] pt-2 text-[12px] leading-none text-[var(--dm-secondary)] hover:text-[var(--dm-text)]"
-                  >
-                    合并同句
-                    <span
-                      className={`relative flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-                        mergeSame ? 'bg-[var(--accent)]' : 'bg-[var(--dm-hover)]'
-                      }`}
+                  {[
+                    { label: '合并同句', checked: mergeSame, toggle: () => setMergeSame(!mergeSame) },
+                    { label: '弹幕优先', checked: preferDanmaku, toggle: () => patch({ preferDanmaku: !preferDanmaku }) },
+                  ].map((item) => (
+                    <button key={item.label}
+                      type="button"
+                      role="switch"
+                      aria-checked={item.checked}
+                      onClick={item.toggle}
+                      className="mt-2 flex w-full items-center justify-between border-t border-[var(--dm-line)] pt-2 text-[12px] leading-none text-[var(--dm-secondary)] hover:text-[var(--dm-text)]"
                     >
+                      {item.label}
                       <span
-                        className={`h-3 w-3 rounded-full bg-white transition-transform ${
-                          mergeSame ? 'translate-x-3' : 'translate-x-0'
+                        className={`relative flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
+                          item.checked ? 'bg-[var(--accent)]' : 'bg-[var(--dm-hover)]'
                         }`}
-                      />
-                    </span>
-                  </button>
+                      >
+                        <span
+                          className={`h-3 w-3 rounded-full bg-white transition-transform ${
+                            item.checked ? 'translate-x-3' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  ))}
                 </div>
 
                 <div className="border-t border-[var(--dm-line)] pt-2">
