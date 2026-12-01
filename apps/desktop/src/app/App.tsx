@@ -28,10 +28,8 @@ import { useShortcuts } from './useShortcuts'
 import { useSleepTimerNotices } from '../features/player/sleepTimer'
 import { WatchView } from '../features/watch/WatchView'
 import { HomeView } from '../features/home/HomeView'
-import { RankingView } from '../features/home/RankingView'
-import { PopularView } from '../features/home/PopularView'
-import { PreciousView } from '../features/home/PreciousView'
-import { WeeklyView } from '../features/home/WeeklyView'
+import { HotHubView } from '../features/home/HotHubView'
+import { HOT_CHANNELS } from '../shared/lib/biliChannels'
 import { LiveView } from '../features/home/LiveView'
 import { BangumiView } from '../features/home/BangumiView'
 import { WatchLaterView } from '../features/library/WatchLaterView'
@@ -76,7 +74,7 @@ function viewTitle(view: View): string {
     case 'downloads':
       return '已下载'
     case 'history':
-      return '播放历史'
+      return '历史'
     case 'favs':
       return view.moments ? '名场面' : '收藏夹'
     case 'author':
@@ -109,13 +107,10 @@ function CurrentView({ view }: { view: View }) {
     case 'messages':
       return <MessagesView view={view} />
     case 'ranking':
-      return <RankingView initialRid={view.rid ?? 0} />
     case 'popular':
-      return <PopularView />
     case 'precious':
-      return <PreciousView />
     case 'weekly':
-      return <WeeklyView />
+      return <HotHubView view={view} />
     case 'live':
       return <LiveView />
     case 'bangumi':
@@ -193,15 +188,17 @@ function FocusRestore() {
     const visible = (element: HTMLElement): boolean =>
       element.isConnected && element.getClientRects().length > 0
     const find = (): HTMLElement | null =>
-      [...document.querySelectorAll<HTMLElement>(`[data-focus-id="${focus.id}"]`)].find(visible) ?? null
+      [...document.querySelectorAll<HTMLElement>(`[data-focus-id="${CSS.escape(focus.id)}"]`)].find(visible) ?? null
     /** 列表可能在聚焦后才完成布局：滚到能看见，不改变页面其他位置。 */
     const ensureVisible = (target: HTMLElement): void => {
       const box = target.closest<HTMLElement>('#scroll-main')
       if (!box) return
       const rect = target.getBoundingClientRect()
       const area = box.getBoundingClientRect()
-      if (focus.kind === 'search' && rect.top < area.bottom && rect.bottom > area.top) return
-      if (rect.top < area.top || rect.bottom > area.bottom) {
+      const offset = focus.scrollerOffset
+      if (offset !== undefined && offset < area.height && offset + rect.height > 0) {
+        box.scrollTop += rect.top - area.top - offset
+      } else if (rect.bottom <= area.top || rect.top >= area.bottom) {
         target.scrollIntoView({ block: 'nearest' })
       }
     }
@@ -281,6 +278,7 @@ export default function App() {
   // 右栏与全屏弹幕都只属于「听」的页面：它说的是一条正在播放的音轨，
   // 挂在发现、排行、历史这些页面上既不相关，也会白白吃掉正文宽度。
   const musicView = ['library', 'playlist', 'liked', 'downloads'].includes(view.kind)
+  const pageKey = HOT_CHANNELS.some((channel) => channel.view === view.kind) ? 'hot' : view.kind
 
   useEffect(() => {
     if (!trackKey || !musicView) return
@@ -337,7 +335,7 @@ export default function App() {
           >
             {/* 必须是 flex 列：多数视图根节点用 min-h-0 flex-1 overflow-y-auto，
                   父级不是 flex 时 flex-1 不生效、高度变成 auto，页面就滚不动了。 */}
-            <div key={view.kind} className="bili-page flex h-full flex-col">
+            <div key={pageKey} className="bili-page flex h-full flex-col">
               {view.kind !== 'home' && <h1 className="sr-only">{viewTitle(view)}</h1>}
               <CurrentView view={view} />
             </div>

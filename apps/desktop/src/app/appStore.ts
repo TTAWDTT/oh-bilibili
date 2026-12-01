@@ -57,7 +57,8 @@ export type DynamicReturn = {
 }
 
 /** 返回时把焦点还给进入下一页的那张卡；没有入口卡片时为空。 */
-type HistoryEntry = { view: View; dynamicReturn: DynamicReturn | undefined; focusId: string | null }
+type ReturnFocus = { kind: View['kind']; id: string; scrollerOffset?: number }
+type HistoryEntry = { view: View; dynamicReturn: DynamicReturn | undefined; focus: ReturnFocus | null }
 
 export type RailTab = 'lyrics' | 'queue'
 export type SidebarMode = 'full' | 'rail'
@@ -122,7 +123,7 @@ type AppStore = SearchFilters & {
   toggleWatchNav: () => void
   navigate: (view: View, dynamicReturn?: DynamicReturn, fromFocus?: string) => void
   /** 返回后要接住焦点的卡片：只让对应页面的那一个列表消费。 */
-  returnFocus: { kind: View['kind']; id: string } | null
+  returnFocus: ReturnFocus | null
   clearReturnFocus: () => void
   /** 从哪一类页面进的观看页，左栏据此保留来源高亮。 */
   watchSource: View['kind'] | null
@@ -189,7 +190,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         osFullscreen: false,
         history: [
           ...state.history,
-          { view: state.view, dynamicReturn, focusId: fromFocus ?? null },
+          { view: state.view, dynamicReturn, focus: rememberFocus(state.view.kind, fromFocus) },
         ].slice(-32),
         dynamicReturn: undefined,
       }
@@ -235,6 +236,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
 }))
 
+function rememberFocus(kind: View['kind'], id: string | undefined): ReturnFocus | null {
+  if (!id) return null
+  const focus = { kind, id }
+  if (kind !== 'home') return focus
+
+  const box = globalThis.document?.getElementById('scroll-main')
+  const card = box?.querySelector(`[data-focus-id="${CSS.escape(id)}"]`)
+  if (!box || !card) return focus
+  return { ...focus, scrollerOffset: card.getBoundingClientRect().top - box.getBoundingClientRect().top }
+}
+
 function restoreHistory(state: AppStore, index: number): Partial<AppStore> {
   const entry = state.history[index]
   const view: View = entry?.view ?? { kind: 'home' }
@@ -242,7 +254,7 @@ function restoreHistory(state: AppStore, index: number): Partial<AppStore> {
     view,
     currentQuery: view.kind === 'search' ? view.query : state.currentQuery,
     dynamicReturn: entry?.dynamicReturn,
-    returnFocus: entry?.focusId ? { kind: view.kind, id: entry.focusId } : null,
+    returnFocus: entry?.focus ?? null,
     history: entry ? state.history.slice(0, index) : [],
     cinema: false,
     osFullscreen: false,

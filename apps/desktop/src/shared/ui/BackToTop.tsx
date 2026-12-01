@@ -9,19 +9,30 @@ import { Icon } from './Icon'
  */
 export function BackToTop({ targetId }: { targetId: string }) {
   const [show, setShow] = useState(false)
-  // 换页会换一个滚动容器；只在挂载时绑一次会绑到已卸载的节点上。
-  const viewKind = useAppStore((state) => state.view.kind)
+  const view = useAppStore((state) => state.view)
 
   useEffect(() => {
+    let el: HTMLElement | null = null
+    const onScroll = (): void => setShow(el !== null && el.scrollTop > el.clientHeight)
+    const bind = (): void => {
+      const next = document.getElementById(targetId)
+      if (el === next) return
+      el?.removeEventListener('scroll', onScroll)
+      el = next
+      el?.addEventListener('scroll', onScroll, { passive: true })
+      onScroll()
+    }
+
     setShow(false)
-    const el = document.getElementById(targetId)
-    if (!el) return
-    const onScroll = (): void => setShow(el.scrollTop > el.clientHeight)
-    el.addEventListener('scroll', onScroll, { passive: true })
-    // 切页后新容器可能还没量出高度，挂载时先按当前滚动位置补一次
-    onScroll()
-    return () => el.removeEventListener('scroll', onScroll)
-  }, [targetId, viewKind])
+    bind()
+    const main = document.getElementById('main-content')
+    const observer = new MutationObserver(bind)
+    if (main) observer.observe(main, { childList: true, subtree: true })
+    return () => {
+      observer.disconnect()
+      el?.removeEventListener('scroll', onScroll)
+    }
+  }, [targetId, view])
 
   if (!show) return null
 
