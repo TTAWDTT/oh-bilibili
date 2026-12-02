@@ -624,6 +624,10 @@ export function WatchView({
           usePlayerStore.getState().progress.position_ms,
         )
       }
+      const snapshot = usePlayerStore.getState().snapshot
+      if (snapshot?.mode === 'watch' && snapshot.track?.key === track.key) {
+        useAppStore.setState({ lastWatchPaused: snapshot.phase === 'paused' })
+      }
       void ipc.closeWatch(track.key).catch(() => {})
     }
     // 只在真正离开观看页时清理；换片由 key 比对保证不会误停新视频。

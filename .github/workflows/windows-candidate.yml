@@ -74,6 +74,9 @@ jobs:
             if (-not $ready) { throw 'No test UI on port 1420' }
             node scripts/watch-smoke.mjs --media-controls-only
             if ($LASTEXITCODE -ne 0) { throw 'Windows control checks failed' }
+            $env:SMOKE_CDP_PORT = '9234'
+            node scripts/watch-smoke.mjs --highlights-only
+            if ($LASTEXITCODE -ne 0) { throw 'Windows highlight playback checks failed' }
           } finally {
             if (-not $web.HasExited) { taskkill /PID $web.Id /T /F }
           }

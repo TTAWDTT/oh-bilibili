@@ -1,3 +1,5 @@
+import { checkHighlightPlayback } from './highlight-playback-smoke.mjs'
+
 export async function checkHighlights(page, web, wait, check, contrastRatio) {
   await page.evaluate(`location.href = ${JSON.stringify(web + '?multiP=1&commentJumps=1')}`)
   await wait("window.shaka?.Player && document.querySelector('[data-track-card] button[aria-label^=观看]')")
@@ -110,4 +112,5 @@ export async function checkHighlights(page, web, wait, check, contrastRatio) {
   await page.clickExactText('移除')
   await wait("document.body.textContent.includes('还没有名场面')")
   check('确认移除后墙为空', true)
+  await checkHighlightPlayback(page, web, wait, check)
 }
