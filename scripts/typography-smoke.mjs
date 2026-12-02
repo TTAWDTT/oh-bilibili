@@ -28,8 +28,7 @@ export async function checkTypography(page, web, wait, check) {
       for (const entry of pages) {
         const { kind, label, work, cover } = entry
         const prefix = `${width} ${label} ${mode}`
-        await page.clickExactText(label)
-        await prepareSample(page, wait, kind)
+        await prepareSample(page, wait, entry)
         const sample = await inspectSample(page, entry)
         console.log(prefix, JSON.stringify(sample))
         check(`${prefix} 共同字号、边距及长作者名`, sample.title === '26px/34px' && sample.inset === 32 &&
@@ -73,8 +72,7 @@ export async function checkTypography(page, web, wait, check) {
   await page.cdp('Network.setCacheDisabled', { cacheDisabled:true })
   await page.evaluate(`location.href = ${JSON.stringify(`${web}?typographySample=missing&loggedIn&fontFallback`)}`)
   await wait("location.search.includes('fontFallback') && !document.querySelector('#boot-splash') && document.querySelector('nav[aria-label=\"主导航\"]')")
-  await page.clickExactText('每周必看')
-  await prepareSample(page, wait, 'weekly')
+  await prepareSample(page, wait, pages[2])
   const local = await inspectSample(page, pages[2])
   console.log('禁用随包字体后系统实际使用', local.fonts)
   // 部分机器还安装了文楷。只移除这一项，保留产品声明的其余字体及次序。
@@ -91,8 +89,13 @@ export async function checkTypography(page, web, wait, check) {
     fallback.fonts.length > 0 && fallback.fonts.every(font => !/LXGW.?WenKai/i.test(font)) && !fallback.overflow)
 }
 
-async function prepareSample(page, wait, kind) {
+async function prepareSample(page, wait, { kind, label }) {
   const root = "document.querySelector('#scroll-main')"
+  if (kind === 'weekly') {
+    await page.clickExactText('热门')
+    await wait("document.querySelector('nav[aria-label=\"热门频道\"]')")
+  }
+  await page.clickExactText(label)
   if (kind === 'following') {
     await wait("document.querySelector('[data-following-search]') && document.querySelector('[data-following-author=\"5000\"]')")
     await page.evaluate(`(() => {

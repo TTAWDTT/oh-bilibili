@@ -4838,6 +4838,11 @@ async function main() {
       await checkFollowingDirectory(page)
       return
     }
+    if (DYNAMIC_RETURN) {
+      await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
+      await dynamicReturn(page)
+      return
+    }
     await checkLibraryPartial(page)
     if (libraryPartialOnly) return
     await checkWatchLink(page)
@@ -4867,11 +4872,6 @@ async function main() {
     await checkRailScope(page)
     await checkShellBreakpoints(page)
     await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-    if (DYNAMIC_RETURN) {
-      await dynamicReturn(page)
-      if (checks.some((c) => !c.ok)) process.exitCode = 1
-      return
-    }
     await sleep(6000)
 
     const readBarButton = (label) => page.evaluate(`(() => {
