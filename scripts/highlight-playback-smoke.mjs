@@ -33,6 +33,7 @@ export async function checkHighlightPlayback(page, web, wait, check) {
     const clock = `(() => { const v = ${video}; return { time: v.currentTime, paused: v.paused,
       button: ${control}?.getAttribute('aria-label'), request: performance.getEntriesByName('comment-page-ready').at(-1)?.detail } })()`
     await wait(`${ready} && !${video}.paused && ${video}.currentTime > 0.25 && ${control}?.ariaLabel === '暂停'`)
+    check('真实视频开始走时后封面已让出画面', await page.evaluate("!document.querySelector('.watch-poster')"))
     const seeded = await page.evaluate(`(async () => {
       const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
       const { saveHighlight } = await import('/src/features/watch/highlightStore.ts')

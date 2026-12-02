@@ -103,14 +103,7 @@ function descriptionNodes(text: string, onSeek: (ms: number) => void): React.Rea
   })
 }
 
-/**
- * 播放器上方的标题与统计行。
- *
- * B 站网页端的顺序是「标题 → 播放量/弹幕/日期 → 播放器 → 三连」，
- * 标题在画面之上，先知道在放什么，再决定看不看。之前标题压在播放器下面，
- * 一屏里画面占满，标题要往下才看得到。
- */
-export function WatchHead({
+export function WatchStats({
   track,
   data,
   currentPage,
@@ -124,60 +117,50 @@ export function WatchHead({
   const page = data.pages.find((entry) => entry.no === currentPage)
   const partTitle = page?.title.trim()
   return (
-    <div className="watch-head">
-      <h1
-        className="selectable text-[19px] leading-snug font-semibold md:text-[21px] text-[var(--text-1)]"
-        title={track.title}
+    <div className="watch-head-stats">
+      {data.pages.length > 1 && page ? (
+        <span className="inline-flex max-w-full items-baseline gap-1.5">
+          <span className="num shrink-0 rounded bg-[var(--accent-soft)] px-1.5 text-[var(--accent-strong-hover)]">P{page.no}</span>
+          {partTitle && partTitle !== track.title.trim() && <span className="truncate" title={partTitle}>{partTitle}</span>}
+        </span>
+      ) : null}
+      <span className="num"><Icon name="play" size={13} />{formatCount(data.stats.views)} 播放</span>
+      <span className="num"><Icon name="danmaku" size={14} />{formatCount(data.stats.danmaku)} 弹幕</span>
+      <button
+        type="button"
+        onClick={() =>
+          document
+            .getElementById('watch-comments')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+        className="num t hover:text-[var(--accent)]"
       >
-        {track.title}
-      </h1>
-
-      <div className="watch-head-stats">
-        {data.pages.length > 1 && page ? (
-          <span className="inline-flex max-w-full items-baseline gap-1.5">
-            <span className="num shrink-0 rounded bg-[var(--accent-soft)] px-1.5 text-[var(--accent-strong-hover)]">P{page.no}</span>
-            {partTitle && partTitle !== track.title.trim() && <span className="truncate" title={partTitle}>{partTitle}</span>}
-          </span>
-        ) : null}
-        <span className="num"><Icon name="play" size={13} />{formatCount(data.stats.views)} 播放</span>
-        <span className="num"><Icon name="danmaku" size={14} />{formatCount(data.stats.danmaku)} 弹幕</span>
-        <button
-          type="button"
-          onClick={() =>
-            document
-              .getElementById('watch-comments')
-              ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          }
-          className="num t hover:text-[var(--accent)]"
-        >
-          {formatCount(data.stats.replies)} 评论
-        </button>
-        {/* B 站这一行的尾巴是投稿日期，分区名跟在后面。 */}
-        {data.pubdate > 0 ? <span className="num">{formatDate(data.pubdate)}</span> : null}
-        {data.tname ? (
-          <span className="rounded-[3px] bg-[var(--panel-raised)] px-1.5 leading-[18px] text-[var(--text-2)]">
-            {data.tname}
-          </span>
-        ) : null}
-        {/* B 站视频页在统计行尾巴挂着 BV 号，点一下就是分享链接。 */}
-        <button
-          type="button"
-          title="复制 BV 号与链接"
-          onClick={() => {
-            void copyText(watchUrl(track.key, currentPage)).then((ok) =>
-              toastDone(ok ? `已复制 ${track.key}` : '复制失败'),
-            )
-          }}
-          className="num rounded-[3px] px-1.5 leading-[18px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
-        >
-          {track.key}
-        </button>
-        <button type="button" className="watch-listen-button t"
-          onClick={() => onListen(Math.round(readPlayhead()))}>
-          <Icon name="headphones" size={14} /> 听视频
-        </button>
-      </div>
-
+        {formatCount(data.stats.replies)} 评论
+      </button>
+      {/* B 站这一行的尾巴是投稿日期，分区名跟在后面。 */}
+      {data.pubdate > 0 ? <span className="num">{formatDate(data.pubdate)}</span> : null}
+      {data.tname ? (
+        <span className="rounded-[3px] bg-[var(--panel-raised)] px-1.5 leading-[18px] text-[var(--text-2)]">
+          {data.tname}
+        </span>
+      ) : null}
+      {/* B 站视频页在统计行尾巴挂着 BV 号，点一下就是分享链接。 */}
+      <button
+        type="button"
+        title="复制 BV 号与链接"
+        onClick={() => {
+          void copyText(watchUrl(track.key, currentPage)).then((ok) =>
+            toastDone(ok ? `已复制 ${track.key}` : '复制失败'),
+          )
+        }}
+        className="num rounded-[3px] px-1.5 leading-[18px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
+      >
+        {track.key}
+      </button>
+      <button type="button" className="watch-listen-button t"
+        onClick={() => onListen(Math.round(readPlayhead()))}>
+        <Icon name="headphones" size={14} /> 听视频
+      </button>
     </div>
   )
 }

@@ -30,6 +30,7 @@ import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon, type IconName } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
+import { WatchPoster } from './WatchPoster'
 import { useTimelineZoom } from './useTimelineZoom'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
@@ -1364,6 +1365,7 @@ export function WatchPlayer({
         style={mirror ? { transform: 'scaleX(-1)' } : undefined}
         aria-label="视频画面"
       />
+      {firstFrameMs === null && !error && <WatchPoster cover={track.cover} />}
       <canvas ref={previousFrame} hidden aria-hidden className="pointer-events-none absolute inset-0 h-full w-full object-contain"
         style={mirror ? { transform: 'scaleX(-1)' } : undefined} />
       {feedback && <div role="status" className="watch-feedback">

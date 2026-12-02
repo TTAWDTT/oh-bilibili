@@ -4,6 +4,7 @@
 
 .watch-head-stats {
   display: flex;
+  min-height: 26px;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
@@ -107,7 +108,8 @@
   .watch-tools-start { margin-inline-start: 0; }
 }
 
-.watch-inline-player [data-watch-player] {
+.watch-inline-player [data-watch-player],
+[data-watch-loading-frame][data-watch-cinema="false"] {
   max-height: max(200px, calc(100dvh - 13rem));
   border-radius: 8px 8px 0 0;
 }
@@ -115,6 +117,25 @@
 /* 只裁画面圆角，弹幕设置和播放器菜单仍可伸出画框。 */
 .watch-inline-player video {
   border-radius: inherit;
+}
+
+.watch-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+@keyframes watch-poster-arrive {
+  0%, 70% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+body:has(> .watch-cover-flight[data-opening]) .watch-poster {
+  animation: watch-poster-arrive 230ms ease-out both;
 }
 
 .watch-dm-directory {

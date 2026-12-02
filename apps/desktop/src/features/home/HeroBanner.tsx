@@ -84,6 +84,7 @@ export function HeroBanner({
               <img
                 key={track.key}
                 data-track-title={track.title}
+                aria-hidden={i !== index}
                 src={thumbWide(track.cover, 1200) ?? FALLBACK_COVER}
                 onError={(event) => {
                   if (event.currentTarget.getAttribute('src') !== FALLBACK_COVER) event.currentTarget.src = FALLBACK_COVER
