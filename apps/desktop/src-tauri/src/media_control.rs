@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+    SeekDirection,
 };
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 use tokio::task::JoinSet;
@@ -144,6 +145,35 @@ mod tests {
     use tokio::time::timeout;
 
     #[test]
+    fn 系统定位写回绝对和相对进度() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            engine.queue_append(vec![serde_json::from_value(serde_json::json!({
+                "key": "BVtestSeek", "title": "测试进度", "artist": "测试作者", "duration_ms": 90_000
+            })).unwrap()]);
+            let mut events = engine.subscribe();
+            for (event, expected) in [
+                (MediaControlEvent::SetPosition(MediaPosition(Duration::from_secs(45))), 45_000),
+                (MediaControlEvent::SeekBy(SeekDirection::Forward, Duration::from_secs(5)), 50_000),
+                (MediaControlEvent::SeekBy(SeekDirection::Backward, Duration::from_secs(60)), 0),
+            ] {
+                handle_event(event, engine.clone());
+                let snapshot = timeout(Duration::from_secs(2), async {
+                    loop {
+                        if let AppEvent::State { snapshot } = events.recv().await.unwrap() {
+                            break snapshot;
+                        }
+                    }
+                }).await.unwrap();
+                assert_eq!(snapshot.position_ms, expected);
+                assert_eq!(snapshot.phase, "idle");
+            }
+            drop(engine);
+            std::fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
     fn 系统媒体状态在事件积压或封面阻塞时仍更新() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
@@ -264,6 +294,28 @@ fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
                 }
             });
         }
+        MediaControlEvent::SetPosition(MediaPosition(position)) => seek_to(engine, position),
+        MediaControlEvent::SeekBy(direction, step) => {
+            let current = Duration::from_millis(engine.snapshot().position_ms);
+            let position = match direction {
+                SeekDirection::Forward => current.saturating_add(step),
+                SeekDirection::Backward => current.saturating_sub(step),
+            };
+            seek_to(engine, position);
+        }
         _ => {}
     }
+}
+
+fn seek_to(engine: Arc<Engine>, position: Duration) {
+    tauri::async_runtime::spawn(async move {
+        let position_ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
+        match engine.seek_async(position_ms).await {
+            Ok(snapshot) => engine.emit_public(AppEvent::State { snapshot }),
+            Err(error) => engine.emit_public(AppEvent::Notice {
+                error,
+                op: "调整播放进度".into(),
+            }),
+        }
+    });
 }

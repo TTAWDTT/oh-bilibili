@@ -1,5 +1,7 @@
 import { createContext, memo, useCallback, useMemo, useContext, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { openPhoto } from '../../shared/ui/ImageViewer'
+import { showContextMenu } from '../../shared/ui/ContextMenu'
+import { copyText } from '../../shared/lib/clipboard'
 import type { ReactNode } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -458,6 +460,10 @@ const CommentRow = memo(function CommentRow({
   return (
     <li
       data-comment-id={c.id}
+      onContextMenu={event => showContextMenu(event, [
+        { label: '复制评论', run: () => { void copyText(c.text) } },
+        ...(onReply ? [{ label: '回复', run: () => onReply(c, rootId) }] : []),
+      ])}
       data-comment-mid={c.mid}
       data-comment-depth={depth}
       /* 「回到原评论」会把焦点交给这一楼；-1 只让脚本聚焦，不进 Tab 顺序。 */
@@ -739,7 +745,8 @@ function DialogRow({
   onAuthorHide?: (() => void) | undefined
 }) {
   return (
-    <li className="flex items-start gap-2">
+    <li className="flex items-start gap-2" onContextMenu={event =>
+      showContextMenu(event, [{ label: '复制评论', run: () => { void copyText(c.text) } }])}>
       <span className="mt-0.5 shrink-0">
         <Avatar src={c.avatar} alt={c.author} size={24} />
       </span>
@@ -977,34 +984,6 @@ export function CommentsPanel({
   const [brokenEmotes, setBrokenEmotes] = useState<ReadonlySet<string>>(new Set())
   const [emojiOpen, setEmojiOpen] = useState(false)
   const emojiRef = useRef<HTMLDivElement | null>(null)
-  const [photo, setPhoto] = useState<{ pictures: string[]; index: number } | null>(null)
-
-  useEffect(() => {
-    if (!photo) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setPhoto(null)
-        return
-      }
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        event.preventDefault()
-        event.stopPropagation()
-        setPhoto((current) => {
-          if (!current) return current
-          const delta = event.key === 'ArrowLeft' ? -1 : 1
-          return {
-            ...current,
-            index: (current.index + delta + current.pictures.length) % current.pictures.length,
-          }
-        })
-      }
-    }
-    // 捕获阶段先接：播放器的全局快捷键也会处理 Esc 与方向键。
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [photo])
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const boxRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
@@ -1313,7 +1292,6 @@ export function CommentsPanel({
   const openReply = useCallback((target: Comment, root: string) => {
     setReplyTo({ id: target.id, root, author: target.author })
   }, [])
-  const openPhoto = useCallback((pictures: string[], index: number) => setPhoto({ pictures, index }), [])
   const openDialog = useCallback((target: Comment) => {
     if ((target.root ?? 0) > 0 && (target.dialog ?? 0) > 0) {
       setDialog({ root: String(target.root), anchor: String(target.dialog) })
@@ -1608,84 +1586,6 @@ export function CommentsPanel({
           useAppStore.getState().navigate({ kind: 'author', name: user.name, mid: user.mid })
         }
       />
-      {photo
-        ? createPortal(
-            <div
-              role="dialog"
-              aria-modal="true"
-              onClick={() => setPhoto(null)}
-              className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-6"
-            >
-              <button
-                type="button"
-                aria-label="关闭图片"
-                title="关闭图片"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  setPhoto(null)
-                }}
-                className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white ring-1 ring-white/30 hover:bg-black/80"
-              >
-                <Icon name="close" size={18} />
-              </button>
-              {photo.pictures.length > 1 ? (
-                <>
-                  <button
-                    type="button"
-                    aria-label="上一张"
-                    title="上一张"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setPhoto((current) =>
-                        current
-                          ? {
-                              ...current,
-                              index:
-                                (current.index - 1 + current.pictures.length) %
-                                current.pictures.length,
-                            }
-                          : current,
-                      )
-                    }}
-                    className="absolute left-4 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/30 hover:bg-black/75"
-                  >
-                    <Icon name="chevronLeft" size={20} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="下一张"
-                    title="下一张"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setPhoto((current) =>
-                        current
-                          ? {
-                              ...current,
-                              index: (current.index + 1) % current.pictures.length,
-                            }
-                          : current,
-                      )
-                    }}
-                    className="absolute right-4 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/30 hover:bg-black/75"
-                  >
-                    <Icon name="chevronRight" size={20} />
-                  </button>
-                  <span className="num absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full bg-black/60 px-2.5 py-1 text-[12px] text-white/85 ui-audit-ok">
-                    {photo.index + 1} / {photo.pictures.length}
-                  </span>
-                </>
-              ) : null}
-              <img
-                src={photo.pictures[photo.index] ?? photo.pictures[0] ?? ''}
-                alt=""
-                referrerPolicy="no-referrer"
-                onClick={(event) => event.stopPropagation()}
-                className="max-h-full max-w-full rounded-[6px] object-contain"
-              />
-            </div>,
-            document.body,
-          )
-        : null}
     </div>
     </TimeSource.Provider>
   )

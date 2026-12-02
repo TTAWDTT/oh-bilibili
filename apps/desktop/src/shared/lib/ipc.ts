@@ -575,6 +575,10 @@ export function saveScreenshot(png: number[], name: string): Promise<string> {
   return call<string>('save_screenshot', { bytes: png, name })
 }
 
+export function saveOriginalImage(url: string): Promise<string> {
+  return call<string>('save_original_image', { url })
+}
+
 export function saveNoteMarkdown(name: string, content: string): Promise<string> {
   return call<string>('save_note_markdown', { name, content })
 }

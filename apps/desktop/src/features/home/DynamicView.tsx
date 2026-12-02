@@ -17,6 +17,7 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Cover } from '../../shared/ui/Cover'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
+import { openPhoto } from '../../shared/ui/ImageViewer'
 
 /** 阅读列：信息流本身保持窄列，读起来不横跨整屏。 */
 const FEED = 'mx-auto w-full max-w-[700px] px-4 md:px-0'
@@ -352,8 +353,8 @@ function DynamicContent({
             <button
               key={`${url}-${index}`}
               type="button"
-              onClick={onOpen}
-              aria-label={`在浏览器打开原图文，第 ${index + 1} 张图片`}
+              onClick={() => openPhoto(item.images, index)}
+              aria-label={`查看第 ${index + 1} 张图片`}
               className={`t relative flex items-center justify-center overflow-hidden rounded-[6px] bg-[var(--ga1)] ${item.images.length === 1 ? 'min-h-[180px]' : 'aspect-square'}`}
             >
               <Icon name="biliTv" size={22} className="absolute opacity-50" />

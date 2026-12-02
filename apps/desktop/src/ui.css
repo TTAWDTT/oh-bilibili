@@ -1122,6 +1122,36 @@ select:focus-visible {
    再由这几个内边距把控件推回安全区。桌面上 env() 取不到值，全部为 0，
    所以这一段对桌面没有任何影响。 */
 
+.windows-caption {
+  align-self: stretch;
+  display: flex;
+  flex: 0 0 auto;
+  margin-right: -0.75rem;
+}
+
+.picture-viewport {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  height: min(54vh, 520px);
+  background: var(--ga1);
+  border-radius: 6px;
+  touch-action: none;
+}
+.picture-viewport img { max-width: 100%; max-height: min(54vh, 520px); user-select: none; }
+.picture-viewport[data-zoomed="true"] { cursor: grab; }
+.picture-viewport[data-zoomed="true"]:active { cursor: grabbing; }
+.picture-tools { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 8px; }
+.picture-tools button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 5px; }
+.picture-tools button:hover { background: var(--panel-raised); }
+.picture-tools button:disabled { opacity: .45; }
+.windows-caption button {
+  width: clamp(28px, 3.5vw, 46px);
+  font: 10px "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+}
+.windows-caption button:hover { background: var(--panel-raised); }
+.windows-caption button:last-child:hover { background: #c42b1c; color: white; }
+
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
 }

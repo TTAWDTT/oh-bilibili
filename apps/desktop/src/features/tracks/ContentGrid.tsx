@@ -1,4 +1,5 @@
 import { useCardGrid } from '../../shared/ui/useCardGrid'
+import { addToWatchLater, showVideoMenu } from './videoMenu'
 import { TrackByline } from './TrackByline'
 import { formatCount } from '../../shared/lib/format'
 import { partColor } from '../../shared/lib/biliParts'
@@ -7,10 +8,8 @@ import { useReactionStore } from '../reactions/reactionStore'
 import { CardActions } from './CardActions'
 import { CardDanmaku } from './CardDanmaku'
 import { TrackDirectory } from './TrackDirectory'
-import { reportActionError } from '../../shared/lib/actionError'
 import type React from 'react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import * as ipc from '../../shared/lib/ipc'
 import { toastDone } from '../../app/notice'
 import { useAppStore } from '../../app/appStore'
 import type { Track } from '../../shared/lib/contract'
@@ -159,6 +158,7 @@ const TrackCard = memo(function TrackCard({
   return (
     <article
       data-track-card
+      onContextMenu={event => showVideoMenu(event, track, () => onOpen(track), () => onPlay(index))}
       data-space-pinned={pinned || undefined}
       data-key={track.key}
       data-track-title={track.title}
@@ -389,13 +389,6 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
     },
     [toggleFav],
   )
-  const onLater = useCallback((track: Track) => {
-    // 稍后再看：写进 B 站账号的待看列表。
-    void ipc
-      .watchLaterSet(track.key, true)
-      .then(() => toastDone('已加入稍后再看'))
-      .catch((cause: unknown) => reportActionError('稍后再看', cause))
-  }, [])
 
   /** 收进选定收藏夹。folderId 为 null 表示默认夹。 */
   const favTo = async (folderId: number | null): Promise<void> => {
@@ -443,7 +436,7 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
               onPlay={onPlay}
               onCoin={onCoin}
               onFav={onFav}
-              onLater={onLater}
+              onLater={addToWatchLater}
               onConfirmCoin={onConfirmCoin}
               onCancelCoin={onCancelCoin}
             />

@@ -9,7 +9,8 @@ import * as ipc from '../shared/lib/ipc'
 import type { HotSearchItem } from '../shared/lib/ipc'
 import { toastFailure } from './notice'
 import { isMacOS, isTauri } from '../shared/lib/runtime'
-import { useWindowDrag } from '../shared/lib/useWindowDrag'
+import { dragTitleBar } from '../shared/lib/windowDrag'
+import { WindowsCaption } from './WindowsCaption'
 import { Icon, type IconName } from '../shared/ui/Icon'
 import { BiliTvMark } from '../shared/ui/BiliTvMark'
 import { useSearchHistory } from '../shared/lib/searchHistory'
@@ -20,6 +21,7 @@ import { seekCurrentWatch } from '../features/watch/watchActions'
 import { parseWatchUrl } from '../features/watch/watchUrl'
 
 const overlayTitleBar = isTauri && isMacOS
+const windowsCaption = isTauri && navigator.platform.startsWith('Win')
 
 const EXTERNAL_SITES: { label: string; icon: IconName; url: string }[] = [
   { label: '游戏中心', icon: 'gameHandheld', url: 'https://game.bilibili.com/' },
@@ -218,7 +220,6 @@ export function TitleBar() {
   const [submitMenu, setSubmitMenu] = useState<Anchor | null>(null)
   const [siteMenu, setSiteMenu] = useState<Anchor | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const drag = useWindowDrag()
 
   // 搜索快捷键和左侧栏都会递增 nonce，这里跟着聚焦。
   useEffect(() => {
@@ -338,7 +339,7 @@ export function TitleBar() {
 
   return (
     <div
-      onPointerDown={overlayTitleBar ? drag.onPointerDown : undefined}
+      onMouseDown={overlayTitleBar || windowsCaption ? dragTitleBar : undefined}
       className={`safe-top relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-[var(--panel-alt)] pr-3 md:gap-4 ${overlayTitleBar ? 'pl-[74px] md:pl-[80px]' : 'pl-3'}`}
     >
       <div className="flex min-w-16 shrink-0 items-center gap-2 sm:min-w-32 md:gap-4 lg:min-w-52">
@@ -607,6 +608,7 @@ export function TitleBar() {
           ))}
         </div>
       </AnchoredPanel>
+      {windowsCaption && <WindowsCaption />}
       <AnchoredPanel anchor={submitMenu} onClose={() => setSubmitMenu(null)} label="投稿" width={280}>
         <div className="grid grid-cols-2 gap-1 p-2">
           {(

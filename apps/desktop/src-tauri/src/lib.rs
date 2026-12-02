@@ -1463,6 +1463,14 @@ fn windows_device_name(name: &str) -> bool {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn save_original_image(app: tauri::AppHandle, engine: tauri::State<'_, Arc<Engine>>, url: String) -> Result<String, WireError> {
+    let dir = app.path().picture_dir()
+        .map_err(|e| WireError::internal(format!("找不到图片目录：{e}")))?.join("oh-bilibili");
+    let path = engine.save_original_image(&url, &dir).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn save_screenshot(app: tauri::AppHandle, bytes: Vec<u8>, name: String) -> Result<String, WireError> {
     if bytes.is_empty() {
         return Err(WireError::input("bytes", "截图是空的"));
@@ -1569,6 +1577,11 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("library.sqlite");
+
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_decorations(false)?;
+            }
 
             let engine = Engine::new(&db_path)?;
             mv::apply_env_failures();
@@ -1777,6 +1790,7 @@ pub fn run() {
             download_open_dir,
             open_external,
             save_screenshot,
+            save_original_image,
             save_note_markdown,
             save_subtitle_text,
             download_enqueue,

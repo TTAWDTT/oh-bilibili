@@ -1005,7 +1005,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
             bvid: '',
             title: '十一月的拍摄日记',
             cover: CATALOG[0]?.cover ?? '',
-            images: CATALOG.slice(0, 3).map((track) => track.cover ?? ''),
+            images: ['live-camera.png', 'precious-editing-desk.webp', 'animation-cels.png']
+              .map(name => '/assets/illustrations/' + name),
             duration_ms: null,
             views: 0,
             danmaku: 0,
@@ -1534,6 +1535,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return null
     case 'save_screenshot':
       return `~/Pictures/oh-bilibili/${str(args, 'name')}.png`
+    case 'save_original_image':
+      return '~/Pictures/oh-bilibili/B站图片-预览.jpg'
     case 'save_note_markdown':
       return `~/Documents/oh-bilibili/${documentStem(str(args, 'name'))}.md`
     case 'save_subtitle_text': {

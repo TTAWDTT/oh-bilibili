@@ -9,6 +9,7 @@ import { EmptyState } from '../../shared/ui/EmptyState'
 import { Equalizer } from '../../shared/ui/Equalizer'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { VirtualList } from '../../shared/ui/VirtualList'
+import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { usePlayerStore } from './playerStore'
 
 // 虚拟列表要求固定行高，所以这个值就是行的实际高度。
@@ -39,6 +40,10 @@ function QueueRow({
       role="button"
       tabIndex={0}
       onClick={onPlay}
+      onContextMenu={event => showContextMenu(event, [
+        { label: '播放', run: onPlay },
+        { label: '从队列移除', run: () => onRemove(true) },
+      ])}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
