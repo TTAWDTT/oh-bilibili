@@ -131,6 +131,7 @@ type AppStore = SearchFilters & {
   clearReturnFocus: () => void
   /** 从哪一类页面进的观看页，左栏据此保留来源高亮。 */
   watchSource: View['kind'] | null
+  lastWatchPaused: boolean
   /** 换一条视频但不进历史：观看页里点相关推荐或自动连播，返回该回到来的那一页。 */
   replace: (view: View) => void
   /** 回上一层；没有历史就回发现页。 */
@@ -157,6 +158,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   returnFocus: null,
   clearReturnFocus: () => set({ returnFocus: null }),
   watchSource: null,
+  lastWatchPaused: false,
   sidebar: loadSidebar(),
   watchNav: 'rail',
   toggleWatchNav: () => set({ watchNav: get().watchNav === 'rail' ? 'full' : 'rail' }),

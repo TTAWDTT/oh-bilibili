@@ -244,6 +244,7 @@ function documentStem(name: string): string {
 }
 
 const localSearchCloud = new Map<number, SearchGroup[]>()
+const highlightMedia = import.meta.env.DEV ? new URLSearchParams(location.search).get('highlightMedia') : null
 
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   ensureClock()
@@ -875,7 +876,12 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       if (state.mode === 'watch') {
         saveMockWatchProgress()
         state.mode = 'listen'
-        if (state.phase === 'playing') state.phase = 'paused'
+        if (highlightMedia) {
+          state.phase = 'idle'
+          state.position = 0
+          state.watchPage = null
+          emit({ type: 'state', snapshot: snapshot() })
+        } else if (state.phase === 'playing') state.phase = 'paused'
       }
       return snapshot()
     }
@@ -1268,7 +1274,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const explicitAt = args.page == null || args.page === part.no ? args.resume_at as number | null : null
       const resume = Math.min(explicitAt ?? savedAt ?? partAt ?? legacyAt ?? 0, part.duration_ms)
       if (commentJumps && part.no === 2) await sleep(600)
-      if (commentJumps) performance.mark('comment-page-ready', { detail: {
+      if (commentJumps || highlightMedia) performance.mark('comment-page-ready', { detail: {
         page: part.no, paused: args.paused, at: args.resume_at,
         backup: args.backup_line, refresh: args.refresh_media, continueAudio: args.continue_audio,
       } })
@@ -1289,7 +1295,11 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       }
       state.mode = 'watch'
       setDuration(part.duration_ms)
-      if (args.continue_audio) {
+      if (highlightMedia) {
+        state.position = resume
+        state.phase = args.paused ? 'paused' : 'playing'
+        emit({ type: 'state', snapshot: snapshot() })
+      } else if (args.continue_audio) {
         state.mode = 'watch'
         emit({ type: 'state', snapshot: snapshot() })
       }
@@ -1340,7 +1350,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
                 { mid: 9004, name: '一个很长的合作成员昵称用来验证换行', face: null, title: '动画' },
               ],
         // 预览模式不真的取流，播放器会落到错误层；这里给一个不存在的本机地址。
-        manifest_url: `http://127.0.0.1:1/m/${track.key}-${currentPage}${args.backup_line ? '-backup' : ''}.mpd`,
+        manifest_url: highlightMedia || `http://127.0.0.1:1/m/${track.key}-${currentPage}${args.backup_line ? '-backup' : ''}.mpd`,
         has_backup: !new URLSearchParams(location.search).has('singleLine'),
         on_backup: Boolean(args.backup_line),
         // 观看页拿到的 duration 是当前这一 P 的时长，不是整条投稿的总长。
