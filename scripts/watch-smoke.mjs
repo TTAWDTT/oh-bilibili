@@ -1,3 +1,4 @@
+import { chooseOption } from './select-option.mjs'
 // 观看页面板冒烟：用无头 Chrome 打开 dev 服务器上的页面，挨个点开
 // 分享 / 弹幕列表 / 弹幕设置，确认面板真的出来了。
 //
@@ -1759,7 +1760,7 @@ async function checkDiscoveryFeed(page) {
   await waitFor("document.body.innerText.includes('连不上 B 站')")
   check('推荐失败时提示重试，不用历史或分区内容填充', await page.evaluate(`(() => {
     const home = document.getElementById('scroll-main')
-    return [...home.querySelectorAll('button')].some((button) => button.textContent.trim() === '重新取一次') &&
+    return [...home.querySelectorAll('button')].some((button) => button.textContent.trim() === '重试') &&
       !home.querySelector('[data-home-recommend], [data-home-resume], [data-track-card], .discovery-shelf')
   })()`))
 }
@@ -2265,14 +2266,7 @@ async function checkChannelNav(page) {
       const hit = document.querySelector('nav[aria-label="主导航"] [data-hot-channel][aria-current="page"]')
       return hit ? (hit.getAttribute('aria-label') || hit.textContent.trim()) : ''
     })()`)
-  const selectChannel = (kind) =>
-    page.evaluate(`(() => {
-      const select = document.querySelector('[data-hot-channel-select]')
-      if (!select) return false
-      select.value = ${JSON.stringify(kind)}
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      return true
-    })()`)
+  const selectChannel = kind => chooseOption(page, '[data-hot-channel-select]', kind)
 
   await page.viewport(1440, 900)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
@@ -2304,7 +2298,7 @@ async function checkChannelNav(page) {
         .filter((select) => select.getClientRects().length > 0).length,
       navs: document.querySelectorAll('main nav').length,
       channelButtons: [...document.querySelectorAll('main button')]
-        .filter((button) => ${JSON.stringify(NAMES)}.includes((button.textContent || '').trim())).length,
+        .filter((button) => button.getClientRects().length && ${JSON.stringify(NAMES)}.includes((button.textContent || '').trim())).length,
     }))()`)
     wideStates.push({ ready, active: ready ? await activeSidebar() : '', ...state })
   }
@@ -2365,12 +2359,14 @@ async function checkChannelNav(page) {
   const popularReady = homeEntry && await waitFor(
     `document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`,
   )
+  await page.evaluate("document.querySelector('[data-hot-channel-select]').click()")
+  await waitFor("document.querySelector('[data-hot-channel-select]').getAttribute('aria-expanded') === 'true'")
   const narrowNav = await page.evaluate(`(() => {
     const select = document.querySelector('[data-hot-channel-select]')
     const sidebar = document.querySelector('nav[aria-label="主导航"]')
     return {
       visible: !!select && select.getClientRects().length > 0,
-      options: select ? [...select.options].map((option) => option.textContent) : [],
+      options: select ? [...document.getElementById(select.getAttribute('aria-controls')).querySelectorAll('[role=option]')].map((option) => option.textContent) : [],
       sidebar: sidebar ? sidebar.getClientRects().length : 0,
     }
   })()`)
@@ -2379,6 +2375,8 @@ async function checkChannelNav(page) {
     popularReady && narrowNav.visible && narrowNav.sidebar === 0 &&
       JSON.stringify(narrowNav.options) === JSON.stringify(NAMES),
   )
+  await page.evaluate("document.querySelector('[data-hot-channel-select]').click()")
+  await waitFor("document.querySelector('[data-hot-channel-select]').getAttribute('aria-expanded') === 'false'")
   const narrowStates = []
   for (let i = 0; i < KINDS.length; i += 1) {
     const changed = await selectChannel(KINDS[i])
@@ -4708,6 +4706,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
+    if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4722,6 +4721,11 @@ async function main() {
 
   const page = await connect()
   try {
+    if (process.argv.includes('--visual-consistency-only')) {
+      const { checkVisualConsistency } = await import('./visual-consistency-smoke.mjs')
+      await checkVisualConsistency(page, WEB, watchUiWait(page), check)
+      return
+    }
     if (process.argv.includes('--following-inbox-only')) {
       const { checkFollowingInbox } = await import('./following-inbox-smoke.mjs')
       await checkFollowingInbox(page, WEB, watchUiWait(page), check)
@@ -7008,7 +7012,7 @@ async function main() {
     const failedHome = await page.evaluate(`({
       error: document.body.innerText.includes('连不上 B 站，检查一下网络。'),
       slow: !!document.querySelector('[data-home-slow]'),
-      retry: [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '重新取一次'),
+      retry: [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '重试'),
     })`)
     check('请求失败立即报错且不显示加载较慢', failedHome.error && !failedHome.slow && failedHome.retry)
 

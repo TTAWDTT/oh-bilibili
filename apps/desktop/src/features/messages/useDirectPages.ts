@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DirectPage } from '../../shared/lib/ipc'
 import { toWireError } from '../../shared/lib/errors'
-import { useAppStore } from '../../app/appStore'
+import type { WireError } from '../../shared/lib/contract'
 
 type Page<T> = DirectPage<T> & { latest_seqno?: string | null; latest_at?: number | null }
 type PageState<T> = { items: T[]; next: string | null; loaded: boolean; latestSeq: string | null; latestAt: number | null }
@@ -15,7 +15,7 @@ export function useDirectPages<T extends { at: number }>(
 ) {
   const [page, setPage] = useState<PageState<T>>({ items: [], next: null, loaded: false, latestSeq: null, latestAt: null })
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<{ message: string; cursor: string | null } | null>(null)
+  const [error, setError] = useState<WireError & { cursor: string | null } | null>(null)
   const pending = useRef(false)
   const generation = useRef(0)
 
@@ -51,8 +51,7 @@ export function useDirectPages<T extends { at: number }>(
     } catch (cause) {
       if (generation.current !== ticket) return
       const failure = toWireError(cause)
-      if (failure.class === 'needs_login') useAppStore.getState().setAuthOpen(true)
-      setError({ message: failure.message, cursor })
+      setError({ ...failure, cursor })
     } finally {
       if (generation.current === ticket) {
         pending.current = false

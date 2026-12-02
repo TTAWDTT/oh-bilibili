@@ -99,6 +99,7 @@ pub struct Playlist {
 pub struct StoredDownload {
     pub key: TrackKey,
     pub title: String,
+    pub cover: Option<String>,
     pub path: Option<String>,
     pub state: String,
     pub error: Option<String>,
@@ -756,7 +757,7 @@ impl Library {
     pub fn downloads(&self) -> Result<Vec<StoredDownload>> {
         self.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT t.provider_key, t.title, d.path, d.state, d.error
+                "SELECT t.provider_key, t.title, d.path, d.state, d.error, t.cover
                  FROM downloads d JOIN tracks t ON t.id = d.track_id
                  ORDER BY d.created_at, d.track_id",
             )?;
@@ -767,6 +768,7 @@ impl Library {
                     path: row.get(2)?,
                     state: row.get(3)?,
                     error: row.get(4)?,
+                    cover: row.get(5)?,
                 })
             })?;
             rows.collect()

@@ -1,6 +1,7 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
-import type { PreciousView as PreciousData } from '../../shared/lib/contract'
+import type { PreciousView as PreciousData, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { EmptyState } from '../../shared/ui/EmptyState'
@@ -13,7 +14,7 @@ import { PreciousExhibit } from './PreciousExhibit'
  */
 export function PreciousView() {
   const [data, setData] = useState<PreciousData | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [nonce, setNonce] = useState(0)
   const [openNotes, setOpenNotes] = useState<Set<string>>(new Set())
 
@@ -27,7 +28,7 @@ export function PreciousView() {
         if (!cancelled) setData(view)
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause).message)
+        if (!cancelled) setError(toWireError(cause))
       })
     return () => {
       cancelled = true
@@ -62,12 +63,7 @@ export function PreciousView() {
       <div className="px-4 md:px-8">
         {data === null ? (
           error ? (
-            <EmptyState
-              icon="alert"
-              title="入站必刷没取到"
-              detail={error}
-              action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }}
-            />
+            <PageError error={error} title="入站必刷没取到" retry={() => setNonce((n) => n + 1)} />
           ) : (
             <BiliLoader label="正在取片单…" />
           )

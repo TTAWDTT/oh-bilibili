@@ -1,6 +1,7 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { useAppStore } from '../../app/appStore'
 import { Icon } from '../../shared/ui/Icon'
@@ -17,7 +18,7 @@ export function PopularView() {
   /** 接口给的小标签按 key 存：换批、翻页都不乱。 */
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [tracks, setTracks] = useState<Track[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [nonce, setNonce] = useState(0)
   /** 下一页的页码。取成功才往前走，失败重试拿的还是同一页。 */
@@ -48,7 +49,7 @@ export function PopularView() {
         noMore.current = page.no_more
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause).message)
+        if (!cancelled) setError(toWireError(cause))
       })
       .finally(() => {
         // 卸载后这次请求的结果不再属于这一屏，别把重新挂载后的请求标记清掉。
@@ -83,7 +84,7 @@ export function PopularView() {
         }
         if (list.length > 0) setTracks((prev) => [...(prev ?? []), ...list])
       })
-      .catch((cause) => setError(toWireError(cause).message))
+      .catch((cause) => setError(toWireError(cause)))
       .finally(() => {
         pending.current = false
         setLoadingMore(false)
@@ -124,12 +125,7 @@ export function PopularView() {
       <div className="px-4 md:px-8">
         {tracks === null ? (
           error ? (
-            <EmptyState
-              icon="alert"
-              title="热门没取到"
-              detail={error}
-              action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }}
-            />
+            <PageError error={error} title="热门没取到" retry={() => setNonce((n) => n + 1)} />
           ) : (
             <BiliLoader label="正在取热门…" />
           )
@@ -151,7 +147,7 @@ export function PopularView() {
             <div ref={sentinelRef} className="h-1" aria-hidden />
             {error ? (
               <div className="flex items-center justify-center gap-3 py-4 text-[12px] text-[var(--text-3)]">
-                <span>{error}</span>
+                <span>{error.message}</span>
                 <button type="button" onClick={more} className="t press text-[var(--accent)] hover:underline">
                   重试
                 </button>

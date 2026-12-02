@@ -1,7 +1,8 @@
+import { PageTitle } from '../../shared/ui/PageTitle'
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { useAppStore } from '../../app/appStore'
-import { Icon } from '../../shared/ui/Icon'
+import { Select } from '../../shared/ui/Select'
 import { HOT_CHANNELS, type HotChannel } from '../../shared/lib/biliChannels'
 
 /** 窄窗用选择器换页会让整页重挂，焦点先记在模块里，新页挂载时再交给它的选择器。 */
@@ -30,8 +31,7 @@ export function HotPageHeader({
   below?: ReactNode
 }) {
   const navigate = useAppStore((state) => state.navigate)
-  const selectRef = useRef<HTMLSelectElement | null>(null)
-  const channel = HOT_CHANNELS.find((entry) => entry.view === active)!
+  const selectRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     if (!focusChannelSelect) return
@@ -46,10 +46,7 @@ export function HotPageHeader({
       data-hot-page={active}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 md:grid-cols-[auto_minmax(0,1fr)_auto]">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h2 className="text-page-title text-[var(--text-1)]">{title}</h2>
-          {extra ? <span className="num text-page-meta text-[var(--text-3)]">{extra}</span> : null}
-        </div>
+        <PageTitle flush extra={extra}>{title}</PageTitle>
         {children ? (
           <div className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-2 md:col-span-1 md:col-start-2 md:row-start-1">
             {children}
@@ -57,36 +54,14 @@ export function HotPageHeader({
         ) : null}
         <div className="col-start-2 row-start-1 flex items-center justify-end gap-3 md:col-start-3">
           {aside}
-          <span className="relative md:hidden">
-            <Icon
-              name={channel.icon}
-              size={18}
-              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
-            />
-            <select
-              ref={selectRef}
-              data-hot-channel-select
-              aria-label="切换频道"
-              value={active}
-              onChange={(event) => {
-                const next = event.target.value as HotChannel
+          <span className="md:hidden">
+            <Select ref={selectRef} label="切换频道" data-hot-channel-select value={active}
+              options={HOT_CHANNELS.map(channel => ({ value: channel.view, label: channel.label }))}
+              onChange={next => {
                 if (next === active) return
                 focusChannelSelect = true
                 navigate({ kind: next })
-              }}
-              className="t h-8 appearance-none rounded-[6px] border border-[var(--line)] bg-[var(--panel)] pl-8 pr-7 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-            >
-              {HOT_CHANNELS.map((channel) => (
-                <option key={channel.view} value={channel.view}>
-                  {channel.label}
-                </option>
-              ))}
-            </select>
-            <Icon
-              name="chevronRight"
-              size={12}
-              className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rotate-90 text-[var(--text-3)]"
-            />
+              }} />
           </span>
         </div>
       </div>

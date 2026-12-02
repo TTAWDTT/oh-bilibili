@@ -261,8 +261,13 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
   }
 
-  if (listError && (command === 'watch_later_list' || command === 'following')) {
+  if (listError && (command === 'watch_later_list' || command === 'following' || command === 'fav_folders')) {
     if (listError === 'needs_login' && !state.auth.logged_in) throw fail('needs_login', '需要登录')
+    if (listError === 'rate_limited' && !settledListFailures.has(command)) {
+      await sleep(50)
+      settledListFailures.add(command)
+      throw { class: 'rate_limited', message: '请求太频繁', retry_after_ms: 3000 } satisfies WireError
+    }
     if (!settledListFailures.has(command) && (listError === 'retryable' || listError === 'input')) {
       await sleep(50)
       settledListFailures.add(command)
@@ -1918,7 +1923,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const existing = state.downloads.find((item) => item.key === key)
       if (existing && (existing.state === 'queued' || existing.state === 'running')) return { ...existing }
       const title = part ? `${track.title} · P${part[2]}` : track.title
-      const view: DownloadView = { key, title, state: 'queued', progress: 0, path: null, error: null }
+      const view: DownloadView = { key, title, cover: track.cover, state: 'queued', progress: 0, path: null, error: null }
       const index = state.downloads.findIndex((item) => item.key === key)
       if (index >= 0) state.downloads[index] = view
       else state.downloads.push(view)

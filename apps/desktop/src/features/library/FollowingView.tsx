@@ -1,3 +1,4 @@
+import { PageError } from '../../shared/ui/PageError'
 import { AuthorHoverCard, useAuthorHover } from '../../shared/ui/AuthorHoverCard'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
@@ -14,7 +15,6 @@ import { Icon } from '../../shared/ui/Icon'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { useAuthStore } from '../auth/authStore'
 import { useFollowingIndex } from './followingIndex'
-import { useRetryAfterLogin } from './useRetryAfterLogin'
 
 type Relation = 'all' | 'special' | 'mutual'
 
@@ -95,7 +95,6 @@ function AuthorMarks({ user }: { user: Followed }) {
 export function FollowingView() {
   const hover = useAuthorHover()
   const navigate = useAppStore((state) => state.navigate)
-  const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const auth = useAuthStore((state) => state.auth)
   const accountMid = auth?.user?.mid ?? null
   const authReady = auth !== null
@@ -115,7 +114,6 @@ export function FollowingView() {
   const listRef = useRef<HTMLUListElement | null>(null)
   const pendingScroll = useRef<number | null>(null)
 
-  useRetryAfterLogin(index.error, index.retry)
 
   useEffect(() => {
     const media = window.matchMedia('(min-width: 1024px)')
@@ -226,15 +224,7 @@ export function FollowingView() {
   if (!authReady) return <BiliLoader label="正在取关注…" />
 
   if (index.error && index.items.length === 0) {
-    const action =
-      index.error.class === 'needs_login'
-        ? { label: '去登录', onClick: () => setAuthOpen(true) }
-        : index.error.class === 'retryable'
-          ? { label: '重试', onClick: index.retry }
-          : null
-    return (
-      <EmptyState icon="user" title="关注列表没取到" detail={index.error.message} action={action} />
-    )
+    return <PageError title="关注列表没取到" error={index.error} retry={index.retry} />
   }
 
   if (index.items.length === 0 && index.loading) {
@@ -244,7 +234,7 @@ export function FollowingView() {
   if (index.complete && index.total === 0 && index.items.length === 0) {
     return (
       <EmptyState
-        icon="user"
+        icon="user" mascot="peek"
         title="还没有关注任何人"
         detail="在观看页点 UP 主名字进主页，那里可以关注。"
         action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }}

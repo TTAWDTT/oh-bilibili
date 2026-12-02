@@ -1,3 +1,4 @@
+import { Select } from '../../shared/ui/Select'
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as ipc from '../../shared/lib/ipc'
@@ -105,11 +106,9 @@ export function SettingsView() {
               <SwitchRow label="自动连播" on={autoplay} onChange={setAutoplay} />
               <label className="flex items-center justify-between gap-2 py-2.5 text-[13.5px]">
                 下一 P 预加载
-                <select aria-label="下一 P 预加载" value={policy} onChange={(event) => {
-                  if (isPreloadPolicy(event.target.value)) setPolicy(event.target.value)
-                }} className="rounded border border-hairline bg-[var(--panel)] px-2 py-1 text-[13px]">
-                  {Object.entries(preloadOptions).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-                </select>
+                <Select label="下一 P 预加载" value={policy}
+                  options={Object.entries(preloadOptions).map(([value, label]) => ({ value, label }))}
+                  onChange={value => { if (isPreloadPolicy(value)) setPolicy(value) }} />
               </label>
               {isMacOS && <div>
                 <SwitchRow label="听视频时保持 Mac 唤醒" on={awake} onChange={(value) => {

@@ -1,3 +1,5 @@
+import { PageError } from '../../shared/ui/PageError'
+import type { WireError } from '../../shared/lib/contract'
 import { isFinished } from '../../shared/lib/playbackProgress'
 import { Icon } from '../../shared/ui/Icon'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -36,7 +38,8 @@ const historyMemory: {
 export function HistoryView() {
   const restored = historyMemory.entries.length > 0
   const [entries, setEntries] = useState<Entry[] | null>(restored ? historyMemory.entries : null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [hasMore, setHasMore] = useState(restored ? historyMemory.hasMore : true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -88,18 +91,19 @@ export function HistoryView() {
 
   useEffect(() => {
     let cancelled = false
+    setError(null)
     void ipc
       .libraryHistoryTimed(HISTORY_PAGE)
       .then((list) => {
         return applyFirstPage(list)
       })
       .catch((e) => {
-        if (!cancelled) setError(toWireError(e).message)
+        if (!cancelled) setError(toWireError(e))
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   useEffect(() => {
     historyMemory.entries = entries ?? []
@@ -243,7 +247,7 @@ export function HistoryView() {
   })()
 
   if (error) {
-    return <EmptyState icon="alert" title="读取历史失败" detail={error} action={null} />
+    return <PageError title="读取历史失败" error={error} retry={() => setAttempt(n => n + 1)} />
   }
   if (entries === null) return <BiliLoader label="正在取历史…" />
   if (entries.length === 0) {

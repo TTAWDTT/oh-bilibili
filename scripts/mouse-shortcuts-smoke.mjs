@@ -1,12 +1,9 @@
+import { chooseOption } from './select-option.mjs'
 export async function checkMouseShortcuts(page, wait, check, openSettings, openVideo) {
   const select = async (side, action) => {
     const selector = `[data-watch-mouse="${side}"]`
     await wait(`!!document.querySelector('${selector}')`)
-    await page.evaluate(`(() => {
-      const input = document.querySelector('${selector}')
-      input.value = ${JSON.stringify(action)}
-      input.dispatchEvent(new Event('change', { bubbles: true }))
-    })()`)
+    await chooseOption(page, selector, action)
   }
   const clickSide = async (button) => {
     const point = await page.evaluate(`(() => {

@@ -1,3 +1,5 @@
+import { PageError } from '../../shared/ui/PageError'
+import { PageTitle } from '../../shared/ui/PageTitle'
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FollowingInbox } from './FollowingInbox'
 import { trackFromPost } from './followingInboxModel'
@@ -8,7 +10,7 @@ import { useAppStore } from '../../app/appStore'
 import type { DynamicReturn, DynamicTab } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import * as ipc from '../../shared/lib/ipc'
-import type { Followed } from '../../shared/lib/contract'
+import type { Followed, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { formatCount, formatDuration } from '../../shared/lib/format'
 import { Avatar } from '../../shared/ui/Avatar'
@@ -676,7 +678,7 @@ function DynamicFeed({ account }: { account: number | null }) {
   const [hasMore, setHasMore] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [errorAppend, setErrorAppend] = useState(false)
   const pending = useRef(false)
   const prefetchPages = useRef(0)
@@ -728,7 +730,7 @@ function DynamicFeed({ account }: { account: number | null }) {
       setHasMore(page.has_more)
       setLoaded(true)
     } catch (cause) {
-      setError(toWireError(cause).message)
+      setError(toWireError(cause))
       setErrorAppend(append)
     } finally {
       pending.current = false
@@ -859,13 +861,7 @@ function DynamicFeed({ account }: { account: number | null }) {
   if (!loaded && loading) return <BiliLoader label="正在取动态…" />
   if (error && items.length === 0) {
     return (
-      <EmptyState
-        icon="alert"
-        mascot="hug"
-        title="动态没取到"
-        detail={error}
-        action={{ label: '重试', onClick: () => void load(null, false) }}
-      />
+      <PageError error={error} title="动态没取到" retry={() => void load(null, false)} />
     )
   }
 
@@ -885,7 +881,7 @@ function DynamicFeed({ account }: { account: number | null }) {
     >
       <header className="sticky top-0 z-10 border-b border-[var(--line)] bg-[var(--panel)]">
         <div className={`${HEADER} flex h-[56px] items-center`}>
-          <h2 className="text-page-title text-[var(--text-1)]">动态</h2>
+          <PageTitle flush>动态</PageTitle>
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
@@ -1003,7 +999,7 @@ function DynamicFeed({ account }: { account: number | null }) {
       <div className={`${FEED} pt-4 xl:grid xl:max-w-[980px] xl:grid-cols-[minmax(0,1fr)_200px] xl:items-start xl:gap-6`}>
         <div className="flex min-w-0 flex-col gap-3">
         {tab !== 'inbox' && loaded && items.length === 0 ? (
-          <EmptyState icon="biliTv" title="关注的人还没有新动态" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />
+          <EmptyState icon="biliTv" mascot="peek" title="关注的人还没有新动态" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />
         ) : null}
         {tab === 'inbox' ? <FollowingInbox
           account={account} items={visible} restored={dynamicReturn?.inboxFilters}

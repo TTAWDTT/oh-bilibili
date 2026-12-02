@@ -1525,18 +1525,7 @@ fn save_subtitle_text(
 
 #[tauri::command(rename_all = "snake_case")]
 fn downloads_list(engine: tauri::State<'_, Arc<Engine>>) -> Vec<DownloadView> {
-    engine
-        .downloads()
-        .into_iter()
-        .map(|d| DownloadView {
-            key: d.key,
-            title: d.title,
-            state: d.state,
-            progress: d.progress,
-            path: d.path,
-            error: d.error,
-        })
-        .collect()
+    engine.downloads()
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1544,16 +1533,7 @@ async fn download_enqueue(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<DownloadView, WireError> {
-    let arc = engine.inner().clone();
-    let view = arc.enqueue_download(&TrackKey::from_provider(key)).await?;
-    Ok(DownloadView {
-        key: view.key,
-        title: view.title,
-        state: view.state,
-        progress: view.progress,
-        path: view.path,
-        error: view.error,
-    })
+    engine.inner().enqueue_download(&TrackKey::from_provider(key)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

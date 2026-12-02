@@ -1,0 +1,124 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { Icon } from './Icon'
+
+type Choice<T> = { value: T; label: string; disabled?: boolean; group?: string }
+
+export function Select<T extends string | number>({
+  label, value, options, onChange, disabled, ref, ...attributes
+}: {
+  label: string
+  value: T | null
+  options: readonly Choice<T>[]
+  onChange: (value: T) => void
+  disabled?: boolean
+  ref?: Ref<HTMLButtonElement>
+}) {
+  const id = useId()
+  const list = useRef<HTMLDivElement>(null)
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  const open = anchor !== null
+  const typed = useRef({ text: '', at: 0 })
+  const [active, setActive] = useState(-1)
+  const selected = options.findIndex(option => option.value === value)
+
+  function show(button: HTMLButtonElement) {
+    button.focus({ preventScroll: true })
+    list.current!.showPopover()
+    setAnchor(button)
+    setActive(selected !== -1 && !options[selected]!.disabled ? selected : options.findIndex(option => !option.disabled))
+  }
+
+  useLayoutEffect(() => {
+    if (!anchor) return
+    const menu = list.current!
+    const rect = anchor.getBoundingClientRect()
+    menu.style.minWidth = rect.width + 'px'
+    const below = window.innerHeight - rect.bottom
+    const above = rect.top
+    const flip = below < menu.scrollHeight + 8 && above > below
+    menu.style.maxHeight = Math.min(320, Math.max(0, (flip ? above : below) - 12)) + 'px'
+    menu.style.top = (flip ? rect.top - menu.offsetHeight - 4 : rect.bottom + 4) + 'px'
+    menu.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 4)) + 'px'
+  }, [anchor])
+
+  function choose(index: number) {
+    const option = options[index]
+    if (!option || option.disabled) return
+    list.current!.hidePopover()
+    onChange(option.value)
+  }
+
+  function keyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    const { key } = event
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    if (key === 'Tab') {
+      if (open) list.current!.hidePopover()
+      return
+    }
+    if (key === 'Escape') {
+      if (!open) return
+      list.current!.hidePopover()
+    } else if (key === 'Enter' || key === ' ') {
+      if (open) choose(active)
+      else show(event.currentTarget)
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+      if (!open) show(event.currentTarget)
+      const indices = options.flatMap((option, i) => option.disabled ? [] : [i])
+      const position = indices.indexOf(open ? active : selected)
+      const next = key === 'Home' ? 0 : key === 'End' ? indices.length - 1
+        : Math.min(indices.length - 1, Math.max(0, position + (key === 'ArrowDown' ? 1 : -1)))
+      setActive(indices[next] ?? -1)
+    } else if (key.length === 1) {
+      const now = performance.now()
+      const prefix = (now - typed.current.at < 600 ? typed.current.text : '') + key.toLocaleLowerCase()
+      typed.current = { text: prefix, at: now }
+      const found = options.findIndex(option => !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix))
+      if (found >= 0) {
+        if (!open) show(event.currentTarget)
+        setActive(found)
+      }
+    } else {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const menu = list.current!
+    const close = () => menu.hidePopover()
+    const scroll = (event: Event) => { if (!(event.target instanceof Node && menu.contains(event.target))) close() }
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', scroll, true)
+    return () => {
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', scroll, true)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (open) document.getElementById(id + '-' + active)?.scrollIntoView({ block: 'nearest' })
+  }, [active, open, id])
+
+  return <>
+    <button {...attributes} type="button" popoverTarget={id} role="combobox" aria-label={label} aria-controls={id} ref={ref}
+      value={value ?? ''} disabled={disabled} aria-expanded={open} aria-activedescendant={open && active >= 0 ? id + '-' + active : undefined}
+      className="choice-trigger" onKeyDown={keyDown}
+      onBlur={() => { if (open) list.current!.hidePopover() }}
+      onClick={event => { event.preventDefault(); if (open) list.current!.hidePopover(); else show(event.currentTarget) }}>
+      <span className="truncate">{options[selected]?.label ?? label}</span><Icon name="chevronRight" size={12} className="rotate-90 shrink-0" />
+    </button>
+    <div id={id} ref={list} popover="auto" role={open ? 'listbox' : undefined} aria-label={label} className="choice-menu"
+      onToggle={event => { if (event.newState === 'closed') setAnchor(null) }}
+      onMouseDown={event => event.preventDefault()} onClick={event => event.preventDefault()}>
+      {open && options.map((option, i) => <div key={option.value}>
+        {option.group && option.group !== options[i - 1]?.group && <div className="choice-group">{option.group}</div>}
+        <div id={id + '-' + i} role="option" aria-selected={i === selected} aria-disabled={option.disabled}
+          data-active={i === active} data-value={option.value} onClick={() => choose(i)}>
+          {option.label}{i === selected && <Icon name="check" size={13} />}
+        </div>
+      </div>)}
+    </div>
+  </>
+}

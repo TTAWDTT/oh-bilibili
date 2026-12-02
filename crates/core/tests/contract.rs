@@ -150,6 +150,7 @@ fn 下载视图的字段_ts_侧都有() {
     let view = bilimusic_core::engine::DownloadView {
         key: "BV1".into(),
         title: "晴天".into(),
+        cover: None,
         state: "done".into(),
         progress: 1.0,
         path: Some("/tmp/晴天.m4a".into()),

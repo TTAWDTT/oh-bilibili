@@ -1,10 +1,9 @@
+import { chooseOption } from './select-option.mjs'
 export async function checkLaterOrganizer(page, web, wait, check) {
   const rows = "[...document.querySelectorAll('[data-watchlater-row]')]"
   const btn = (text) => `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)})`
   const click = async (exp) => { await wait(exp); await page.evaluate(`(${exp}).click()`) }
-  const select = (label, value) => page.evaluate(`(() => {
-    const el=document.querySelector('select[aria-label="${label}"]');el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}))
-  })()`)
+  const select = (label, value) => chooseOption(page, '[role=combobox][aria-label="' + label + '"]', value)
   const visit = async () => {
     await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().navigate({kind:'watchLater'}))")
     await wait(`${rows}.length > 0`)
