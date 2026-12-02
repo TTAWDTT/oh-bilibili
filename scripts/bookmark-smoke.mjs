@@ -1,3 +1,5 @@
+import v013Storage from './fixtures/v013-web-storage.json' with { type: 'json' }
+
 export async function checkBookmarks(page, web, wait, check) {
   const element = (selector) => `document.querySelector(${JSON.stringify(selector)})`
   const click = async (expression) => {
@@ -19,6 +21,29 @@ export async function checkBookmarks(page, web, wait, check) {
   const playheadText = `document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuetext') ?? document.querySelector('[aria-label="播放进度"]')?.value ?? ''`
 
   await page.viewport(1320, 900)
+  await newPage('upgrade=seed')
+  await page.evaluate(`Object.entries(${JSON.stringify(v013Storage)}).forEach(([key, value]) => localStorage.setItem(key, value))`)
+  await newPage('upgrade=read')
+  const upgraded = await page.evaluate(`(async () => {
+    const { watchProgress } = await import('/src/shared/lib/ipc.ts')
+    const { savedVideoNotes } = await import('/src/features/watch/videoNoteStore.ts')
+    const { parseBookmarks } = await import('/src/features/watch/bookmarkNotes.ts')
+    const { usePreloadSettings } = await import('/src/features/watch/nextPagePreload.ts')
+    const key = 'BV1Upgrade01'
+    const records = await watchProgress([key])
+    return {
+      progress: records[key],
+      bookmarks: parseBookmarks(savedVideoNotes()[key], 2, 2),
+      policy: usePreloadSettings.getState().policy,
+      oldPosition: localStorage.getItem('oh-bilibili:watch-pos:' + key + ':2'),
+    }
+  })()`)
+  check('升级后两个分集断点均可读取，已迁移的旧键清理', upgraded?.progress?.last_page === 2 &&
+    upgraded.progress.parts.some(p => p.page === 1 && p.position_ms === 11000) &&
+    upgraded.progress.parts.some(p => p.page === 2 && p.position_ms === 41000) && upgraded.oldPosition === null)
+  check('旧书签保留分集、时间和备注，下一 P 预加载仍为关闭', upgraded?.bookmarks?.length === 1 &&
+    upgraded.bookmarks[0].page === 2 && upgraded.bookmarks[0].at === 51000 &&
+    upgraded.bookmarks[0].remark === '升级前的书签' && upgraded.policy === 'off')
   await newPage('multiPages=1')
   await wait(`window.shaka?.Player`)
   await page.evaluate(`window.shaka.Player.prototype.load = async function () { await new Promise((resolve) => setTimeout(resolve, 20)) }`)
