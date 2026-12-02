@@ -73,7 +73,7 @@ function HighlightsView() {
             startPaused: usePlayerStore.getState().snapshot?.phase === 'paused' }, undefined, card.id)
           toastDone(`前往 ${timeMarkLabel(card.atMs, card.page)}`)
         }}>
-          <span className="relative block overflow-hidden rounded-[6px] bg-[var(--panel-alt)]">
+          <span className="highlight-preview relative block overflow-hidden rounded-[6px] bg-[var(--panel-alt)]">
             <img src={card.thumbnail} alt="" loading="lazy" className="aspect-video w-full object-contain" />
             <span className="absolute bottom-1.5 right-1.5"><TimeMark at={card.atMs} page={card.page}>P{card.page} · {formatTime(card.atMs)}</TimeMark></span>
           </span>

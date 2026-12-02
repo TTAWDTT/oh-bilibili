@@ -4711,7 +4711,7 @@ async function main() {
     }
     if (process.argv.includes('--highlights-only')) {
       const { checkHighlights } = await import('./highlights-smoke.mjs')
-      await checkHighlights(page, WEB, watchUiWait(page), check)
+      await checkHighlights(page, WEB, watchUiWait(page), check, contrastRatio)
       return
     }
     if (process.argv.includes('--shortcuts-only')) {

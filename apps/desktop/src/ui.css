@@ -851,10 +851,14 @@
   flex-shrink: 0;
   padding: 0 5px;
   border-radius: 4px;
-  color: var(--accent-strong);
+  color: var(--accent-strong-hover);
   background: var(--accent-soft);
   font-size: 12px;
   line-height: 1.55;
+}
+.highlight-preview .time-mark {
+  color: white;
+  background: var(--text-1);
 }
 .time-mark[aria-current="time"], button:active .time-mark {
   color: var(--panel);
