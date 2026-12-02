@@ -68,7 +68,42 @@ async function run() {
       pending.set(id, { resolve, reject })
       socket.send(JSON.stringify({ id, method, params }))
     })
-    await checkNavigation(cdp)
+    const { promise: fixtureFailure, reject: rejectFixture } = Promise.withResolvers()
+    socket.addEventListener('message', async ({ data }) => {
+      const event = JSON.parse(data)
+      if (event.method !== 'Fetch.requestPaused') return
+      const { requestId } = event.params
+      try {
+        const { body, base64Encoded } = await cdp('Fetch.getResponseBody', { requestId })
+        const source = base64Encoded ? Buffer.from(body, 'base64').toString() : body
+        const entry = 'export async function mockInvoke(command, args) {'
+        assert.ok(source.includes(entry), '找到浏览器预览的 IPC 入口')
+        const injected = source.replace(entry, entry + `
+          const outage = window.__navSmokeAuthorOutage;
+          if (outage && command === 'space_videos' && args.mid === 900015 && args.page === 1 && !args.keyword) {
+            outage.firstPageCalls += 1;
+            if (!outage.recovered) throw new Error('暂时无法加载空间投稿');
+          }
+        `)
+        await cdp('Fetch.fulfillRequest', {
+          requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: 'content-type', value: 'text/javascript; charset=utf-8' }],
+          body: Buffer.from(injected).toString('base64'),
+        })
+      } catch (error) {
+        rejectFixture(error)
+      }
+    })
+    const loadAuthorFixture = async (load) => {
+      await cdp('Fetch.enable', { patterns: [{ urlPattern: '*/src/shared/lib/mock.ts*', requestStage: 'Response' }] })
+      try {
+        await Promise.race([load(), fixtureFailure])
+      } finally {
+        await cdp('Fetch.disable')
+      }
+    }
+    await checkNavigation(cdp, loadAuthorFixture)
   } finally {
     socket?.close()
     chrome.kill()
@@ -77,7 +112,7 @@ async function run() {
   }
 }
 
-async function checkNavigation(cdp) {
+async function checkNavigation(cdp, loadAuthorFixture) {
   let passed = 0
   const evaluate = async (expression) => {
     const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
@@ -242,7 +277,8 @@ async function checkNavigation(cdp) {
   await check('同为观看页，换到相关推荐后回到顶部仍有效', rocket)
 
   await open('loggedIn=1&authorLong=1&spaceShowcase=1&spaceSlowMid=900015')
-  await click(select('[data-track-card] button[aria-label="UP 张学友"]'))
+  const authorEntry = select('[data-track-card] button[aria-label="UP 张学友"]')
+  await click(authorEntry)
   await step(`${author}?.dataset.upMid === '900015'`)
   await click(byText('最多播放', 'main'))
   const uploads = '[aria-label="作者投稿"] [data-track-card]:not([data-space-pinned])'
@@ -275,6 +311,31 @@ async function checkNavigation(cdp) {
   await click(back)
   await check('从代表作视频返回保留代表作标签', `
     ${byText('代表作', 'nav[aria-label="空间内容"]')}?.ariaPressed === 'true' && ${masterpiece}
+  `)
+
+  await loadAuthorFixture(() => open('loggedIn=1&authorLong=1'))
+  await evaluate('window.__navSmokeAuthorOutage = { recovered: false, firstPageCalls: 0 }')
+  await click(authorEntry)
+  const searchFallback = `${select('[aria-label="作者投稿"]')}?.innerText.includes('来自搜索结果')`
+  await check('空间投稿暂时失败时显示两条搜索结果', `
+    ${searchFallback} && ${all(uploads)}.length === 2 && window.__navSmokeAuthorOutage.firstPageCalls > 0
+  `)
+  const firstPageCalls = await evaluate('(window.__navSmokeAuthorOutage.recovered = true, window.__navSmokeAuthorOutage.firstPageCalls)')
+  await click(back)
+  await click(authorEntry)
+  await check('接口恢复后重开空间会重新请求并显示完整投稿列表', `
+    window.__navSmokeAuthorOutage.firstPageCalls > ${firstPageCalls} && !${searchFallback} &&
+    ${all(uploads)}.length >= 50 && ${select(uploads)}?.dataset.trackTitle === '一路上有你 第 1 期'
+  `)
+  await openRoute({ kind: 'author', name: '张学友' })
+  await check('没有 UID 时仍能按作者名显示搜索结果', `
+    ${searchFallback} && ${all(uploads)}.length === 2
+  `)
+
+  await click(select(nav + ' button[aria-label="历史"]'))
+  await check('历史页可见标题与导航统一为历史', `
+    [...document.querySelectorAll('main h2')].some(heading =>
+      heading.textContent === '历史' && heading.getClientRects().length > 0)
   `)
 
   await open('laterOrganizer=1')
