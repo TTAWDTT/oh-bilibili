@@ -92,8 +92,10 @@ export function HomeView() {
     return () => media.removeEventListener('change', sync)
   }, [])
 
-  const topCount = 5 + (wideHero ? 6 : 2)
-  const heroCards = hero.slice(5, topCount)
+  // 推荐不足十一条时，先给宽窗的两排封面留位置；缩放窗口时保留同一组轮播。
+  const carouselCount = Math.max(1, Math.min(5, hero.length - 6))
+  const topCount = carouselCount + (wideHero ? 6 : 2)
+  const heroCards = hero.slice(carouselCount, topCount)
   const topKeys = new Set(hero.slice(0, topCount).map((track) => track.key))
   const feedTracks = [...new Map([
     ...hero.slice(topCount),
@@ -303,7 +305,7 @@ export function HomeView() {
           <h2 className="sr-only">推荐</h2>
           <div className="discovery-lead-grid">
             <HeroBanner
-              tracks={hero.slice(0, 5)}
+              tracks={hero.slice(0, carouselCount)}
               onOpen={(track, start) =>
                 navigate(
                   start

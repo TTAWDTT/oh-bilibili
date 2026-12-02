@@ -1674,6 +1674,20 @@ async function checkHeroAllocation(page) {
   ) {
     console.log(JSON.stringify({ refreshed, refreshedNarrow, refreshedTitles }))
   }
+  await page.viewport(1440, 900)
+  url.searchParams.set('heroAllocation', 'short')
+  await page.cdp('Page.navigate', { url: url.href })
+  const wait = watchUiWait(page)
+  await wait("document.querySelector('[data-focus-id=\"hero:allocation-0\"]')")
+  const short = await read()
+  const rows = await page.evaluate("new Set([...document.querySelectorAll('[data-home-hero-grid] > div')].map(card => Math.round(card.getBoundingClientRect().top))).size")
+  check('宽窗收到八条推荐时显示两排封面，每条都有入口', rows === 2 && short.carousel.length === 2 &&
+    short.grid.length === 6 && placedOnce(initialTitles.slice(0, 8), [...short.carousel, ...short.grid, ...short.feed]))
+  await page.viewport(380, 800)
+  await wait("document.querySelectorAll('[data-home-hero-grid] > div').length === 2")
+  const shortNarrow = await read()
+  check('窄窗保留同一组轮播，其余推荐仍能逐条找到', shortNarrow.carousel.join() === short.carousel.join() &&
+    placedOnce(initialTitles.slice(0, 8), [...shortNarrow.carousel, ...shortNarrow.grid, ...shortNarrow.feed]))
   await page.viewport(1320, 900)
 }
 
