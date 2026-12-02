@@ -2112,9 +2112,7 @@ async function checkRanking(page) {
   await page.viewport(1440, 900)
   const url = new URL(WEB)
   url.searchParams.set('slowRanking', '1')
-  await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
-  await sleep(4000)
-  await openRankingTab(page)
+  await openRankingTab(page, url)
   const waitForRows = async () => {
     for (let i = 0; i < 30; i += 1) {
       if (await page.evaluate(`document.querySelectorAll('[data-rank-row]').length >= 9`)) return true
@@ -2280,7 +2278,7 @@ async function checkChannelNav(page) {
       const ready = await waitFor(`(() => {
         const pages = document.querySelectorAll('[data-hot-page]')
         const selected = document.querySelector(${JSON.stringify(tabs + ' [aria-current="page"]')})
-        const visibleSelect = [...document.querySelectorAll('[data-hot-channel-select]')].some((el) => el.getClientRects().length)
+        const visibleSelect = [...document.querySelectorAll('[aria-label="切换频道"]')].some((el) => el.getClientRects().length)
         return pages.length === 1 && pages[0].dataset.hotPage === ${JSON.stringify(KINDS[index])} &&
           selected?.textContent.trim() === ${JSON.stringify(name)} && selected === document.activeElement && !visibleSelect
       })()`)
@@ -2369,7 +2367,7 @@ async function checkChannelNav(page) {
     part: document.querySelector('[data-hot-page="ranking"] [aria-pressed="true"]')?.textContent.trim() ?? '',
     rows: document.querySelectorAll('[data-rank-row]').length,
     title: (document.querySelector('[data-rank-row] [data-rank-title]')?.textContent || '').trim(),
-    select: [...document.querySelectorAll('[data-hot-channel-select]')]
+    select: [...document.querySelectorAll('[aria-label="切换频道"]')]
       .filter((select) => select.getClientRects().length > 0).length,
   }))()`)
   check(
@@ -2443,7 +2441,7 @@ async function checkChannelNav(page) {
       subject: rect(document.querySelector('[data-weekly-issue] > h3')),
       first: rect(document.querySelector('[data-weekly-issue] [data-wide-card]')),
       cards: document.querySelectorAll('[data-weekly-issue] [data-wide-card]').length,
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
+      select: [...document.querySelectorAll('[aria-label="切换频道"]')]
         .filter((select) => select.getClientRects().length > 0).length,
     }
   })()`)
@@ -3966,16 +3964,17 @@ async function checkTriple(page) {
   await page.emulateMedia([])
 }
 
-async function openRankingTab(page) {
-  await page.evaluate(`document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')?.click()`)
-  const focused = await page.evaluate(`(() => {
-    const tabs = document.querySelectorAll('nav[aria-label="热门频道"] button')
-    const hit = [...tabs].find((button) => button.textContent.trim() === '排行榜')
-    hit?.focus()
-    return document.activeElement === hit
-  })()`)
-  if (focused) await page.pressSpace()
-  return focused
+async function openRankingTab(page, url) {
+  const waitFor = watchUiWait(page)
+  const entry = `document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')`
+  const tab = `[...document.querySelectorAll('nav[aria-label="热门频道"] button')]
+    .find((button) => button.textContent.trim() === '排行榜')`
+  await page.cdp('Page.navigate', { url: url.href })
+  await waitFor(`location.href === ${JSON.stringify(url.href)} && ${entry}?.getClientRects().length`)
+  await page.evaluate(`${entry}.click()`)
+  await waitFor(`${tab}?.getClientRects().length`)
+  await page.evaluate(`${tab}.focus()`)
+  await page.pressSpace()
 }
 
 /** 榜单首屏骨架必须和真实首行同起点，页首和分区在数据到达前后不跳。 */
@@ -4003,10 +4002,11 @@ async function checkRankingSkeleton(page) {
     })()`)
 
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&slowRanking=1`)}`)
-  await sleep(2200)
-  const clicked = await openRankingTab(page)
-  const skeletonReady = clicked && await waitFor(`!!document.querySelector('[data-rank-skeleton]')`, 1200)
+  const url = new URL(WEB)
+  url.searchParams.set('loggedIn', '1')
+  url.searchParams.set('slowRanking', '1')
+  await openRankingTab(page, url)
+  const skeletonReady = await waitFor(`!!document.querySelector('[data-rank-skeleton]')`, 1200)
   const before = await geometry()
   const loaded = await waitFor(`document.querySelectorAll('[data-rank-row]').length >= 9`, 6000)
   const after = await geometry()

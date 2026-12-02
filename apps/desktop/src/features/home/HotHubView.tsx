@@ -6,8 +6,6 @@ import { PreciousView } from './PreciousView'
 import { RankingView } from './RankingView'
 import { WeeklyView } from './WeeklyView'
 
-const orderedChannels = ['popular', 'ranking', 'weekly', 'precious'] as const
-
 export function HotHubView({ view }: { view: Extract<View, { kind: HotChannel }> }) {
   const replace = useAppStore((state) => state.replace)
   const kind = view.kind
@@ -18,7 +16,7 @@ export function HotHubView({ view }: { view: Extract<View, { kind: HotChannel }>
         aria-label="热门频道"
         className="flex shrink-0 gap-1 overflow-x-auto border-b border-hairline bg-[var(--panel)] px-3 pt-2 md:gap-4 md:px-8"
       >
-        {orderedChannels.map((channel) => (
+        {HOT_CHANNELS.map(({ view: channel, label }) => (
           <button
             key={channel}
             type="button"
@@ -30,11 +28,11 @@ export function HotHubView({ view }: { view: Extract<View, { kind: HotChannel }>
                 : 'border-transparent text-[var(--text-2)] hover:text-[var(--accent)]'
             }`}
           >
-            {HOT_CHANNELS.find((entry) => entry.view === channel)!.label}
+            {label}
           </button>
         ))}
       </nav>
-      <div className="flex min-h-0 flex-1 flex-col [&_span:has(>select[data-hot-channel-select])]:hidden">
+      <div className="flex min-h-0 flex-1 flex-col">
         {kind === 'popular' && <PopularView />}
         {kind === 'ranking' && <RankingView initialRid={view.rid ?? 0} />}
         {kind === 'weekly' && <WeeklyView />}

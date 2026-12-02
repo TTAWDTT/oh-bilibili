@@ -382,7 +382,7 @@ async function checkNavigation(cdp, loadAuthorFixture) {
   await check('窄窗仍可用四个热门标签且无横向溢出', `
     ${all(tabNav + ' button')}.length === 4 &&
     ${select(tabNav + ' [aria-current="page"]')}?.textContent.trim() === '每周必看' &&
-    ${all('[data-hot-channel-select]')}.every(el => !el.getClientRects().length) &&
+    !${select('[aria-label="切换频道"]')} &&
     document.documentElement.scrollWidth <= innerWidth
   `)
 
