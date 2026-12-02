@@ -11,11 +11,12 @@ const editable = 'input, textarea, [contenteditable="true"]'
 
 export function showContextMenu(event: MouseEvent<HTMLElement>, actions: Action[]) {
   const target = event.target as HTMLElement
-  if (target.closest(editable)) return
+  const row = event.currentTarget
+  if (!row.contains(target) || target.closest(editable)) return
   event.preventDefault()
   event.stopPropagation()
-  const row = event.currentTarget
-  const trigger = target.closest<HTMLElement>('button, a, [tabindex]') ?? row.querySelector<HTMLElement>('button') ?? row
+  const nearest = target.closest<HTMLElement>('button, a, [tabindex]')
+  const trigger = nearest && row.contains(nearest) ? nearest : row.querySelector<HTMLElement>('button') ?? row
   const rect = trigger.getBoundingClientRect()
   const x = event.clientX || rect.left
   const y = event.clientY || rect.bottom

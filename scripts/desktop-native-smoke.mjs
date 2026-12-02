@@ -7,7 +7,8 @@ export async function checkDesktopNative(page, web, wait, check) {
   }
   const key = async (name, code) => {
     for (const type of ['keyDown', 'keyUp']) {
-      await page.keyEvent({ type, key: name, code: name, windowsVirtualKeyCode: code })
+      const text = type === 'keyDown' && name === 'Enter' ? { text: '\r' } : {}
+      await page.keyEvent({ type, key: name, code: name, windowsVirtualKeyCode: code, ...text })
     }
   }
   const menu = '[role="menu"]'
@@ -43,9 +44,22 @@ export async function checkDesktopNative(page, web, wait, check) {
   await click('[role="menuitem"]')
   await rightClick('[data-comment-id] [data-comment-text], [data-comment-id] p')
   check('评论可复制和回复', await wait(`${items}.includes('复制评论') && ${items}.includes('回复')`))
-  await key('Escape', 27)
+  await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    document.addEventListener('copy', event => {
+      const area = document.activeElement
+      window.copiedComment = area.value.slice(area.selectionStart, area.selectionEnd)
+      event.preventDefault()
+    }, {once:true})`)
+  await key('Enter', 13)
+  check('备用复制方式保留完整正文，键盘焦点回到评论', await wait(`window.copiedComment && window.copiedComment === document.activeElement.querySelector('[data-comment-text], p')?.textContent && document.activeElement.matches('[data-comment-id]')`))
+  await page.evaluate('delete navigator.clipboard')
   await wait("[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '查看对话')")
   await page.clickExactText('查看对话')
+  const dialogText = '[role=dialog][aria-label="对话"] li p'
+  await rightClick(dialogText)
+  await wait(one(menu))
+  await key('Escape', 27)
+  check('关掉对话内的右键菜单后回到对应评论', await wait(`document.activeElement === ${one(dialogText)}?.closest('li')`))
   const replyPhoto = '[aria-label="查看第 1 张对话图片"]'
   await click(replyPhoto)
   const viewer = one('[role=dialog][aria-label="查看图片"]')
@@ -57,6 +71,19 @@ export async function checkDesktopNative(page, web, wait, check) {
   check('第一次 Esc 回到原对话里的图片', await wait(`!${viewer} && document.activeElement === ${one(replyPhoto)}`))
   await key('Escape', 27)
   check('第二次 Esc 才关闭对话', await wait(`!${one('[role=dialog][aria-label="对话"]')}`))
+
+  await page.clickExactText('曲库')
+  await click('#scroll-main button [title="深夜循环"]')
+  const trackCover = '[data-row="track"] [data-row="cover"]'
+  await rightClick(trackCover)
+  await wait(one(menu))
+  await key('ArrowUp', 38)
+  await key('Enter', 13)
+  const addTitle = '[role=dialog][aria-label="加入歌单"] h2'
+  await rightClick(addTitle)
+  check('歌单弹窗内右键不会弹出底下曲目的菜单', await page.evaluate(`!!${one(addTitle)} && !${one(menu)}`))
+  await key('Escape', 27)
+  check('一次 Esc 关闭歌单弹窗并回到对应曲目', await wait(`!${one(addTitle)} && document.activeElement === ${one(trackCover)}`))
 
   await click('nav[aria-label="主导航"] button[aria-label^="消息"]')
   await click('nav[aria-label="消息分类"] button[aria-label^="私信"]')

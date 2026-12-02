@@ -745,7 +745,7 @@ function DialogRow({
   onAuthorHide?: (() => void) | undefined
 }) {
   return (
-    <li className="flex items-start gap-2" onContextMenu={event =>
+    <li tabIndex={-1} className="flex items-start gap-2" onContextMenu={event =>
       showContextMenu(event, [{ label: '复制评论', run: () => { void copyText(c.text) } }])}>
       <span className="mt-0.5 shrink-0">
         <Avatar src={c.avatar} alt={c.author} size={24} />
