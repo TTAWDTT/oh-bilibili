@@ -58,6 +58,7 @@ fn upgraded_v013_library_retains_local_data_after_restart() {
     let queue: Value = serde_json::from_str(&library.load_queue().unwrap().unwrap()).unwrap();
     assert_eq!(queue["index"], 1);
     assert_eq!(queue["position_ms"], 51000);
+    assert_eq!(queue["offline"], json!([false, true]));
     assert_eq!(queue["tracks"][0]["key"], "BV1Upgrade02");
     assert_eq!(queue["tracks"][1]["key"], key);
     assert_eq!(

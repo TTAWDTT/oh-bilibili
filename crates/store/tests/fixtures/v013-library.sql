@@ -9,7 +9,7 @@ CREATE TABLE downloads (
   bytes_total INTEGER,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 , error TEXT);
-INSERT INTO "downloads" VALUES(1,'upgrade-fixture.m4a','done',0,NULL,1796227957000,NULL);
+INSERT INTO "downloads" VALUES(1,'upgrade-fixture.m4a','done',0,NULL,1796229051000,NULL);
 CREATE TABLE heard_parts (
   track_id INTEGER NOT NULL REFERENCES history(track_id) ON DELETE CASCADE,
   page INTEGER NOT NULL,
@@ -21,7 +21,7 @@ CREATE TABLE history (
   track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
   played_at INTEGER NOT NULL
 , position_ms INTEGER NOT NULL DEFAULT 0, page_no INTEGER, page_duration_ms INTEGER);
-INSERT INTO "history" VALUES(1,1,1796227957601,51000,2,90000);
+INSERT INTO "history" VALUES(1,1,1796229051066,51000,2,90000);
 CREATE TABLE lyrics (
   track_id   INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
   doc_json   TEXT NOT NULL,
@@ -35,8 +35,8 @@ CREATE TABLE playlist_tracks (
   added_at    INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
   PRIMARY KEY (playlist_id, track_id)
 );
-INSERT INTO "playlist_tracks" VALUES(1,2,1024,1796227957000);
-INSERT INTO "playlist_tracks" VALUES(1,1,2048,1796227957000);
+INSERT INTO "playlist_tracks" VALUES(1,2,1024,1796229051000);
+INSERT INTO "playlist_tracks" VALUES(1,1,2048,1796229051000);
 CREATE TABLE playlists (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT NOT NULL,
@@ -44,13 +44,13 @@ CREATE TABLE playlists (
   created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 );
-INSERT INTO "playlists" VALUES(1,'升级前的片单',1024,1796227957000,1796227957000);
+INSERT INTO "playlists" VALUES(1,'升级前的片单',1024,1796229051000,1796229051000);
 CREATE TABLE queue_snapshot (
   id       INTEGER PRIMARY KEY CHECK (id = 1),
   payload  TEXT NOT NULL,
   saved_at INTEGER NOT NULL
 );
-INSERT INTO "queue_snapshot" VALUES(1,'{"index":1,"offline":false,"page":null,"position_ms":51000,"tracks":[{"artist":"升级测试","key":"BV1Upgrade02","title":"队列第二条"},{"artist":"升级测试","cover":"https://example.invalid/fixture.jpg","duration_ms":180000,"key":"BV1Upgrade01","pages":2,"title":"升级前的分集"}]}',1796227957601);
+INSERT INTO "queue_snapshot" VALUES(1,'{"index":1,"offline":[false,true],"page":null,"position_ms":51000,"tracks":[{"artist":"升级测试","key":"BV1Upgrade02","title":"队列第二条"},{"artist":"升级测试","cover":"https://example.invalid/fixture.jpg","duration_ms":180000,"key":"BV1Upgrade01","pages":2,"title":"升级前的分集"}]}',1796229051066);
 CREATE TABLE reactions (
   track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
   mid         INTEGER NOT NULL,
@@ -81,8 +81,8 @@ CREATE TABLE tracks (
   accent_rgb   INTEGER,
   fetched_at   INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 , up_mid INTEGER, up_avatar TEXT);
-INSERT INTO "tracks" VALUES(1,'BV1Upgrade01','升级前的分集','升级测试','https://example.invalid/fixture.jpg',180000,NULL,1796227957000,NULL,NULL);
-INSERT INTO "tracks" VALUES(2,'BV1Upgrade02','队列第二条','升级测试',NULL,NULL,NULL,1796227957000,NULL,NULL);
+INSERT INTO "tracks" VALUES(1,'BV1Upgrade01','升级前的分集','升级测试','https://example.invalid/fixture.jpg',180000,NULL,1796229051000,NULL,NULL);
+INSERT INTO "tracks" VALUES(2,'BV1Upgrade02','队列第二条','升级测试',NULL,NULL,NULL,1796229051000,NULL,NULL);
 CREATE INDEX idx_pt_order ON playlist_tracks(playlist_id, sort_key);
 CREATE INDEX idx_history_time ON history(played_at DESC);
 CREATE INDEX idx_reactions_pending ON reactions(mid, state);
