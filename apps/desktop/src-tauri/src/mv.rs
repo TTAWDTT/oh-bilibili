@@ -309,6 +309,7 @@ pub fn spawn(engine: Arc<Engine>) -> io::Result<u16> {
 pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
+    use tokio::net::TcpSocket;
 
     pub(crate) fn test_engine() -> (Arc<Engine>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -387,31 +388,78 @@ pub(crate) mod tests {
     fn 不读取响应的本地连接写入超时后释放名额() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
-            let (listener, proxy) = bind().await;
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.set_send_buffer_size(8192).unwrap();
+            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let listener = socket.listen(8).unwrap();
+            let proxy = listener.local_addr().unwrap();
             let server = tokio::spawn(serve(
                 listener,
                 engine.clone(),
                 upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
                 1,
-                Duration::from_millis(250),
+                Duration::from_secs(1),
             ));
-            let hanging = request(proxy, &engine.mint_doc("x".repeat(8 * 1024 * 1024))).await;
+            let client = TcpSocket::new_v4().unwrap();
+            client.set_recv_buffer_size(8192).unwrap();
+            let mut hanging = client.connect(proxy).await.unwrap();
+            let size = 8 * 1024 * 1024;
+            let ticket = engine.mint_doc("x".repeat(size));
+            hanging
+                .write_all(format!("GET /m/{ticket} HTTP/1.1\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut status = [0; 15];
+            timeout(Duration::from_secs(5), hanging.read_exact(&mut status))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&status, b"HTTP/1.1 200 OK");
             let mut ready = request(proxy, &engine.mint_doc("<MPD/>")).await;
             assert!(timeout(Duration::from_millis(80), ready.read_u8())
                 .await
                 .is_err());
-            assert!(timeout(Duration::from_secs(2), response(ready))
+            assert!(timeout(Duration::from_secs(5), response(ready))
                 .await
                 .unwrap()
                 .ends_with("<MPD/>"));
-            drop(hanging);
+            let partial = response(hanging).await;
+            let (head, body) = partial.split_once("\r\n\r\n").unwrap();
+            assert!(head.ends_with(&format!("content-length: {size}")));
+            assert!(body.len() < size, "完整写入的响应没有触发写入超时");
             server.abort();
             let _ = std::fs::remove_dir_all(dir);
         });
     }
 
     #[test]
-    fn 上游连接失败和空闲超时分别返回_502_与_504() {
+    fn 上游拒绝连接时返回_502() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                MAX_CONNECTIONS,
+                SOCKET_TIMEOUT,
+            ));
+            let (listener, origin) = bind().await;
+            drop(listener);
+            let failed = engine.mint_stream(format!("http://{origin}/refused"));
+            let bad_gateway = response(request(proxy, &failed).await).await;
+            assert!(
+                bad_gateway.starts_with("HTTP/1.1 502 Bad Gateway"),
+                "{bad_gateway}"
+            );
+            assert!(bad_gateway.contains("access-control-allow-origin: *"));
+            server.abort();
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
+    fn 上游响应头或首字节空闲时返回_504() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
             let (listener, proxy) = bind().await;
@@ -422,13 +470,6 @@ pub(crate) mod tests {
                 MAX_CONNECTIONS,
                 SOCKET_TIMEOUT,
             ));
-            let (closed_listener, closed) = bind().await;
-            drop(closed_listener);
-            let failed = engine.mint_stream(format!("http://{closed}/refused"));
-            let bad_gateway = response(request(proxy, &failed).await).await;
-            assert!(bad_gateway.starts_with("HTTP/1.1 502 Bad Gateway"));
-            assert!(bad_gateway.contains("access-control-allow-origin: *"));
-
             for send_head in [false, true] {
                 let (upstream, origin) = bind().await;
                 let idle = tokio::spawn(async move {
@@ -442,7 +483,7 @@ pub(crate) mod tests {
                             .await
                             .unwrap();
                     }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    std::future::pending::<()>().await;
                 });
                 let ticket = engine.mint_stream(format!("http://{origin}/idle"));
                 let gateway_timeout = response(request(proxy, &ticket).await).await;
