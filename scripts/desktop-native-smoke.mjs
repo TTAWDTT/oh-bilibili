@@ -44,6 +44,19 @@ export async function checkDesktopNative(page, web, wait, check) {
   await rightClick('[data-comment-id] [data-comment-text], [data-comment-id] p')
   check('评论可复制和回复', await wait(`${items}.includes('复制评论') && ${items}.includes('回复')`))
   await key('Escape', 27)
+  await wait("[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '查看对话')")
+  await page.clickExactText('查看对话')
+  const replyPhoto = '[aria-label="查看第 1 张对话图片"]'
+  await click(replyPhoto)
+  const viewer = one('[role=dialog][aria-label="查看图片"]')
+  await wait(viewer)
+  await key('Tab', 9)
+  await key('Tab', 9)
+  check('对话里打开图片后，Tab 能从关闭键继续走到看图工具', await wait(`document.activeElement.closest('.picture-tools') !== null`))
+  await key('Escape', 27)
+  check('第一次 Esc 回到原对话里的图片', await wait(`!${viewer} && document.activeElement === ${one(replyPhoto)}`))
+  await key('Escape', 27)
+  check('第二次 Esc 才关闭对话', await wait(`!${one('[role=dialog][aria-label="对话"]')}`))
 
   await click('nav[aria-label="主导航"] button[aria-label^="消息"]')
   await click('nav[aria-label="消息分类"] button[aria-label^="私信"]')
@@ -64,6 +77,17 @@ export async function checkDesktopNative(page, web, wait, check) {
     const rect = el.getBoundingClientRect()
     return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth + 1
   })`))
+  for (let step = 0; step < 4; step++) await click('[aria-label="放大"]')
+  const point = await page.evaluate(`(() => {
+    const r = ${one('.picture-viewport')}.getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+  })()`)
+  await page.mouseEvent({type:'mousePressed', ...point, button:'left', buttons:1, clickCount:1})
+  await page.mouseEvent({type:'mouseMoved', x:point.x + 45, y:point.y, button:'left', buttons:1})
+  await page.mouseEvent({type:'mouseReleased', x:point.x + 45, y:point.y, button:'left', buttons:0, clickCount:1})
+  check('放大后拖动能看到原图旁边的内容', await wait(`new DOMMatrix(getComputedStyle(${actual}).transform).m41 > 0`))
+  await click('[aria-label="还原图片大小"]')
+  check('还原图片时移回中心', await wait(`new DOMMatrix(getComputedStyle(${actual}).transform).m41 === 0`))
   await key('Escape', 27)
   check('退出看图回到同一条消息', await wait(`!${actual} && document.activeElement === ${one(photo)}`))
   await page.viewport(1320, 900)

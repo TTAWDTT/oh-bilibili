@@ -803,6 +803,7 @@ function DialogRow({
                 type="button"
                 onClick={() => onPhoto?.(c.pictures, index)}
                 className="h-16 w-16 overflow-hidden rounded-[4px] bg-[var(--panel-alt)]"
+                aria-label={`查看第 ${index + 1} 张对话图片`}
               >
                 <img
                   src={src}

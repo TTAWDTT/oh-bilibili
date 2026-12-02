@@ -22,12 +22,12 @@ import { useAuthStore } from '../auth/authStore'
 import { atPageEnd, usePreloadSettings } from './nextPagePreload'
 import { useAutoplay, useLoopOne } from './autoplay'
 import { SleepTimerMenu, formatSleepRemaining, setSleepTimer, useSleepRemainingSeconds } from '../player/sleepTimer'
-import { usePlayerStore } from '../player/playerStore'
+import { PLAYBACK_SPEEDS, usePlayerStore } from '../player/playerStore'
 import { MediaButton } from '../player/MediaButton'
 import { VolumeControl } from '../player/VolumeControl'
-import { AudioEffectsButton } from '../player/AudioEffectsButton'
+import { AudioEffectOptions } from '../player/AudioEffectsButton'
 import { PlaybackDiagnostics } from './PlaybackDiagnostics'
-import { Icon } from '../../shared/ui/Icon'
+import { Icon, type IconName } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { useTimelineZoom } from './useTimelineZoom'
@@ -36,13 +36,12 @@ import { SubtitleSearchModal } from './SubtitleSearchModal'
 import { filterCues, subtitleLanguage, toBilingualSrt, toPlainText, toSrt } from './subtitleTools'
 import { setSubtitleSearchHandler } from './watchActions'
 import { useWatchMouseShortcuts } from './watchMouseShortcuts'
+import { useWatchGestures } from './useWatchGestures'
 import './watch-player.css'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import { isMacOS } from '../../shared/lib/runtime'
 import type { ShakaGlobal, ShakaPlayer } from './shaka'
 
-/** 观看页的倍速档位，和 B 站播放器一致。 */
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 /**
  * 音画偏差的三段处理。
  *
@@ -64,7 +63,7 @@ const DRIFT_LAG_SEEK_MS = 1500
 /** 追偏差时最多把画面速度改这么多，再多就看得出来变速了。 */
 const NUDGE_RATIO = 0.06
 
-type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed' | 'sleep'
+type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed' | 'sleep' | 'settings'
 
 const cssColor = (value: number): string => `#${value.toString(16).padStart(6, '0')}`
 
@@ -547,9 +546,6 @@ export function WatchPlayer({
     if (playing) poke()
   }, [playing])
 
-  /** 上一次单击的时间。双击时要把那次误触发的暂停收回来。 */
-  const lastClickAt = useRef(0)
-
   const togglePlay = (): void => {
     void usePlayerStore.getState().toggle()
     poke()
@@ -938,17 +934,67 @@ export function WatchPlayer({
   }, [controlsVisible, subTrack, subSearchOpen])
 
   const duration = data.duration_ms || track.duration_ms || 0
+  const [feedback, setFeedback] = useState<{ text: string; icon: IconName; volume?: number } | null>(null)
+  const feedbackTimer = useRef<number | undefined>(undefined)
+  const announce = (notice: NonNullable<typeof feedback>) => {
+    clearTimeout(feedbackTimer.current)
+    setFeedback(notice)
+    feedbackTimer.current = window.setTimeout(() => setFeedback(null), 900)
+  }
+  useEffect(() => {
+    const audio = usePlayerStore.subscribe(({ snapshot: next }, { snapshot: prev }) => {
+      if (!next || !prev || next.track?.key !== track.key || prev.track?.key !== track.key) return
+      if (prev.speed !== next.speed) announce({ icon: 'clock', text: `${next.speed} 倍速` })
+      else if (prev.volume !== next.volume) announce({ icon: next.volume ? 'volume' : 'mute', text: `${Math.round(next.volume * 100)}%`, volume: next.volume })
+      else if (prev.phase === 'playing' && next.phase === 'paused') announce({ icon: 'pause', text: '暂停' })
+      else if (prev.phase === 'paused' && (next.phase === 'playing' || next.phase === 'loading')) announce({ icon: 'play', text: '播放' })
+    })
+    const danmaku = useDanmakuSettings.subscribe((next, prev) => {
+      if (next.enabled !== prev.enabled) announce({ icon: 'danmaku', text: next.enabled ? '弹幕开' : '弹幕关' })
+    })
+    return () => {
+      audio()
+      danmaku()
+      clearTimeout(feedbackTimer.current)
+    }
+  }, [track.key])
+  const announceStep = (delta: number) => {
+    announce({ icon: delta > 0 ? 'next' : 'prev', text: `${delta > 0 ? '+' : '−'}${Math.abs(delta) / 1000} 秒` })
+  }
+  const skipBy = (delta: number) => {
+    if (!duration || usePlayerStore.getState().snapshot?.track?.key !== track.key) return
+    announceStep(delta)
+    void seekTo((localPlayhead() + delta) / duration)
+  }
+  useWatchGestures(videoRef, `${track.key}/${currentPage}`, togglePlay, () => setStageMode(!cinema, false), skipBy)
   useWatchMouseShortcuts((action) => {
     if (action === 'subtitles') {
       const selected = subtitleTracks.find((track) => track.lan === lastSubtitleLanguage.current) ?? subtitleTracks[0]
       if (selected) setSubTrack((current) => current === null ? selected.lan : null)
       return
     }
-    if (duration && usePlayerStore.getState().snapshot?.track?.key === track.key) {
-      void seekTo((localPlayhead() + (action === 'seekBack' ? -5_000 : 30_000)) / duration)
-    }
+    skipBy(action === 'seekBack' ? -5000 : 30_000)
   })
   const timeline = useTimelineZoom(duration, `${track.key}/${data.current_page}`, scrub !== null)
+  const scrubOrigin = useRef(0)
+  const dragged = useRef(false)
+  const pointerRatio = (x: number, box: DOMRect, allowSnap: boolean): number => {
+    const ratio = Math.min(1, Math.max(0, (x - box.left) / box.width))
+    if (!allowSnap) return ratio
+    if (Math.abs(x - scrubOrigin.current) >= 4) dragged.current = true
+    if (!dragged.current) return ratio
+    const at = timeline.timeAt(ratio)
+    let distance = Math.min(1500, 6 * timeline.span / box.width)
+    let nearest = ratio
+    for (const chapter of chapters) {
+      const gap = Math.abs(chapter.at - at)
+      if (chapter.at >= timeline.start && chapter.at <= timeline.end && gap <= distance) {
+        nearest = timeline.ratioAt(chapter.at)
+        distance = gap
+      }
+    }
+    return nearest
+  }
   const shownTime = scrub === null ? now : scrub * duration
   const shownPercent = timeline.ratioAt(shownTime) * 100
   const shownChapter = chapterAt(shownTime)?.title
@@ -1314,23 +1360,17 @@ export function WatchPlayer({
         }}
         muted
         playsInline
-        onClick={(event) => {
-          // 双击的第二下不再当成暂停，否则双击全屏会顺手把视频停下来。
-          if (event.detail > 1) return
-          lastClickAt.current = Date.now()
-          togglePlay()
-        }}
-        onDoubleClick={() => {
-          // 双击：B 站是网页全屏（不动系统窗口），再双击退出。
-          if (Date.now() - lastClickAt.current < 500) togglePlay()
-          setStageMode(!cinema, false)
-        }}
         className="h-full w-full cursor-pointer object-contain"
         style={mirror ? { transform: 'scaleX(-1)' } : undefined}
         aria-label="视频画面"
       />
       <canvas ref={previousFrame} hidden aria-hidden className="pointer-events-none absolute inset-0 h-full w-full object-contain"
         style={mirror ? { transform: 'scaleX(-1)' } : undefined} />
+      {feedback && <div role="status" className="watch-feedback">
+        <Icon name={feedback.icon} size={20} />
+        <span>{feedback.text}</span>
+        {feedback.volume !== undefined && <span className="watch-feedback-volume" aria-hidden><i style={{ width: `${feedback.volume * 100}%` }} /></span>}
+      </div>}
       <DanmakuField
         items={visibleDanmaku}
         subtitle={protectSubtitle ? subtitleBounds : null}
@@ -1750,6 +1790,8 @@ export function WatchPlayer({
         <dl className="text-[13px]">
           {[
             [bindingLabel(shortcutBindings.playPause, isMacOS), '播放 / 暂停'],
+            ['长按画面', '临时 2 倍速，松手恢复'],
+            ['画面滚轮', '调整音量'],
             [
               `${bindingLabel(shortcutBindings.seekBack, isMacOS)} / ${bindingLabel(shortcutBindings.seekForward, isMacOS)}`,
               '后退 / 前进 5 秒',
@@ -1840,7 +1882,9 @@ export function WatchPlayer({
             } catch {
               /* 不影响拖动 */
             }
-            const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
+            scrubOrigin.current = event.clientX
+            dragged.current = false
+            const ratio = pointerRatio(event.clientX, box, false)
             setScrub(timeline.timeAt(ratio) / duration)
             setHoverAt(ratio)
             askShots()
@@ -1848,7 +1892,7 @@ export function WatchPlayer({
           onPointerUp={(event) => {
             if (event.button !== 0 || scrub === null) return
             const box = event.currentTarget.getBoundingClientRect()
-            const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
+            const ratio = pointerRatio(event.clientX, box, true)
             setScrub(null)
             seekTo(timeline.timeAt(ratio) / duration)
             const inside = event.clientX >= box.left && event.clientX <= box.right &&
@@ -1883,13 +1927,14 @@ export function WatchPlayer({
             if (target === undefined) return
             event.preventDefault()
             if (timeline.zoomed && (target * duration < timeline.start || target * duration > timeline.end)) timeline.reset()
+            if (event.key.startsWith('Arrow')) announceStep(Math.round(target * duration - at))
             seekTo(target)
           }}
           onMouseEnter={askShots}
           onPointerMove={(event) => {
             if (!duration) return
             const box = event.currentTarget.getBoundingClientRect()
-            const ratio = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
+            const ratio = pointerRatio(event.clientX, box, scrub !== null)
             setHoverAt(ratio)
             setScrub(current => current === null ? null : timeline.timeAt(ratio) / duration)
           }}
@@ -1959,31 +2004,6 @@ export function WatchPlayer({
                 inputClass="flex-1 lg:w-[150px] lg:flex-none"
               />
             </div>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={captureShot}
-            aria-label="截图"
-            title="截图"
-            className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-[4px] text-white/85 hover:bg-white/15 sm:flex md:hidden xl:flex"
-          >
-            <Icon name="camera" size={21} />
-          </button>
-
-          {pipSupported ? (
-            <button
-              type="button"
-              onClick={togglePip}
-              aria-pressed={pip}
-              aria-label={pip ? '退出画中画' : '画中画'}
-              title={pip ? '退出画中画' : '画中画'}
-              className={`hidden h-7 w-7 shrink-0 items-center justify-center rounded-[4px] md:flex ${
-                pip ? 'bg-white/20 text-[var(--accent)]' : 'text-white/85 hover:bg-white/15'
-              }`}
-            >
-              <Icon name="pip" size={21} />
-            </button>
           ) : null}
 
           {/* 字幕。没有字幕轨的条目不出现这颗按钮——B 站也是这样。 */}
@@ -2174,19 +2194,6 @@ export function WatchPlayer({
             </div>
           ) : null}
 
-          <button
-            type="button"
-            aria-pressed={loopOne}
-            aria-label={loopOne ? '关闭单集循环' : '单集循环'}
-            title={loopOne ? '关闭单集循环' : '单集循环'}
-            onClick={() => setLoopOne(!loopOne)}
-            className={`hidden h-7 w-7 shrink-0 items-center justify-center rounded-[4px] sm:flex ${
-              loopOne ? 'bg-white/20 text-[var(--accent)]' : 'text-white/85 hover:bg-white/15'
-            }`}
-          >
-            <Icon name="repeatOne" size={21} />
-          </button>
-
           <div className="relative shrink-0" data-watch-menu>
             <button
               type="button"
@@ -2225,7 +2232,7 @@ export function WatchPlayer({
             </button>
             {menu === 'speed' ? (
               <div className="absolute bottom-8 right-0 z-30 flex w-[84px] flex-col rounded-[6px] border border-white/15 bg-black/90 py-1 text-white backdrop-blur">
-                {[...SPEEDS].reverse().map((rate) => (
+                {PLAYBACK_SPEEDS.map((rate) => (
                   <button
                     key={rate}
                     type="button"
@@ -2246,7 +2253,25 @@ export function WatchPlayer({
             ) : null}
           </div>
 
-          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
+          <div className="relative shrink-0" data-watch-menu>
+            <MediaButton icon="gear" label="播放设置" aria-expanded={menu === 'settings'}
+              onClick={(event) => toggleMenu('settings', event.currentTarget)} />
+            {menu === 'settings' && (
+              <div className="watch-settings absolute bottom-9 right-0 z-30 w-[156px] overflow-y-auto rounded-md border py-1 text-[13px]">
+                <button type="button" onClick={() => { finishMenuSelection(); captureShot() }}>
+                  <Icon name="camera" size={16} />截图
+                </button>
+                {pipSupported && <button type="button" aria-pressed={pip}
+                  onClick={() => { finishMenuSelection(); togglePip() }}>
+                  <Icon name="pip" size={16} />{pip ? '退出画中画' : '画中画'}
+                </button>}
+                <button type="button" aria-pressed={loopOne} onClick={() => setLoopOne(!loopOne)}>
+                  <Icon name="repeatOne" size={16} />单集循环{loopOne && <Icon name="check" size={14} />}
+                </button>
+                <div className="mt-1 border-t border-white/15 pt-1"><AudioEffectOptions /></div>
+              </div>
+            )}
+          </div>
           {/* B 站播放器在这两个位置摆的是「网页全屏」和「全屏」。
               桌面端也保留这个层次：前者只铺满窗口，后者再进系统全屏。 */}
           <button

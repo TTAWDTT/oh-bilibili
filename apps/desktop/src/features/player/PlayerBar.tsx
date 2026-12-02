@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AnchoredPanel, buttonAnchor, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { useAppStore } from '../../app/appStore'
 import { AddToPlaylistModal } from '../library/AddToPlaylist'
 import type { RailTab } from '../../app/appStore'
@@ -7,7 +8,7 @@ import { Icon } from '../../shared/ui/Icon'
 import { ReactionButtons } from '../../shared/ui/ReactionButtons'
 import type { Track } from '../../shared/lib/contract'
 import { PlaybackProgress } from './PlaybackProgress'
-import { playbackSubtitle, useIsListening, useHasSession, usePlayerStore } from './playerStore'
+import { PLAYBACK_SPEEDS, playbackSubtitle, useIsListening, useHasSession, usePlayerStore } from './playerStore'
 import { rememberStageOrigin } from './stageCoverMorph'
 import { Transport } from './Transport'
 import { VolumeControl } from './VolumeControl'
@@ -117,32 +118,43 @@ function TrackInfo({ track, quality }: { track: Track | null; quality: number | 
   )
 }
 
-/** 播放倍速。点一下在 0.75 / 1.0 / 1.25 / 1.5 / 2.0 之间循环，B 站播放器也有这个。 */
-const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const
-
 function SpeedButton() {
+  const [anchor, setAnchor] = useState<Anchor | null>(null)
   const speed = usePlayerStore((state) => state.snapshot?.speed ?? 1)
   const setSpeed = usePlayerStore((state) => state.setSpeed)
   const playable = usePlayerStore((state) => state.snapshot?.track != null)
-  const next = (): void => {
-    const i = SPEEDS.indexOf(speed as (typeof SPEEDS)[number])
-    void setSpeed(SPEEDS[(i + 1) % SPEEDS.length] ?? 1)
-  }
   return (
-    <button
-      type="button"
-      onClick={next}
-      disabled={!playable}
-      aria-label={`播放倍速 ${speed}x`}
-      title="播放倍速"
-      className={[
-        'num t press flex h-8 shrink-0 items-center rounded-[4px] px-1.5 font-mono text-[12px]',
-        playable ? 'text-[var(--text-2)] hover:text-[var(--accent)]' : 'cursor-default text-[var(--text-3)]',
-        speed !== 1 ? 'text-[var(--accent)]' : '',
-      ].join(' ')}
-    >
-      {speed}x
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={(event) => setAnchor(anchor ? null : buttonAnchor(event.currentTarget, 116))}
+        aria-expanded={!!anchor}
+        aria-haspopup="dialog"
+        disabled={!playable}
+        aria-label={`播放倍速 ${speed}x`}
+        title="播放倍速"
+        className={[
+          'num t press flex h-8 shrink-0 items-center rounded-[4px] px-1.5 font-mono text-[12px]',
+          playable ? 'text-[var(--text-2)] hover:text-[var(--accent)]' : 'cursor-default text-[var(--text-3)]',
+          speed !== 1 ? 'text-[var(--accent)]' : '',
+        ].join(' ')}
+      >
+        {speed}x
+      </button>
+      <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="播放倍速" width={116}>
+        {PLAYBACK_SPEEDS.map((rate) => (
+          <button key={rate} type="button" aria-pressed={rate === speed}
+            className="num flex w-full items-center justify-between px-3 py-1.5 text-[13px] hover:bg-[var(--hover)] aria-pressed:text-[var(--accent)]"
+            onClick={() => {
+              void setSpeed(rate)
+              setAnchor(null)
+              anchor?.trigger?.focus({ preventScroll: true })
+            }}>
+            {rate}x {rate === speed && <Icon name="check" size={14} />}
+          </button>
+        ))}
+      </AnchoredPanel>
+    </>
   )
 }
 

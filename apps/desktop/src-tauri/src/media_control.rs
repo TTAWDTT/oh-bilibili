@@ -155,6 +155,8 @@ mod tests {
             for (event, expected) in [
                 (MediaControlEvent::SetPosition(MediaPosition(Duration::from_secs(45))), 45_000),
                 (MediaControlEvent::SeekBy(SeekDirection::Forward, Duration::from_secs(5)), 50_000),
+                (MediaControlEvent::Seek(SeekDirection::Forward), 55_000),
+                (MediaControlEvent::Seek(SeekDirection::Backward), 50_000),
                 (MediaControlEvent::SeekBy(SeekDirection::Backward, Duration::from_secs(60)), 0),
             ] {
                 handle_event(event, engine.clone());
@@ -295,16 +297,18 @@ fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
             });
         }
         MediaControlEvent::SetPosition(MediaPosition(position)) => seek_to(engine, position),
-        MediaControlEvent::SeekBy(direction, step) => {
-            let current = Duration::from_millis(engine.snapshot().position_ms);
-            let position = match direction {
-                SeekDirection::Forward => current.saturating_add(step),
-                SeekDirection::Backward => current.saturating_sub(step),
-            };
-            seek_to(engine, position);
-        }
+        MediaControlEvent::Seek(direction) => seek_by(engine, direction, Duration::from_secs(5)),
+        MediaControlEvent::SeekBy(direction, step) => seek_by(engine, direction, step),
         _ => {}
     }
+}
+
+fn seek_by(engine: Arc<Engine>, direction: SeekDirection, step: Duration) {
+    let current = Duration::from_millis(engine.snapshot().position_ms);
+    seek_to(engine, match direction {
+        SeekDirection::Forward => current.saturating_add(step),
+        SeekDirection::Backward => current.saturating_sub(step),
+    });
 }
 
 fn seek_to(engine: Arc<Engine>, position: Duration) {

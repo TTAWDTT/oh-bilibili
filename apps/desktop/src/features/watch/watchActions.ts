@@ -46,3 +46,16 @@ export function openSubtitleSearch(): boolean {
   subtitleSearchHandler()
   return true
 }
+
+type SeekKeyHandler = (delta: number, allowHold: boolean) => void
+let seekKeyHandler: SeekKeyHandler | null = null
+
+export function setWatchSeekKeyHandler(next: SeekKeyHandler | null): void {
+  seekKeyHandler = next
+}
+
+export function handleWatchSeekKey(delta: number, allowHold: boolean): boolean {
+  if (!seekKeyHandler) return false
+  seekKeyHandler(delta, allowHold)
+  return true
+}
