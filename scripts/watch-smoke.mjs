@@ -4217,17 +4217,22 @@ async function checkProfileSettings(page) {
   const profile = await profileState()
   check(
     '窄窗「我的」进入个人中心',
-    mineOpened && profile.account && profile.services === 6 && profile.settings && profile.heading === '我的',
+    mineOpened && profile.account && profile.services === 8 && profile.settings && profile.heading === '我的',
   )
 
-  check('个人中心与侧栏六个同名入口复用同一张可加载的图', await waitFor(`(() => {
+  check('个人中心八个入口与侧栏的同名入口图标一致', await waitFor(`(() => {
     const services = [...document.querySelectorAll('[data-profile-service]')]
     const sidebar = [...document.querySelectorAll('nav[aria-label="主导航"] button')]
-    return services.length === 6 && services.every((service) => {
-      const label = service.textContent.trim()
-      const link = sidebar.find((button) => (button.getAttribute('aria-label') || button.textContent.trim()) === label)
-      const icon = service.querySelector('img')
-      return icon?.naturalWidth > 0 && icon.currentSrc === link?.querySelector('img')?.currentSrc
+    const expected = ['历史', '收藏夹', '稍后再看', '合集追更', '关注', '赞过的视频', '曲库', '已下载']
+    return services.length === expected.length && expected.every((label) => {
+      const service = services.find(button => button.textContent.trim() === label)
+      const link = sidebar.find(button => button.getAttribute('aria-label')?.split('，')[0] === label)
+      const icon = service?.querySelector('img, svg')
+      const other = link?.querySelector('img, svg')
+      if (icon instanceof HTMLImageElement) {
+        return icon.naturalWidth > 0 && other instanceof HTMLImageElement && icon.currentSrc === other.currentSrc
+      }
+      return icon instanceof SVGElement && other instanceof SVGElement && icon.innerHTML === other.innerHTML
     })
   })()`))
 

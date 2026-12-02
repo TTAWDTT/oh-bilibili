@@ -21,7 +21,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
   }, [onClose])
 
   /** 打开那一刻的焦点。effect 跑的时候 autoFocus 子元素已经抢走焦点，所以要在这之前记。 */
-  const wasOpen = useRef(open)
+  const wasOpen = useRef(false)
   const focusBeforeOpen = useRef<HTMLElement | null>(null)
   if (open && !wasOpen.current) focusBeforeOpen.current = document.activeElement as HTMLElement | null
   wasOpen.current = open
