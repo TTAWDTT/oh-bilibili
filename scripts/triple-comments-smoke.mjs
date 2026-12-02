@@ -78,13 +78,22 @@ try {
     assert(original.includes(entry), 'mockInvoke 入口已变更')
     const code = original.replace(entry, 'async function runMock(command, args) {') + `
 window.smokeReactions = [];
+window.smokeRelations = [];
 window.smokeCommentsLoads = 0;
+let holdRelations = true;
+window.releaseSmokeRelations = () => {
+  holdRelations = false;
+  window.smokeRelations.splice(0).forEach(resolve => resolve());
+};
 let nestedReplyId;
 export async function mockInvoke(command, args) {
   if (['like_set', 'coin_set', 'fav_set'].includes(command)) {
     await new Promise((resolve, reject) => window.smokeReactions.push({ command, args, resolve, reject }));
   }
   const result = await runMock(command, args);
+  if (command === 'relation_states' && holdRelations) {
+    await new Promise(resolve => window.smokeRelations.push(resolve));
+  }
   if (command === 'comment_add' && args.text.endsWith('展开后加载的自有回复')) {
     nestedReplyId = result;
   }
@@ -158,6 +167,7 @@ export async function mockInvoke(command, args) {
     return true
   })()`)
   const initial = await counts()
+  assert(await waitFor('smokeRelations.length > 0'), '打开视频时没有发出互动状态查询')
   check('未投币时图标为空心', await fill() === 'none')
   await mouse('mousePressed', likePoint)
   await sleep(100)
@@ -187,6 +197,12 @@ export async function mockInvoke(command, args) {
   await mouse('mouseReleased', likePoint)
   await settle('like_set')
   await settle('fav_set')
+  await evaluate(`(async () => {
+    releaseSmokeRelations()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })()`)
+  const afterRelation = await reactions()
+  check(`旧查询返回后已确认的收藏和待确认的投币仍点亮（${afterRelation.join()}）`, afterRelation.every(Boolean))
   await settle('coin_set', '服务端未确认投币')
   check('投币失败只回滚投币，点赞和收藏仍有效',
     await waitFor("document.body.innerText.includes('未确认：投币')") &&
