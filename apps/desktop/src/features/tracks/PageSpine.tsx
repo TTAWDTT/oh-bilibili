@@ -1,4 +1,5 @@
-import { readResumePage, spineLabel } from './pageSpineLabel'
+import { spineLabel } from './pageSpineLabel'
+import { useResumePage } from './watchResume'
 import { readSeasonMark, seasonLabel } from './seasonMark'
 
 /**
@@ -18,8 +19,7 @@ export function PageSpine({
   pages?: number | null | undefined
   trackKey?: string | undefined
 }) {
-  // 断点只对多 P 有意义，读 localStorage 也只发生在这少数卡片上。
-  const resume = trackKey && pages && pages >= 2 ? readResumePage(trackKey) : null
+  const resume = useResumePage(pages && pages >= 2 ? trackKey : undefined)
   const season = pages && pages >= 2 ? null : readSeasonMark(trackKey)
   const label = spineLabel(pages, resume) ?? seasonLabel(season)
   if (label === null) return null

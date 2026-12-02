@@ -1,4 +1,4 @@
-import type { AppEvent, AuthSnapshot, DownloadView, PageRef, PlayerPhase, PlayerSnapshot, RepeatMode, SleepTimer, Track } from './contract'
+import type { AppEvent, AuthSnapshot, DownloadView, PageRef, PlayerPhase, PlayerSnapshot, RepeatMode, SleepTimer, Track, WatchProgress } from './contract'
 import { CATALOG, findTrack, PLAYLIST_SEEDS, trackByTitle } from './mockCatalog'
 import type { PlaybackResume } from './ipc'
 import { clamp } from './format'
@@ -28,6 +28,7 @@ export type MockState = {
   playlists: MockPlaylist[]
   downloads: DownloadView[]
   historyPositions: Map<string, number>
+  watchProgress: Map<string, WatchProgress>
   offlineKeys: Set<string>
   /** 被删掉的历史条目 key。 */
   historyHidden: Set<string>
@@ -108,6 +109,7 @@ export const state: MockState = {
     return track ? [{ ...view, key: track.key }] : []
   }),
   historyPositions: initialHistoryPositions(),
+  watchProgress: new Map(),
   offlineKeys: new Set(),
   historyHidden: new Set<string>(),
   historyCleared: false,
@@ -240,7 +242,25 @@ export function playIndex(index: number, resume?: PlaybackResume): void {
   emit({ type: 'progress', position_ms: state.position, duration_ms: state.duration, level: 0 })
 }
 
+export function saveMockWatchProgress(finished = false): void {
+  const current = state.watchPage
+  if (state.mode !== 'watch' || !current || currentTrack()?.key !== current.key) return
+  if (!finished && (!['playing', 'paused'].includes(state.phase) || state.position < 5000)) return
+  const old = state.watchProgress.get(current.key)
+  const part = {
+    page: current.page.no,
+    position_ms: finished ? 0 : Math.round(state.position),
+    duration_ms: current.page.duration_ms,
+    finished: finished || Boolean(old?.parts.find((part) => part.page === current.page.no)?.finished),
+  }
+  state.watchProgress.set(current.key, {
+    last_page: part.page,
+    parts: [...(old?.parts.filter((item) => item.page !== part.page) ?? []), part],
+  })
+}
+
 export function endPlayback(): void {
+  saveMockWatchProgress(true)
   state.phase = 'ended'
   state.position = state.duration
   emit({ type: 'progress', position_ms: state.position, duration_ms: state.duration, level: 0.35 })

@@ -13,6 +13,8 @@ export async function checkLaterOrganizer(page, web, wait, check) {
   await page.evaluate(`location.href = ${JSON.stringify(web + '?laterOrganizer=1&multiP=1&seasonNone=1')}`)
   await wait("location.search.includes('laterOrganizer') && document.querySelector('[data-home-recommend]')")
   await page.evaluate("import('/src/shared/lib/mockCatalog.ts').then(({CATALOG}) => { const key = CATALOG[3].key; localStorage.setItem('oh-bilibili:watch-finished:'+key+':1','1'); localStorage.setItem('oh-bilibili:watch-pos:'+key+':2','6000') })")
+  await page.evaluate('location.reload()')
+  await wait("document.querySelector('[data-home-recommend]')")
   await visit()
   const keys = await page.evaluate(`${rows}.map(row=>row.dataset.watchlaterRow)`)
   check('原清单载入九条，单 P 完播和多 P 部分完播分开', keys.length === 9 && await page.evaluate(
@@ -63,8 +65,11 @@ export async function checkLaterOrganizer(page, web, wait, check) {
   check('窄窗的清单、排序及批量工具留在窗口内',await page.evaluate(
     `[...document.querySelectorAll('main select, #scroll-main select, #scroll-main input[type=checkbox]')].every(el=>{const r=el.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth+1})`))
   await page.viewport(1390, 900)
-  await page.evaluate(`(() => {
-    localStorage.setItem('oh-bilibili:watch-finished:'+${JSON.stringify(keys[0])}+':1','1')
+  await page.evaluate(`(async () => {
+    const { mockInvoke } = await import('/src/shared/lib/mock.ts')
+    await mockInvoke('import_watch_progress', { legacy: {
+      [${JSON.stringify(keys[0])}]: { last_page: 1, parts: [{ page: 1, position_ms: 0, duration_ms: null, finished: true }] }
+    } })
     window.shaka.Player.prototype.load = async function(){}
     document.querySelector('[data-watchlater-row] button[aria-label^="观看"]').click()
   })()`)
@@ -77,7 +82,7 @@ export async function checkLaterOrganizer(page, web, wait, check) {
     if (player.snapshot?.phase !== 'playing') await player.toggle()
     await player.seek(usePlayerStore.getState().snapshot.duration_ms - 250)
   })`)
-  await wait(`localStorage.getItem('oh-bilibili:watch-finished:'+${JSON.stringify(keys[0])}+':2') === '1'`)
+  await wait(`window.__ohBilibiliWatch?.state().playing === false`)
   await visit()
   check('最后一 P 的结束事件发生后才把整个投稿显示为已看完',await page.evaluate(`${rows}.find(row=>row.dataset.watchlaterRow===${JSON.stringify(keys[0])}).textContent.includes('已看完')`))
 

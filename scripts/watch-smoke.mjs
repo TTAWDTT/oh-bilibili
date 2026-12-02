@@ -1691,8 +1691,10 @@ async function checkHistoryParts(page) {
       localStorage.setItem('oh-bilibili:watch-pos:' + key + ':' + page, '8000')
       localStorage.setItem('oh-bilibili:watch-len:' + key + ':' + page, '31000')
     }
-    ${watch}.click()
   })()`)
+  await page.evaluate('location.reload()')
+  await waitFor(`location.search.includes('historyLong') && ${watch} && localStorage.getItem('oh-bilibili:watch-pos:history-0:2') === null`)
+  await page.evaluate(`${watch}.click()`)
   const watched = await waitFor(`!!document.querySelector('video')`)
   await page.evaluate(`document.querySelector('button[title="历史"]')?.click()`)
   await waitFor(`!!document.querySelector('[data-history-row]')`)
@@ -4610,7 +4612,21 @@ async function checkWatchPartHistory(page) {
   const active = `document.querySelector('[data-watch-pages] button[aria-pressed=true]')?.innerText`
   const restored = `${active}?.includes('P2') && document.body.innerText.includes('上次观看位置 1:17') && document.querySelector('video')?.currentTime === 77`
   try {
-    await page.evaluate(`${JSON.stringify(keys)}.forEach(key => localStorage.removeItem(key))`)
+    await page.evaluate(`(() => {
+      ${JSON.stringify(keys)}.forEach(key => localStorage.removeItem(key))
+      localStorage.setItem(${JSON.stringify(keys[0])}, '3')
+      localStorage.setItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}, '8000')
+    })()`)
+    await page.evaluate('location.reload()')
+    await waitFor(`${input} && window.shaka?.Player && localStorage.getItem(${JSON.stringify(keys[0])}) === null`)
+    await page.evaluate(`(() => {
+      window.shaka.Player.prototype.load = async () => {}
+      const input = ${input}
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '晴天')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.form.requestSubmit()
+    })()`)
+    await waitFor(card)
     await page.evaluate(`${watch}.click()`)
     check('搜索卡无本地断点时打开数据库记录的 P2，画面回到 1:17', await waitFor(restored))
     await page.evaluate(`document.querySelector('button[aria-label="返回"]').click()`)
@@ -4625,12 +4641,13 @@ async function checkWatchPartHistory(page) {
       `window.__ohBilibiliWatch?.state().ready && ${active}?.includes('P1') && document.querySelector('video')?.currentTime === 0 && !document.body.innerText.includes('上次观看位置 1:17')`))
     await page.evaluate(`document.querySelector('button[aria-label="返回"]').click()`)
     await waitFor(card)
-    await page.evaluate(`(() => {
-      localStorage.setItem(${JSON.stringify(keys[0])}, '3')
-      localStorage.setItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}, '8000')
-      ${watch}.click()
-    })()`)
-    check('本地留有 P3 的 0:08 时，搜索卡仍恢复数据库 P2 的 1:17', await waitFor(restored))
+    await page.evaluate(`${watch}.click()`)
+    check('旧 P3 已导入时，搜索卡仍恢复数据库 P2 的 1:17', await waitFor(restored))
+    await page.evaluate("document.querySelectorAll('[data-watch-pages] ol button')[2]?.click()")
+    check('切到 P3 恢复自己的 0:08，与 P2 的断点独立', await waitFor(
+      `${active}?.includes('P3') && document.body.innerText.includes('上次观看位置 0:08')`))
+    check('升级后旧断点键已清除', await page.evaluate(
+      `localStorage.getItem(${JSON.stringify(keys[0])}) === null && localStorage.getItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}) === null`))
   } finally {
     await page.evaluate(`${JSON.stringify(keys)}.forEach((key, i) => {
       const value = ${JSON.stringify(local)}[i]

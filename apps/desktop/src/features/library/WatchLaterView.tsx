@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
-import type { Track, WireError } from '../../shared/lib/contract'
+import type { Track, WatchProgress, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { formatTime } from '../../shared/lib/format'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Cover } from '../../shared/ui/Cover'
 import { TrackDirectory } from '../tracks/TrackDirectory'
+import { watchResume } from '../tracks/watchResume'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Icon } from '../../shared/ui/Icon'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -42,35 +43,6 @@ function bucketOf(track: Track): Exclude<Bucket, 'all'> {
   return ms <= 30 * 60_000 ? 'mid' : 'long'
 }
 
-type Resumed = { page: number; at: number }
-
-/**
- * 本地记下的断点。按页的进度里带着分 P 号；
- * 单 P 视频没有页号，取位置最远的那个条目。
- */
-function readResume(key: string): Resumed | null {
-  try {
-    const page = Number(localStorage.getItem(`oh-bilibili:watch-page:${key}`))
-    if (Number.isInteger(page) && page > 0) {
-      const at = Number(localStorage.getItem(`oh-bilibili:watch-pos:${key}:${page}`))
-      return Number.isFinite(at) && at >= 5000 ? { page, at } : null
-    }
-    const prefix = `oh-bilibili:watch-pos:${key}:`
-    let best: Resumed | null = null
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const name = localStorage.key(i)
-      if (!name?.startsWith(prefix)) continue
-      const no = Number(name.slice(prefix.length))
-      const at = Number(localStorage.getItem(name) ?? 0)
-      if (!Number.isInteger(no) || no <= 0 || !Number.isFinite(at) || at < 5000) continue
-      if (!best || at > best.at) best = { page: no, at }
-    }
-    return best
-  } catch {
-    return null
-  }
-}
-
 /**
  * 稍后再看。
  *
@@ -96,7 +68,9 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   const [confirm, setConfirm] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [history, setHistory] = useState(new Map<string, number>())
-  const completed = useMemo(() => new Set(tracks?.filter((track) => hasFinishedLater(track, history.get(track.key))).map((track) => track.key)), [tracks, history])
+  const [progress, setProgress] = useState<Record<string, WatchProgress>>({})
+  const completed = useMemo(() => new Set(tracks?.filter((track) =>
+    hasFinishedLater(track, history.get(track.key), progress[track.key])).map((track) => track.key)), [tracks, history, progress])
   const [error, setError] = useState<WireError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [bucket, setBucket] = useState<Bucket>(memory.bucket)
@@ -169,8 +143,13 @@ function WatchLaterList({ account }: { account: number | undefined }) {
       .then((list) => {
         if (cancelled) return
         setTracks(list)
-        if (list.length) void ipc.historyPositions(list.map((track) => track.key))
-          .then((entries) => { if (!cancelled) setHistory(new Map(entries)) }).catch(() => {})
+        const keys = list.map((track) => track.key)
+        if (keys.length > 0) {
+          void ipc.historyPositions(keys)
+            .then((entries) => { if (!cancelled) setHistory(new Map(entries)) }).catch(() => {})
+          void ipc.watchProgress(keys)
+            .then((entries) => { if (!cancelled) setProgress(entries) }).catch(() => {})
+        }
       })
       .catch((e) => {
         if (!cancelled) setError(toWireError(e))
@@ -354,6 +333,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
                 track={track}
                 active={track.key === activeKey}
                 completed={completed.has(track.key)}
+                progress={progress[track.key]}
                 checked={managing ? selected.includes(track.key) : null}
                 disabled={busy}
                 onToggle={() => setSelected((current) => current.includes(track.key) ? current.filter((key) => key !== track.key) : [...current, track.key])}
@@ -382,9 +362,10 @@ function WatchLaterRow({
   onOpen,
   onAuthor,
   onStart,
-  onRemove, completed, checked, disabled, onToggle,
+  onRemove, completed, progress, checked, disabled, onToggle,
 }: {
   completed: boolean
+  progress: WatchProgress | undefined
   checked: boolean | null
   disabled: boolean
   onToggle: () => void
@@ -395,7 +376,7 @@ function WatchLaterRow({
   onStart: () => void
   onRemove: () => void
 }) {
-  const resume = readResume(track.key)
+  const resume = watchResume(progress)
   return (
     <div
       data-watchlater-row={track.key}
@@ -447,7 +428,7 @@ function WatchLaterRow({
           {track.duration_ms ? null : <span>时长未知</span>}
           {completed ? <span>已看完</span> : resume ? (
             // 分 P 号已经在封面书脊上，这里只留时间，避免同一行说两遍。
-            <span className="num">从 {formatTime(resume.at)} 继续</span>
+            <span className="num">从 {formatTime(resume.position_ms)} 继续</span>
           ) : null}
         </div>
       </div>

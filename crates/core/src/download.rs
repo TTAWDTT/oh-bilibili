@@ -1,6 +1,120 @@
-use std::io;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+const STAGING_DIR: &str = ".oh-bilibili-downloads";
+const JOB_PREFIX: &str = "job-";
+
+#[derive(Default)]
+pub struct DownloadJobs {
+    state: Mutex<Jobs>,
+    finished: Condvar,
+}
+
+#[derive(Default)]
+struct Jobs {
+    closing: bool,
+    active: usize,
+    children: HashMap<u32, Child>,
+}
+
+struct Job<'a>(&'a DownloadJobs);
+
+impl Drop for Job<'_> {
+    fn drop(&mut self) {
+        let mut state = super::engine::lock(&self.0.state);
+        state.active -= 1;
+        self.0.finished.notify_all();
+    }
+}
+
+impl DownloadJobs {
+    pub fn run(&self, work: impl FnOnce()) {
+        let mut state = super::engine::lock(&self.state);
+        if state.closing {
+            return;
+        }
+        state.active += 1;
+        drop(state);
+        let _job = Job(self);
+        work();
+    }
+
+    pub fn shutdown(&self) {
+        let mut state = super::engine::lock(&self.state);
+        state.closing = true;
+        for (_, mut child) in state.children.drain() {
+            let _ = child.kill();
+            if let Err(error) = child.wait() {
+                eprintln!("等待下载进程退出失败：{error}");
+            }
+        }
+        self.finished.notify_all();
+        while state.active > 0 {
+            state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    fn wait_for(&self, mut command: Command) -> io::Result<std::process::ExitStatus> {
+        let mut state = super::engine::lock(&self.state);
+        if state.closing {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "应用正在退出"));
+        }
+        let child = command.spawn()?;
+        let pid = child.id();
+        state.children.insert(pid, child);
+
+        while let Some(child) = state.children.get_mut(&pid) {
+            match child.try_wait() {
+                Ok(None) => {
+                    (state, _) = self.finished.wait_timeout(state, Duration::from_millis(100))
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                Ok(Some(status)) => {
+                    state.children.remove(&pid);
+                    return Ok(status);
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    state.children.remove(&pid);
+                    return Err(error);
+                }
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::Interrupted, "应用正在退出"))
+    }
+}
+
+pub fn prepare_staging(dir: &Path) -> io::Result<tempfile::TempDir> {
+    let root = dir.join(STAGING_DIR);
+    fs::create_dir_all(&root)?;
+    tempfile::Builder::new().prefix(JOB_PREFIX).tempdir_in(root)
+}
+
+pub fn clean_staging(dir: &Path) -> io::Result<()> {
+    let root = dir.join(STAGING_DIR);
+    let metadata = match fs::symlink_metadata(&root) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.is_dir() {
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(JOB_PREFIX)
+                && entry.file_type()?.is_dir()
+            {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
 
 #[cfg(windows)]
 const HELPER_NAME: &str = "yt-dlp.exe";
@@ -34,11 +148,9 @@ fn find_in(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-pub fn audio(helper: &Path, dir: &Path, url: &str) -> io::Result<PathBuf> {
-    audio_with_limit(helper, dir, url, None)
-}
-
-pub fn audio_with_limit(helper: &Path, dir: &Path, url: &str, available: Option<u64>) -> io::Result<PathBuf> {
+pub fn audio(jobs: &DownloadJobs, helper: &Path, dir: &Path, url: &str, available: Option<u64>) -> io::Result<PathBuf> {
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
     let mut command = Command::new(helper);
     if let Some(limit) = available {
         command.args(["--max-filesize", &limit.to_string()]);
@@ -51,26 +163,34 @@ pub fn audio_with_limit(helper: &Path, dir: &Path, url: &str, available: Option<
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = command
+    command
         .current_dir(dir)
         .args(["--no-playlist", "-f", "ba", "--encoding", "utf-8"])
         .args(["--print", "after_move:%(filepath)j", "-P", "."])
         .args(["-o", "%(title)s [%(id)s].%(ext)s", "--", url])
-        .output()?;
-    if !output.status.success() {
-        let reason: String = String::from_utf8_lossy(&output.stderr)
+        .stdin(Stdio::null())
+        .stdout(File::try_clone(&stdout)?)
+        .stderr(File::try_clone(&stderr)?);
+    let status = jobs.wait_for(command)?;
+    if !status.success() {
+        stderr.seek(SeekFrom::Start(0))?;
+        let mut error = Vec::new();
+        stderr.take(1600).read_to_end(&mut error)?;
+        let reason: String = String::from_utf8_lossy(&error)
             .chars()
             .take(400)
             .collect();
         return Err(io::Error::other(format!(
             "yt-dlp {}: {}",
-            output.status,
+            status,
             reason.trim()
         )));
     }
 
+    stdout.seek(SeekFrom::Start(0))?;
+    let mut output = Vec::new();
+    stdout.read_to_end(&mut output)?;
     let output_path = output
-        .stdout
         .split(|&byte| byte == b'\n')
         .rev()
         .find_map(|line| {
@@ -85,7 +205,7 @@ pub fn audio_with_limit(helper: &Path, dir: &Path, url: &str, available: Option<
 
 #[cfg(all(test, unix))]
 mod helper_tests {
-    use super::audio;
+    use super::{audio, DownloadJobs};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
@@ -116,7 +236,7 @@ mod helper_tests {
             &dir,
             "printf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '%s\\n' '\"晴天 [BV1xx411c7mD].m4a\"'",
         );
-        let path = audio(&helper, &dir, "https://example.com/BV1xx411c7mD").unwrap();
+        let path = audio(&DownloadJobs::default(), &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap();
         assert_eq!(
             path.file_name().and_then(|n| n.to_str()),
             Some("晴天 [BV1xx411c7mD].m4a")
@@ -129,7 +249,7 @@ mod helper_tests {
     fn 下载失败会带上助手输出() {
         let dir = temp_dir("fail");
         let helper = fake_helper(&dir, "echo 'HTTP 403' >&2\nexit 1");
-        let err = audio(&helper, &dir, "https://example.com/BV1xx411c7mD").unwrap_err();
+        let err = audio(&DownloadJobs::default(), &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("HTTP 403"), "失败原因要可读：{message}");
         std::fs::remove_dir_all(&dir).ok();

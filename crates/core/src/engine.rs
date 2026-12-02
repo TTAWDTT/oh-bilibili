@@ -15,7 +15,7 @@ use bilimusic_bili::client::SessionCookies;
 use bilimusic_bili::media::RemoteMedia;
 use bilimusic_bili::{PageRef, Source};
 use bilimusic_model::{Millis, Quality, SearchQuery, Track, TrackKey};
-use bilimusic_store::{Library, Reaction, ReactionKind, ReactionState, StoredDownload};
+use bilimusic_store::{Library, Reaction, ReactionKind, ReactionState, StoredDownload, WatchProgress};
 
 use crate::lyrics::{self, LyricDoc};
 use crate::series_audio::{AudioProfile, SeriesAudio};
@@ -43,7 +43,7 @@ pub struct DownloadView {
     pub error: Option<String>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -424,7 +424,7 @@ mod download_restore_tests {
         let helper = dir.join("yt-dlp");
         std::fs::write(
             &helper,
-            "#!/bin/sh\nset -e\n[ -f audio ] || cp source audio\nprintf '%s\\n' '\"audio\"'\n",
+            "#!/bin/sh\nset -e\n[ -f audio ] || cp \"$(dirname \"$0\")/source\" audio\nprintf '%s\\n' '\"audio\"'\n",
         )
         .unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -441,7 +441,7 @@ mod download_restore_tests {
         let helper = dir.join("yt-dlp");
         std::fs::write(
             &helper,
-            "#!/bin/sh\nset -e\nsleep 1\n[ -f audio ] || cp source audio\nprintf '%s\\n' '\"audio\"'\n",
+            "#!/bin/sh\nset -e\nsleep 1\n[ -f audio ] || cp \"$(dirname \"$0\")/source\" audio\nprintf '%s\\n' '\"audio\"'\n",
         )
         .unwrap();
         std::fs::set_permissions(
@@ -518,7 +518,7 @@ mod download_restore_tests {
         let helper = dir.join("yt-dlp");
         std::fs::write(
             &helper,
-            "#!/bin/sh\nset -e\ncase \"$*\" in *BV1SLOW*) sleep 2;; esac\n[ -f audio ] || cp source audio\nprintf '%s\\n' '\"audio\"'\n",
+            "#!/bin/sh\nset -e\ncase \"$*\" in *BV1SLOW*) sleep 2;; esac\n[ -f audio ] || cp \"$(dirname \"$0\")/source\" audio\nprintf '%s\\n' '\"audio\"'\n",
         )
         .unwrap();
         std::fs::set_permissions(
@@ -601,6 +601,45 @@ mod download_restore_tests {
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         drop(engine);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 退出终止下载进程并清理暂存() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let stale = crate::download::prepare_staging(root).unwrap().keep();
+        fs::write(stale.join("incomplete.part"), b"unfinished").unwrap();
+        let own_audio = root.join("私有下载.m4a");
+        fs::write(&own_audio, b"keep").unwrap();
+        crate::download::clean_staging(root).unwrap();
+        assert!(!stale.exists());
+        assert_eq!(fs::read(&own_audio).unwrap(), b"keep");
+        let helper = root.join("yt-dlp");
+        fs::write(&helper, r#"#!/bin/sh
+printf incomplete > fragment.part
+printf '%s' "$$" > "$(dirname "$0")/pid"
+exec /bin/sleep 60
+"#).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let db = root.join("library.sqlite");
+        let engine = Engine::open(&db).unwrap();
+        engine.enqueue_download_with(&track("BV1SHUTDOWN"), helper, root.to_path_buf(), "https://example.com".into()).unwrap();
+        let pid_file = root.join("pid");
+        wait_for(|| fs::metadata(&pid_file).is_ok_and(|file| file.len() > 0)).await;
+        let pid = fs::read_to_string(pid_file).unwrap();
+        let alive = || Command::new("ps").args(["-p", &pid, "-o", "pid="]).output().unwrap().status.success();
+        assert!(alive());
+        engine.shutdown();
+        assert!(!alive(), "退出后 yt-dlp 进程仍在运行");
+        assert_eq!(fs::read_dir(root.join(".oh-bilibili-downloads")).unwrap().count(), 0);
+        let reopened = Library::open(&db).unwrap();
+        assert_eq!(reopened.downloads().unwrap()[0].state, "failed");
+        assert_eq!(fs::read(&own_audio).unwrap(), b"keep");
     }
 
     #[cfg(unix)]
@@ -1031,8 +1070,7 @@ mod download_restore_tests {
         assert!(next.local, "下一条也必须读取本地文件");
 
         engine.pause();
-        engine.persist_history_progress();
-        engine.persist_queue();
+        engine.shutdown();
         drop(engine);
 
         let restarted = Engine::open(&db).unwrap();
@@ -1208,7 +1246,7 @@ mod download_restore_tests {
         let helper = dir.join("yt-dlp");
         std::fs::write(
             &helper,
-            "#!/bin/sh\ndir=$(dirname \"$0\")\ncp \"$dir/fixture.m4s\" \"$dir/audio.m4a\"\nprintf '\"audio.m4a\"\\n'\n",
+            "#!/bin/sh\ndir=$(dirname \"$0\")\ncp \"$dir/fixture.m4s\" audio.m4a\nprintf '\"audio.m4a\"\\n'\n",
         )
         .unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1338,12 +1376,12 @@ mod download_restore_tests {
             r#"#!/bin/sh
 dir=$(dirname "$0")
 for url do :; done
-printf '%s\n' "$url" >> urls
+printf '%s\n' "$url" >> "$dir/urls"
 case "$url" in
     *'?p=2') id=BV1vs411n7TH_p2 ;;
     *) id=BV1vs411n7TH_p1 ;;
 esac
-printf '%s\n' "$id" >> ids
+printf '%s\n' "$id" >> "$dir/ids"
 file="歌 [$id].m4a"
 cp "$dir/fixture.m4s" "$file"
 printf '"%s"\n' "$file"
@@ -2040,29 +2078,23 @@ pub struct WatchOptions {
     pub paused: bool,
     pub preserve_listen_queue: bool,
     pub continue_audio: bool,
-    pub local_resume: Option<HistoryResume>,
 }
 
-fn watch_start(
-    pages: &[PageRef],
+fn watch_start<'a>(
+    pages: &'a [PageRef],
     requested: Option<u32>,
     requested_at: Option<u64>,
     history: Option<(Option<u32>, u64)>,
-    local: Option<HistoryResume>,
-) -> (Option<&PageRef>, u64) {
+    progress: &WatchProgress,
+) -> (Option<&'a PageRef>, u64) {
     let find = |no| pages.iter().find(|p| p.no == no);
-    let native = history.and_then(|(page, position_ms)| {
-        page.map(|page| HistoryResume { page, position_ms })
-    });
     let current = match requested {
         Some(no) => find(no),
-        None => native
-            .and_then(|saved| find(saved.page))
-            .or_else(|| local.and_then(|saved| find(saved.page))),
+        None => progress.last_page.and_then(find),
     }
     .or_else(|| pages.first());
     let no = current.map_or(1, |p| p.no);
-    let saved = [native, local].into_iter().flatten().find(|saved| saved.page == no);
+    let saved = progress.parts.iter().find(|saved| saved.page == no);
     let at = requested_at
         .filter(|_| requested.map_or(true, |page| page == no))
         .or_else(|| saved.map(|point| point.position_ms))
@@ -2120,6 +2152,7 @@ pub struct Engine {
     cookie_file: std::path::PathBuf,
     source: Source,
     library: Library,
+    database_backup: Option<PathBuf>,
     player: Mutex<Player>,
     queue: Mutex<Queue>,
     state: Mutex<PlayerState>,
@@ -2142,6 +2175,7 @@ pub struct Engine {
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
     downloads: Mutex<Vec<DownloadView>>,
+    download_jobs: crate::download::DownloadJobs,
     season_follow_gate: tokio::sync::Mutex<()>,
     season_downloads: Mutex<HashSet<u64>>,
     /// 会话当前的渲染目标。看与听共用位置，只有画面这一项不同。
@@ -2182,7 +2216,7 @@ impl Engine {
     }
 
     fn open(db_path: &Path) -> Result<Arc<Engine>, WireError> {
-        let library = Library::open(db_path)?;
+        let (library, database_backup) = Library::open_recovering(db_path)?;
         let audio_profiles = SeriesAudio::load(&library)?;
         let source = Source::new()?;
         let cookie_file = db_path.with_file_name("cookies.json");
@@ -2192,6 +2226,7 @@ impl Engine {
             cookie_file,
             source,
             library,
+            database_backup,
             player: Mutex::new(Player::default()),
             queue: Mutex::new(Queue::default()),
             state: Mutex::new(PlayerState::Idle),
@@ -2214,6 +2249,7 @@ impl Engine {
                 .build()
                 .map_err(|error| WireError::internal(error.to_string()))?,
             downloads: Mutex::new(Vec::new()),
+            download_jobs: crate::download::DownloadJobs::default(),
             season_follow_gate: tokio::sync::Mutex::new(()),
             season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
@@ -2763,12 +2799,15 @@ impl Engine {
             self.restore_queue_bookmark();
             self.select_listen_track(&detail.track);
         }
+        let saved = self.watch_progress(&[key.as_opaque().to_owned()])?
+            .remove(key.as_opaque())
+            .unwrap_or_default();
         let (current, at) = watch_start(
             &detail.pages,
             page,
             resume_at_ms,
             self.library.history_resume(key.as_opaque())?,
-            options.local_resume,
+            &saved,
         );
         let page_cid = current.map(|p| p.cid);
         // 多 P 视频的总时长是整条投稿的 14 小时，不是当前这一 P 的时长。
@@ -2837,6 +2876,7 @@ impl Engine {
             tname: detail.track.tname.clone(),
             pages: detail.pages.clone(),
             current_page: page_no,
+            page_progress: saved.parts,
             resume_ms,
             season: season_view(detail.season.as_ref(), key),
             staff: detail
@@ -3969,9 +4009,7 @@ impl Engine {
         let engine = self.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(10));
-            if engine.source.take_cookies_dirty() {
-                engine.persist_cookies();
-            }
+            engine.persist_cookies(true);
         });
     }
 
@@ -4052,6 +4090,12 @@ impl Engine {
 
     async fn finish_track(self: &Arc<Self>) {
         self.persist_history_progress();
+        let snapshot = self.snapshot();
+        if snapshot.mode == crate::wire::PlayMode::Watch {
+            if let Some((track, page)) = snapshot.track.as_ref().zip(snapshot.page.as_ref()) {
+                let _ = self.library.finish_watch_part(track.key.as_opaque(), page.no);
+            }
+        }
         // 「播完当前」排在单集循环和自动连播之前：这条播完就停，不再重播也不切下一首。
         if *lock(&self.sleep) == Some(SleepTimer::EndOfTrack) {
             *lock(&self.sleep) = None;
@@ -4070,7 +4114,6 @@ impl Engine {
                 return;
             }
         }
-        let snapshot = self.snapshot();
         let offline = snapshot.track.as_ref().is_some_and(|track| {
             lock(&self.queue).current().is_some_and(|entry| entry.offline && entry.track.key == track.key)
         });
@@ -4492,6 +4535,31 @@ impl Engine {
             self.remember_persisted(track);
         }
         Ok(tracks)
+    }
+
+    pub fn database_backup(&self) -> Option<&Path> {
+        self.database_backup.as_deref()
+    }
+
+    pub fn watch_progress(&self, keys: &[String]) -> Result<HashMap<String, WatchProgress>, WireError> {
+        Ok(self.library.watch_progress(keys)?)
+    }
+
+    pub fn import_watch_progress(&self, legacy: HashMap<String, WatchProgress>) -> Result<(), WireError> {
+        Ok(self.library.import_watch_progress(&legacy)?)
+    }
+
+    pub fn clean_download_staging(&self) {
+        if let Err(error) = crate::download::clean_staging(&downloads_dir()) {
+            eprintln!("清理上次下载的暂存文件失败：{error}");
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.persist_history_progress();
+        self.persist_queue();
+        self.persist_cookies(true);
+        self.download_jobs.shutdown();
     }
 
     /// 删掉某首歌的历史。
@@ -5025,10 +5093,10 @@ impl Engine {
     }
 
     /// 把当前 cookie 写进应用数据目录。含登录令牌，只存本机。
-    fn persist_cookies(&self) {
-        let _ = self
-            .source
-            .save_session(|session| self.write_cookies(session));
+    fn persist_cookies(&self, dirty_only: bool) {
+        if let Err(error) = self.source.save_session(dirty_only, |session| self.write_cookies(session)) {
+            eprintln!("保存登录状态失败：{error}");
+        }
     }
 
     fn write_cookies(&self, session: &SessionCookies) -> std::io::Result<()> {
@@ -5389,7 +5457,7 @@ impl Engine {
         };
         let auth = self.auth();
         if status == QrStatus::Confirmed {
-            self.persist_cookies();
+            self.persist_cookies(false);
             self.emit(AppEvent::AuthChanged { auth: auth.clone() });
         }
         Ok((label.to_string(), auth))
@@ -5635,46 +5703,35 @@ impl Engine {
         let engine = self.clone();
         let view_key = view.key.clone();
 
-        tokio::task::spawn_blocking(move || {
-            let mut staging = None;
-            let mut before = HashSet::new();
-            let result = retry_path
-                .as_deref()
-                .map_or(Ok(()), remove_undecodable_download)
-                .map_err(|error| {
-                    (
-                        retry_path.map(PathBuf::from),
-                        format!("删不掉损坏的下载文件：{error}"),
-                    )
+        tokio::task::spawn_blocking(move || engine.download_jobs.run(|| {
+            let staged = crate::download::prepare_staging(&dir);
+            let result = if let Some(path) = retry_path.as_deref().filter(|path| {
+                open_download_file(Some(path)).is_some_and(|file| probe_audio(Media::new(file)).is_ok())
+            }) {
+                Ok((PathBuf::from(path), false))
+            } else {
+                staged.as_ref().map_err(|error| (None, error.to_string())).and_then(|staging| {
+                    crate::download::audio(&engine.download_jobs, &helper, staging.path(), &url, available)
+                        .map(|path| (path, true))
+                        .map_err(|error| (retry_path.as_deref().map(PathBuf::from), error.to_string()))
                 })
-                .and_then(|()| {
-                    if available.is_none() {
-                        // 助手可能直接返回旧的同名文件。下载中途收紧上限时，只移除这次新增的文件。
-                        before = std::fs::read_dir(&dir).and_then(|entries| entries.map(|entry| entry.map(|e| e.path())).collect())
-                            .map_err(|e| (None, e.to_string()))?;
-                        return crate::download::audio(&helper, &dir, &url).map_err(|e| (None, e.to_string()));
-                    }
-                    let temp = tempfile::Builder::new().prefix(".oh-bilibili-").tempdir_in(&dir).map_err(|e| (None, e.to_string()))?;
-                    let result = crate::download::audio_with_limit(&helper, temp.path(), &url, available);
-                    staging = Some(temp);
-                    result.map_err(|e| (None, e.to_string()))
-                });
+            };
             let mut list = lock(&engine.downloads);
-            let result = result.and_then(|path| {
-                // yt-dlp 会复用符合其「标题 [ID]」模板的文件。用户可能把另一条下载改成了这个名字。
-                if download_key_of(&path).is_some() && list.iter().any(|item| {
-                    item.key != view_key && item.path.as_deref().is_some_and(|owned| Path::new(owned) == path)
+            let result = result.and_then(|(path, staged)| {
+                if !staged {
+                    return Ok(path);
+                }
+                let target = dir.join(path.file_name().ok_or((None, "没有音频文件名".into()))?);
+                if download_key_of(&target).is_some() && list.iter().any(|item| {
+                    item.key != view_key && item.path.as_deref().is_some_and(|owned| Path::new(owned) == target)
                 }) {
                     return Err((None, "同名文件属于另一条下载，请先给它改名".into()));
                 }
-                let admitted = engine.allowed_download(&view_key, &list).map_err(|e| e.to_string())
-                    .and_then(|limit| download_space::accept_download(path.clone(), &dir, limit, staging.is_some()).map_err(|e| e.to_string()));
-                if admitted.is_err() && staging.is_none() && !before.contains(&path) {
-                    std::fs::remove_file(&path).map_err(|e| (Some(path), format!("无法清除超出设置的下载：{e}")))?;
-                }
-                admitted.map_err(|e| (None, e))
+                let retry = retry_path.as_deref().is_some_and(|old| Path::new(old) == target);
+                let limit = engine.allowed_download(&view_key, &list).map_err(|error| (None, error.to_string()))?;
+                download_space::accept_download(&path, target, limit, retry).map_err(|error| (None, error.to_string()))
             });
-            drop(staging);
+            drop(staged);
             let (state, path, error) = match result {
                 Ok(path) => {
                     let result = File::open(&path)
@@ -5712,7 +5769,7 @@ impl Engine {
                     view: serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null),
                 });
             }
-        });
+        }));
 
         Ok(view)
     }
@@ -6127,6 +6184,22 @@ mod saved_session_tests {
     use super::*;
 
     #[test]
+    fn 登录文件写失败后仍保留原文件并可重试() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let file = dir.path().join("cookies.json");
+        let old = r#"[["SESSDATA","fixture"]]"#;
+        std::fs::write(&file, old).unwrap();
+        let engine = Engine::open(&db).unwrap();
+        let error = engine.source.save_session(true, |_| Err(std::io::Error::other("写入失败")));
+        assert!(error.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        engine.shutdown();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({ "cookies": [["SESSDATA", "fixture"]] }));
+    }
+
+    #[test]
     fn 登录文件兼容旧数组并保留新的续期令牌() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
@@ -6155,7 +6228,7 @@ mod saved_session_tests {
                 .iter()
                 .any(|(name, value)| name == "buvid3" && value == "guest"));
 
-            engine.persist_cookies();
+            engine.persist_cookies(true);
             drop(engine);
             let reopened = Engine::open(&db).unwrap();
             assert_eq!(
@@ -6206,13 +6279,6 @@ fn open_download_file(path: Option<&str>) -> Option<File> {
         return None;
     }
     File::open(path).ok()
-}
-
-fn remove_undecodable_download(path: &str) -> std::io::Result<()> {
-    if open_download_file(Some(path)).is_some_and(|file| probe_audio(Media::new(file)).is_err()) {
-        std::fs::remove_file(path)?;
-    }
-    Ok(())
 }
 
 const AUDIO_EXTS: [&str; 7] = ["m4a", "webm", "opus", "mp3", "flac", "aac", "ogg"];

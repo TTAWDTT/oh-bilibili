@@ -172,11 +172,6 @@ impl Source {
         })
     }
 
-    /// cookie 是否在上次落盘后有变化。
-    pub fn take_cookies_dirty(&self) -> bool {
-        self.client.take_cookies_dirty()
-    }
-
     pub fn is_logged_in(&self) -> bool {
         self.client.is_logged_in()
     }
@@ -1169,9 +1164,10 @@ impl Source {
 
     pub fn save_session(
         &self,
+        dirty_only: bool,
         save: impl FnOnce(&client::SessionCookies) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        self.client.save_session(save)
+        self.client.save_session(dirty_only, save)
     }
 
     pub fn import_session(&self, session: client::SessionCookies) {
