@@ -1692,8 +1692,10 @@ async function checkHistoryParts(page) {
       localStorage.setItem('oh-bilibili:watch-pos:' + key + ':' + page, '8000')
       localStorage.setItem('oh-bilibili:watch-len:' + key + ':' + page, '31000')
     }
-    ${watch}.click()
   })()`)
+  await page.evaluate('location.reload()')
+  await waitFor(`location.search.includes('historyLong') && ${watch} && localStorage.getItem('oh-bilibili:watch-pos:history-0:2') === null`)
+  await page.evaluate(`${watch}.click()`)
   const watched = await waitFor(`!!document.querySelector('video')`)
   await page.evaluate(`document.querySelector('button[title="历史"]')?.click()`)
   await waitFor(`!!document.querySelector('[data-history-row]')`)
@@ -2113,14 +2115,7 @@ async function checkRanking(page) {
   await page.viewport(1440, 900)
   const url = new URL(WEB)
   url.searchParams.set('slowRanking', '1')
-  await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
-  await sleep(4000)
-  await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '排行榜') : null
-    hit?.focus()
-    hit?.click()
-  })()`)
+  await openRankingTab(page, url)
   const waitForRows = async () => {
     for (let i = 0; i < 30; i += 1) {
       if (await page.evaluate(`document.querySelectorAll('[data-rank-row]').length >= 9`)) return true
@@ -2241,10 +2236,11 @@ async function checkRanking(page) {
   await page.viewport(1440, 900)
 }
 
-/** 四个热门频道：桌面只由左栏切页，窄窗换成标题旁的选择器；排行分区与周刊换期各自留在内容里。 */
 async function checkChannelNav(page) {
-  const NAMES = ['排行榜', '综合热门', '入站必刷', '每周必看']
-  const KINDS = ['ranking', 'popular', 'precious', 'weekly']
+  const NAMES = ['综合热门', '排行榜', '每周必看', '入站必刷']
+  const KINDS = ['popular', 'ranking', 'weekly', 'precious']
+  const nav = 'nav[aria-label="主导航"]'
+  const tabs = 'nav[aria-label="热门频道"]'
   const waitFor = async (expression, timeout = 6000) => {
     const deadline = Date.now() + timeout
     while (Date.now() < deadline) {
@@ -2253,158 +2249,79 @@ async function checkChannelNav(page) {
     }
     return false
   }
-  const clickSidebar = (name) =>
+  const clickPopular = (scope) =>
     page.evaluate(`(() => {
-      const nav = document.querySelector('nav[aria-label="主导航"]')
-      const hit = [...(nav?.querySelectorAll('[data-hot-channel]') ?? [])]
-        .find((button) => (button.getAttribute('aria-label') || button.textContent.trim()) === ${JSON.stringify(name)})
+      const hit = document.querySelector(${JSON.stringify(scope + ' button[aria-label="热门"]')})
       hit?.click()
       return !!hit
     })()`)
-  const activeSidebar = () =>
+  const clickTab = (name) =>
     page.evaluate(`(() => {
-      const hit = document.querySelector('nav[aria-label="主导航"] [data-hot-channel][aria-current="page"]')
-      return hit ? (hit.getAttribute('aria-label') || hit.textContent.trim()) : ''
+      const buttons = document.querySelectorAll(${JSON.stringify(tabs + ' button')})
+      const hit = [...buttons].find((button) => button.textContent.trim() === ${JSON.stringify(name)})
+      hit?.focus()
+      hit?.click()
+      return !!hit
     })()`)
-  const selectChannel = kind => chooseOption(page, '[data-hot-channel-select]', kind)
+  const sidebarEntries = () =>
+    page.evaluate(`(() => {
+      const buttons = document.querySelectorAll(${JSON.stringify(nav + ' button')})
+      return [...buttons].filter((button) => button.getClientRects().length > 0 &&
+        ${JSON.stringify(['热门', ...NAMES])}.includes(button.ariaLabel)).map((button) => button.ariaLabel)
+    })()`)
+  const verifyTabs = async () => {
+    const oneTabBar = await waitFor(`(() => {
+      const bars = document.querySelectorAll(${JSON.stringify(tabs)})
+      return bars.length === 1 && [...bars[0].querySelectorAll('button')].map((button) => button.textContent.trim()).join() ===
+        ${JSON.stringify(NAMES.join())}
+    })()`)
+    if (!oneTabBar) return false
+    for (const [index, name] of NAMES.entries()) {
+      if (!await clickTab(name)) return false
+      const ready = await waitFor(`(() => {
+        const pages = document.querySelectorAll('[data-hot-page]')
+        const selected = document.querySelector(${JSON.stringify(tabs + ' [aria-current="page"]')})
+        const visibleSelect = [...document.querySelectorAll('[aria-label="切换频道"]')].some((el) => el.getClientRects().length)
+        return pages.length === 1 && pages[0].dataset.hotPage === ${JSON.stringify(KINDS[index])} &&
+          selected?.textContent.trim() === ${JSON.stringify(name)} && selected === document.activeElement && !visibleSelect
+      })()`)
+      if (!ready) return false
+    }
+    return true
+  }
 
   await page.viewport(1440, 900)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(4000)
-  const wideNav = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const buttons = [...(nav?.querySelectorAll('[data-hot-channel]') ?? [])]
-      .filter((button) => button.getClientRects().length > 0)
-    return {
-      labels: buttons.map((button) => button.getAttribute('aria-label') || button.textContent.trim()),
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-    }
-  })()`)
-  check(
-    '宽窗左栏按统一顺序列出四个频道，正文不再重复',
-    JSON.stringify(wideNav.labels) === JSON.stringify(NAMES) && wideNav.select === 0,
-  )
-
-  const wideStates = []
-  for (let i = 0; i < NAMES.length; i += 1) {
-    const clicked = await clickSidebar(NAMES[i])
-    const ready = clicked && await waitFor(
-      `document.querySelector('[data-hot-page]')?.dataset.hotPage === ${JSON.stringify(KINDS[i])}`,
-    )
-    const state = ready && await page.evaluate(`(() => ({
-      pages: document.querySelectorAll('[data-hot-page]').length,
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-      navs: document.querySelectorAll('main nav').length,
-      channelButtons: [...document.querySelectorAll('main button')]
-        .filter((button) => button.getClientRects().length && ${JSON.stringify(NAMES)}.includes((button.textContent || '').trim())).length,
-    }))()`)
-    wideStates.push({ ready, active: ready ? await activeSidebar() : '', ...state })
-  }
-  const wideOk = wideStates.every((state, i) =>
-    state.ready &&
-    state.active === NAMES[i] &&
-    state.pages === 1 &&
-    state.select === 0 &&
-    state.navs === 0 &&
-    state.channelButtons === 0)
-  check('宽窗依次进入四页，每页只出现一组频道导航', wideOk)
-  if (!wideOk) console.log(wideStates)
+  await waitFor(`!!document.querySelector('[data-home-recommend]')`)
+  check('宽窗左栏只有一个热门入口', (await sidebarEntries()).join() === '热门')
+  check('宽窗依次进入四页，频道标签保留焦点', await clickPopular(nav) && await verifyTabs())
 
   const collapsed = await page.evaluate(`(() => {
     const hit = document.querySelector('nav[aria-label="主导航"] button[aria-label="收起侧边栏"]')
     hit?.click()
     return !!hit
   })()`)
-  await sleep(400)
-  const railNav = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    return {
-      width: nav ? Math.round(nav.getBoundingClientRect().width) : 0,
-      labels: [...(nav?.querySelectorAll('[data-hot-channel]') ?? [])]
-        .filter((button) => button.getClientRects().length > 0)
-        .map((button) => button.getAttribute('aria-label') || button.textContent.trim()),
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-    }
-  })()`)
-  check(
-    '图标侧栏仍保留同一组频道与顺序',
-    collapsed && railNav.width <= 64 && JSON.stringify(railNav.labels) === JSON.stringify(NAMES) && railNav.select === 0,
-  )
-  const railStates = []
-  for (let i = 0; i < NAMES.length; i += 1) {
-    const clicked = await clickSidebar(NAMES[i])
-    const ready = clicked && await waitFor(
-      `document.querySelector('[data-hot-page]')?.dataset.hotPage === ${JSON.stringify(KINDS[i])}`,
-    )
-    railStates.push({ ready, active: ready && await activeSidebar() })
-  }
-  check(
-    '图标侧栏可以依次进入四页',
-    railStates.every((state, i) => state.ready && state.active === NAMES[i]),
-  )
+  const rail = collapsed && await waitFor(`document.querySelector(${JSON.stringify(nav)})?.getBoundingClientRect().width <= 64`)
+  check('图标侧栏仍保留热门入口', rail && (await sidebarEntries()).join() === '热门')
+  check('图标侧栏打开热门后可以切换四个频道', await clickPopular(nav) && await verifyTabs())
   await page.evaluate(`document.querySelector('nav[aria-label="主导航"] button[aria-label="展开侧边栏"]')?.click()`)
   await sleep(300)
 
   await page.viewport(380, 820)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(3500)
-  const homeEntry = await page.evaluate(`(() => {
-    const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '热门')
-    hit?.click()
-    return !!hit
-  })()`)
-  const popularReady = homeEntry && await waitFor(
-    `document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`,
+  await waitFor(`!!document.querySelector('[data-home-recommend]')`)
+  check('窄窗从发现页打开热门，主导航隐藏', (await sidebarEntries()).length === 0 &&
+    await clickPopular('main') &&
+    await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`),
   )
-  await page.evaluate("document.querySelector('[data-hot-channel-select]').click()")
-  await waitFor("document.querySelector('[data-hot-channel-select]').getAttribute('aria-expanded') === 'true'")
-  const narrowNav = await page.evaluate(`(() => {
-    const select = document.querySelector('[data-hot-channel-select]')
-    const sidebar = document.querySelector('nav[aria-label="主导航"]')
-    return {
-      visible: !!select && select.getClientRects().length > 0,
-      options: select ? [...document.getElementById(select.getAttribute('aria-controls')).querySelectorAll('[role=option]')].map((option) => option.textContent) : [],
-      sidebar: sidebar ? sidebar.getClientRects().length : 0,
-    }
-  })()`)
-  check(
-    '窄窗没有左栏，页标题旁的频道选择器列出四页',
-    popularReady && narrowNav.visible && narrowNav.sidebar === 0 &&
-      JSON.stringify(narrowNav.options) === JSON.stringify(NAMES),
-  )
-  await page.evaluate("document.querySelector('[data-hot-channel-select]').click()")
-  await waitFor("document.querySelector('[data-hot-channel-select]').getAttribute('aria-expanded') === 'false'")
-  const narrowStates = []
-  for (let i = 0; i < KINDS.length; i += 1) {
-    const changed = await selectChannel(KINDS[i])
-    const ready = changed && await waitFor(
-      `document.querySelector('[data-hot-page]')?.dataset.hotPage === ${JSON.stringify(KINDS[i])}`,
-    )
-    const state = ready && await page.evaluate(`(() => ({
-      value: document.querySelector('[data-hot-channel-select]')?.value ?? '',
-      pages: document.querySelectorAll('[data-hot-page]').length,
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-    }))()`)
-    // 换页后整页重挂，焦点应该落在新页的频道选择器上，而不是掉回 body。
-    const focusReady = ready && await waitFor(
-      `document.activeElement === document.querySelector('[data-hot-channel-select]')`,
-      2000,
-    )
-    narrowStates.push({ ready, focusReady, ...state })
-  }
-  const narrowOk = narrowStates.every((state, i) =>
-    state.ready && state.focusReady && state.value === KINDS[i] && state.pages === 1 && state.select === 1)
-  check('窄窗用页标题选择器走遍四页', narrowOk)
-  if (!narrowOk) console.log(narrowStates)
+  check('窄窗用频道标签走遍四页，切换保留焦点', await verifyTabs())
 
   await page.viewport(1440, 900)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(3500)
-  await clickSidebar('排行榜')
+  await waitFor(`!!document.querySelector('[data-home-recommend]')`)
+  await clickPopular(nav)
+  await waitFor(`!!document.querySelector(${JSON.stringify(tabs)})`)
+  await clickTab('排行榜')
   await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'ranking'`)
   await waitFor(`document.querySelectorAll('[data-rank-row]').length >= 9`, 8000)
   const rankFirstTitle = () =>
@@ -2453,7 +2370,7 @@ async function checkChannelNav(page) {
     part: document.querySelector('[data-hot-page="ranking"] [aria-pressed="true"]')?.textContent.trim() ?? '',
     rows: document.querySelectorAll('[data-rank-row]').length,
     title: (document.querySelector('[data-rank-row] [data-rank-title]')?.textContent || '').trim(),
-    select: [...document.querySelectorAll('[data-hot-channel-select]')]
+    select: [...document.querySelectorAll('[aria-label="切换频道"]')]
       .filter((select) => select.getClientRects().length > 0).length,
   }))()`)
   check(
@@ -2507,7 +2424,7 @@ async function checkChannelNav(page) {
 
   await page.viewport(1440, 900)
   await sleep(300)
-  await clickSidebar('每周必看')
+  await clickTab('每周必看')
   await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'weekly'`)
   await waitFor(`!!document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')`, 8000)
   await waitFor(`!!document.querySelector('[data-weekly-issue] .bili-card')`, 8000)
@@ -2527,7 +2444,7 @@ async function checkChannelNav(page) {
       subject: rect(document.querySelector('[data-weekly-issue] > h3')),
       first: rect(document.querySelector('[data-weekly-issue] [data-wide-card]')),
       cards: document.querySelectorAll('[data-weekly-issue] [data-wide-card]').length,
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
+      select: [...document.querySelectorAll('[aria-label="切换频道"]')]
         .filter((select) => select.getClientRects().length > 0).length,
     }
   })()`)
@@ -2719,17 +2636,6 @@ async function checkChannelNav(page) {
   if (weeklyFocus !== weeklyOpened) console.log({ weeklyVideo, weeklyBack, weeklyOpened, weeklyFocus })
 
   await page.viewport(380, 820)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(3500)
-  await page.evaluate(`(() => {
-    const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '热门')
-    hit?.click()
-  })()`)
-  await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`)
-  await selectChannel('weekly')
-  await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'weekly'`)
-  await waitFor(`!!document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')`, 8000)
-  await waitFor(`!!document.querySelector('[data-weekly-issue] .bili-card')`, 8000)
   const narrowWeekly = await page.evaluate(`(() => {
     const header = document.querySelector('[data-hot-page="weekly"]')
     const rect = (element) => {
@@ -2739,7 +2645,7 @@ async function checkChannelNav(page) {
     return {
       header: rect(header),
       title: rect(header?.querySelector('h2')),
-      select: rect(header?.querySelector('[data-hot-channel-select]')),
+      tabs: rect(document.querySelector('nav[aria-label="热门频道"]')),
       prev: rect(header?.querySelector('button[aria-label="上一期"]')),
       picker: rect(header?.querySelector('[aria-haspopup="listbox"]')),
       next: rect(header?.querySelector('button[aria-label="下一期"]')),
@@ -2759,9 +2665,9 @@ async function checkChannelNav(page) {
     narrowWeekly.picker.right <= narrowWeekly.next.left + 1
   check(
     '窄窗换期组整组落在标题下，仍在作品之前',
-    narrowWeekly.title && narrowWeekly.select && narrowAdjacent &&
+    narrowWeekly.title && narrowWeekly.tabs && narrowAdjacent &&
       narrowWeekly.prev.top >= narrowWeekly.title.bottom - 1 &&
-      narrowWeekly.select.bottom <= narrowWeekly.prev.top + 1 &&
+      narrowWeekly.tabs.bottom <= narrowWeekly.title.top + 1 &&
       narrowWeekly.next.right <= 380 &&
       narrowWeekly.first.top >= narrowWeekly.header.bottom - 1 &&
       Number(narrowWeekly.issue) > 0 &&
@@ -3727,6 +3633,14 @@ async function checkTopbarSites(page) {
     })()`)
     return clicked && await waitFor(`!!document.querySelector('[data-site-menu]')`)
   }
+  const openAtWidth = async (width, height) => {
+    await page.viewport(width, height)
+    const url = new URL(WEB)
+    url.searchParams.set('topbarWidth', String(width))
+    await page.cdp('Page.navigate', { url: url.href })
+    return waitFor(`location.href === ${JSON.stringify(url.href)} && innerWidth === ${width} &&
+      document.querySelector('[data-site-menu-trigger]')?.getClientRects().length > 0`)
+  }
   const menuState = () =>
     page.evaluate(`(() => ({
       site: [...document.querySelectorAll('[data-site-menu] [data-site-kind]')]
@@ -3746,16 +3660,14 @@ async function checkTopbarSites(page) {
     await sleep(120)
   }
 
-  await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(2500)
+  const wideReady = await openAtWidth(1440, 900)
   const wideBefore = await menuState()
   const wideOpened = await openMenu()
   await sleep(120)
   const wideMenu = await menuState()
   check(
     '宽窗顶栏不再重复站内频道',
-    wideBefore.trigger === 1 && wideBefore.channelNav === 0 && wideOpened,
+    wideReady && wideBefore.trigger === 1 && wideBefore.channelNav === 0 && wideOpened,
   )
   check(
     '宽窗外链菜单四项且首项可键盘选择',
@@ -3787,9 +3699,7 @@ async function checkTopbarSites(page) {
     !afterEsc.menu && afterEsc.focus && afterEsc.draft === '草稿',
   )
 
-  await page.viewport(380, 820)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(2500)
+  const narrowReady = await openAtWidth(380, 820)
   const narrowOpened = await openMenu()
   await sleep(120)
   const narrowMenu = await menuState()
@@ -3806,7 +3716,7 @@ async function checkTopbarSites(page) {
   })()`)
   check(
     '窄窗同一个菜单补上番剧与直播',
-    narrowOpened &&
+    narrowReady && narrowOpened &&
       narrowMenu.site.join(',') === 'bangumi,live' &&
       narrowMenu.ext.length === 4 &&
       narrowMenu.overflow <= 0,
@@ -3881,7 +3791,6 @@ async function checkLiveRooms(page) {
   if (unique.size !== allRooms.length) console.log({ firstPage, allRooms })
 }
 
-/** 三连要等三项真实回执都确认后才报完成；这里用 mock 的关系状态验成功路径。 */
 async function checkTriple(page) {
   const waitFor = async (expression, timeout = 8000) => {
     const deadline = Date.now() + timeout
@@ -3908,12 +3817,21 @@ async function checkTriple(page) {
     page.mouseEvent({ type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 })
   const release = (point) =>
     page.mouseEvent({ type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 })
+  const confirmedToast = "document.body.innerText.includes('点赞、投币、收藏都已确认')"
+  const chargeCircles = "[...document.querySelectorAll('.bili-tri-charge circle')]"
+  const holdUntil = async (point, expression) => {
+    if (!point) return false
+    await press(point)
+    const reached = await waitFor(expression)
+    await release(point)
+    return reached
+  }
   const tripleState = () =>
     page.evaluate(`(() => ({
       like: document.querySelector('.bili-tri-btn[aria-label="取消点赞"]') !== null,
       coin: document.querySelector('.bili-tri-btn[aria-label="投币"]')?.getAttribute('aria-pressed') === 'true',
       fav: document.querySelector('.bili-tri-btn[aria-label="取消收藏"]') !== null,
-      toast: document.body.innerText.includes('点赞、投币、收藏都已确认'),
+      toast: ${confirmedToast},
       burst: document.querySelectorAll('.bili-tri-celebrate').length,
     }))()`)
 
@@ -3935,22 +3853,25 @@ async function checkTriple(page) {
 
   const longReady = await resetWatch()
   const longPoint = await likePoint()
+  let longConfirmed = false
   if (longPoint) {
     await press(longPoint)
+    const pressedAt = performance.now()
     await sleep(100)
-    const charging = await page.evaluate(`document.querySelectorAll('.bili-tri-charge').length === 3 &&
+    const beforeCharge = await page.evaluate(`${chargeCircles}.length === 0`)
+    const charging = `${chargeCircles}.length === 3 &&
       document.querySelectorAll('.bili-tri-celebrate').length === 0 &&
-      !document.querySelector('.bili-tri-btn[aria-pressed="true"]')`)
-    check('长按时三枚图标蓄力，未提交前不点亮', charging)
-    await sleep(550)
+      !document.querySelector('.bili-tri-btn[aria-pressed="true"]')`
+    const ringsAppeared = await waitFor(charging, 400)
+    await sleep(Math.max(0, 600 - (performance.now() - pressedAt)))
+    const stillCharging = await page.evaluate(charging)
+    check('起手后出现三枚蓄力圈，约 600 毫秒时图标仍未点亮', beforeCharge && ringsAppeared && stillCharging)
+    longConfirmed = await waitFor(confirmedToast, 1200)
     await release(longPoint)
   }
-  const longConfirmed = await waitFor(
-    `document.body.innerText.includes('点赞、投币、收藏都已确认')`,
-  )
   const longState = await tripleState()
   check(
-    '按住越过 550ms 触发三连，松手不会取消点赞',
+    '蓄满后松手前完成三连，松手保留点赞',
     longReady && longPoint && longConfirmed && longState.like && longState.coin && longState.fav && longState.burst === 3,
   )
 
@@ -3979,39 +3900,25 @@ async function checkTriple(page) {
     return !!like && !!next
   })()`)
   await sleep(900)
-  const changedToast = await page.evaluate(
-    `document.body.innerText.includes('点赞、投币、收藏都已确认')`,
-  )
+  const changedToast = await page.evaluate(confirmedToast)
   check('按住时换稿取消本次三连', changedReady && changed && !changedToast)
 
   const failReady = await resetWatch('&failCoin=1')
   const counts = () => page.evaluate(`[...document.querySelectorAll('.bili-tri-btn')].map(el => Number(el.textContent.trim()))`)
   const beforeFail = await counts()
-  const failPoint = await likePoint()
-  if (failPoint) {
-    await press(failPoint)
-    await sleep(650)
-    await release(failPoint)
-  }
-  const partial = await waitFor(
+  const partial = await holdUntil(await likePoint(),
     `document.body.innerText.includes('未确认：投币') && document.body.innerText.includes('已确认：点赞、收藏')`,
   )
   const failed = await tripleState()
-  check('投币失败只保留点赞、收藏；不播放三连动效', failReady && partial &&
-    failed.like && !failed.coin && failed.fav && !failed.toast && failed.burst === 0)
+  check('蓄满触发庆祝，投币失败只回滚投币', failReady && partial &&
+    failed.like && !failed.coin && failed.fav && !failed.toast && failed.burst === 3)
 
   const afterFail = await counts()
-  check('部分成功的点赞和收藏数字随回执增加', afterFail[0] === beforeFail[0] + 1 &&
+  check('投币失败后点赞和收藏保留增量，投币恢复原值', afterFail[0] === beforeFail[0] + 1 &&
     afterFail[1] === beforeFail[1] && afterFail[2] === beforeFail[2] + 1)
 
   await page.evaluate(`history.replaceState(null, '', ${JSON.stringify(`${WEB}?loggedIn=1`)})`)
-  const retryPoint = await likePoint()
-  if (retryPoint) {
-    await press(retryPoint)
-    await sleep(650)
-    await release(retryPoint)
-  }
-  const recovered = await waitFor(`document.body.innerText.includes('点赞、投币、收藏都已确认')`)
+  const recovered = await holdUntil(await likePoint(), confirmedToast)
   const afterRetry = await counts()
   check('重试只补缺少的两枚币', recovered && afterRetry[0] === afterFail[0] &&
     afterRetry[1] === afterFail[1] + 2 && afterRetry[2] === afterFail[2])
@@ -4024,13 +3931,7 @@ async function checkTriple(page) {
   const afterCoin = await counts()
   check('投一枚并同时点赞后，两项数字同步增加', oneCoinReady &&
     afterCoin[0] === beforeCoin[0] + 1 && afterCoin[1] === beforeCoin[1] + 1)
-  const topUpPoint = await likePoint()
-  if (topUpPoint) {
-    await press(topUpPoint)
-    await sleep(650)
-    await release(topUpPoint)
-  }
-  const toppedUp = await waitFor(`document.body.innerText.includes('点赞、投币、收藏都已确认')`)
+  const toppedUp = await holdUntil(await likePoint(), confirmedToast)
   const afterTopUp = await counts()
   check('已投一枚时三连只补一枚', toppedUp && afterTopUp[0] === afterCoin[0] &&
     afterTopUp[1] === afterCoin[1] + 1 && afterTopUp[2] === afterCoin[2] + 1)
@@ -4044,10 +3945,10 @@ async function checkTriple(page) {
   await page.emulateMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }])
   const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
   await page.keyEvent({ ...enter, type: 'keyDown' })
-  await sleep(120)
-  const still = await page.evaluate(`getComputedStyle(document.querySelector('.bili-tri-charge circle')).animationName === 'none'`)
+  const still = await waitFor(`${chargeCircles}.length === 3 &&
+    ${chargeCircles}.every(circle => getComputedStyle(circle).animationName === 'none')`, 500)
   await page.keyEvent({ ...enter, type: 'keyDown', autoRepeat: true })
-  const keyConfirmed = await waitFor(`document.body.innerText.includes('点赞、投币、收藏都已确认')`)
+  const keyConfirmed = await waitFor(confirmedToast)
   await page.keyEvent({ ...enter, type: 'keyUp' })
   const afterKey = await tripleState()
   check('按住回车触发三连，按键重复和松开不反转', keyConfirmed && afterKey.like && afterKey.coin && afterKey.fav)
@@ -4055,6 +3956,19 @@ async function checkTriple(page) {
     .every(el => getComputedStyle(el).animationName === 'none' && getComputedStyle(el, '::after').animationName === 'none')`)
   check('减少动态效果时保留按住提示和完成状态', still && afterKey.burst === 3 && reducedBurst)
   await page.emulateMedia([])
+}
+
+async function openRankingTab(page, url) {
+  const waitFor = watchUiWait(page)
+  const entry = `document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')`
+  const tab = `[...document.querySelectorAll('nav[aria-label="热门频道"] button')]
+    .find((button) => button.textContent.trim() === '排行榜')`
+  await page.cdp('Page.navigate', { url: url.href })
+  await waitFor(`location.href === ${JSON.stringify(url.href)} && ${entry}?.getClientRects().length`)
+  await page.evaluate(`${entry}.click()`)
+  await waitFor(`${tab}?.getClientRects().length`)
+  await page.evaluate(`${tab}.focus()`)
+  await page.pressSpace()
 }
 
 /** 榜单首屏骨架必须和真实首行同起点，页首和分区在数据到达前后不跳。 */
@@ -4082,16 +3996,11 @@ async function checkRankingSkeleton(page) {
     })()`)
 
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&slowRanking=1`)}`)
-  await sleep(2200)
-  const clicked = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '排行榜') : null
-    hit?.focus()
-    return document.activeElement === hit
-  })()`)
-  if (clicked) await page.pressSpace()
-  const skeletonReady = clicked && await waitFor(`!!document.querySelector('[data-rank-skeleton]')`, 1200)
+  const url = new URL(WEB)
+  url.searchParams.set('loggedIn', '1')
+  url.searchParams.set('slowRanking', '1')
+  await openRankingTab(page, url)
+  const skeletonReady = await waitFor(`!!document.querySelector('[data-rank-skeleton]')`, 1200)
   const before = await geometry()
   const loaded = await waitFor(`document.querySelectorAll('[data-rank-row]').length >= 9`, 6000)
   const after = await geometry()
@@ -4134,15 +4043,18 @@ async function checkPopularPaging(page) {
     })()`)
 
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&popularFailOnce=1`)}`)
-  await sleep(2200)
-  const clicked = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '综合热门') : null
-    hit?.click()
-    return !!hit
-  })()`)
-  const firstReady = clicked && await waitFor(`document.querySelectorAll('[data-wide-card]').length === 20`)
+  const url = new URL(WEB)
+  url.searchParams.set('loggedIn', '1')
+  url.searchParams.set('popularFailOnce', '1')
+  const entry = `document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')`
+  await page.cdp('Page.navigate', { url: url.href })
+  const ready = await waitFor(`location.href === ${JSON.stringify(url.href)} && ${entry}?.getClientRects().length > 0`)
+  if (!ready) {
+    check('目标页面显示热门入口', false)
+    return
+  }
+  await page.evaluate(`${entry}.click()`)
+  const firstReady = await waitFor(`document.querySelectorAll('[data-wide-card]').length === 20`)
   await page.evaluate(`(() => {
     const box = document.getElementById('scroll-main')
     if (box) box.scrollTop = box.scrollHeight
@@ -4299,17 +4211,22 @@ async function checkProfileSettings(page) {
   const profile = await profileState()
   check(
     '窄窗「我的」进入个人中心',
-    mineOpened && profile.account && profile.services === 6 && profile.settings && profile.heading === '我的',
+    mineOpened && profile.account && profile.services === 8 && profile.settings && profile.heading === '我的',
   )
 
-  check('个人中心与侧栏六个同名入口复用同一张可加载的图', await waitFor(`(() => {
+  check('个人中心八个入口与侧栏的同名入口图标一致', await waitFor(`(() => {
     const services = [...document.querySelectorAll('[data-profile-service]')]
     const sidebar = [...document.querySelectorAll('nav[aria-label="主导航"] button')]
-    return services.length === 6 && services.every((service) => {
-      const label = service.textContent.trim()
-      const link = sidebar.find((button) => (button.getAttribute('aria-label') || button.textContent.trim()) === label)
-      const icon = service.querySelector('img')
-      return icon?.naturalWidth > 0 && icon.currentSrc === link?.querySelector('img')?.currentSrc
+    const expected = ['历史', '收藏夹', '稍后再看', '合集追更', '关注', '赞过的视频', '曲库', '已下载']
+    return services.length === expected.length && expected.every((label) => {
+      const service = services.find(button => button.textContent.trim() === label)
+      const link = sidebar.find(button => button.getAttribute('aria-label')?.split('，')[0] === label)
+      const icon = service?.querySelector('img, svg')
+      const other = link?.querySelector('img, svg')
+      if (icon instanceof HTMLImageElement) {
+        return icon.naturalWidth > 0 && other instanceof HTMLImageElement && icon.currentSrc === other.currentSrc
+      }
+      return icon instanceof SVGElement && other instanceof SVGElement && icon.innerHTML === other.innerHTML
     })
   })()`))
 
@@ -4608,7 +4525,21 @@ async function checkWatchPartHistory(page) {
   const active = `document.querySelector('[data-watch-pages] button[aria-pressed=true]')?.innerText`
   const restored = `${active}?.includes('P2') && document.body.innerText.includes('上次观看位置 1:17') && document.querySelector('video')?.currentTime === 77`
   try {
-    await page.evaluate(`${JSON.stringify(keys)}.forEach(key => localStorage.removeItem(key))`)
+    await page.evaluate(`(() => {
+      ${JSON.stringify(keys)}.forEach(key => localStorage.removeItem(key))
+      localStorage.setItem(${JSON.stringify(keys[0])}, '3')
+      localStorage.setItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}, '8000')
+    })()`)
+    await page.evaluate('location.reload()')
+    await waitFor(`${input} && window.shaka?.Player && localStorage.getItem(${JSON.stringify(keys[0])}) === null`)
+    await page.evaluate(`(() => {
+      window.shaka.Player.prototype.load = async () => {}
+      const input = ${input}
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '晴天')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.form.requestSubmit()
+    })()`)
+    await waitFor(card)
     await page.evaluate(`${watch}.click()`)
     check('搜索卡无本地断点时打开数据库记录的 P2，画面回到 1:17', await waitFor(restored))
     await page.evaluate(`document.querySelector('button[aria-label="返回"]').click()`)
@@ -4623,12 +4554,13 @@ async function checkWatchPartHistory(page) {
       `window.__ohBilibiliWatch?.state().ready && ${active}?.includes('P1') && document.querySelector('video')?.currentTime === 0 && !document.body.innerText.includes('上次观看位置 1:17')`))
     await page.evaluate(`document.querySelector('button[aria-label="返回"]').click()`)
     await waitFor(card)
-    await page.evaluate(`(() => {
-      localStorage.setItem(${JSON.stringify(keys[0])}, '3')
-      localStorage.setItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}, '8000')
-      ${watch}.click()
-    })()`)
-    check('本地留有 P3 的 0:08 时，搜索卡仍恢复数据库 P2 的 1:17', await waitFor(restored))
+    await page.evaluate(`${watch}.click()`)
+    check('旧 P3 已导入时，搜索卡仍恢复数据库 P2 的 1:17', await waitFor(restored))
+    await page.evaluate("document.querySelectorAll('[data-watch-pages] ol button')[2]?.click()")
+    check('切到 P3 恢复自己的 0:08，与 P2 的断点独立', await waitFor(
+      `${active}?.includes('P3') && document.body.innerText.includes('上次观看位置 0:08')`))
+    check('升级后旧断点键已清除', await page.evaluate(
+      `localStorage.getItem(${JSON.stringify(keys[0])}) === null && localStorage.getItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}) === null`))
   } finally {
     await page.evaluate(`${JSON.stringify(keys)}.forEach((key, i) => {
       const value = ${JSON.stringify(local)}[i]

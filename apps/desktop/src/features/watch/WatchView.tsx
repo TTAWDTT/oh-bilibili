@@ -1,4 +1,3 @@
-import { rememberFinishedPart } from '../../shared/lib/playbackProgress'
 import { useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '../../app/appStore'
@@ -44,66 +43,6 @@ import { setBookmarkHandler, setWatchFavHandler, setWatchSeekHandler } from './w
 import { FavPicker } from '../library/FavPicker'
 import { usePlayerStore } from '../player/playerStore'
 import { Modal } from '../../shared/ui/Modal'
-
-function loadWatchPage(key: string): number | null {
-  try {
-    const page = Number(localStorage.getItem(`oh-bilibili:watch-page:${key}`))
-    if (Number.isInteger(page) && page > 0) return page
-    // 单 P 视频从不写 watch-page，只有按页的进度；按它把页号找回来。
-    const prefix = `oh-bilibili:watch-pos:${key}:`
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const name = localStorage.key(i)
-      if (!name?.startsWith(prefix)) continue
-      const found = Number(name.slice(prefix.length))
-      if (Number.isInteger(found) && found > 0) return found
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-function saveWatchPage(key: string, page: number): void {
-  try {
-    localStorage.setItem(`oh-bilibili:watch-page:${key}`, String(page))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
-
-function loadPagePos(key: string, page: number): number | null {
-  try {
-    const at = Number(localStorage.getItem(`oh-bilibili:watch-pos:${key}:${page}`))
-    return Number.isFinite(at) && at > 0 ? at : null
-  } catch {
-    return null
-  }
-}
-
-function savePagePos(key: string, page: number, at: number): void {
-  try {
-    localStorage.setItem(`oh-bilibili:watch-pos:${key}:${page}`, String(Math.round(at)))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
-
-/** 分 P 的真实时长单独记一份：历史里那条 track 的 duration 是整条投稿的总长。 */
-function savePageLen(key: string, page: number, duration: number): void {
-  try {
-    localStorage.setItem(`oh-bilibili:watch-len:${key}:${page}`, String(Math.round(duration)))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
-
-function clearPagePos(key: string, page: number): void {
-  try {
-    localStorage.removeItem(`oh-bilibili:watch-pos:${key}:${page}`)
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
 
 /** 中窄窗选集入口上的一行字：分 P 用 P 序号，合集用集序。 */
 function directoryTitle(data: WatchData, current: number): string {
@@ -170,17 +109,16 @@ export function WatchView({
   const refresh = useReactionStore((st) => st.refresh)
   // 点赞与收藏的计数偏移放在这里：画面上的三连和下方信息区是同一份状态，
   // 各算一份就会出现「上面点了、下面的数字没动」。
-  const [likeDelta, setLikeDelta] = useState(0)
+  const [likeBeforeChange, setLikeBeforeChange] = useState<boolean | null>(null)
   const [favDelta, setFavDelta] = useState(0)
   const [coinDelta, setCoinDelta] = useState(0)
   const [fansDelta, setFansDelta] = useState(0)
   // 三连庆祝的场次：自增一次播一遍，0 表示还没播过。
   const [burst, setBurst] = useState(0)
-  const trackKeyRef = useRef(track.key)
-  trackKeyRef.current = track.key
   const tripleBusy = useRef(false)
   const coins = useReactionStore((st) => st.coins[track.key] ?? 0)
   const liked = useReactionStore((st) => st.liked[track.key] ?? false)
+  const likeDelta = Number(liked) - Number(likeBeforeChange ?? liked)
   const faved = useReactionStore((st) => st.faved[track.key] ?? false)
   const [page, setPage] = useState(startPage)
   /** 中窄窗的选集面板。宽窗用右栏目录，影院用播放器自带的选集。 */
@@ -227,22 +165,8 @@ export function WatchView({
     if (top !== null) document.getElementById('scroll-main')?.scrollTo({ top })
   }, [data, track.key])
 
-  // 老版本只写过按页进度；拿到这一页的时长就补写一份，续播卡从此有页级时长可用。
-  useEffect(() => {
-    if (!data || data.duration_ms <= 0) return
-    savePageLen(track.key, data.current_page, data.duration_ms)
-  }, [data, track.key])
   /** 换 P 是另一条播放位置：先存走这一 P 的进度，再取下一 P 自己的。 */
   const changePage = (no: number, resumeAtMs?: number, commentPaused?: boolean): void => {
-    const from = data?.current_page
-    const snap = usePlayerStore.getState().snapshot
-    // 快照只在命令时更新，真实播放位置在 progress 切片里（10Hz）。
-    const now = usePlayerStore.getState().progress.position_ms
-    if (!pageLoading.current && from !== undefined && snap?.track?.key === track.key && now >= 5000) {
-      savePagePos(track.key, from, now)
-      // 历史里的 duration 是整条投稿总长，分 P 要看观看数据里这一页的时长。
-      if ((data?.duration_ms ?? 0) > 0) savePageLen(track.key, from, data!.duration_ms)
-    }
     setResume(null)
     setSeekSignal(null)
     pageLoading.current = true
@@ -358,57 +282,13 @@ export function WatchView({
   }, [track.key, data])
 
   useEffect(() => {
-    setLikeDelta(0)
+    setLikeBeforeChange(null)
     setFavDelta(0)
     setCoinDelta(0)
     setBurst(0)
   }, [track.key])
 
-  /** 选集每一行下面那条「看到哪了」。读的是本地存的分 P 进度。 */
-  const [pagePos, setPagePos] = useState<Record<number, number>>({})
-  useEffect(() => {
-    const prefix = `oh-bilibili:watch-pos:${track.key}:`
-    const next: Record<number, number> = {}
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i)
-      if (!key?.startsWith(prefix)) continue
-      const no = Number(key.slice(prefix.length))
-      const at = Number(localStorage.getItem(key) ?? 0)
-      if (no > 0 && Number.isFinite(at) && at > 0) next[no] = at
-    }
-    setPagePos(next)
-  }, [track.key, page, data])
-
-  // 每条 P 各记一份进度；切 P 与离开页面时由 effect 清理补写一次。
-  useEffect(() => {
-    const save = (): void => {
-      const snap = usePlayerStore.getState().snapshot
-      if (!snap || snap.track?.key !== track.key) return
-      if (pageLoading.current || !data) return
-      const no = data.current_page
-      if (snap.phase === 'ended' && (!snap.page || snap.page.no === no)) {
-        rememberFinishedPart(track.key, no)
-        clearPagePos(track.key, no)
-        return
-      }
-      const at = usePlayerStore.getState().progress.position_ms
-      const duration = data.duration_ms
-      if (duration > 0) savePageLen(track.key, no, duration)
-      // 刚切 P 时声音还没起来，进度会短暂为 0；这时不能清掉这一 P 的记录。
-      if (at < 5000) return
-      if (duration > 0 && at > duration - 10_000) return
-      savePagePos(track.key, no, at)
-    }
-    const unsubscribe = usePlayerStore.subscribe(({ snapshot }, previous) => {
-      if (snapshot?.phase === 'ended' && previous.snapshot?.phase !== 'ended') save()
-    })
-    const timer = window.setInterval(save, 5000)
-    return () => {
-      unsubscribe()
-      window.clearInterval(timer)
-      save()
-    }
-  }, [track.key, page, data])
+  const pagePos = Object.fromEntries((data?.page_progress ?? []).map((part) => [part.page, part.position_ms]))
 
   const mid = data?.owner_mid ?? null
 
@@ -448,75 +328,77 @@ export function WatchView({
       .catch(() => toastDone(next ? '关注失败' : '取消关注失败', '登录后再试'))
   }
 
-  const like = async (): Promise<boolean | null> => {
-    const before = useReactionStore.getState().liked[track.key] ?? false
-    const next = await useReactionStore.getState().toggleLike(track)
-    if (trackKeyRef.current !== track.key) return null
-    if (next !== null && next !== before) setLikeDelta((n) => n + (next ? 1 : -1))
-    return next
+  const like = (): void => {
+    const st = useReactionStore.getState()
+    setLikeBeforeChange((previous) => previous ?? st.liked[track.key] ?? false)
+    void st.toggleLike(track)
   }
 
-  const coin = (count: number, alsoLike: boolean, quiet = false): void => {
+  const coin = (count: number, alsoLike: boolean): void => {
+    if (tripleBusy.current) return
+    if (alsoLike) {
+      const before = useReactionStore.getState().liked[track.key] ?? false
+      setLikeBeforeChange((previous) => previous ?? before)
+    }
     void useReactionStore
       .getState()
       .addCoin(track, count, alsoLike)
       .then((ok) => {
         if (!ok) return
         setCoinDelta((n) => n + count)
-        if (alsoLike && !liked) setLikeDelta((n) => n + 1)
-        if (!quiet) toastDone('投币成功', alsoLike ? '同时点了个赞' : null)
+        toastDone('投币成功', alsoLike ? '同时点了个赞' : null)
       })
   }
 
-  /** 长按点赞：把三连补成「都有了」，三项回执都确认后才播放完成动画。 */
   const triple = async (): Promise<void> => {
     if (tripleBusy.current) return
-    const key = track.key
     const st = useReactionStore.getState()
-    const needLike = !(st.liked[track.key] ?? false)
-    const needFav = !(st.faved[track.key] ?? false)
-    const haveCoins = st.coins[track.key] ?? 0
-    const needCoin = haveCoins < 2
-    if (!needLike && !needFav && !needCoin) {
+    const needLike = !st.hasConfirmedLike(track.key)
+    const needFav = !st.faved[track.key]
+    const coinCount = 2 - (st.coins[track.key] ?? 0)
+    if (!needLike && !needFav && coinCount === 0) {
       toastDone('已经三连过了')
       return
     }
-    tripleBusy.current = true
-    try {
-      const likeOk = !needLike || (await st.toggleLike(track)) === true
-      // 点赞是单独的一项写入，投币只补足差额。
-      const coinOk = !needCoin || await st.addCoin(track, 2 - haveCoins, false)
-      const favOk = !needFav || (await st.toggleFav(track)) === true
-      if (!likeOk || !coinOk || !favOk) {
-        await st.refresh([key]).catch(() => {})
-      }
-      if (trackKeyRef.current !== key) return
-      const state = useReactionStore.getState()
-      const nowLiked = state.liked[key] ?? false
-      const nowCoins = state.coins[key] ?? 0
-      const nowFaved = state.faved[key] ?? false
-      if (needLike && nowLiked) setLikeDelta((n) => n + 1)
-      if (needCoin && nowCoins !== haveCoins) setCoinDelta((n) => n + nowCoins - haveCoins)
-      if (needFav && nowFaved) setFavDelta((n) => n + 1)
 
-      if (nowLiked && nowCoins >= 2 && nowFaved) {
-        setBurst((n) => n + 1)
-        toastDone('一键三连', '点赞、投币、收藏都已确认')
-        return
-      }
-      const results = [
-        { label: '点赞', ok: nowLiked },
-        { label: '投币', ok: nowCoins >= 2 },
-        { label: '收藏', ok: nowFaved },
-      ]
-      const failed = results.filter((item) => !item.ok).map((item) => item.label)
-      const done = results.filter((item) => item.ok).map((item) => item.label)
+    tripleBusy.current = true
+    if (needLike) setLikeBeforeChange((previous) => previous ?? false)
+    if (coinCount > 0) setCoinDelta((n) => n + coinCount)
+    if (needFav) setFavDelta((n) => n + 1)
+    setBurst((n) => n + 1)
+    const operations = [
+      { label: '点赞', result: needLike ? st.setLike(track.key, true, 'triple') : true },
+      {
+        label: '投币',
+        result: coinCount > 0 ? st.addCoin(track, coinCount, false, 'triple').then((ok) => {
+          if (!ok) setCoinDelta((n) => n - coinCount)
+          return ok
+        }) : true,
+      },
+      {
+        label: '收藏',
+        result: needFav ? st.toggleFav(track, 'triple').then((ok) => {
+          if (ok !== true) setFavDelta((n) => n - 1)
+          return ok
+        }) : true,
+      },
+    ]
+    const results = await Promise.allSettled(operations.map(({ result }) => result))
+    tripleBusy.current = false
+    const failed: string[] = []
+    const done: string[] = []
+    operations.forEach(({ label }, index) => {
+      const result = results[index]
+      if (result?.status === 'fulfilled' && result.value === true) done.push(label)
+      else failed.push(label)
+    })
+    if (failed.length) {
       toastWarn(
         `未确认：${failed.join('、')}`,
         done.length > 0 ? `已确认：${done.join('、')}` : '这次没有动作确认成功',
       )
-    } finally {
-      tripleBusy.current = false
+    } else {
+      toastDone('一键三连', '点赞、投币、收藏都已确认')
     }
   }
 
@@ -532,6 +414,7 @@ export function WatchView({
 
   /** 已收藏是取消，未收藏才弹收藏夹。 */
   const openFav = (): void => {
+    if (tripleBusy.current) return
     if (faved) {
       fav()
       return
@@ -668,9 +551,7 @@ export function WatchView({
     setError(null)
     void (async () => {
       try {
-        const localPage = page ?? loadWatchPage(track.key)
         const next = await ipc.watchOpen(track.key, page, pendingResume.at, {
-          localResume: localPage ? { page: localPage, position_ms: loadPagePos(track.key, localPage) ?? 0 } : undefined,
           paused: pendingResume.paused,
           continueAudio: pendingResume.source === 'audio',
           backupLine: pendingResume.backupLine,
@@ -678,7 +559,6 @@ export function WatchView({
             || useAppStore.getState().history.at(-1)?.view.kind === 'watchLater',
         })
         if (!cancelled) {
-          if (next.pages.length > 1) saveWatchPage(track.key, next.current_page)
           setResume({ key: track.key, at: next.resume_ms })
           // 详情里带完整合集目录时记到本地：列表页的书脊靠它，
           // 不必为每个卡片额外请求一次详情。

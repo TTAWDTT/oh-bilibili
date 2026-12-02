@@ -176,8 +176,7 @@ function RankSkeletonRow({ rank }: { rank: number }) {
  * 排行榜。读的是 B 站公开榜单，一次 100 条；名次就是接口返回的顺序。
  * 名次单独成列、自上而下排成一张榜，前三名用一点颜色。
  */
-export function RankingView({ initialRid = 0 }: { initialRid?: number }) {
-  const [rid, setRid] = useState(initialRid)
+export function RankingView({ initialRid: rid = 0 }: { initialRid?: number }) {
   const replace = useAppStore((s) => s.replace)
   const navigate = useAppStore((s) => s.navigate)
   const [nonce, setNonce] = useState(0)
@@ -242,7 +241,6 @@ export function RankingView({ initialRid = 0 }: { initialRid?: number }) {
                 type="button"
                 aria-pressed={part.rid === rid}
                 onClick={() => {
-                  setRid(part.rid)
                   // 记进当前视图：从视频页返回时还落在同一个分区
                   replace({ kind: 'ranking', rid: part.rid })
                 }}

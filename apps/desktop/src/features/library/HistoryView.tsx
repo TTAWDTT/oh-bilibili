@@ -4,6 +4,7 @@ import { isFinished } from '../../shared/lib/playbackProgress'
 import { Icon } from '../../shared/ui/Icon'
 import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone } from '../../app/notice'
+import { PERSONAL_NAV } from '../../app/personalNavigation'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
@@ -285,7 +286,7 @@ export function HistoryView() {
       className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
     >
       <div className="mb-4 flex items-center justify-between">
-        <PageTitle>历史记录</PageTitle>
+        <PageTitle>{PERSONAL_NAV.history.label}</PageTitle>
         {confirmingClear ? (
           <div className="flex items-center gap-2">
             <span className="text-[12px] text-[var(--text-3)]">清空后无法恢复</span>

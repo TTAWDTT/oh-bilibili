@@ -1,5 +1,5 @@
 import { PageError } from '../../shared/ui/PageError'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
@@ -10,103 +10,91 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { WideCard } from '../tracks/WideCard'
 import { HotPageHeader } from './HotPageHeader'
 
-/**
- * 热门。B 站的综合热门（popular/all）：按时间往下翻，一次 50 条，没有名次。
- * 接口用 `no_more` 说到头，之后不再请求。
- */
+type PopularList = {
+  tracks: Track[]
+  notes: Record<string, string>
+  nextPage: number
+  noMore: boolean
+}
+
+const memory: { list: PopularList | null; top: number } = { list: null, top: 0 }
+
 export function PopularView() {
-  /** 接口给的小标签按 key 存：换批、翻页都不乱。 */
-  const [notes, setNotes] = useState<Record<string, string>>({})
-  const [tracks, setTracks] = useState<Track[] | null>(null)
+  const [list, setList] = useState(memory.list)
   const [error, setError] = useState<WireError | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [nonce, setNonce] = useState(0)
-  /** 下一页的页码。取成功才往前走，失败重试拿的还是同一页。 */
-  const nextPage = useRef(2)
-  /** 滚动事件会连着触发，请求在飞的时候用 ref 挡住重入。 */
+  const request = useRef(0)
   const pending = useRef(false)
-  const noMore = useRef(false)
   const navigate = useAppStore((state) => state.navigate)
-  const sentinelRef = useRef<HTMLDivElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const tracks = list?.tracks ?? null
 
-  useEffect(() => {
-    let cancelled = false
+  const load = useCallback(async () => {
+    if (pending.current || list?.noMore) return
+    const page = list?.nextPage ?? 1
+    const id = ++request.current
     pending.current = true
-    nextPage.current = 2
-    noMore.current = false
-    setTracks(null)
+    setLoadingMore(page > 1)
     setError(null)
-    void ipc
-      .popular(1)
-      .then((page) => {
-        if (cancelled) return
-        setTracks(page.items.map((item) => item.track))
-        setNotes(
-          Object.fromEntries(
-            page.items.filter((item) => item.note).map((item) => [item.track.key, item.note]),
-          ),
-        )
-        noMore.current = page.no_more
-      })
-      .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause))
-      })
-      .finally(() => {
-        // 卸载后这次请求的结果不再属于这一屏，别把重新挂载后的请求标记清掉。
-        if (!cancelled) pending.current = false
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [nonce])
-
-  const more = (): void => {
-    if (pending.current || noMore.current) return
-    const page = nextPage.current
-    pending.current = true
-    setLoadingMore(true)
-    setError(null)
-    void ipc
-      .popular(page)
-      .then((next) => {
-        nextPage.current = page + 1
-        const list = next.items.map((item) => item.track)
-        // 实测翻到第 11 页时接口回空列表但 no_more 仍是 false；
-        // 只看 no_more 的话，深预取会对着空页无限翻下去。
-        noMore.current = next.no_more || list.length === 0
-        if (list.length > 0) {
-          setNotes((prev) => ({
-            ...prev,
-            ...Object.fromEntries(
-              next.items.filter((item) => item.note).map((item) => [item.track.key, item.note]),
-            ),
-          }))
-        }
-        if (list.length > 0) setTracks((prev) => [...(prev ?? []), ...list])
-      })
-      .catch((cause) => setError(toWireError(cause)))
-      .finally(() => {
+    try {
+      const next = await ipc.popular(page)
+      if (request.current !== id) return
+      const notes = Object.fromEntries(
+        next.items.filter((item) => item.note).map((item) => [item.track.key, item.note]),
+      )
+      const merged: PopularList = {
+        tracks: [...(list?.tracks ?? []), ...next.items.map((item) => item.track)],
+        notes: { ...list?.notes, ...notes },
+        nextPage: page + 1,
+        // 接口有时到末页返回空列表，却还给 no_more: false。
+        noMore: next.no_more || next.items.length === 0,
+      }
+      memory.list = merged
+      setList(merged)
+    } catch (cause) {
+      if (request.current === id) setError(toWireError(cause))
+    } finally {
+      if (request.current === id) {
         pending.current = false
         setLoadingMore(false)
-      })
-  }
+      }
+    }
+  }, [list])
 
-  /** 原来靠 ContentGrid 的 onNeedMore 触发翻页；换成两列大卡后由底部哨兵接管。 */
+  useEffect(() => () => {
+    request.current += 1
+    pending.current = false
+  }, [])
+
+  useEffect(() => {
+    if (list === null) void load()
+  }, [list, load])
+
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = memory.top
+  }, [])
+
   useEffect(() => {
     const el = sentinelRef.current
     if (!el) return
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting) && !error) more()
+        if (!error && entries.some((entry) => entry.isIntersecting)) void load()
       },
-      { root: document.getElementById('scroll-main'), rootMargin: '900px' },
+      { root: scrollRef.current, rootMargin: '900px' },
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [error, tracks])
+  }, [error, load])
 
   return (
-    <div id="scroll-main" className="min-h-0 flex-1 overflow-y-auto pb-10">
+    <div
+      ref={scrollRef}
+      id="scroll-main"
+      className="min-h-0 flex-1 overflow-y-auto pb-10"
+      onScroll={(event) => { memory.top = event.currentTarget.scrollTop }}
+    >
       <HotPageHeader
         active="popular"
         title="综合热门"
@@ -125,7 +113,7 @@ export function PopularView() {
       <div className="px-4 md:px-8">
         {tracks === null ? (
           error ? (
-            <PageError error={error} title="热门没取到" retry={() => setNonce((n) => n + 1)} />
+            <PageError error={error} title="热门没取到" retry={load} />
           ) : (
             <BiliLoader label="正在取热门…" />
           )
@@ -138,7 +126,7 @@ export function PopularView() {
                 <WideCard
                   key={track.key}
                   track={track}
-                  note={notes[track.key] ?? null}
+                  note={list?.notes[track.key] ?? null}
                   variant="popular"
                   onOpen={() => navigate({ kind: 'watch', track }, undefined, `wide:${track.key}`)}
                 />
@@ -148,7 +136,7 @@ export function PopularView() {
             {error ? (
               <div className="flex items-center justify-center gap-3 py-4 text-[12px] text-[var(--text-3)]">
                 <span>{error.message}</span>
-                <button type="button" onClick={more} className="t press text-[var(--accent)] hover:underline">
+                <button type="button" onClick={load} className="t press text-[var(--accent)] hover:underline">
                   重试
                 </button>
               </div>
