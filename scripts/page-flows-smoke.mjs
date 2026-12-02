@@ -19,11 +19,35 @@ export async function checkPageFlows(page, web, wait, check) {
   await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().setHeroQuery('晴天'))")
   const order = "[...document.querySelectorAll('.search-filter-row button')].find(b=>b.textContent==='最多播放')"
   await wait(order)
+  const filterToggle = one('button[aria-controls="search-video-filters"]')
+  const duration = one('[aria-label="视频时长"]')
+  check('桌面默认只显示排序，返回入口只有一个', await page.evaluate(`
+    ${order}.getClientRects().length > 0 && !${duration} && ${filterToggle}.ariaExpanded === 'false' &&
+    ${filterToggle}.getClientRects().length > 0 && document.querySelectorAll('button[aria-label="返回"]').length === 1`))
   await page.evaluate(`${order}.click()`)
   const clear = one('.search-filter-summary button')
   check('桌面搜索保留清除入口，选中的排序有底色', await wait(`${clear}?.getClientRects().length && ${order}.ariaPressed === 'true' && getComputedStyle(${order}).backgroundColor !== 'rgba(0, 0, 0, 0)'`))
   await page.evaluate(`${clear}.click()`)
-  check('清除恢复综合排序', await wait(`!${clear} && ${order}.ariaPressed === 'false'`))
+  check('清除恢复综合排序并把焦点留在筛选按钮上', await wait(`!${clear} &&
+    ${order}.ariaPressed === 'false' && document.activeElement === ${filterToggle}`))
+
+  await page.viewport(380, 720)
+  check('窄窗默认收起排序，筛选按钮完整可见', await page.evaluate(`
+    !${order}.getClientRects().length && ${filterToggle}.getBoundingClientRect().right <= innerWidth`))
+  await page.evaluate(`${filterToggle}.focus()`)
+  await page.pressSpace()
+  check('空格展开后可选择时长和分区', await wait(`${filterToggle}.ariaExpanded === 'true' &&
+    ${duration}?.getClientRects().length && ${one('[aria-label="视频分区"]')}?.getClientRects().length`))
+  const short = `${duration}.querySelectorAll('button')[1]`
+  await page.evaluate(`${short}.click(); ${short}.focus()`)
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.keyEvent({ type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  }
+  check('Esc 收起后保留时长和清除入口，焦点回到筛选', await wait(`
+    document.activeElement === ${filterToggle} && ${filterToggle}.ariaExpanded === 'false' && !${duration} &&
+    ${clear}.parentElement.textContent.includes('10 分钟以下')`))
+  await page.evaluate(`${clear}.click()`)
+  await page.viewport(1320, 780)
 
   const keys = await page.evaluate(`(async () => {
     const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')

@@ -91,6 +91,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
   const [filtersOpen, setFiltersOpen] = useState(restored?.filtersOpen ?? false)
+  const filterToggle = useRef<HTMLButtonElement>(null)
   const activeFilters = [
     partition !== '全部' && partition,
     order !== 'totalrank' && ORDERS.find(([value]) => value === order)?.[1],
@@ -389,26 +390,23 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
           </nav>
         )}
         {trimmed && <p className="search-committed-query truncate" title={trimmed}>「{trimmed}」的搜索结果</p>}
-        <div className="search-results-actions">
-          {trimmed && !local && tab !== 'user' && (
-            <button
-              className="search-filter-toggle"
-              type="button"
-              aria-controls="search-video-filters"
-              aria-expanded={filtersOpen}
-              onClick={() => {
-                setFiltersOpen(!filtersOpen)
-                scrollerRef.current?.scrollTo({ top: 0 })
-              }}
-            >
-              筛选
-              <Icon name="chevronRight" size={14} className={filtersOpen ? '-rotate-90' : 'rotate-90'} />
-            </button>
-          )}
-          <button type="button" onClick={goBack} className="search-go-back" aria-label="返回" title="返回">
-            <Icon name="chevronLeft" size={15} /><span>返回</span>
+        {trimmed && !local && tab !== 'user' && (
+          <button
+            ref={filterToggle}
+            className="search-filter-toggle"
+            type="button"
+            aria-controls="search-video-filters"
+            aria-expanded={filtersOpen}
+            onClick={() => {
+              setFiltersOpen(!filtersOpen)
+              scrollerRef.current?.scrollTo({ top: 0 })
+            }}
+          >
+            <Icon name="audioSliders" size={16} />
+            筛选
+            <Icon name="chevronRight" size={13} className={filtersOpen ? '-rotate-90' : 'rotate-90'} />
           </button>
-        </div>
+        )}
       </div>
       {trimmed.length === 0 ? (
         <div className="flex min-h-[320px] items-center justify-center text-[13px] text-[var(--text-3)]">
@@ -539,65 +537,77 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
             ) : null}
             {tab === 'user' ? null : (
             <div>
-            <div
-              id="search-video-filters"
-              className="search-video-filters"
-              data-expanded={filtersOpen}
-            >
-              <div role="group" aria-label="视频排序" className="search-filter-row">
-                <span>排序</span>
-                <div>
-                  {ORDERS.map(([value, label]) => (
-                    <button key={value} type="button" aria-pressed={order === value}
-                      onClick={() => changeVideoFilters({ currentOrder: value })}>
-                      {label}
-                    </button>
-                  ))}
+            <div className="search-tools">
+              <div
+                id="search-video-filters"
+                className="search-video-filters"
+                data-expanded={filtersOpen}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && filtersOpen) {
+                    event.stopPropagation()
+                    setFiltersOpen(false)
+                    filterToggle.current?.focus()
+                  }
+                }}
+              >
+                <div role="group" aria-label="视频排序" className="search-sort-row search-filter-row">
+                  <div>
+                    {ORDERS.map(([value, label]) => (
+                      <button key={value} type="button" aria-pressed={order === value}
+                        onClick={() => changeVideoFilters({ currentOrder: value })}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+                {filtersOpen && (
+                  <>
+                    <DurationFilter active={duration} onChange={(key) => changeVideoFilters({ currentDuration: key })} />
+                    <PartitionFilter active={partition} onChange={(label) => changeVideoFilters({ currentPartition: label })} />
+                  </>
+                )}
               </div>
-              <DurationFilter active={duration} onChange={(key) => changeVideoFilters({ currentDuration: key })} />
-              <PartitionFilter active={partition} onChange={(label) => changeVideoFilters({ currentPartition: label })} />
-            </div>
-            {activeFilters.length > 0 && (
-              <div className="search-filter-summary">
-                <span>{activeFilters.join(' · ')}</span>
-                <button type="button" onClick={() => changeVideoFilters({ currentPartition: '全部', currentOrder: 'totalrank', currentDuration: 0 })}>
-                  清除筛选
-                </button>
-              </div>
-            )}
-            <div className="search-video-heading">
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-[19px] font-semibold text-[var(--text-1)]">视频</h2>
+              <div className="search-video-heading">
                 {tracks.length > 0 ? (
                   <span className="num text-[12px] text-[var(--text-3)]">已加载 {formatCount(tracks.length)} 个</span>
                 ) : null}
-              </div>
-              {tab === 'all' && usersReady && users.length > 0 ? (
-                <div className="flex min-w-0 max-w-full items-center gap-2">
-                  {users.slice(0, 2).map((user) => (
+                {tab === 'all' && usersReady && users.length > 0 ? (
+                  <div className="flex min-w-0 max-w-full items-center gap-2">
+                    {users.slice(0, 2).map((user) => (
+                      <button
+                        key={user.mid}
+                        type="button"
+                        data-user-mid={user.mid}
+                        data-focus-id={`search-user:${user.mid}`}
+                        aria-label={`查看 UP 主 ${user.name}`}
+                        onClick={() => openUser(user)}
+                        className="t press flex min-w-0 max-w-32 items-center gap-1.5 rounded-full bg-[var(--ga0)] py-1 pl-1 pr-2 text-[12px] text-[var(--text-2)] hover:text-[var(--accent-strong)]"
+                      >
+                        <Avatar src={user.face} alt="" size={22} />
+                        <span className="truncate">{user.name}</span>
+                      </button>
+                    ))}
                     <button
-                      key={user.mid}
                       type="button"
-                      data-user-mid={user.mid}
-                      data-focus-id={`search-user:${user.mid}`}
-                      aria-label={`查看 UP 主 ${user.name}`}
-                      onClick={() => openUser(user)}
-                      className="t press flex min-w-0 max-w-32 items-center gap-1.5 rounded-full bg-[var(--ga0)] py-1 pl-1 pr-2 text-[12px] text-[var(--text-2)] hover:text-[var(--accent-strong)]"
+                      onClick={() => selectTab('user')}
+                      className="t press flex shrink-0 items-center gap-0.5 rounded px-1 py-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent-strong)]"
                     >
-                      <Avatar src={user.face} alt="" size={22} />
-                      <span className="truncate">{user.name}</span>
+                      相关 UP 主 <Icon name="chevronRight" size={14} />
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => selectTab('user')}
-                    className="t press flex shrink-0 items-center gap-0.5 rounded px-1 py-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent-strong)]"
-                  >
-                    相关 UP 主 <Icon name="chevronRight" size={14} />
+                  </div>
+                ) : null}
+              </div>
+              {activeFilters.length > 0 && (
+                <div className="search-filter-summary">
+                  <span>{activeFilters.join(' · ')}</span>
+                  <button type="button" onClick={() => {
+                    changeVideoFilters({ currentPartition: '全部', currentOrder: 'totalrank', currentDuration: 0 })
+                    filterToggle.current?.focus()
+                  }}>
+                    清除筛选
                   </button>
                 </div>
-              ) : null}
+              )}
             </div>
 
             {status === 'loading' && tracks.length === 0 ? <BiliLoader label="正在 B 站里翻…" /> : null}
