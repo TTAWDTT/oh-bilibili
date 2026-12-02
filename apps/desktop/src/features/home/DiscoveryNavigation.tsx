@@ -39,6 +39,15 @@ export function DiscoveryNavigation({ catalog, tabs, selected, onSelect, onSave 
   return (
     <>
       <nav aria-label="发现分区" className="discovery-channels">
+        <div className="browse-tabs discovery-shortcut-list">
+          <button type="button" aria-pressed={!selected} onClick={() => onSelect()}>全部</button>
+          {shortcuts.map((region) => (
+            <button type="button" key={region.rid} aria-pressed={region.rid === selected?.rid}
+              onClick={() => onSelect(region)}>
+              {region.name}
+            </button>
+          ))}
+        </div>
         <button type="button" className="discovery-directory-trigger" aria-haspopup="dialog" aria-expanded={!!anchor}
           onClick={(event) => {
             if (anchor) { setAnchor(null); return }
@@ -49,15 +58,6 @@ export function DiscoveryNavigation({ catalog, tabs, selected, onSelect, onSave 
           }}>
           全部分区<Icon name="chevronRight" size={12} />
         </button>
-        <div className="discovery-shortcut-list">
-          <button type="button" aria-pressed={!selected} onClick={() => onSelect()}>全部</button>
-          {shortcuts.map((region) => (
-            <button type="button" key={region.rid} aria-pressed={region.rid === selected?.rid}
-              onClick={() => onSelect(region)}>
-              {region.name}
-            </button>
-          ))}
-        </div>
       </nav>
       <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="全部分区" width={DIRECTORY_WIDTH}>
         <div className="discovery-directory">

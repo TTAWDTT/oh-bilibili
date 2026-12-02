@@ -15,6 +15,7 @@ import { DISCOVERY_REGIONS } from '../../shared/lib/discoveryRegions'
 import { DiscoveryNavigation } from './DiscoveryNavigation'
 import { discoveryTabKey, useDiscoveryTabs } from './discoveryTabs'
 import { FeedMoreButton } from './FeedMoreButton'
+import './browse-layout.css'
 import './discovery.css'
 import { HeroBanner } from './HeroBanner'
 import { RegionFeed, regionMemory } from './RegionFeed'
@@ -269,9 +270,9 @@ export function HomeView() {
           memory.index = Math.round((el.scrollTop / max) * (rendered - 1))
         }
       }}
-      className="discovery-page min-h-0 flex-1 overflow-y-auto pb-10"
+      className="browse-page discovery-page min-h-0 flex-1 overflow-y-auto pb-10"
     >
-      <header className="discovery-bar">
+      <header className="browse-bar discovery-bar">
         <h1 className="sr-only">发现</h1>
         <DiscoveryNavigation catalog={catalog} tabs={tabs} selected={selected} onSave={saveTabs}
           onSelect={(region) => chooseScope(region && discoveryTabKey(region))} />
@@ -299,7 +300,7 @@ export function HomeView() {
       {!scope && slow && !attempt.current.append ? slowNotice : null}
 
       {!scope && hero.length > 0 ? (
-        <div data-home-recommend className="discovery-recommend px-4 md:px-8">
+        <div data-home-recommend className="browse-inner discovery-recommend">
           <h2 className="sr-only">推荐</h2>
           <div className="discovery-lead-grid">
             <HeroBanner
@@ -373,7 +374,7 @@ export function HomeView() {
       )}
 
       {!scope && items.length > 0 ? (
-        <div data-home-feed className="mt-6 px-4 md:px-8">
+        <div data-home-feed className="browse-inner mt-6">
           <h2 className="sr-only">更多推荐</h2>
           <ContentGrid
             tracks={feedTracks}

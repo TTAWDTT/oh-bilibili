@@ -8,7 +8,7 @@
 
 .favorite-folder-strip {
   grid-auto-flow: column;
-  grid-auto-columns: 148px;
+  grid-auto-columns: clamp(192px, 19vw, 240px);
   justify-content: start;
   overflow-x: auto;
   overscroll-behavior-x: contain;
@@ -100,6 +100,18 @@
   font-size: 12px;
   line-height: 18px;
 }
+
+.favorite-folder-strip .favorite-folder {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: end;
+  column-gap: 10px;
+  padding-inline-end: 8px;
+}
+.favorite-folder-strip .favorite-folder[aria-current='true'] { background: var(--accent-soft); }
+.favorite-folder-strip .favorite-folder-cover { grid-row: span 2; }
+.favorite-folder-strip .favorite-folder-name { margin: 0; }
+.favorite-folder-strip .favorite-folder-count { align-self: start; }
 
 .favorite-page-arrow {
   display: grid;

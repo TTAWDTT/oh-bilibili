@@ -53,7 +53,7 @@ export function RegionFeed({ tab, activeKey, playing }: {
   }, [key, rid, requested, attempt])
 
   return (
-    <section data-home-region className="px-4 pt-4 md:px-8">
+    <section data-home-region className="browse-inner discovery-recommend">
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 className="flex min-w-0 max-w-full items-center gap-2 text-[16px] font-semibold">
           {illustration && <img src={`/assets/illustrations/${illustration}.png`} alt="" width={28} height={28} className="h-7 w-7 shrink-0 object-contain" />}

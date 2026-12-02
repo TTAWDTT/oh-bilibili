@@ -1,20 +1,13 @@
 .discovery-page {
   --discovery-gutter: 16px;
-  background: var(--panel);
   scroll-padding-block-start: 64px;
 }
 
 .discovery-bar {
-  --bar-padding: 32px;
   position: sticky;
   top: 0;
   z-index: 10;
-  display: flex;
-  align-items: center;
   gap: 24px;
-  padding-inline: var(--bar-padding);
-  border-bottom: 1px solid var(--line);
-  background: var(--panel);
 }
 
 .discovery-channels {
@@ -30,7 +23,7 @@
 
   /* 收起左栏腾出的空间留给末尾空白，分区数量始终按左栏展开时的宽度计算。 */
   .discovery-channels {
-    margin-inline-end: max(0px, calc(100% + 2 * var(--bar-padding) + var(--sidebar-full) - 100cqi));
+    margin-inline-end: max(0px, calc(100% + 2 * var(--browse-inset) + var(--sidebar-full) - 100cqi));
   }
 }
 
@@ -40,39 +33,16 @@
   min-height: 32px;
   align-items: center;
   gap: 5px;
-  padding-inline: 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel-alt);
-  color: var(--text-1);
+  padding-inline: 12px 4px;
+  border-inline-start: 1px solid var(--line);
+  color: var(--text-2);
   font-size: 13px;
   white-space: nowrap;
 }
 .discovery-directory-trigger[aria-expanded="true"],
-.discovery-directory-trigger:hover { color: var(--accent-strong); border-color: var(--accent); }
+.discovery-directory-trigger:hover { color: var(--accent-strong); }
 .discovery-directory-trigger svg { transform: rotate(90deg); }
 .discovery-directory-trigger[aria-expanded="true"] svg { transform: rotate(-90deg); }
-.discovery-shortcut-list { display: flex; align-items: center; gap: 16px; }
-.discovery-shortcut-list button {
-  position: relative;
-  flex: none;
-  height: 54px;
-  padding-inline: 2px;
-  color: var(--text-2);
-  font-size: 14px;
-  white-space: nowrap;
-}
-.discovery-shortcut-list button[aria-pressed="true"] { color: var(--accent-strong); font-weight: 600; }
-.discovery-shortcut-list button[aria-pressed="true"]::after {
-  content: '';
-  position: absolute;
-  inset: auto 2px 0;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-.discovery-shortcut-list button:focus-visible { outline-offset: -3px; }
-.discovery-shortcut-list button:hover,
 .discovery-shortcuts button:hover,
 .discovery-refresh:hover { color: var(--accent-strong); }
 
@@ -134,7 +104,7 @@
   font-size: 13px;
   min-height: 32px;
 }
-.discovery-recommend { padding-top: 20px; }
+.discovery-recommend { padding-top: var(--browse-section-gap); }
 .discovery-heading {
   color: var(--text-1);
   font-size: 20px;
@@ -165,11 +135,9 @@
 
 @media (max-width: 767px) {
   .discovery-page { --discovery-gutter: 12px; scroll-padding-block-start: 54px; }
-  .discovery-bar { gap: 12px; padding-inline: 16px; }
+  .discovery-bar { gap: 12px; }
   .discovery-shortcuts { display: flex; flex: none; gap: 10px; }
   .discovery-channels { gap: 12px; }
-  .discovery-shortcut-list button { height: 44px; }
-  .discovery-recommend { padding-top: 14px; }
   .discovery-heading { font-size: 18px; line-height: 26px; }
 }
 
@@ -180,7 +148,7 @@
 }
 
 @media (max-width: 519px) {
-  .discovery-bar { gap: 4px; padding-inline: 10px; }
+  .discovery-bar { gap: 4px; }
   .discovery-shortcuts { gap: 0; }
   .discovery-refresh, .discovery-shortcuts button {
     justify-content: center;
