@@ -6,6 +6,7 @@ license.workspace = true
 description = "core"
 
 [dependencies]
+command-group = "5"
 dirs = "7"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }

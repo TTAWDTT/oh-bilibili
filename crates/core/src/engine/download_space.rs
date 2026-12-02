@@ -214,11 +214,10 @@ pub(super) fn accept_download(
     path: &Path,
     target: PathBuf,
     available: Option<u64>,
-    retry: bool,
+    retry_path: Option<&Path>,
 ) -> std::io::Result<PathBuf> {
-    let existing = target.exists();
-    if existing && !retry {
-        if available.is_none() {
+    if target.exists() && retry_path != Some(&target) {
+        if available.is_none() && retry_path.is_none() {
             return Ok(target);
         }
         return Err(std::io::Error::other("下载目录已有同名文件"));
@@ -228,5 +227,15 @@ pub(super) fn accept_download(
         return Err(std::io::Error::other("下载空间不足，请清理文件或调高上限"));
     }
     std::fs::rename(path, &target)?;
+    if let Some(old) = retry_path.filter(|old| *old != target) {
+        match std::fs::remove_file(old) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                std::fs::rename(&target, path)?;
+                return Err(error);
+            }
+        }
+    }
     Ok(target)
 }

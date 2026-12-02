@@ -58,28 +58,39 @@ impl Library {
         let mut conn = self.connection()?;
         let tx = conn.transaction()?;
         for (key, progress) in legacy {
+            let history = tx.query_row(
+                "SELECT h.track_id, h.page_no, h.position_ms FROM history h
+                 JOIN tracks t ON t.id = h.track_id WHERE t.provider_key = ?1",
+                [key],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<u32>>(1)?, row.get::<_, i64>(2)?)),
+            ).optional()?;
+            let last_page = history.and_then(|(_, page, _)| page).or(progress.last_page);
             let mut insert = tx.prepare_cached(
                 "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(provider_key, page) DO UPDATE SET
+                    position_ms = CASE
+                        WHEN watch_parts.finished THEN watch_parts.position_ms
+                        WHEN excluded.finished AND excluded.position_ms = 0 THEN 0
+                        ELSE coalesce(nullif(watch_parts.position_ms, 0), excluded.position_ms)
+                    END,
                     duration_ms = coalesce(watch_parts.duration_ms, excluded.duration_ms),
                     finished = max(watch_parts.finished, excluded.finished),
                     last_page = max(watch_parts.last_page, excluded.last_page)",
             )?;
             for part in &progress.parts {
-                insert.execute(params![key, part.page, part.position_ms as i64, part.duration_ms.map(|ms| ms as i64), part.finished, progress.last_page == Some(part.page)])?;
+                let position = match history {
+                    Some((_, None, at)) if last_page == Some(part.page) && part.position_ms == 0 && !part.finished => at,
+                    _ => part.position_ms as i64,
+                };
+                insert.execute(params![key, part.page, position, part.duration_ms.map(|ms| ms as i64), part.finished, progress.last_page == Some(part.page)])?;
             }
-            let Some(page) = progress.last_page else { continue };
-            let saved = tx.query_row(
-                "SELECT position_ms, duration_ms FROM watch_parts WHERE provider_key = ?1 AND page = ?2",
-                params![key, page],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
-            ).optional()?;
-            if let Some((position, duration)) = saved.filter(|(position, _)| *position > 0) {
+            if let (Some((id, _, _)), Some(page)) = (history, last_page) {
                 tx.execute(
-                    "UPDATE history SET page_no = ?2, position_ms = ?3, page_duration_ms = ?4
-                     WHERE page_no IS NULL AND track_id = (SELECT id FROM tracks WHERE provider_key = ?1)",
-                    params![key, page, position, duration],
+                    "UPDATE history SET page_no = w.page, position_ms = w.position_ms,
+                         page_duration_ms = coalesce(w.duration_ms, history.page_duration_ms)
+                     FROM watch_parts w WHERE history.track_id = ?1 AND w.provider_key = ?2 AND w.page = ?3",
+                    params![id, key, page],
                 )?;
             }
         }

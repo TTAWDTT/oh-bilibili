@@ -1195,6 +1195,41 @@ mod tests {
     }
 
     #[test]
+    fn 升级旧断点时补上缺失位置并保留完播状态() -> Result<()> {
+        for (db_page, db_at, page, web_at, finished, expected) in [
+            (Some(2), 0, 2, 11_000, false, 11_000),
+            (None, 24_000, 1, 0, false, 24_000),
+            (Some(2), 44_000, 2, 0, true, 0),
+            (None, 24_000, 1, 0, true, 0),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("library.sqlite");
+            let old = migration_fixture(&path, 9);
+            old.execute("UPDATE history SET page_no = ?1, position_ms = ?2", params![db_page, db_at])?;
+            drop(old);
+
+            let key = String::from("BVlegacy");
+            let legacy = std::collections::HashMap::from([(key.clone(), WatchProgress {
+                last_page: Some(page),
+                parts: vec![WatchPart { page, position_ms: web_at, duration_ms: Some(45_000), finished }],
+            })]);
+            let lib = Library::open(&path)?;
+            lib.import_watch_progress(&legacy)?;
+            lib.import_watch_progress(&legacy)?;
+            drop(lib);
+
+            let lib = Library::open(&path)?;
+            let saved = lib.watch_progress(std::slice::from_ref(&key))?;
+            let part = &saved[&key].parts[0];
+            assert_eq!((saved[&key].last_page, part.page, part.position_ms, part.finished),
+                (Some(page), page, expected, finished));
+            assert_eq!(part.duration_ms, Some(45_000));
+            assert_eq!(lib.history_resume(&key)?, Some((Some(page), expected)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn 没有分集号的旧历史接住网页断点() -> Result<()> {
         let library = lib();
         let video = track("legacy");

@@ -1,8 +1,9 @@
+use command_group::{CommandGroup, GroupChild};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ pub struct DownloadJobs {
 struct Jobs {
     closing: bool,
     active: usize,
-    children: HashMap<u32, Child>,
+    children: HashMap<u32, GroupChild>,
 }
 
 struct Job<'a>(&'a DownloadJobs);
@@ -64,7 +65,13 @@ impl DownloadJobs {
         if state.closing {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "应用正在退出"));
         }
-        let child = command.spawn()?;
+        let mut group = command.group();
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            group.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = group.spawn()?;
         let pid = child.id();
         state.children.insert(pid, child);
 
@@ -155,14 +162,6 @@ pub fn audio(jobs: &DownloadJobs, helper: &Path, dir: &Path, url: &str, availabl
     if let Some(limit) = available {
         command.args(["--max-filesize", &limit.to_string()]);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-
     command
         .current_dir(dir)
         .args(["--no-playlist", "-f", "ba", "--encoding", "utf-8"])
