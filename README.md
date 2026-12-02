@@ -4,10 +4,12 @@
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [下载 v0.1.3（ZIP）][mac-download] | 解压后将 `oh-bilibili.app` 拖到「应用程序」。首次打开若提示无法验证开发者，可查看 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。 |
-| Windows · x64 | [下载 v0.1.3（EXE）][win-download] | 双击安装到当前用户。若缺少 WebView2，安装程序会联网获取。 |
+| macOS · Apple 芯片 | [下载 v0.1.4（ZIP）][mac-download] | 解压后将 `oh-bilibili.app` 拖到「应用程序」。首次打开若提示无法验证开发者，可查看 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。 |
+| Windows · x64 | [下载 v0.1.4（EXE）][win-download] | 双击安装到当前用户。若缺少 WebView2，安装程序会联网获取。 |
 
-v0.1.3 改进了播放、切歌和音量按钮。看长视频时可以放大时间轴、记下书签，切到「听视频」也能接着原来的合集或片单往下放。Mac 应用采用本地签名，未经过 Apple 公证。Windows 安装程序未签名。两个安装包的 SHA-256 校验值见[发布说明][release]。
+v0.1.4 支持长按画面临时两倍速，松手回到原速。在画面上滚动鼠标滚轮可以调音量。长视频的播放地址过期时，播放器会重新获取地址，接着原来的位置播。
+
+Mac 应用采用本地签名，未经过 Apple 公证。Windows 安装程序未签名。两个安装包的 SHA-256 校验值见[发布说明][release]。
 
 ![Mac 版发现页，左侧是频道导航，右侧是推荐视频的封面](docs/assets/readme-home.jpg)
 
@@ -54,7 +56,7 @@ v0.1.3 改进了播放、切歌和音量按钮。看长视频时可以放大时�
 
 在观看页的合集标题旁点「追更」，之后可以从「我的 → 合集追更」查看每集进度，并打开下一集未看的内容。客户端启动时会检查新稿。合集目录里可以按顺序下载未看音频，下载完成后支持离线连播。
 
-从源码运行新版时，中途点「听视频」会沿用原来的顺序。当前投稿还有分 P 就先播下一 P，再接片单或合集的下一条。关掉自动连播，听完当前一集就停，仍可手动点「下一首」。
+中途点「听视频」会沿用原来的顺序。当前投稿还有分 P 就先播下一 P，再接片单或合集的下一条。关掉自动连播，听完当前一集就停，仍可手动点「下一首」。
 
 ## 从源码运行
 
@@ -81,6 +83,6 @@ npm ci
 
 侧栏的小电视、纸飞机和信封来自这套项目自制的贴纸图标，也可以单独下载使用。[咔嗒 · Kada Icons](https://github.com/TTAWDTT/kada-icons)
 
-[mac-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.3/oh-bilibili-0.1.3-macos-arm64.zip
-[win-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.3/oh-bilibili-0.1.3-windows-x64-setup.exe
-[release]: https://github.com/TTAWDTT/oh-bilibili/releases/tag/v0.1.3
+[mac-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.4/oh-bilibili-0.1.4-macos-arm64.zip
+[win-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.4/oh-bilibili-0.1.4-windows-x64-setup.exe
+[release]: https://github.com/TTAWDTT/oh-bilibili/releases/tag/v0.1.4
