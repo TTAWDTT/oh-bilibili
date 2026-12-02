@@ -8,10 +8,16 @@
 //! 也没法把这个端口当任意代理用。
 
 use bilimusic_core::engine::Engine;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use bilimusic_core::tickets::Payload;
+use reqwest::{header, StatusCode};
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
 
 /// 故障注入：接下来 N 条分片请求直接回 403。
 ///
@@ -46,164 +52,518 @@ fn handle_of(request_line: &str) -> Option<&str> {
     path.strip_prefix("/m/").filter(|h| !h.is_empty())
 }
 
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                match u8::from_str_radix(hex, 16) {
-                    Ok(b) => {
-                        out.push(b);
-                        i += 3;
+const MAX_CONNECTIONS: usize = 64;
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
+const UPSTREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct Request {
+    ticket: String,
+    range: Option<String>,
+}
+
+async fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    let ticket = handle_of(&line).map(str::to_owned);
+    let mut range = None;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                range = Some(value.trim().to_owned());
+            }
+        }
+    }
+    Ok(ticket.map(|ticket| Request { ticket, range }))
+}
+
+struct Connection {
+    stream: TcpStream,
+    idle_timeout: Duration,
+    permit: Arc<OwnedSemaphorePermit>,
+}
+
+impl Connection {
+    async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        timeout(self.idle_timeout, self.stream.write_all(bytes)).await?
+    }
+
+    async fn status(&mut self, status: StatusCode) -> io::Result<()> {
+        let head = format!("{}content-length: 0\r\n\r\n", response_head(status));
+        self.write(head.as_bytes()).await
+    }
+
+    async fn write_preloaded_range(
+        &mut self,
+        (start, end, total, mut body): (u64, u64, u64, impl Read + Send + 'static),
+    ) -> io::Result<()> {
+        let head = format!(
+            "{}content-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
+            response_head(StatusCode::PARTIAL_CONTENT),
+            end - start + 1,
+        );
+        let (chunks, mut reader) = mpsc::channel(2);
+        let permit = self.permit.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            loop {
+                let mut chunk = vec![0; 64 * 1024];
+                match body.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        chunk.truncate(n);
+                        if chunks.blocking_send(Ok(chunk)).is_err() {
+                            break;
+                        }
                     }
-                    Err(_) => {
-                        out.push(bytes[i]);
-                        i += 1;
+                    Err(error) => {
+                        let _ = chunks.blocking_send(Err(error));
+                        break;
                     }
                 }
             }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
+        });
+        // 响应头和缓存字节先发出，后续读失败时只能结束这次 206。
+        self.write(head.as_bytes()).await?;
+        while let Some(chunk) = reader.recv().await {
+            self.write(&chunk?).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle(mut self, engine: &Engine, upstream: &UpstreamClients) -> io::Result<()> {
+        let request = match timeout(self.idle_timeout, read_request(&mut self.stream)).await {
+            Ok(Ok(Some(request))) => request,
+            Ok(Ok(None)) => return self.status(StatusCode::BAD_REQUEST).await,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return self.status(StatusCode::REQUEST_TIMEOUT).await,
+        };
+        let Some(payload) = engine.redeem_stream(&request.ticket) else {
+            return self.status(StatusCode::NOT_FOUND).await;
+        };
+        let target = match payload {
+            Payload::Doc(xml) => {
+                let head = format!(
+                    "{}content-type: application/dash+xml\r\ncontent-length: {}\r\n\r\n",
+                    response_head(StatusCode::OK),
+                    xml.len()
+                );
+                self.write(head.as_bytes()).await?;
+                return self.write(xml.as_bytes()).await;
             }
-            b => {
-                out.push(b);
-                i += 1;
+            Payload::Url(url) => url,
+        };
+        if FAIL_NEXT
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return self.status(StatusCode::FORBIDDEN).await;
+        }
+        if let Some(range) = request
+            .range
+            .as_deref()
+            .and_then(|range| engine.preloaded_video_range(&upstream.preloaded, &target, range))
+        {
+            return self.write_preloaded_range(range).await;
+        }
+
+        let mut upstream = upstream
+            .streaming
+            .get(target)
+            .header(header::USER_AGENT, UA)
+            .header(header::REFERER, "https://www.bilibili.com/")
+            .header(header::ORIGIN, "https://www.bilibili.com");
+        if let Some(range) = request.range {
+            upstream = upstream.header(header::RANGE, range);
+        }
+        let mut response = match upstream.send().await {
+            Ok(response) => response,
+            Err(error) => return self.status(gateway_status(&error)).await,
+        };
+        let first = match response.chunk().await {
+            Ok(first) => first,
+            Err(error) => return self.status(gateway_status(&error)).await,
+        };
+        let mut head = response_head(response.status());
+        for name in [
+            "content-type",
+            "content-length",
+            "content-range",
+            "accept-ranges",
+        ] {
+            if let Some(value) = response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+            {
+                head.push_str(&format!("{name}: {value}\r\n"));
             }
         }
+        head.push_str("\r\n");
+        self.write(head.as_bytes()).await?;
+        if let Some(chunk) = first {
+            self.write(&chunk).await?;
+        }
+        while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
+            self.write(&chunk).await?;
+        }
+        Ok(())
     }
-    String::from_utf8_lossy(&out).to_string()
 }
 
-fn query(url: &str, key: &str) -> Option<String> {
-    let q = url.split_once('?')?.1;
-    q.split('&')
-        .find_map(|pair| pair.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
-        .map(percent_decode)
+fn response_head(status: StatusCode) -> String {
+    format!(
+        "HTTP/1.1 {} {}\r\naccess-control-allow-origin: *\r\nconnection: close\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("Unknown")
+    )
 }
 
-fn handle(
-    mut stream: TcpStream,
-    engine: &Engine,
-    client: &reqwest::blocking::Client,
-) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+fn gateway_status(error: &reqwest::Error) -> StatusCode {
+    if error.is_timeout() {
+        StatusCode::GATEWAY_TIMEOUT
+    } else {
+        StatusCode::BAD_GATEWAY
+    }
+}
 
-    let mut range: Option<String> = None;
+#[derive(Clone)]
+struct UpstreamClients {
+    streaming: reqwest::Client,
+    preloaded: reqwest::blocking::Client,
+}
+
+impl UpstreamClients {
+    fn new(read_timeout: Duration) -> io::Result<Self> {
+        let streaming = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(read_timeout)
+            .pool_max_idle_per_host(16)
+            .build()
+            .map_err(io::Error::other)?;
+        let preloaded = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            // 阻塞客户端给等待响应头和每次读取分别计时。
+            .timeout(read_timeout)
+            .pool_max_idle_per_host(16)
+            .build()
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            streaming,
+            preloaded,
+        })
+    }
+}
+
+async fn serve(
+    listener: TcpListener,
+    engine: Arc<Engine>,
+    upstream: UpstreamClients,
+    max_connections: usize,
+    socket_timeout: Duration,
+) -> io::Result<()> {
+    let connections = Arc::new(Semaphore::new(max_connections));
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
-        if line == "\r\n" || line == "\n" {
-            break;
-        }
-        let lower = line.to_ascii_lowercase();
-        if let Some(v) = lower.strip_prefix("range:") {
-            range = Some(v.trim().to_string());
-        }
+        let permit = connections
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(io::Error::other)?;
+        let (stream, _) = listener.accept().await?;
+        let engine = engine.clone();
+        let upstream = upstream.clone();
+        tokio::spawn(async move {
+            let connection = Connection {
+                stream,
+                idle_timeout: socket_timeout,
+                permit: Arc::new(permit),
+            };
+            let _ = connection.handle(&engine, &upstream).await;
+        });
     }
-
-    // 只认 /m/<handle>。地址从票据表兑换，前端拿不到也造不出远端地址。
-    let Some(ticket) = handle_of(&request_line) else {
-        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
-        return Ok(());
-    };
-    let Some(payload) = engine.redeem_stream(ticket) else {
-        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
-        return Ok(());
-    };
-    // 清单是我们自己拼的文本，直接回，不去远端取。
-    let target = match payload {
-        bilimusic_core::tickets::Payload::Doc(xml) => {
-            let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/dash+xml\r\ncontent-length: {}\r\naccess-control-allow-origin: *\r\nconnection: close\r\n\r\n",
-                xml.len()
-            );
-            stream.write_all(head.as_bytes())?;
-            let _ = stream.write_all(xml.as_bytes());
-            return Ok(());
-        }
-        bilimusic_core::tickets::Payload::Url(u) => u,
-    };
-
-    // 复用同一个 client：DASH 一次播放要拉几十个分片，每个都重建 client
-    // 等于每个分片都重新做一次 DNS + TLS 握手，画面就会一顿一顿的。
-    if FAIL_NEXT
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_ok()
-    {
-        let _ = stream.write_all(
-            b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\naccess-control-allow-origin: *\r\nconnection: close\r\n\r\n",
-        );
-        return Ok(());
-    }
-    if let Some((start, end, total, mut body)) = range.as_deref()
-        .and_then(|range| engine.preloaded_video_range(client, &target, range)) {
-        write!(stream, "HTTP/1.1 206 Partial Content\r\ncontent-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\naccess-control-allow-origin: *\r\nconnection: close\r\n\r\n", end - start + 1)?;
-        std::io::copy(&mut body, &mut stream)?;
-        return Ok(());
-    }
-    let mut req = client
-        .get(&target)
-        .header("User-Agent", UA)
-        .header("Referer", "https://www.bilibili.com/")
-        .header("Origin", "https://www.bilibili.com");
-    if let Some(r) = range {
-        req = req.header("Range", r);
-    }
-    let resp = req.send().map_err(std::io::Error::other)?;
-
-    let status = resp.status();
-    let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), status.canonical_reason().unwrap_or("OK"));
-    for name in ["content-type", "content-length", "content-range", "accept-ranges"] {
-        if let Some(v) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
-            head.push_str(&format!("{name}: {v}\r\n"));
-        }
-    }
-    // webview 与代理不同源，放行跨域读取。
-    head.push_str("access-control-allow-origin: *\r\nconnection: close\r\n\r\n");
-    stream.write_all(head.as_bytes())?;
-
-    let mut body = resp;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = body.read(&mut buf).map_err(std::io::Error::other)?;
-        if n == 0 {
-            break;
-        }
-        if stream.write_all(&buf[..n]).is_err() {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// 在 127.0.0.1 的随机端口上起代理，返回端口号。
-pub fn spawn(engine: Arc<Engine>) -> std::io::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+pub fn spawn(engine: Arc<Engine>) -> io::Result<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    // 连接池开着，同一台 CDN 的分片请求复用同一条连接。
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .pool_max_idle_per_host(16)
-        .build()
-        .map_err(std::io::Error::other)?;
-    std::thread::Builder::new()
-        .name("bilimusic-mv-proxy".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let engine = engine.clone();
-                let client = client.clone();
-                std::thread::spawn(move || {
-                    let _ = handle(stream, &engine, &client);
-                });
-            }
-        })?;
+    listener.set_nonblocking(true)?;
+    let upstream = UpstreamClients::new(UPSTREAM_IDLE_TIMEOUT)?;
+    let runtime = tauri::async_runtime::handle();
+    let _guard = runtime.inner().enter();
+    let listener = TcpListener::from_std(listener)?;
+    runtime.spawn(async move {
+        if let Err(error) = serve(listener, engine, upstream, MAX_CONNECTIONS, SOCKET_TIMEOUT).await
+        {
+            eprintln!("MV 代理已停止：{error}");
+        }
+    });
     Ok(port)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    pub(crate) fn test_engine() -> (Arc<Engine>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "bilimusic-network-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
+        (engine, dir)
+    }
+
+    async fn request(proxy: std::net::SocketAddr, ticket: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(proxy).await.unwrap();
+        stream
+            .write_all(format!("GET /m/{ticket} HTTP/1.1\r\nRange: bytes=0-9\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        stream
+    }
+
+    async fn response(mut stream: TcpStream) -> String {
+        let mut body = String::new();
+        timeout(Duration::from_secs(75), stream.read_to_string(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        body
+    }
+
+    async fn bind() -> (TcpListener, std::net::SocketAddr) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        (listener, addr)
+    }
+
+    async fn upstream_client(read_timeout: Duration) -> UpstreamClients {
+        tokio::task::spawn_blocking(move || UpstreamClients::new(read_timeout).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn 半开代理连接占用唯一名额直到超时() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                1,
+                Duration::from_millis(250),
+            ));
+            let mut hanging = TcpStream::connect(proxy).await.unwrap();
+            hanging.write_all(b"GET /m/").await.unwrap();
+            let mut ready = request(proxy, &engine.mint_doc("<MPD/>")).await;
+            assert!(timeout(Duration::from_millis(80), ready.read_u8())
+                .await
+                .is_err());
+            assert!(response(hanging)
+                .await
+                .starts_with("HTTP/1.1 408 Request Timeout"));
+            let ready = response(ready).await;
+            assert!(ready.starts_with("HTTP/1.1 200 OK"));
+            assert!(ready.ends_with("<MPD/>"));
+            server.abort();
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
+    fn 不读取响应的本地连接写入超时后释放名额() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                1,
+                Duration::from_millis(250),
+            ));
+            let hanging = request(proxy, &engine.mint_doc("x".repeat(8 * 1024 * 1024))).await;
+            let mut ready = request(proxy, &engine.mint_doc("<MPD/>")).await;
+            assert!(timeout(Duration::from_millis(80), ready.read_u8())
+                .await
+                .is_err());
+            assert!(timeout(Duration::from_secs(2), response(ready))
+                .await
+                .unwrap()
+                .ends_with("<MPD/>"));
+            drop(hanging);
+            server.abort();
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
+    fn 上游连接失败和空闲超时分别返回_502_与_504() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(Duration::from_millis(150)).await,
+                MAX_CONNECTIONS,
+                SOCKET_TIMEOUT,
+            ));
+            let (closed_listener, closed) = bind().await;
+            drop(closed_listener);
+            let failed = engine.mint_stream(format!("http://{closed}/refused"));
+            let bad_gateway = response(request(proxy, &failed).await).await;
+            assert!(bad_gateway.starts_with("HTTP/1.1 502 Bad Gateway"));
+            assert!(bad_gateway.contains("access-control-allow-origin: *"));
+
+            for send_head in [false, true] {
+                let (upstream, origin) = bind().await;
+                let idle = tokio::spawn(async move {
+                    let (mut stream, _) = upstream.accept().await.unwrap();
+                    stream.read(&mut [0; 1024]).await.unwrap();
+                    if send_head {
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\n\r\n",
+                            )
+                            .await
+                            .unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                });
+                let ticket = engine.mint_stream(format!("http://{origin}/idle"));
+                let gateway_timeout = response(request(proxy, &ticket).await).await;
+                assert!(gateway_timeout.starts_with("HTTP/1.1 504 Gateway Timeout"));
+                idle.abort();
+            }
+
+            server.abort();
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
+    fn 预加载续读超时后关闭已发出的_206() {
+        tauri::async_runtime::block_on(async {
+            let (upstream, origin) = bind().await;
+            let stalled = tokio::spawn(async move {
+                let (mut stream, _) = upstream.accept().await.unwrap();
+                let request = read_request(&mut stream).await.unwrap().unwrap();
+                assert_eq!(request.range.as_deref(), Some("bytes=3-9"));
+                stream
+                    .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 7\r\nContent-Range: bytes 3-9/10\r\n\r\nd")
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            });
+            let (listener, proxy) = bind().await;
+            let stream = TcpStream::connect(proxy).await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let upstream = upstream_client(Duration::from_millis(150)).await;
+            let remote = tokio::task::spawn_blocking(move || {
+                upstream
+                    .preloaded
+                    .get(format!("http://{origin}/m/remote"))
+                    .header(header::RANGE, "bytes=3-9")
+                    .send()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+            let mut connection = Connection {
+                stream: socket,
+                idle_timeout: SOCKET_TIMEOUT,
+                permit: Arc::new(permit),
+            };
+            let handler = tokio::spawn(async move {
+                let body = Read::chain(&b"abc"[..], remote);
+                connection.write_preloaded_range((0, 9, 10, body)).await
+            });
+
+            let received = timeout(Duration::from_secs(2), response(stream))
+                .await
+                .unwrap();
+            assert!(received.starts_with("HTTP/1.1 206 Partial Content"));
+            assert!(received.contains("content-length: 10"));
+            assert!(received.ends_with("\r\n\r\nabcd"));
+            assert!(handler
+                .await
+                .unwrap()
+                .unwrap_err()
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<reqwest::Error>())
+                .is_some_and(reqwest::Error::is_timeout));
+            stalled.abort();
+        });
+    }
+
+    async fn streaming_range(chunk_interval: Duration, idle_timeout: Duration) {
+        let (engine, dir) = test_engine();
+        let (listener, proxy) = bind().await;
+        let server = tokio::spawn(serve(
+            listener,
+            engine.clone(),
+            upstream_client(idle_timeout).await,
+            MAX_CONNECTIONS,
+            SOCKET_TIMEOUT,
+        ));
+        let (upstream, origin) = bind().await;
+        let sender = tokio::spawn(async move {
+            let (stream, _) = upstream.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+            }
+            assert!(request.to_lowercase().contains("range: bytes=0-9"));
+            let stream = reader.get_mut();
+            stream.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nContent-Range: bytes 0-9/12\r\nAccept-Ranges: bytes\r\n\r\na"
+            ).await.unwrap();
+            for byte in b"bcdefghij" {
+                tokio::time::sleep(chunk_interval).await;
+                stream.write_all(&[*byte]).await.unwrap();
+            }
+        });
+
+        let ticket = engine.mint_stream(format!("http://{origin}/media"));
+        let forwarded = response(request(proxy, &ticket).await).await;
+        sender.await.unwrap();
+        assert!(forwarded.starts_with("HTTP/1.1 206 Partial Content"));
+        assert!(forwarded.contains("content-range: bytes 0-9/12"));
+        assert!(forwarded.ends_with("\r\n\r\nabcdefghij"));
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 上游持续分批返回时按空闲时长计时() {
+        tauri::async_runtime::block_on(streaming_range(
+            Duration::from_millis(40),
+            Duration::from_millis(180),
+        ));
+    }
+
+    #[test]
+    #[ignore = "以真实 TCP 连接验证超过 60 秒的持续传输"]
+    fn 上游持续响应超过六十秒仍完整转发() {
+        tauri::async_runtime::block_on(streaming_range(
+            Duration::from_secs(7),
+            UPSTREAM_IDLE_TIMEOUT,
+        ));
+    }
 }

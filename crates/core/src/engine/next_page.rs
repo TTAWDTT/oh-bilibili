@@ -179,6 +179,8 @@ mod tests {
     #[tokio::test]
     async fn 片尾准备下一分集并复用视频和音频首段() {
         const TOTAL: usize = 3 * 1024 * 1024;
+        const VIDEO_PREFIX: usize = 2 * 1024 * 1024;
+        const IDLE_TIMEOUT: Duration = Duration::from_millis(180);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (record, requests) = std::sync::mpsc::channel();
@@ -214,7 +216,18 @@ mod tests {
                     .collect();
                 std::thread::sleep(Duration::from_millis(12));
                 write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{TOTAL}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
-                let _ = stream.write_all(&data);
+                let remaining = if path == "/high" && start == VIDEO_PREFIX {
+                    for (index, chunk) in data[..16].chunks_exact(4).enumerate() {
+                        if index > 0 {
+                            std::thread::sleep(Duration::from_millis(75));
+                        }
+                        stream.write_all(chunk).unwrap();
+                    }
+                    &data[16..]
+                } else {
+                    &data
+                };
+                let _ = stream.write_all(remaining);
             }
         });
 
@@ -290,7 +303,7 @@ mod tests {
             seen,
             [
                 (String::from("/audio"), 0, 256 * 1024 - 1),
-                (String::from("/high"), 0, 2 * 1024 * 1024 - 1),
+                (String::from("/high"), 0, VIDEO_PREFIX - 1),
                 (String::from("/low"), 0, 256 * 1024 - 1),
                 (String::from("/mid"), 0, 256 * 1024 - 1)
             ]
@@ -298,6 +311,7 @@ mod tests {
         tokio::task::spawn_blocking(move || {
             let client = reqwest::blocking::Client::builder()
                 .no_proxy()
+                .timeout(IDLE_TIMEOUT)
                 .build()
                 .unwrap();
             let mut audio =
@@ -321,16 +335,19 @@ mod tests {
                 "切 P 后不应重复请求已缓存的开头"
             );
 
-            let start = 2 * 1024 * 1024 - 16;
+            let start = VIDEO_PREFIX - 16;
             let requested = format!("bytes={start}-{}", start + 31);
             let (_, _, _, mut overlap) =
                 prefix_reader(&client, url, vec![], prefix.clone(), &requested).unwrap();
+            let started = Instant::now();
             overlap.read_exact(&mut got).unwrap();
+            assert!(started.elapsed() > IDLE_TIMEOUT);
             assert_eq!(got, std::array::from_fn(|i| ((start + i) % 251 + 1) as u8));
             assert_eq!(
                 requests.try_iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
-                [(String::from("/high"), 2 * 1024 * 1024)]
+                [(String::from("/high"), VIDEO_PREFIX)]
             );
+            drop(overlap);
             let _ = client.get(format!("{origin}/done")).send();
             server.join().unwrap();
         })
