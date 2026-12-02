@@ -1,6 +1,6 @@
 import { formatCount } from '../../shared/lib/format'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useAppStore, type AuthorRoute, type SpaceSection } from '../../app/appStore'
+import { authorIdentity, useAppStore, type AuthorRoute, type SpaceSection } from '../../app/appStore'
 import { AuthorDynamics } from './AuthorDynamics'
 import { AuthorCatalog } from './AuthorCatalog'
 import { AuthorSubmissions } from './AuthorSubmissions'
@@ -40,7 +40,7 @@ const authorSessions = new Map<string, AuthorSession>()
  */
 export function AuthorView({ view }: { view: AuthorRoute }) {
   const { name, mid, section = 'videos' } = view
-  const authorKey = mid ? `mid:${mid}` : `name:${name}`
+  const authorKey = authorIdentity(view)
   const [session] = useState<AuthorSession>(() => authorSessions.get(authorKey) ?? {
     order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, pinned: null, masterpieces: null,
   })

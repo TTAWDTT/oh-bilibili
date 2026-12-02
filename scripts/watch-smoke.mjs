@@ -2114,12 +2114,7 @@ async function checkRanking(page) {
   url.searchParams.set('slowRanking', '1')
   await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
   await sleep(4000)
-  await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '排行榜') : null
-    hit?.focus()
-    hit?.click()
-  })()`)
+  await openRankingTab(page)
   const waitForRows = async () => {
     for (let i = 0; i < 30; i += 1) {
       if (await page.evaluate(`document.querySelectorAll('[data-rank-row]').length >= 9`)) return true
@@ -2240,10 +2235,11 @@ async function checkRanking(page) {
   await page.viewport(1440, 900)
 }
 
-/** 四个热门频道：桌面只由左栏切页，窄窗换成标题旁的选择器；排行分区与周刊换期各自留在内容里。 */
 async function checkChannelNav(page) {
-  const NAMES = ['排行榜', '综合热门', '入站必刷', '每周必看']
-  const KINDS = ['ranking', 'popular', 'precious', 'weekly']
+  const NAMES = ['综合热门', '排行榜', '每周必看', '入站必刷']
+  const KINDS = ['popular', 'ranking', 'weekly', 'precious']
+  const nav = 'nav[aria-label="主导航"]'
+  const tabs = 'nav[aria-label="热门频道"]'
   const waitFor = async (expression, timeout = 6000) => {
     const deadline = Date.now() + timeout
     while (Date.now() < deadline) {
@@ -2252,161 +2248,79 @@ async function checkChannelNav(page) {
     }
     return false
   }
-  const clickSidebar = (name) =>
+  const clickPopular = (scope) =>
     page.evaluate(`(() => {
-      const nav = document.querySelector('nav[aria-label="主导航"]')
-      const hit = [...(nav?.querySelectorAll('[data-hot-channel]') ?? [])]
-        .find((button) => (button.getAttribute('aria-label') || button.textContent.trim()) === ${JSON.stringify(name)})
+      const hit = document.querySelector(${JSON.stringify(scope + ' button[aria-label="热门"]')})
       hit?.click()
       return !!hit
     })()`)
-  const activeSidebar = () =>
+  const clickTab = (name) =>
     page.evaluate(`(() => {
-      const hit = document.querySelector('nav[aria-label="主导航"] [data-hot-channel][aria-current="page"]')
-      return hit ? (hit.getAttribute('aria-label') || hit.textContent.trim()) : ''
+      const buttons = document.querySelectorAll(${JSON.stringify(tabs + ' button')})
+      const hit = [...buttons].find((button) => button.textContent.trim() === ${JSON.stringify(name)})
+      hit?.focus()
+      hit?.click()
+      return !!hit
     })()`)
-  const selectChannel = (kind) =>
+  const sidebarEntries = () =>
     page.evaluate(`(() => {
-      const select = document.querySelector('[data-hot-channel-select]')
-      if (!select) return false
-      select.value = ${JSON.stringify(kind)}
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      return true
+      const buttons = document.querySelectorAll(${JSON.stringify(nav + ' button')})
+      return [...buttons].filter((button) => button.getClientRects().length > 0 &&
+        ${JSON.stringify(['热门', ...NAMES])}.includes(button.ariaLabel)).map((button) => button.ariaLabel)
     })()`)
+  const verifyTabs = async () => {
+    const oneTabBar = await waitFor(`(() => {
+      const bars = document.querySelectorAll(${JSON.stringify(tabs)})
+      return bars.length === 1 && [...bars[0].querySelectorAll('button')].map((button) => button.textContent.trim()).join() ===
+        ${JSON.stringify(NAMES.join())}
+    })()`)
+    if (!oneTabBar) return false
+    for (const [index, name] of NAMES.entries()) {
+      if (!await clickTab(name)) return false
+      const ready = await waitFor(`(() => {
+        const pages = document.querySelectorAll('[data-hot-page]')
+        const selected = document.querySelector(${JSON.stringify(tabs + ' [aria-current="page"]')})
+        const visibleSelect = [...document.querySelectorAll('[data-hot-channel-select]')].some((el) => el.getClientRects().length)
+        return pages.length === 1 && pages[0].dataset.hotPage === ${JSON.stringify(KINDS[index])} &&
+          selected?.textContent.trim() === ${JSON.stringify(name)} && selected === document.activeElement && !visibleSelect
+      })()`)
+      if (!ready) return false
+    }
+    return true
+  }
 
   await page.viewport(1440, 900)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(4000)
-  const wideNav = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const buttons = [...(nav?.querySelectorAll('[data-hot-channel]') ?? [])]
-      .filter((button) => button.getClientRects().length > 0)
-    return {
-      labels: buttons.map((button) => button.getAttribute('aria-label') || button.textContent.trim()),
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-    }
-  })()`)
-  check(
-    '宽窗左栏按统一顺序列出四个频道，正文不再重复',
-    JSON.stringify(wideNav.labels) === JSON.stringify(NAMES) && wideNav.select === 0,
-  )
-
-  const wideStates = []
-  for (let i = 0; i < NAMES.length; i += 1) {
-    const clicked = await clickSidebar(NAMES[i])
-    const ready = clicked && await waitFor(
-      `document.querySelector('[data-hot-page]')?.dataset.hotPage === ${JSON.stringify(KINDS[i])}`,
-    )
-    const state = ready && await page.evaluate(`(() => ({
-      pages: document.querySelectorAll('[data-hot-page]').length,
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-      navs: document.querySelectorAll('main nav').length,
-      channelButtons: [...document.querySelectorAll('main button')]
-        .filter((button) => ${JSON.stringify(NAMES)}.includes((button.textContent || '').trim())).length,
-    }))()`)
-    wideStates.push({ ready, active: ready ? await activeSidebar() : '', ...state })
-  }
-  const wideOk = wideStates.every((state, i) =>
-    state.ready &&
-    state.active === NAMES[i] &&
-    state.pages === 1 &&
-    state.select === 0 &&
-    state.navs === 0 &&
-    state.channelButtons === 0)
-  check('宽窗依次进入四页，每页只出现一组频道导航', wideOk)
-  if (!wideOk) console.log(wideStates)
+  await waitFor(`!!document.querySelector('[data-home-recommend]')`)
+  check('宽窗左栏只有一个热门入口', (await sidebarEntries()).join() === '热门')
+  check('宽窗依次进入四页，频道标签保留焦点', await clickPopular(nav) && await verifyTabs())
 
   const collapsed = await page.evaluate(`(() => {
     const hit = document.querySelector('nav[aria-label="主导航"] button[aria-label="收起侧边栏"]')
     hit?.click()
     return !!hit
   })()`)
-  await sleep(400)
-  const railNav = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    return {
-      width: nav ? Math.round(nav.getBoundingClientRect().width) : 0,
-      labels: [...(nav?.querySelectorAll('[data-hot-channel]') ?? [])]
-        .filter((button) => button.getClientRects().length > 0)
-        .map((button) => button.getAttribute('aria-label') || button.textContent.trim()),
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-    }
-  })()`)
-  check(
-    '图标侧栏仍保留同一组频道与顺序',
-    collapsed && railNav.width <= 64 && JSON.stringify(railNav.labels) === JSON.stringify(NAMES) && railNav.select === 0,
-  )
-  const railStates = []
-  for (let i = 0; i < NAMES.length; i += 1) {
-    const clicked = await clickSidebar(NAMES[i])
-    const ready = clicked && await waitFor(
-      `document.querySelector('[data-hot-page]')?.dataset.hotPage === ${JSON.stringify(KINDS[i])}`,
-    )
-    railStates.push({ ready, active: ready && await activeSidebar() })
-  }
-  check(
-    '图标侧栏可以依次进入四页',
-    railStates.every((state, i) => state.ready && state.active === NAMES[i]),
-  )
+  const rail = collapsed && await waitFor(`document.querySelector(${JSON.stringify(nav)})?.getBoundingClientRect().width <= 64`)
+  check('图标侧栏仍保留热门入口', rail && (await sidebarEntries()).join() === '热门')
+  check('图标侧栏打开热门后可以切换四个频道', await clickPopular(nav) && await verifyTabs())
   await page.evaluate(`document.querySelector('nav[aria-label="主导航"] button[aria-label="展开侧边栏"]')?.click()`)
   await sleep(300)
 
   await page.viewport(380, 820)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(3500)
-  const homeEntry = await page.evaluate(`(() => {
-    const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '热门')
-    hit?.click()
-    return !!hit
-  })()`)
-  const popularReady = homeEntry && await waitFor(
-    `document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`,
+  await waitFor(`!!document.querySelector('[data-home-recommend]')`)
+  check('窄窗从发现页打开热门，主导航隐藏', (await sidebarEntries()).length === 0 &&
+    await clickPopular('main') &&
+    await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`),
   )
-  const narrowNav = await page.evaluate(`(() => {
-    const select = document.querySelector('[data-hot-channel-select]')
-    const sidebar = document.querySelector('nav[aria-label="主导航"]')
-    return {
-      visible: !!select && select.getClientRects().length > 0,
-      options: select ? [...select.options].map((option) => option.textContent) : [],
-      sidebar: sidebar ? sidebar.getClientRects().length : 0,
-    }
-  })()`)
-  check(
-    '窄窗没有左栏，页标题旁的频道选择器列出四页',
-    popularReady && narrowNav.visible && narrowNav.sidebar === 0 &&
-      JSON.stringify(narrowNav.options) === JSON.stringify(NAMES),
-  )
-  const narrowStates = []
-  for (let i = 0; i < KINDS.length; i += 1) {
-    const changed = await selectChannel(KINDS[i])
-    const ready = changed && await waitFor(
-      `document.querySelector('[data-hot-page]')?.dataset.hotPage === ${JSON.stringify(KINDS[i])}`,
-    )
-    const state = ready && await page.evaluate(`(() => ({
-      value: document.querySelector('[data-hot-channel-select]')?.value ?? '',
-      pages: document.querySelectorAll('[data-hot-page]').length,
-      select: [...document.querySelectorAll('[data-hot-channel-select]')]
-        .filter((select) => select.getClientRects().length > 0).length,
-    }))()`)
-    // 换页后整页重挂，焦点应该落在新页的频道选择器上，而不是掉回 body。
-    const focusReady = ready && await waitFor(
-      `document.activeElement === document.querySelector('[data-hot-channel-select]')`,
-      2000,
-    )
-    narrowStates.push({ ready, focusReady, ...state })
-  }
-  const narrowOk = narrowStates.every((state, i) =>
-    state.ready && state.focusReady && state.value === KINDS[i] && state.pages === 1 && state.select === 1)
-  check('窄窗用页标题选择器走遍四页', narrowOk)
-  if (!narrowOk) console.log(narrowStates)
+  check('窄窗用频道标签走遍四页，切换保留焦点', await verifyTabs())
 
   await page.viewport(1440, 900)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(3500)
-  await clickSidebar('排行榜')
+  await waitFor(`!!document.querySelector('[data-home-recommend]')`)
+  await clickPopular(nav)
+  await waitFor(`!!document.querySelector(${JSON.stringify(tabs)})`)
+  await clickTab('排行榜')
   await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'ranking'`)
   await waitFor(`document.querySelectorAll('[data-rank-row]').length >= 9`, 8000)
   const rankFirstTitle = () =>
@@ -2509,7 +2423,7 @@ async function checkChannelNav(page) {
 
   await page.viewport(1440, 900)
   await sleep(300)
-  await clickSidebar('每周必看')
+  await clickTab('每周必看')
   await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'weekly'`)
   await waitFor(`!!document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')`, 8000)
   await waitFor(`!!document.querySelector('[data-weekly-issue] .bili-card')`, 8000)
@@ -2721,17 +2635,6 @@ async function checkChannelNav(page) {
   if (weeklyFocus !== weeklyOpened) console.log({ weeklyVideo, weeklyBack, weeklyOpened, weeklyFocus })
 
   await page.viewport(380, 820)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(3500)
-  await page.evaluate(`(() => {
-    const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '热门')
-    hit?.click()
-  })()`)
-  await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'popular'`)
-  await selectChannel('weekly')
-  await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'weekly'`)
-  await waitFor(`!!document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')`, 8000)
-  await waitFor(`!!document.querySelector('[data-weekly-issue] .bili-card')`, 8000)
   const narrowWeekly = await page.evaluate(`(() => {
     const header = document.querySelector('[data-hot-page="weekly"]')
     const rect = (element) => {
@@ -2741,7 +2644,7 @@ async function checkChannelNav(page) {
     return {
       header: rect(header),
       title: rect(header?.querySelector('h2')),
-      select: rect(header?.querySelector('[data-hot-channel-select]')),
+      tabs: rect(document.querySelector('nav[aria-label="热门频道"]')),
       prev: rect(header?.querySelector('button[aria-label="上一期"]')),
       picker: rect(header?.querySelector('[aria-haspopup="listbox"]')),
       next: rect(header?.querySelector('button[aria-label="下一期"]')),
@@ -2761,9 +2664,9 @@ async function checkChannelNav(page) {
     narrowWeekly.picker.right <= narrowWeekly.next.left + 1
   check(
     '窄窗换期组整组落在标题下，仍在作品之前',
-    narrowWeekly.title && narrowWeekly.select && narrowAdjacent &&
+    narrowWeekly.title && narrowWeekly.tabs && narrowAdjacent &&
       narrowWeekly.prev.top >= narrowWeekly.title.bottom - 1 &&
-      narrowWeekly.select.bottom <= narrowWeekly.prev.top + 1 &&
+      narrowWeekly.tabs.bottom <= narrowWeekly.title.top + 1 &&
       narrowWeekly.next.right <= 380 &&
       narrowWeekly.first.top >= narrowWeekly.header.bottom - 1 &&
       Number(narrowWeekly.issue) > 0 &&
@@ -3729,6 +3632,14 @@ async function checkTopbarSites(page) {
     })()`)
     return clicked && await waitFor(`!!document.querySelector('[data-site-menu]')`)
   }
+  const openAtWidth = async (width, height) => {
+    await page.viewport(width, height)
+    const url = new URL(WEB)
+    url.searchParams.set('topbarWidth', String(width))
+    await page.cdp('Page.navigate', { url: url.href })
+    return waitFor(`location.href === ${JSON.stringify(url.href)} && innerWidth === ${width} &&
+      document.querySelector('[data-site-menu-trigger]')?.getClientRects().length > 0`)
+  }
   const menuState = () =>
     page.evaluate(`(() => ({
       site: [...document.querySelectorAll('[data-site-menu] [data-site-kind]')]
@@ -3748,16 +3659,14 @@ async function checkTopbarSites(page) {
     await sleep(120)
   }
 
-  await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(2500)
+  const wideReady = await openAtWidth(1440, 900)
   const wideBefore = await menuState()
   const wideOpened = await openMenu()
   await sleep(120)
   const wideMenu = await menuState()
   check(
     '宽窗顶栏不再重复站内频道',
-    wideBefore.trigger === 1 && wideBefore.channelNav === 0 && wideOpened,
+    wideReady && wideBefore.trigger === 1 && wideBefore.channelNav === 0 && wideOpened,
   )
   check(
     '宽窗外链菜单四项且首项可键盘选择',
@@ -3789,9 +3698,7 @@ async function checkTopbarSites(page) {
     !afterEsc.menu && afterEsc.focus && afterEsc.draft === '草稿',
   )
 
-  await page.viewport(380, 820)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(2500)
+  const narrowReady = await openAtWidth(380, 820)
   const narrowOpened = await openMenu()
   await sleep(120)
   const narrowMenu = await menuState()
@@ -3808,7 +3715,7 @@ async function checkTopbarSites(page) {
   })()`)
   check(
     '窄窗同一个菜单补上番剧与直播',
-    narrowOpened &&
+    narrowReady && narrowOpened &&
       narrowMenu.site.join(',') === 'bangumi,live' &&
       narrowMenu.ext.length === 4 &&
       narrowMenu.overflow <= 0,
@@ -4059,6 +3966,18 @@ async function checkTriple(page) {
   await page.emulateMedia([])
 }
 
+async function openRankingTab(page) {
+  await page.evaluate(`document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')?.click()`)
+  const focused = await page.evaluate(`(() => {
+    const tabs = document.querySelectorAll('nav[aria-label="热门频道"] button')
+    const hit = [...tabs].find((button) => button.textContent.trim() === '排行榜')
+    hit?.focus()
+    return document.activeElement === hit
+  })()`)
+  if (focused) await page.pressSpace()
+  return focused
+}
+
 /** 榜单首屏骨架必须和真实首行同起点，页首和分区在数据到达前后不跳。 */
 async function checkRankingSkeleton(page) {
   const waitFor = async (expression, timeout = 8000) => {
@@ -4086,13 +4005,7 @@ async function checkRankingSkeleton(page) {
   await page.viewport(1440, 900)
   await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&slowRanking=1`)}`)
   await sleep(2200)
-  const clicked = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '排行榜') : null
-    hit?.focus()
-    return document.activeElement === hit
-  })()`)
-  if (clicked) await page.pressSpace()
+  const clicked = await openRankingTab(page)
   const skeletonReady = clicked && await waitFor(`!!document.querySelector('[data-rank-skeleton]')`, 1200)
   const before = await geometry()
   const loaded = await waitFor(`document.querySelectorAll('[data-rank-row]').length >= 9`, 6000)
@@ -4139,8 +4052,7 @@ async function checkPopularPaging(page) {
   await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&popularFailOnce=1`)}`)
   await sleep(2200)
   const clicked = await page.evaluate(`(() => {
-    const nav = document.querySelector('nav[aria-label="主导航"]')
-    const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '综合热门') : null
+    const hit = document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')
     hit?.click()
     return !!hit
   })()`)

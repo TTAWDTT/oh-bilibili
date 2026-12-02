@@ -246,13 +246,25 @@ async function checkNavigation(cdp) {
   await step(`${author}?.dataset.upMid === '900015'`)
   await click(byText('最多播放', 'main'))
   const uploads = '[aria-label="作者投稿"] [data-track-card]:not([data-space-pinned])'
-  await step(`${all(uploads)}.length === 125 && ${select(uploads)}?.dataset.trackTitle.endsWith('第 125 期')`)
+  await step(`${all(uploads)}.length === 125 && ${select(uploads)}?.dataset.trackTitle === '一路上有你 第 125 期'`)
   await scrollTo(2250)
   await check('空间投稿滚动后显示回到顶部', rocket)
-  await openRoute({ kind: 'author', mid: 900014, name: 'UP 主' })
-  await step(`${author}?.dataset.upMid === '900014' && ${all(uploads)}.length === 125`)
+  await openRoute({ kind: 'author', mid: 900014, name: '指弹' })
+  await check('切换作者后显示新作者的投稿和默认排序', `
+    ${author}?.dataset.upMid === '900014' && ${all(uploads)}.length === 125 &&
+    ${byText('最新发布', 'main')}?.ariaPressed === 'true' &&
+    ${select(uploads)}?.dataset.trackTitle === '吉他 · 午后四点 第 1 期'
+  `)
   await scrollTo(2250)
   await check('切换到另一位 UP 主后回到顶部仍有效', rocket)
+  await click(back)
+  await step(`${author}?.dataset.upMid === '900015' && ${select(uploads)}?.dataset.trackTitle === '一路上有你 第 125 期'`)
+  await openRoute({ kind: 'author', name: '900015' })
+  await check('数字昵称与上一位作者 UID 相同时也独立加载投稿', `
+    document.querySelector('main h1')?.textContent === 'UP 主：900015' &&
+    ${select('[aria-label="作者投稿"]')}?.innerText.includes('没找到这个 UP 主') &&
+    ${all(uploads)}.length === 0
+  `)
   await click(back)
   await step(`${author}?.dataset.upMid === '900015' && ${all(uploads)}.length === 125`)
   await returnTo('UP 主空间返回保留排序、三页投稿、滚动和焦点', visible(uploads + ' button[data-focus-id^="card:"]'),

@@ -12,6 +12,10 @@ export type AuthorRoute = {
   dynamicQuery?: string; dynamicPages?: number
 }
 
+export function authorIdentity({ mid, name }: AuthorRoute): string {
+  return mid ? `mid:${mid}` : `name:${name}`
+}
+
 export type View =
   | { kind: 'home'; channel?: string }
   | { kind: 'dynamic' }

@@ -16,7 +16,7 @@ import { SettingsView } from '../features/settings/SettingsView'
 import { ProfileView } from '../features/profile/ProfileView'
 import { ToastHost } from '../shared/ui/ToastHost'
 import type { View } from './appStore'
-import { useAppStore } from './appStore'
+import { authorIdentity, useAppStore } from './appStore'
 import { Sidebar } from './Sidebar'
 import { MobileTabBar } from './MobileTabBar'
 import { MobileRailSheet } from './MobileRailSheet'
@@ -128,7 +128,7 @@ function CurrentView({ view }: { view: View }) {
     case 'favs':
       return <FavoritesPage moments={view.moments ?? false} />
     case 'author':
-      return <AuthorView key={view.mid ?? view.name} view={view} />
+      return <AuthorView key={authorIdentity(view)} view={view} />
     case 'settings':
       return <SettingsView />
     case 'profile':
