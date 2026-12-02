@@ -1,3 +1,4 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useRef } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -26,12 +27,7 @@ export function SeasonFollowsView() {
 
   if (items === null) {
     return error ? (
-      <EmptyState
-        icon="bookmark"
-        title="合集追更没取到"
-        detail={error.message}
-        action={{ label: '重试', onClick: () => void load(false, true) }}
-      />
+      <PageError error={error} title="合集追更没取到" retry={() => void load(false, true)} />
     ) : (
       <BiliLoader label="正在取合集追更…" />
     )
@@ -40,7 +36,7 @@ export function SeasonFollowsView() {
   if (items.length === 0) {
     return (
       <EmptyState
-        icon="bookmark"
+        icon="bookmark" mascot="peek"
         title="还没有追更的合集"
         detail="在观看页的合集里点「追更」，新稿会出现在这里。"
         action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }}

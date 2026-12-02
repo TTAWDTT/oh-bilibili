@@ -14,7 +14,7 @@ import { scrollIntoList } from './listScroll'
  * 合集目录。观看页右栏、选集面板和追更详情页共用。
  *
  * B 站观看页把合集放在相关推荐上面：标题带集数，每集一行可点。
- * 这里点一集直接换过去，返回时仍然回到进来的那一页（用 replace 不压栈）。
+ * 观看页内换集不压栈。在追更详情打开分集时，要留住这一层。
  *
  * `followKey` 是当前稿的 key，有它才画追更按钮。`nextKey` 把「下一集未看完」
  * 滚进视野并高亮，进度文字照常保留；`newKeys` 给这次打开的新稿加「新」。
@@ -34,7 +34,7 @@ export function SeasonList({
   nextKey?: string | null
   newKeys?: readonly string[]
 }) {
-  const replace = useAppStore((s) => s.replace)
+  const openEpisode = useAppStore((s) => embedded ? s.navigate : s.replace)
   const currentRef = useRef<HTMLLIElement | null>(null)
   const nextRef = useRef<HTMLLIElement | null>(null)
   const listRef = useRef<HTMLOListElement | null>(null)
@@ -105,7 +105,7 @@ export function SeasonList({
                   type="button"
                   disabled={ep.current}
                   onClick={() =>
-                    replace({
+                    openEpisode({
                       kind: 'watch',
                       track: {
                         key: ep.key,

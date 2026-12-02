@@ -90,6 +90,7 @@ impl From<CookieFile> for SessionCookies {
 
 #[derive(Default)]
 struct CookieJar {
+    dirty: bool,
     entries: HashMap<String, String>,
     refresh_token: Option<String>,
 }
@@ -126,11 +127,6 @@ pub struct Client {
     relation_gate: tokio::sync::Mutex<Option<Instant>>,
     cooldown: tokio::sync::Mutex<Option<Instant>>,
     nav: RwLock<NavState>,
-    /// 罐里的 cookie 自上次落盘后是否变过。
-    ///
-    /// B 站会通过 Set-Cookie 轮换 SESSDATA；只存在内存里不写盘的话，
-    /// 重启后加载的是登录当天的旧 cookie，一旦被轮换就会被判未登录。
-    cookies_dirty: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     test_origin: Option<String>,
 }
@@ -170,7 +166,6 @@ impl Client {
             relation_gate: tokio::sync::Mutex::new(None),
             cooldown: tokio::sync::Mutex::new(None),
             nav: RwLock::new(NavState::default()),
-            cookies_dirty: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             test_origin: None,
         })
@@ -185,7 +180,7 @@ impl Client {
     }
 
     fn cookie_header(&self) -> String {
-        let jar = self.jar.read().expect("cookie 罐被毒化");
+        let jar = self.jar.read().unwrap_or_else(|error| error.into_inner());
         let mut pairs: Vec<String> = jar
             .entries
             .iter()
@@ -241,21 +236,27 @@ impl Client {
     }
 
     pub fn export_session(&self) -> SessionCookies {
-        self.jar.read().expect("cookie 罐").snapshot()
+        self.jar.read().unwrap_or_else(|error| error.into_inner()).snapshot()
     }
 
     pub(crate) fn save_session(
         &self,
+        dirty_only: bool,
         save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let jar = self.jar.read().expect("cookie 罐");
-        save(&jar.snapshot())
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+        if !dirty_only || jar.dirty {
+            save(&jar.snapshot())?;
+            jar.dirty = false;
+        }
+        Ok(())
     }
 
     pub fn import_session(&self, session: SessionCookies) {
-        let mut jar = self.jar.write().expect("cookie 罐");
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         jar.entries.extend(session.cookies);
         jar.refresh_token = session.refresh_token;
+        jar.dirty = true;
     }
 
     pub(crate) fn refresh_token(&self) -> Option<String> {
@@ -263,11 +264,10 @@ impl Client {
     }
 
     pub(crate) fn set_refresh_token(&self, token: Option<String>) {
-        let mut jar = self.jar.write().expect("cookie 罐");
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         if jar.refresh_token != token {
             jar.refresh_token = token;
-            self.cookies_dirty
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            jar.dirty = true;
         }
     }
 
@@ -612,11 +612,7 @@ impl Client {
                 changed = true;
             }
         }
-        drop(jar);
-        if changed {
-            self.cookies_dirty
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        jar.dirty |= changed;
     }
 
     fn response_cookies(
@@ -643,11 +639,12 @@ impl Client {
             .get("bili_jct")
             .filter(|value| !value.is_empty())?
             .to_string();
-        let mut jar = self.jar.write().expect("cookie 罐");
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         if jar.refresh_token.as_deref() != Some(old_token) {
             return None;
         }
         let mut renewed = CookieJar {
+            dirty: false,
             entries: jar.entries.clone(),
             refresh_token: Some(new_token),
         };
@@ -662,19 +659,19 @@ impl Client {
     }
 
     pub fn set_cookie(&self, name: &str, value: &str) {
-        let mut jar = self.jar.write().expect("cookie 罐");
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         if jar.entries.get(name).map(String::as_str) == Some(value) {
             return;
         }
         jar.entries.insert(name.to_string(), value.to_string());
-        self.cookies_dirty
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        jar.dirty = true;
     }
 
     /// 取走「变脏」标记：返回 true 就说明该落盘了。
-    pub fn take_cookies_dirty(&self) -> bool {
-        self.cookies_dirty
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    #[cfg(test)]
+    fn take_cookies_dirty(&self) -> bool {
+        let mut jar = self.jar.write().unwrap();
+        std::mem::take(&mut jar.dirty)
     }
 
     /// 表单 POST。点赞、收藏、建收藏夹都走这里，所以也要过闸门。

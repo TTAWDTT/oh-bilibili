@@ -1,3 +1,4 @@
+import { Select } from '../../shared/ui/Select'
 import { useState } from 'react'
 import { Modal } from '../../shared/ui/Modal'
 import { formatTime } from '../../shared/lib/format'
@@ -45,10 +46,8 @@ export function HighlightCapture({ draft, onClose }: { draft: HighlightDraft; on
           <figcaption className="num absolute bottom-2 right-2 rounded bg-black/75 px-1.5 text-white">P{draft.page} · {formatTime(draft.atMs)}</figcaption>
         </figure>
         <label className="grid gap-1">标题<input className={field} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} /></label>
-        {draft.quotes.length > 0 && <label className="grid gap-1">弹幕<select className={field} value={quote} onChange={(e) => setQuote(e.target.value)}>
-          <option value="">不附弹幕</option>
-          {draft.quotes.map((line) => <option key={line} value={line}>{line}</option>)}
-        </select></label>}
+        {draft.quotes.length > 0 && <label className="grid gap-1">弹幕<Select label="弹幕" value={quote} onChange={setQuote}
+          options={[{ value: '', label: '不附弹幕' }, ...draft.quotes.map(line => ({ value: line, label: line }))]} /></label>}
         <button type="submit" disabled={saving || !title.trim()} className="t press justify-self-end rounded bg-[var(--accent)] px-4 py-1.5 text-white disabled:opacity-50">{saving ? '保存中…' : '保存'}</button>
       </form>
     </Modal>

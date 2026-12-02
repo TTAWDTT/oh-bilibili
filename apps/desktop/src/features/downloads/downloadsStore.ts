@@ -1,10 +1,12 @@
+import { toWireError } from '../../shared/lib/errors'
 import { create } from 'zustand'
-import type { DownloadView } from '../../shared/lib/contract'
+import type { DownloadView, WireError } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { toastDone, toastFailure } from '../../app/notice'
 
 type DownloadsStore = {
   items: DownloadView[] | null
+  error: WireError | null
   pending: ReadonlySet<string>
   load: () => Promise<void>
   enqueue: (key: string) => Promise<void>
@@ -40,13 +42,13 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
 
   return {
     items: null,
+    error: null,
     pending: new Set(),
     load: async () => {
       try {
-        set({ items: await ipc.downloadsList() })
+        set({ items: await ipc.downloadsList(), error: null })
       } catch (cause) {
-        set({ items: [] })
-        toastFailure('读取下载列表', cause)
+        set({ error: toWireError(cause) })
       }
     },
     enqueue: (key) => start(key, '已加入下载队列'),

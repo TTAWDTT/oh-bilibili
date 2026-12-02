@@ -1169,17 +1169,55 @@ select:focus-visible {
  * 排版层级（#258）：页标题、正文、辅助信息各只有一个来源。
  * 三个样本页（关注、动态、每周必看）先用同一组，其他页继续复用。
  */
+.choice-trigger {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.choice-trigger:disabled { opacity: .5; }
+.choice-trigger:is(:hover, :focus-visible, [aria-expanded="true"]):enabled {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.choice-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  max-width: calc(100vw - 8px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text-1);
+  box-shadow: 0 4px 16px rgb(0 0 0 / .14);
+  font-size: 13px;
+}
+.choice-menu [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.choice-menu [role="option"]:is(:hover, [data-active="true"]) { background: var(--hover); }
+.choice-menu [aria-selected="true"] { color: var(--accent-strong); font-weight: var(--font-weight-medium); }
+.choice-menu [aria-disabled="true"] { opacity: .5; cursor: default; }
+.choice-group { padding: 6px 8px 2px; font-size: 12px; color: var(--text-3); }
 .text-page-title {
   font-size: 26px;
   line-height: 34px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
 }
 
 .text-work-name {
   font-size: 15px;
   line-height: 22px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .text-reading-body {

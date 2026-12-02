@@ -1,3 +1,4 @@
+import { chooseOption } from './select-option.mjs'
 export async function checkSpaceCatalog(page, web, wait, check) {
   const buttons = (scope, label) => `[...document.querySelectorAll(${JSON.stringify(scope + ' button')})]
     .find(b => b.getClientRects().length && (b.getAttribute('aria-label') || b.textContent.trim()) === ${JSON.stringify(label)})`
@@ -17,10 +18,15 @@ export async function checkSpaceCatalog(page, web, wait, check) {
   await openSpace()
   await byName('#scroll-main', '更多内容')
   const entry = element('[data-catalog-item]')
-  const picker = element('select[aria-label="选择空间栏目"]')
-  const pick = async value => {
-    await page.evaluate(`(() => { const node = ${picker}; node.value = ${JSON.stringify(value)}; node.dispatchEvent(new Event('change', { bubbles: true })) })()`)
-  }
+  const picker = element('[role=combobox][aria-label="选择空间栏目"]')
+  await click(picker)
+  check('空间栏目按作品和兴趣分组，每组包含可选条目', await page.evaluate(`(() => {
+    const groups = [...document.querySelectorAll('[role=listbox] [role=group]')]
+    return groups.map(g => g.ariaLabel).join('|') === '作品|收藏与兴趣' &&
+      groups.every(g => g.querySelector('[role=option]'))
+  })()`))
+  await click(picker)
+  const pick = value => chooseOption(page, '[role=combobox][aria-label="选择空间栏目"]', value)
   await wait(`${entry}?.textContent.includes('开拍啦')`)
   await byName('nav[aria-label="公开内容翻页"]', '下一页')
   await wait(`${entry}?.textContent.includes('拍摄续记')`)

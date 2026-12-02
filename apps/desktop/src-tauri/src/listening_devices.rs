@@ -112,6 +112,7 @@ pub struct ListenPower(Mutex<PowerState>);
 struct PowerState {
     enabled: bool,
     assertion: u32,
+    closing: bool,
 }
 
 impl ListenPower {
@@ -119,12 +120,12 @@ impl ListenPower {
         let enabled = engine.listen_awake_preference(None).unwrap_or(false);
         Self(Mutex::new(PowerState {
             enabled,
-            assertion: 0,
+            ..PowerState::default()
         }))
     }
 
     pub fn preference(&self, engine: &Engine, enabled: Option<bool>) -> Result<bool, WireError> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(enabled) = enabled {
             state.enabled = engine.listen_awake_preference(Some(enabled))?;
             state.apply(&engine.snapshot());
@@ -133,14 +134,24 @@ impl ListenPower {
     }
 
     pub fn update(&self, snapshot: &PlayerSnapshot) {
-        self.0.lock().unwrap().apply(snapshot);
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).apply(snapshot);
+    }
+
+    pub fn shutdown(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.closing = true;
+        state.set_active(false);
     }
 }
 
 impl PowerState {
     fn apply(&mut self, snapshot: &PlayerSnapshot) {
         let active =
-            self.enabled && snapshot.mode == PlayMode::Listen && snapshot.phase == "playing";
+            !self.closing && self.enabled && snapshot.mode == PlayMode::Listen && snapshot.phase == "playing";
+        self.set_active(active);
+    }
+
+    fn set_active(&mut self, active: bool) {
         #[cfg(target_os = "macos")]
         match (active, self.assertion) {
             (true, 0) => self.assertion = unsafe { listen_awake_create() },

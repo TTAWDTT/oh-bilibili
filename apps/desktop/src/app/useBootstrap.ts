@@ -1,17 +1,21 @@
 import { useEffect } from 'react'
 import { atPageEnd, usePreloadSettings } from '../features/watch/nextPagePreload'
-import { watchPreloadNext } from '../shared/lib/ipc'
+import { health, prepareWatchProgress, watchPreloadNext } from '../shared/lib/ipc'
 import { subscribeEvents } from '../shared/lib/events'
 import { usePlayerStore } from '../features/player/playerStore'
 import { useLibraryStore } from '../features/library/libraryStore'
 import { useDownloadsStore } from '../features/downloads/downloadsStore'
 import { useAuthStore } from '../features/auth/authStore'
 import { useSeasonFollowStore } from '../features/seasons/seasonFollowStore'
-import { toastWire } from './notice'
+import { toastWarn, toastWire } from './notice'
 
 /** 一次性把启动时的快照拉齐，并把 bilimusic://event 分流到各个 store。 */
 export function useBootstrap(): void {
   useEffect(() => {
+    void prepareWatchProgress()
+    void health().then(({ database_backup }) => {
+      if (database_backup) toastWarn('本地曲库已重建', `损坏的数据库已保留在 ${database_backup}`)
+    }).catch(() => {})
     void usePlayerStore.getState().init()
     void useLibraryStore.getState().load()
     void useDownloadsStore.getState().load()
@@ -50,7 +54,7 @@ export function useBootstrap(): void {
           player.applyTrack(event.track)
           break
         case 'buffering':
-          player.applyBuffering(event.track)
+          player.applyBuffering(event.track, event.position_ms)
           break
         case 'stopped':
           player.applyStopped()

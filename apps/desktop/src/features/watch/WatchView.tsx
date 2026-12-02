@@ -1,9 +1,9 @@
-import { rememberFinishedPart } from '../../shared/lib/playbackProgress'
 import { useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WatchView as WatchData } from '../../shared/lib/contract'
+import { subscribeEvents } from '../../shared/lib/events'
 import { toWireError } from '../../shared/lib/errors'
 import { toDanmakuItems } from '../player/DanmakuField'
 import type { DanmakuItem } from '../player/DanmakuField'
@@ -44,66 +44,6 @@ import { setBookmarkHandler, setWatchFavHandler, setWatchSeekHandler } from './w
 import { FavPicker } from '../library/FavPicker'
 import { usePlayerStore } from '../player/playerStore'
 import { Modal } from '../../shared/ui/Modal'
-
-function loadWatchPage(key: string): number | null {
-  try {
-    const page = Number(localStorage.getItem(`oh-bilibili:watch-page:${key}`))
-    if (Number.isInteger(page) && page > 0) return page
-    // 单 P 视频从不写 watch-page，只有按页的进度；按它把页号找回来。
-    const prefix = `oh-bilibili:watch-pos:${key}:`
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const name = localStorage.key(i)
-      if (!name?.startsWith(prefix)) continue
-      const found = Number(name.slice(prefix.length))
-      if (Number.isInteger(found) && found > 0) return found
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-function saveWatchPage(key: string, page: number): void {
-  try {
-    localStorage.setItem(`oh-bilibili:watch-page:${key}`, String(page))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
-
-function loadPagePos(key: string, page: number): number | null {
-  try {
-    const at = Number(localStorage.getItem(`oh-bilibili:watch-pos:${key}:${page}`))
-    return Number.isFinite(at) && at > 0 ? at : null
-  } catch {
-    return null
-  }
-}
-
-function savePagePos(key: string, page: number, at: number): void {
-  try {
-    localStorage.setItem(`oh-bilibili:watch-pos:${key}:${page}`, String(Math.round(at)))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
-
-/** 分 P 的真实时长单独记一份：历史里那条 track 的 duration 是整条投稿的总长。 */
-function savePageLen(key: string, page: number, duration: number): void {
-  try {
-    localStorage.setItem(`oh-bilibili:watch-len:${key}:${page}`, String(Math.round(duration)))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
-
-function clearPagePos(key: string, page: number): void {
-  try {
-    localStorage.removeItem(`oh-bilibili:watch-pos:${key}:${page}`)
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
-}
 
 /** 中窄窗选集入口上的一行字：分 P 用 P 序号，合集用集序。 */
 function directoryTitle(data: WatchData, current: number): string {
@@ -226,22 +166,8 @@ export function WatchView({
     if (top !== null) document.getElementById('scroll-main')?.scrollTo({ top })
   }, [data, track.key])
 
-  // 老版本只写过按页进度；拿到这一页的时长就补写一份，续播卡从此有页级时长可用。
-  useEffect(() => {
-    if (!data || data.duration_ms <= 0) return
-    savePageLen(track.key, data.current_page, data.duration_ms)
-  }, [data, track.key])
   /** 换 P 是另一条播放位置：先存走这一 P 的进度，再取下一 P 自己的。 */
   const changePage = (no: number, resumeAtMs?: number, commentPaused?: boolean): void => {
-    const from = data?.current_page
-    const snap = usePlayerStore.getState().snapshot
-    // 快照只在命令时更新，真实播放位置在 progress 切片里（10Hz）。
-    const now = usePlayerStore.getState().progress.position_ms
-    if (!pageLoading.current && from !== undefined && snap?.track?.key === track.key && now >= 5000) {
-      savePagePos(track.key, from, now)
-      // 历史里的 duration 是整条投稿总长，分 P 要看观看数据里这一页的时长。
-      if ((data?.duration_ms ?? 0) > 0) savePageLen(track.key, from, data!.duration_ms)
-    }
     setResume(null)
     setSeekSignal(null)
     pageLoading.current = true
@@ -363,51 +289,7 @@ export function WatchView({
     setBurst(0)
   }, [track.key])
 
-  /** 选集每一行下面那条「看到哪了」。读的是本地存的分 P 进度。 */
-  const [pagePos, setPagePos] = useState<Record<number, number>>({})
-  useEffect(() => {
-    const prefix = `oh-bilibili:watch-pos:${track.key}:`
-    const next: Record<number, number> = {}
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i)
-      if (!key?.startsWith(prefix)) continue
-      const no = Number(key.slice(prefix.length))
-      const at = Number(localStorage.getItem(key) ?? 0)
-      if (no > 0 && Number.isFinite(at) && at > 0) next[no] = at
-    }
-    setPagePos(next)
-  }, [track.key, page, data])
-
-  // 每条 P 各记一份进度；切 P 与离开页面时由 effect 清理补写一次。
-  useEffect(() => {
-    const save = (): void => {
-      const snap = usePlayerStore.getState().snapshot
-      if (!snap || snap.track?.key !== track.key) return
-      if (pageLoading.current || !data) return
-      const no = data.current_page
-      if (snap.phase === 'ended' && (!snap.page || snap.page.no === no)) {
-        rememberFinishedPart(track.key, no)
-        clearPagePos(track.key, no)
-        return
-      }
-      const at = usePlayerStore.getState().progress.position_ms
-      const duration = data.duration_ms
-      if (duration > 0) savePageLen(track.key, no, duration)
-      // 刚切 P 时声音还没起来，进度会短暂为 0；这时不能清掉这一 P 的记录。
-      if (at < 5000) return
-      if (duration > 0 && at > duration - 10_000) return
-      savePagePos(track.key, no, at)
-    }
-    const unsubscribe = usePlayerStore.subscribe(({ snapshot }, previous) => {
-      if (snapshot?.phase === 'ended' && previous.snapshot?.phase !== 'ended') save()
-    })
-    const timer = window.setInterval(save, 5000)
-    return () => {
-      unsubscribe()
-      window.clearInterval(timer)
-      save()
-    }
-  }, [track.key, page, data])
+  const pagePos = Object.fromEntries((data?.page_progress ?? []).map((part) => [part.page, part.position_ms]))
 
   const mid = data?.owner_mid ?? null
 
@@ -670,17 +552,15 @@ export function WatchView({
     setError(null)
     void (async () => {
       try {
-        const localPage = page ?? loadWatchPage(track.key)
         const next = await ipc.watchOpen(track.key, page, pendingResume.at, {
-          localResume: localPage ? { page: localPage, position_ms: loadPagePos(track.key, localPage) ?? 0 } : undefined,
           paused: pendingResume.paused,
-          continueAudio: pendingResume.source === 'audio',
+          continueAudio: pendingResume.source === 'audio' || pendingResume.source === 'audio-recovery',
           backupLine: pendingResume.backupLine,
+          refreshMedia: pendingResume.source === 'recovery' || pendingResume.source === 'audio-recovery',
           preserveListenQueue: currentWatchSession(track.key) !== null
             || useAppStore.getState().history.at(-1)?.view.kind === 'watchLater',
         })
         if (!cancelled) {
-          if (next.pages.length > 1) saveWatchPage(track.key, next.current_page)
           setResume({ key: track.key, at: next.resume_ms })
           // 详情里带完整合集目录时记到本地：列表页的书脊靠它，
           // 不必为每个卡片额外请求一次详情。
@@ -700,6 +580,30 @@ export function WatchView({
       cancelled = true
     }
   }, [track.key, page, pendingResume, nonce])
+
+  useEffect(() => {
+    let cancelled = false
+    let unsubscribe: (() => void) | undefined
+    void subscribeEvents((event) => {
+      if (event.type !== 'watch_audio_recovered' || event.key !== track.key
+        || dataRef.current?.current_page !== event.page || pageLoading.current) return
+      pageLoading.current = true
+      setPage(event.page)
+      setPendingResume({
+        at: event.position_ms,
+        paused: false,
+        source: 'audio-recovery',
+        backupLine: event.backup_line,
+      })
+    }).then((stop) => {
+      if (cancelled) stop()
+      else unsubscribe = stop
+    })
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [track.key])
 
   // 离开这一页就停掉声音。切到「听」时引擎已经把模式改成 listen，
   // 那边的 close_watch 不会误停用户主动选的后台播放。
@@ -921,10 +825,11 @@ export function WatchView({
                 onPage={changePage}
                 resumeAt={pageLoading.current || resume?.key !== track.key ? null : resume.at}
                 commentSeek={pendingResume.source !== 'history'}
-                recovering={pendingResume.source === 'recovery' && pageLoading.current
+                recovering={(pendingResume.source === 'recovery' || pendingResume.source === 'audio-recovery') && pageLoading.current
                   ? pendingResume.backupLine === data.on_backup ? '正在重新加载' : '正在切换线路'
                   : null}
                 onRecover={(backupLine, at, paused) => {
+                  if (pageLoading.current) return
                   pageLoading.current = true
                   setPage(data.current_page)
                   setPendingResume({ at, paused, source: 'recovery', backupLine })

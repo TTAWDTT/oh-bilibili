@@ -150,6 +150,7 @@ fn 下载视图的字段_ts_侧都有() {
     let view = bilimusic_core::engine::DownloadView {
         key: "BV1".into(),
         title: "晴天".into(),
+        cover: None,
         state: "done".into(),
         progress: 1.0,
         path: Some("/tmp/晴天.m4a".into()),
@@ -183,6 +184,7 @@ fn 事件类型标签_ts_联合里有() {
         },
         AppEvent::Buffering {
             track: sample_track(),
+            position_ms: 45_000,
         },
         AppEvent::Stopped,
         AppEvent::LibraryChanged,

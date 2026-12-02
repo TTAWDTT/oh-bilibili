@@ -13,7 +13,7 @@ import { PageTitle } from '../../shared/ui/PageTitle'
 
 const SERVICES = [
   PERSONAL_NAV.history, PERSONAL_NAV.favs, PERSONAL_NAV.watchLater,
-  PERSONAL_NAV.following, PERSONAL_NAV.liked, PERSONAL_NAV.downloads,
+  PERSONAL_NAV.seasonFollows, PERSONAL_NAV.following, PERSONAL_NAV.liked, PERSONAL_NAV.library, PERSONAL_NAV.downloads,
 ]
 
 /** 窄窗的「我的」：账号与个人内容集中在同一页，设置只做次级入口。 */

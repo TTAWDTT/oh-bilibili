@@ -1,5 +1,6 @@
 import { isFinished } from '../../shared/lib/playbackProgress'
 import type { WatchLaterEntry } from '../../shared/lib/ipc'
+import type { WatchProgress } from '../../shared/lib/contract'
 import { knownPageCount } from '../tracks/pageSpineLabel'
 
 export type LaterGroup = { name: string; keys: string[] }
@@ -19,7 +20,7 @@ export function saveLaterGroups(account: number | undefined, groups: LaterGroup[
   localStorage.setItem(`oh-bilibili:later-groups:${account ?? 'guest'}`, JSON.stringify(groups))
 }
 
-export function hasFinishedLater(track: WatchLaterEntry, history: number = 0): boolean {
+export function hasFinishedLater(track: WatchLaterEntry, history = 0, progress?: WatchProgress): boolean {
   const pages = knownPageCount(track.key, track.pages)
   if (pages === null) return false
   if (pages === 1) {
@@ -27,16 +28,8 @@ export function hasFinishedLater(track: WatchLaterEntry, history: number = 0): b
     const at = Math.max(history, (track.progress_seconds ?? 0) * 1000)
     if (at > 0 && isFinished(at, track.duration_ms ?? 0)) return true
   }
-  try {
-    for (let page = 1; page <= pages; page++) {
-      if (localStorage.getItem(`oh-bilibili:watch-finished:${track.key}:${page}`) === '1') continue
-      const at = Number(localStorage.getItem(`oh-bilibili:watch-pos:${track.key}:${page}`))
-      const length = Number(localStorage.getItem(`oh-bilibili:watch-len:${track.key}:${page}`)) ||
-        (pages === 1 ? track.duration_ms ?? 0 : 0)
-      if (at <= 0 || !isFinished(at, length)) return false
-    }
-    return true
-  } catch {
-    return false
-  }
+  const finished = progress?.parts.filter((part) =>
+    part.page <= pages && (part.finished || (part.position_ms > 0 &&
+      isFinished(part.position_ms, part.duration_ms ?? (pages === 1 ? track.duration_ms ?? 0 : 0)))))
+  return finished?.length === pages
 }

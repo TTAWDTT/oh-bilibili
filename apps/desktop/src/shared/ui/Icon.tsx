@@ -16,6 +16,8 @@ const ICONS = {
   historyClock: 'history-clock',
   favoriteFolder: 'favorite-folder',
   laterScreen: 'later-screen',
+  seasonStack: 'animation-cels',
+  pencil: <path d="m14 5 5 5M4 20l1-5L16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19Z" />,
   followingPair: 'following-pair',
   likedThumb: 'liked-thumb',
   libraryRecord: 'library-record',

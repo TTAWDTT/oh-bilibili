@@ -204,6 +204,7 @@ export function TitleBar() {
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const navigate = useAppStore((state) => state.navigate)
   const goBack = useAppStore((state) => state.goBack)
+  const canGoBack = useAppStore((state) => state.history.length > 0)
   const viewing = useAppStore((state) => state.view.kind === 'watch')
   const auth = useAuthStore((state) => state.auth)
   const user = auth?.user ?? null
@@ -343,15 +344,16 @@ export function TitleBar() {
       className={`safe-top relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-[var(--panel-alt)] pr-3 md:gap-4 ${overlayTitleBar ? 'pl-[74px] md:pl-[80px]' : 'pl-3'}`}
     >
       <div className="flex min-w-16 shrink-0 items-center gap-2 sm:min-w-32 md:gap-4 lg:min-w-52">
-        {viewing ? (
+        {canGoBack || viewing ? (
           <button
             type="button"
             onClick={goBack}
             aria-label="返回"
-            className="t press flex h-8 shrink-0 items-center gap-1 rounded-[6px] pl-1 pr-2.5 text-[14px] text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
+            title="返回"
+            className="t press flex h-8 shrink-0 items-center gap-1 rounded-[6px] px-1 text-[14px] text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)] sm:pr-2.5"
           >
             <Icon name="chevronLeft" size={18} />
-            返回
+            <span className="hidden sm:inline">返回</span>
           </button>
         ) : (
           <div className="pointer-events-none flex shrink-0 items-center gap-1">
@@ -469,11 +471,6 @@ export function TitleBar() {
       </div>
 
       <div className="pointer-events-none ml-auto flex shrink-0 items-center gap-2 [&>*]:pointer-events-auto">
-        {/*
-         * B 站顶栏右侧那一排图标：历史 / 收藏 / 稍后再看。
-         * 每一项都进对应的真实页面，不摆点不动的装饰；窄屏收进侧栏与「我的」，
-         * 所以这里只在 md 以上出现。
-         */}
         <button
           type="button"
           onClick={() => navigate({ kind: 'messages' })}
@@ -483,25 +480,11 @@ export function TitleBar() {
         >
           <Icon name="msgEnvelope" size={20} />
           {unread && unread.total > 0 ? (
-            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--accent)] px-1 text-[10px] leading-4 text-white">
+            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--danger)] px-1 text-[10px] leading-4 text-white">
               {unread.total > 99 ? '99+' : unread.total}
             </span>
           ) : null}
         </button>
-        <div className="hidden items-center gap-1 md:flex">
-          {[PERSONAL_NAV.history, PERSONAL_NAV.favs, PERSONAL_NAV.watchLater].map((entry) => (
-            <button
-              key={entry.view.kind}
-              type="button"
-              onClick={() => navigate(entry.view)}
-              title={entry.label}
-              aria-label={entry.label}
-              className="bili-icon-btn t press flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
-            >
-              <Icon name={entry.icon} size={20} />
-            </button>
-          ))}
-        </div>
         {/* 投稿本身在网页端完成，这里用 B 站式菜单把四个入口交给系统浏览器。
             它是次级动作，和搜索一样在中性状态下不抢品牌色。 */}
         <button
@@ -657,7 +640,7 @@ export function TitleBar() {
                 navigate({ kind: 'author', name: user.uname, mid: user.mid }),
               )}
               {accountItem(PERSONAL_NAV.favs.label, PERSONAL_NAV.favs.icon, () => navigate(PERSONAL_NAV.favs.view))}
-              {accountItem('观看历史', PERSONAL_NAV.history.icon, () => navigate(PERSONAL_NAV.history.view))}
+              {accountItem(PERSONAL_NAV.history.label, PERSONAL_NAV.history.icon, () => navigate(PERSONAL_NAV.history.view))}
               {accountItem('投稿管理', 'uploadCloud', () => {
                 void ipc
                   .openExternal('https://member.bilibili.com/platform/upload-manager/article')

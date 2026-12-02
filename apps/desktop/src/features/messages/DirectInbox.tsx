@@ -1,3 +1,5 @@
+import { EmptyState } from '../../shared/ui/EmptyState'
+import { PageError } from '../../shared/ui/PageError'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -88,11 +90,11 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
             </button>
           ))}
           {sessions.loaded && !sessions.items.length && !sessions.error && !sessions.next &&
-            <p className="dm-empty">还没有私信。可以从 UP 主空间点「发消息」。</p>}
-          {sessions.error && <p className="dm-error" role="alert">{sessions.error.message}</p>}
-          {(sessions.error || sessions.next) && <button type="button" className="dm-more" disabled={sessions.busy}
-            onClick={() => void sessions.load(sessions.error ? sessions.error.cursor : sessions.next)}>
-            {sessions.error ? '重试' : '更多联系人'}
+            <EmptyState compact icon="message" mascot="peek" title="还没有私信" detail="可以从 UP 主空间点「发消息」。" action={null} />}
+          {sessions.error && <PageError compact title="联系人没取到" error={sessions.error} retry={() => void sessions.load(sessions.error!.cursor)} />}
+          {!sessions.error && sessions.next && <button type="button" className="dm-more" disabled={sessions.busy}
+            onClick={() => void sessions.load(sessions.next)}>
+            更多联系人
           </button>}
         </div>
       </aside>
@@ -176,13 +178,13 @@ function DirectThread({ peer, me, emotes, composer, onChange, onSend, onBack, on
     </div>
     <div ref={list} className="dm-messages" role="log" aria-label={`与${peer.name}的消息记录`} aria-live="off"
       onScroll={(e) => { const box = e.currentTarget; setAtEnd(box.scrollHeight - box.clientHeight - box.scrollTop < 24) }}>
-      {history.error && <p role="alert" className="dm-error">{history.error.message}</p>}
-      {(history.error || history.next) && <button type="button" className="dm-more" disabled={history.busy}
-        onClick={() => more(history.error ? history.error.cursor : history.next)}>
-        {history.error ? '重试' : '更早的消息'}
+      {history.error && <PageError compact title="私信没取到" error={history.error} retry={() => more(history.error!.cursor)} />}
+      {!history.error && history.next && <button type="button" className="dm-more" disabled={history.busy}
+        onClick={() => more(history.next)}>
+        更早的消息
       </button>}
       {!history.loaded && history.busy && <BiliLoader compact label="正在取私信…" />}
-      {history.loaded && !history.items.length && !history.error && <p className="dm-empty">还没有聊天记录</p>}
+      {history.loaded && !history.items.length && !history.error && <EmptyState compact icon="message" mascot="peek" title="还没有聊天记录" action={null} />}
       {history.items.map((message) => <div key={message.id} data-direct-message={message.id} data-sender-mid={message.sender_mid}
         className="dm-row" data-mine={message.sender_mid === me}>
         <time dateTime={new Date(message.at * 1000).toISOString()}>{clockTime.format(message.at * 1000)}</time>

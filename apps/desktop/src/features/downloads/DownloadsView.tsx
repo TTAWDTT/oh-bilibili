@@ -1,3 +1,4 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import type { DownloadState, DownloadView } from '../../shared/lib/contract'
@@ -32,6 +33,7 @@ async function copyPath(path: string): Promise<void> {
 
 export function DownloadsView() {
   const items = useDownloadsStore((state) => state.items)
+  const error = useDownloadsStore((state) => state.error)
   const retry = useDownloadsStore((state) => state.retry)
   const focusSearch = useAppStore((state) => state.focusSearch)
   const [deleting, setDeleting] = useState<DownloadView | null>(null)
@@ -142,7 +144,9 @@ export function DownloadsView() {
           已下载
         </PageTitle>
         {space && <DownloadSpaceTools space={space} sort={sort} onSort={setSort} onRefresh={useDownloadsStore.getState().load} />}
-        {items === null ? (
+        {error ? (
+          <PageError error={error} title="下载列表没取到" retry={useDownloadsStore.getState().load} />
+        ) : items === null ? (
           <BiliLoader compact label="正在取下载…" />
         ) : items.length === 0 ? (
           <div className="pt-6">
@@ -164,7 +168,7 @@ export function DownloadsView() {
               return (
                 <div key={item.key} className="group flex items-center gap-2 border-b border-hairline px-4 py-3">
                   <Cover
-                    cover={null}
+                    cover={item.cover}
                     title={item.title}
                     className="h-10 w-10 shrink-0 rounded-[4px] border border-[var(--line)]"
                   />
@@ -176,7 +180,8 @@ export function DownloadsView() {
                       <span className={`shrink-0 text-[12px] ${meta.tone}`}>{meta.label}</span>
                     </div>
                     {item.state === 'running' ? (
-                      <div className="mt-2 h-[2px] w-full overflow-hidden bg-white/32">
+                      <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(item.progress * 100)}
+                        className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--ga2)]">
                         {/* 进度用 scaleX 而不是 width，跑进度时不触发布局 */}
                         <div
                           className="t h-full origin-left"
@@ -238,7 +243,8 @@ export function DownloadsView() {
                     ) : null}
                     {item.state === 'done' && item.path && <button type="button" aria-label={`文件改名 ${item.title}`} title="文件改名"
                       onClick={() => { setRenaming(item); setFilename(item.path!.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '')) }}
-                      className="rounded px-1 text-[12px] hover:bg-[var(--hover)]">改名</button>}
+                      className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]">
+                      <Icon name="pencil" size={13} /></button>}
                     {item.state === 'done' ? (
                       <button
                         type="button"
@@ -247,7 +253,7 @@ export function DownloadsView() {
                         onClick={() => void reveal(item.key)}
                         className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
                       >
-                        <Icon name="library" size={13} />
+                        <Icon name="folder" size={13} />
                       </button>
                     ) : null}
                     <button

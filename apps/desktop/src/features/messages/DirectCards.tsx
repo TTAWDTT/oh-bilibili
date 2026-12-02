@@ -1,3 +1,4 @@
+import { Cover } from '../../shared/ui/Cover'
 import { useAppStore } from '../../app/appStore'
 import { parseWatchUrl } from '../watch/watchUrl'
 import { toastFailure } from '../../app/notice'
@@ -8,8 +9,7 @@ export function DirectCards({ cards, messageId }: { cards: DirectCard[]; message
   const navigate = useAppStore((state) => state.navigate)
   return cards.map((card, index) => {
     const contents = <>
-      {card.cover && <img src={card.cover} alt="" loading="lazy" referrerPolicy="no-referrer"
-        className="h-[58px] w-[84px] shrink-0 rounded-[4px] object-cover" />}
+      <Cover cover={card.cover} title={card.title} className="h-[58px] w-[84px] shrink-0 rounded-[4px]" />
       <span className="min-w-0 flex-1">
         <strong className="line-clamp-2 break-words text-[14px] font-medium text-[var(--text-1)]">{card.title}</strong>
         {card.description && <span className="mt-0.5 line-clamp-2 break-words text-xs text-[var(--text-2)]">{card.description}</span>}

@@ -1,4 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react'
+import { toastDone } from '../../app/notice'
+import { copyText } from '../../shared/lib/clipboard'
 import { Icon } from '../../shared/ui/Icon'
 
 function sample(video: HTMLVideoElement) {
@@ -20,7 +22,7 @@ function sample(video: HTMLVideoElement) {
 }
 
 export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, onOpen, buffering, waitingForAudio, localAudio, loading,
-  recovering, error, canSwitch, lowerQuality, onSwitch, onLower, onReload, onClose }: {
+  firstFrameMs, seekMs, recovering, error, canSwitch, lowerQuality, onSwitch, onLower, onReload, onClose }: {
   videoRef: RefObject<HTMLVideoElement | null>
   source: string
   quality: string
@@ -31,6 +33,8 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
   waitingForAudio: boolean
   localAudio: boolean
   loading: boolean
+  firstFrameMs: number | null
+  seekMs: number | null
   recovering: string | null
   error: string | null
   canSwitch: boolean
@@ -82,6 +86,17 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
     )
   }
 
+  const picture = stats ? `${stats.width ? `${stats.width}×${stats.height} · ` : ''}${quality} · ${stats.rate}×` : quality
+  const frames = stats ? `已缓冲 ${stats.buffered.toFixed(1)} 秒 · 已丢 ${stats.dropped} 帧` : null
+  const timings = [
+    firstFrameMs === null ? null : `画面首帧 ${firstFrameMs} ms`,
+    seekMs === null ? null : `定位画面 ${seekMs} ms`,
+  ].filter(Boolean).join(' · ')
+  const copy = (): void => {
+    void copyText([reason, picture, frames, timings].filter(Boolean).join('\n')).then((ok) =>
+      toastDone(ok ? '已复制播放诊断' : '复制失败'),
+    )
+  }
   const button = 't rounded border border-white/25 px-2 py-1 text-[11px] hover:bg-white/15 disabled:opacity-40'
   return (
     <section aria-label="播放诊断" data-playback-diagnostics
@@ -91,16 +106,16 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
         <button type="button" onClick={onClose} aria-label="关闭播放诊断" className="rounded p-1 hover:bg-white/15"><Icon name="close" size={14} /></button>
       </header>
       <p role="status" className="my-1">{reason}</p>
-      {stats && (
-        <div className="num text-[11px] leading-5 text-white/70">
-          <div>{stats.width ? `${stats.width}×${stats.height} · ` : ''}{quality} · {stats.rate}×</div>
-          <div>已缓冲 {stats.buffered.toFixed(1)} 秒 · 已丢 {stats.dropped} 帧</div>
-        </div>
-      )}
+      <div className="num text-[11px] leading-5 text-white/70">
+        <div>{picture}</div>
+        {frames && <div>{frames}</div>}
+        {timings && <div>{timings}</div>}
+      </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {canSwitch && <button type="button" disabled={!!recovering} className={button} onClick={onSwitch}>换线路</button>}
         {lowerQuality && <button type="button" disabled={!!recovering} className={button} onClick={onLower}>降至 {lowerQuality}</button>}
         <button type="button" disabled={!!recovering} className={button} onClick={onReload}>重新加载</button>
+        <button type="button" className={button} onClick={copy}>复制诊断</button>
       </div>
     </section>
   )

@@ -1,6 +1,7 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -21,7 +22,7 @@ export function WeeklyView() {
   const [issues, setIssues] = useState<ipc.WeeklyIssue[] | null>(null)
   const [number, setNumber] = useState<number | null>(weeklyMemory.number)
   const [page, setPage] = useState<ipc.WeeklyPage | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [nonce, setNonce] = useState(0)
   const [periodNonce, setPeriodNonce] = useState(0)
   const [picking, setPicking] = useState(false)
@@ -44,7 +45,7 @@ export function WeeklyView() {
         setNumber((current) => current ?? list[0]?.number ?? null)
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause).message)
+        if (!cancelled) setError(toWireError(cause))
       })
     return () => {
       cancelled = true
@@ -96,7 +97,7 @@ export function WeeklyView() {
         if (!cancelled) setPage(next)
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause).message)
+        if (!cancelled) setError(toWireError(cause))
       })
     return () => {
       cancelled = true
@@ -243,19 +244,7 @@ export function WeeklyView() {
 
       <div className="px-4 md:px-8">
       {error ? (
-        <EmptyState
-          icon="alert"
-          title="每周必看没取到"
-          detail={error}
-          action={{
-            label: '重试',
-            onClick: () => {
-              // 期数列表与当前期都可能失败；一次重试把两边都重新拉一遍。
-              setNonce((n) => n + 1)
-              setPeriodNonce((n) => n + 1)
-            },
-          }}
-        />
+        <PageError error={error} title="每周必看没取到" retry={() => { setNonce((n) => n + 1); setPeriodNonce((n) => n + 1) }} />
       ) : issues === null || (number !== null && page === null) ? (
         <BiliLoader label="正在取本期…" />
       ) : page && page.tracks.length > 0 ? (

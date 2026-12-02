@@ -1,3 +1,8 @@
+import { CoverSkeleton } from '../../shared/ui/CoverSkeleton'
+import type { WireError } from '../../shared/lib/contract'
+import { PageError } from '../../shared/ui/PageError'
+import { PageTitle } from '../../shared/ui/PageTitle'
+import { Cover } from '../../shared/ui/Cover'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { useAuthStore } from '../auth/authStore'
@@ -24,11 +29,10 @@ export function BangumiView() {
   const [mode, setMode] = useState<'public' | 'mine'>('public')
   const [nonce, setNonce] = useState(0)
   const [items, setItems] = useState<ipc.Bangumi[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [total, setTotal] = useState<number | null>(null)
   const [page, setPage] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [needLogin, setNeedLogin] = useState(false)
   const loadMoreRef = useRef<() => void>(() => {})
   /** 从追番返回公共页时恢复原来的阅读位置。 */
   const publicScroll = useRef(0)
@@ -44,7 +48,6 @@ export function BangumiView() {
     setTotal(null)
     setPage(0)
     setLoadingMore(false)
-    setNeedLogin(false)
     loadMoreRef.current = () => {}
     scrollRef.current?.scrollTo({ top: 0 })
 
@@ -74,11 +77,7 @@ export function BangumiView() {
           setPage(nextPage)
           nextPage += 1
         } catch (cause) {
-          if (!cancelled) {
-            const failure = toWireError(cause)
-            setError(failure.message)
-            if (failure.class === 'needs_login') setNeedLogin(true)
-          }
+          if (!cancelled) setError(toWireError(cause))
         } finally {
           if (!cancelled) {
             pending = false
@@ -95,7 +94,7 @@ export function BangumiView() {
           if (!cancelled) setItems(list)
         })
         .catch((cause) => {
-          if (!cancelled) setError(toWireError(cause).message)
+          if (!cancelled) setError(toWireError(cause))
         })
     }
     return () => {
@@ -132,9 +131,9 @@ export function BangumiView() {
       <nav className="mb-4 bg-[var(--panel)] px-4 pt-4 md:px-8">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="text-[17px] font-medium text-[var(--text-1)]">
+            <PageTitle flush>
               {mode === 'mine' ? '我的追番' : '番剧'}
-            </h2>
+            </PageTitle>
             {mode === 'public' ? (
               <button
                 type="button"
@@ -190,19 +189,22 @@ export function BangumiView() {
       </nav>
       {mode === 'mine' && !auth ? (
         <BiliLoader label="正在确认登录状态…" />
-      ) : mode === 'mine' && (auth?.logged_in !== true || needLogin) ? (
-        <EmptyState icon="biliTv" title="登录后查看追番" action={{ label: '登录', onClick: () => setAuthOpen(true) }} />
+      ) : mode === 'mine' && auth?.logged_in !== true ? (
+        <EmptyState icon="biliTv" mascot="peek" title="登录后查看追番" action={{ label: '登录', onClick: () => setAuthOpen(true) }} />
       ) : items === null ? (
         error ? (
-          <EmptyState icon="alert" title={mode === 'mine' ? '追番没取到' : '榜单没取到'} detail={error} action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }} />
+          <PageError title={mode === 'mine' ? '追番没取到' : '榜单没取到'} error={error} retry={() => setNonce((n) => n + 1)} />
         ) : (
-          <BiliLoader label={mode === 'mine' ? '正在取追番…' : '正在取榜单…'} />
+          <div role="status" aria-label={mode === 'mine' ? '正在取追番' : '正在取榜单'}
+            className="grid grid-cols-3 gap-x-3 gap-y-6 px-4 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 md:px-8">
+            {Array.from({ length: 7 }, (_, i) => <CoverSkeleton key={i} aspect="poster" />)}
+          </div>
         )
       ) : items.length === 0 ? (
         mode === 'mine' ? (
-          <EmptyState icon="biliTv" title="还没有追番" action={{ label: '去番剧', onClick: backToPublic }} />
+          <EmptyState icon="biliTv" mascot="peek" title="还没有追番" action={{ label: '去番剧', onClick: backToPublic }} />
         ) : (
-          <EmptyState icon="biliTv" title="榜单暂时是空的" action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }} />
+          <EmptyState icon="biliTv" mascot="peek" title="榜单暂时是空的" action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }} />
         )
       ) : (
         <>
@@ -221,16 +223,7 @@ export function BangumiView() {
                 className="group min-w-0 text-left"
               >
                 <span className="relative block overflow-hidden rounded-[6px] bg-[var(--ga1)]" style={{ aspectRatio: '3 / 4' }}>
-                  {item.cover ? (
-                    <img
-                      src={item.cover}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover transition-transform duration-[220ms] group-hover:scale-[1.03]"
-                    />
-                  ) : null}
+                  <Cover cover={item.cover} title={item.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
                   {item.rank > 0 ? (
                     <span
                       className="num absolute left-0 top-0 px-1.5 text-[12px] font-medium leading-[18px] text-white"
@@ -259,7 +252,7 @@ export function BangumiView() {
           </div>
           {hasMore ? (
             <div className="mt-6 flex flex-col items-center gap-2 px-4">
-              {error ? <p className="text-[12px] text-[var(--text-3)]">{error}</p> : null}
+              {error ? <p className="text-[12px] text-[var(--text-3)]">{error.message}</p> : null}
               <button
                 type="button"
                 disabled={loadingMore}

@@ -293,7 +293,7 @@ pub struct VideoMetaView {
     pub pages: Vec<bilimusic_bili::PageRef>,
 }
 
-pub use bilimusic_store::HistoryEntry;
+pub use bilimusic_store::{HistoryEntry, WatchPart, WatchProgress};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct HistoryResume {
@@ -390,6 +390,7 @@ pub struct WatchView {
     pub pages: Vec<bilimusic_bili::PageRef>,
     /// 当前在放的分P 序号（从 1 开始）。
     pub current_page: u32,
+    pub page_progress: Vec<WatchPart>,
     pub resume_ms: u64,
     /// 所属合集；没有合集时为空。
     pub season: Option<SeasonView>,
@@ -439,6 +440,13 @@ pub enum AppEvent {
     },
     Buffering {
         track: Track,
+        position_ms: u64,
+    },
+    WatchAudioRecovered {
+        key: String,
+        page: u32,
+        position_ms: u64,
+        backup_line: bool,
     },
     Stopped,
     AuthChanged {
