@@ -2459,7 +2459,7 @@ impl Engine {
         let mut prefix = [0; 12];
         if let Ok(mut file) = File::open(&path) {
             use std::io::Read;
-            if file.read_exact(&mut prefix).is_ok() && is_cover_image(&prefix) {
+            if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix).is_some() {
                 return Some(path);
             }
         }
@@ -2474,7 +2474,7 @@ impl Engine {
             return None;
         }
         let bytes = response.bytes().await.ok()?;
-        if !is_cover_image(&bytes) {
+        if image_extension(&bytes).is_none() {
             return None;
         }
         std::fs::create_dir_all(dir).ok()?;
@@ -2486,6 +2486,19 @@ impl Engine {
         temp.persist(&path).ok()?;
         prune_covers(dir, &path);
         Some(path)
+    }
+
+    pub async fn save_original_image(&self, url: &str, dir: &Path) -> Result<PathBuf, WireError> {
+        let url = reqwest::Url::parse(url).map_err(|_| WireError::input("url", "图片地址无效"))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.domain().is_some_and(|host| host.ends_with(".hdslb.com") || host.ends_with(".biliimg.com")) {
+            return Err(WireError::input("url", "仅支持保存哔哩哔哩图床的图片"));
+        }
+        let bytes = self.http.get(url).header("Referer", bilimusic_bili::client::REFERER)
+            .send().await.and_then(|response| response.error_for_status())
+            .map_err(|e| WireError::internal(format!("下载原图失败：{e}")))?
+            .bytes().await.map_err(|e| WireError::internal(format!("读取原图失败：{e}")))?;
+        save_image_bytes(&bytes, dir)
     }
 
     /// 推一次完整快照。相位或模式变了就调它，界面不必轮询。
@@ -6229,15 +6242,27 @@ fn replace_queue_if_untouched(
     true
 }
 
-fn is_cover_image(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\xff\xd8\xff")
-        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || bytes.starts_with(b"GIF8")
-        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
-        || matches!(
-            bytes.get(4..12),
-            Some(b"ftypavif" | b"ftypavis" | b"ftypheic")
-        )
+fn image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\xff\xd8\xff") { return Some(".jpg"); }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some(".png"); }
+    if bytes.starts_with(b"GIF8") { return Some(".gif"); }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") { return Some(".webp"); }
+    match bytes.get(4..12) {
+        Some(b"ftypavif" | b"ftypavis") => Some(".avif"),
+        Some(b"ftypheic") => Some(".heic"),
+        _ => None,
+    }
+}
+
+fn save_image_bytes(bytes: &[u8], dir: &Path) -> Result<PathBuf, WireError> {
+    let extension = image_extension(bytes).ok_or_else(|| WireError::input("image", "原图格式无法识别"))?;
+    let write = || -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::Builder::new().prefix("B站图片-").suffix(extension).tempfile_in(dir)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        Ok(file.keep()?.1)
+    };
+    write().map_err(|e| WireError::internal(format!("保存原图失败：{e}")))
 }
 
 const COVER_CACHE_LIMIT: usize = 200;
@@ -6272,6 +6297,17 @@ mod media_cover_tests {
     use std::io::{Read, Write};
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    #[test]
+    fn 保存原图保留字节和格式() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        let path = save_image_bytes(image, dir.path()).unwrap();
+        assert_eq!(path.extension().unwrap(), "gif");
+        assert_eq!(std::fs::read(path).unwrap(), image.as_slice());
+        assert!(save_image_bytes(b"<html>blocked</html>", dir.path()).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     fn cover_origin(status: &str, body: &'static [u8]) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

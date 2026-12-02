@@ -1,6 +1,7 @@
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { PageError } from '../../shared/ui/PageError'
 import { TrackByline } from '../tracks/TrackByline'
+import { showVideoMenu } from '../tracks/videoMenu'
 import { TrackDirectory } from '../tracks/TrackDirectory'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
@@ -321,6 +322,8 @@ export function HomeView() {
                 <button
                   type="button"
                   onClick={() => navigate({ kind: 'watch', track }, undefined, `herocard:${track.key}`)}
+                  onContextMenu={event => showVideoMenu(event, track,
+                    () => navigate({ kind: 'watch', track }, undefined, `herocard:${track.key}`))}
                   data-focus-id={`herocard:${track.key}`}
                   className="bili-card group block w-full min-w-0 text-left"
                 >

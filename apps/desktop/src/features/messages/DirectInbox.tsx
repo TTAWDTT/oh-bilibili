@@ -8,6 +8,7 @@ import { formatRelative } from '../../shared/lib/format'
 import { Avatar } from '../../shared/ui/Avatar'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
+import { openPhoto } from '../../shared/ui/ImageViewer'
 import { useAuthStore } from '../auth/authStore'
 import { useDirectPages } from './useDirectPages'
 import { DirectCards } from './DirectCards'
@@ -187,8 +188,10 @@ function DirectThread({ peer, me, emotes, composer, onChange, onSend, onBack, on
       {history.items.map((message) => <div key={message.id} data-direct-message={message.id} data-sender-mid={message.sender_mid}
         className="dm-row" data-mine={message.sender_mid === me}>
         <time dateTime={new Date(message.at * 1000).toISOString()}>{clockTime.format(message.at * 1000)}</time>
-        {message.image ? <img src={message.image} alt="图片消息" className="dm-image" referrerPolicy="no-referrer"
-          onLoad={() => { if (atEnd && list.current) list.current.scrollTop = list.current.scrollHeight }} />
+        {message.image ? <button type="button" aria-label="查看图片消息" onClick={() => openPhoto([message.image!], 0)}>
+          <img src={message.image} alt="图片消息" className="dm-image" referrerPolicy="no-referrer"
+            onLoad={() => { if (atEnd && list.current) list.current.scrollTop = list.current.scrollHeight }} />
+        </button>
           : message.text && <p className="dm-bubble">{quoteNodes(message.text, [], message.emotes?.length ? new Map([...emotes, ...message.emotes]) : emotes)}</p>}
         {message.cards?.length ? <DirectCards cards={message.cards} messageId={message.id} /> : null}
       </div>)}

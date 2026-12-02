@@ -39,11 +39,13 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     }
 
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+      if (dialogs[dialogs.length - 1] !== panelRef.current) return
       if (event.key === 'Escape') {
         closeRef.current()
         return
       }
-      if (event.key !== 'Tab') return
       // 焦点陷阱：Tab 走到两端就绕回，不会跑到弹窗后面的页面上
       const list = focusables()
       if (list.length === 0) {

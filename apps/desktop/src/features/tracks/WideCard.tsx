@@ -4,6 +4,7 @@ import { formatCount, formatDuration } from '../../shared/lib/format'
 import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
 import { PageSpine } from './PageSpine'
+import { showVideoMenu } from './videoMenu'
 
 export function WideCard({
   track,
@@ -19,7 +20,8 @@ export function WideCard({
   onOpen: () => void
 }) {
   return (
-    <div className={`bili-card flex min-w-0 items-start ${lead ? 'flex-col gap-3' : 'gap-3 md:gap-4'}`} data-wide-card={track.key}>
+    <div className={`bili-card flex min-w-0 items-start ${lead ? 'flex-col gap-3' : 'gap-3 md:gap-4'}`} data-wide-card={track.key}
+      onContextMenu={event => showVideoMenu(event, track, onOpen)}>
       <button
         type="button"
         onClick={onOpen}

@@ -15,6 +15,8 @@ import { SearchPanel } from '../features/search/SearchPanel'
 import { SettingsView } from '../features/settings/SettingsView'
 import { ProfileView } from '../features/profile/ProfileView'
 import { ToastHost } from '../shared/ui/ToastHost'
+import { ImageViewer } from '../shared/ui/ImageViewer'
+import { ContextMenu } from '../shared/ui/ContextMenu'
 import type { View } from './appStore'
 import { authorIdentity, useAppStore } from './appStore'
 import { Sidebar } from './Sidebar'
@@ -354,6 +356,8 @@ export default function App() {
       {railOpen ? <MobileRailSheet tab={rail ?? 'lyrics'} /> : null}
       <StageView />
       <ToastHost />
+      <ImageViewer />
+      <ContextMenu />
       <AuthModal />
     </div>
   )

@@ -4,6 +4,7 @@ import { formatDuration } from '../../shared/lib/format'
 import { Cover } from '../../shared/ui/Cover'
 import { Equalizer } from '../../shared/ui/Equalizer'
 import { Icon } from '../../shared/ui/Icon'
+import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { ReactionButtons } from '../../shared/ui/ReactionButtons'
 import { useAppStore } from '../../app/appStore'
 import { DownloadButton } from '../downloads/DownloadButton'
@@ -30,6 +31,11 @@ export function TrackRow({ track, index, active, playing, onPlay }: TrackRowProp
       style={{ height: TRACK_ROW_HEIGHT }}
       className="group flex items-center gap-2 border-b border-hairline px-4"
       data-row="track"
+      onContextMenu={event => showContextMenu(event, [
+        { label: '播放', run: onPlay },
+        { label: '观看视频', run: () => navigate({ kind: 'watch', track }) },
+        { label: '加入歌单', run: () => setAdding(true) },
+      ])}
     >
       <span className="num flex w-4 shrink-0 items-center justify-center font-mono text-[12px] text-[var(--text-2)]">
         {active && playing ? <Equalizer size="sm" /> : <span className={active ? 'text-[var(--accent)]' : ''}>{index + 1}</span>}

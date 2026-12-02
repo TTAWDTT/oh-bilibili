@@ -1,0 +1,19 @@
+import { useEffect, useState } from 'react'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+
+export function WindowsCaption() {
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    const appWindow = getCurrentWindow()
+    const read = () => { void appWindow.isMaximized().then(setMaximized) }
+    read()
+    const stop = appWindow.onResized(read)
+    return () => { void stop.then(unlisten => unlisten()) }
+  }, [])
+
+  return <div className="windows-caption" role="group" aria-label="窗口">
+    <button type="button" aria-label="最小化" onClick={() => void getCurrentWindow().minimize()}>&#xe921;</button>
+    <button type="button" aria-label={maximized ? '还原窗口' : '最大化'} onClick={() => void getCurrentWindow().toggleMaximize()}>{maximized ? '\uE923' : '\uE922'}</button>
+    <button type="button" aria-label="关闭窗口" onClick={() => void getCurrentWindow().close()}>&#xe8bb;</button>
+  </div>
+}

@@ -6,6 +6,7 @@ import { TrackByline } from '../tracks/TrackByline'
 import { Icon } from '../../shared/ui/Icon'
 import { TrackDirectory } from '../tracks/TrackDirectory'
 import { HeroQuoteLine, useHeroQuote } from './HeroQuote'
+import { showVideoMenu } from '../tracks/videoMenu'
 
 const SLIDE_MS = 6000
 const FALLBACK_COVER = '/assets/cover-fallback.jpg'
@@ -75,6 +76,7 @@ export function HeroBanner({
           data-focus-id={`hero:${current.key}`}
           aria-label={`观看 ${current.title}`}
           onClick={() => onOpen(current)}
+          onContextMenu={event => showVideoMenu(event, current, () => onOpen(current))}
           className="no-press group block w-full rounded-lg text-left"
         >
           <span className="relative block aspect-video overflow-hidden rounded-lg bg-[var(--ga1)]">
