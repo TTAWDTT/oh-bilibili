@@ -349,14 +349,11 @@ async function checkNavigation(cdp, loadAuthorFixture) {
   await cdp('Input.insertText', { text: '复看清单' })
   await click(byText('保存', '[role="dialog"]'))
   await click(byText('完成', 'main'))
-  const group = select('select[aria-label="待看清单"]')
-  const sort = select('select[aria-label="稍后再看排序"]')
+  const group = select('[role="combobox"][aria-label="待看清单"]')
+  const sort = select('[role="combobox"][aria-label="稍后再看排序"]')
   for (const [control, value] of [[group, '复看清单'], [sort, 'short']]) {
-    await evaluate(`(() => {
-      const select = ${control}
-      select.value = ${JSON.stringify(value)}
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })()`)
+    await click(control)
+    await click(select(`[role="option"][data-value="${value}"]`))
   }
   const duration = `${all('#scroll-main button[aria-pressed]')}.find(el => el.textContent.trim().startsWith('10 分钟以内'))`
   await click(duration)

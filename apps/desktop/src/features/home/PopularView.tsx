@@ -1,6 +1,7 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { useAppStore } from '../../app/appStore'
 import { Icon } from '../../shared/ui/Icon'
@@ -20,7 +21,7 @@ const memory: { list: PopularList | null; top: number } = { list: null, top: 0 }
 
 export function PopularView() {
   const [list, setList] = useState(memory.list)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const request = useRef(0)
   const pending = useRef(false)
@@ -52,7 +53,7 @@ export function PopularView() {
       memory.list = merged
       setList(merged)
     } catch (cause) {
-      if (request.current === id) setError(toWireError(cause).message)
+      if (request.current === id) setError(toWireError(cause))
     } finally {
       if (request.current === id) {
         pending.current = false
@@ -112,12 +113,7 @@ export function PopularView() {
       <div className="px-4 md:px-8">
         {tracks === null ? (
           error ? (
-            <EmptyState
-              icon="alert"
-              title="热门没取到"
-              detail={error}
-              action={{ label: '重试', onClick: load }}
-            />
+            <PageError error={error} title="热门没取到" retry={load} />
           ) : (
             <BiliLoader label="正在取热门…" />
           )
@@ -139,7 +135,7 @@ export function PopularView() {
             <div ref={sentinelRef} className="h-1" aria-hidden />
             {error ? (
               <div className="flex items-center justify-center gap-3 py-4 text-[12px] text-[var(--text-3)]">
-                <span>{error}</span>
+                <span>{error.message}</span>
                 <button type="button" onClick={load} className="t press text-[var(--accent)] hover:underline">
                   重试
                 </button>

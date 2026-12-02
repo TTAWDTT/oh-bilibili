@@ -37,7 +37,7 @@ export type MockState = {
   qr: { key: string; url: string; startedAt: number; expiresIn: number; confirmed: boolean } | null
 }
 
-const downloadSeeds: Omit<DownloadView, 'key'>[] = [
+const downloadSeeds: Omit<DownloadView, 'key' | 'cover'>[] = [
   {
     title: '晴天',
     state: 'done',
@@ -106,7 +106,7 @@ export const state: MockState = {
   })),
   downloads: downloadSeeds.flatMap((view) => {
     const track = trackByTitle(view.title)
-    return track ? [{ ...view, key: track.key }] : []
+    return track ? [{ ...view, key: track.key, cover: track.cover }] : []
   }),
   historyPositions: initialHistoryPositions(),
   watchProgress: new Map(),

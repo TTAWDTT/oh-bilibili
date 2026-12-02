@@ -1,3 +1,5 @@
+import { Select } from '../../shared/ui/Select'
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -20,7 +22,6 @@ import { useAuthStore } from '../auth/authStore'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchLaterGroupPicker } from './WatchLaterGroupPicker'
 import { hasFinishedLater, loadLaterGroups, saveLaterGroups } from './watchLaterGroups'
-import { useRetryAfterLogin } from './useRetryAfterLogin'
 
 type Bucket = 'all' | 'short' | 'mid' | 'long' | 'unknown'
 
@@ -57,7 +58,6 @@ export function WatchLaterView() {
 function WatchLaterList({ account }: { account: number | undefined }) {
   const [memory] = useState<LaterMemory>(() => laterMemory.get(account) ?? { bucket: 'all', group: '', sort: 'added', top: 0 })
   const navigate = useAppStore((s) => s.navigate)
-  const setAuthOpen = useAppStore((s) => s.setAuthOpen)
   const activeKey = usePlayerStore((s) => s.snapshot?.track?.key ?? null)
   const [tracks, setTracks] = useState<ipc.WatchLaterEntry[] | null>(null)
   const [groups, setGroups] = useState(() => loadLaterGroups(account))
@@ -86,7 +86,6 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     laterMemory.set(account, memory)
   }, [account, bucket, group, memory, sort])
 
-  useRetryAfterLogin(error, retry)
 
   const remove = async (keys: string[]): Promise<void> => {
     setBusy(true)
@@ -175,20 +174,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   }, [memory, tracks])
 
   if (error) {
-    const action =
-      error.class === 'needs_login'
-        ? { label: '去登录', onClick: () => setAuthOpen(true) }
-        : error.class === 'retryable'
-          ? { label: '重试', onClick: retry }
-          : null
-    return (
-      <EmptyState
-        icon="watchLater"
-        title="稍后再看没取到"
-        detail={error.message}
-        action={action}
-      />
-    )
+    return <PageError title="稍后再看没取到" error={error} retry={retry} />
   }
 
   if (tracks === null) return <BiliLoader label="正在取稍后再看…" />
@@ -196,7 +182,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   if (tracks.length === 0) {
     return (
       <EmptyState
-        icon="watchLater"
+        icon="watchLater" mascot="peek"
         title="还没有稍后再看"
         detail="在观看页点「稍后再看」，视频会出现在这里。"
         action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }}
@@ -284,16 +270,12 @@ function WatchLaterList({ account }: { account: number | undefined }) {
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {groups.length > 0 && (
-          <select aria-label="待看清单" value={group} className={toolbarControl} disabled={busy}
-            onChange={(event) => { setGroup(event.target.value); setSelected([]) }}>
-            <option value="">全部清单</option>
-            {groups.map((entry) => <option key={entry.name} value={entry.name}>{entry.name}</option>)}
-          </select>
+          <Select label="待看清单" value={group} disabled={busy} onChange={value => { setGroup(value); setSelected([]) }}
+            options={[{ value: '', label: '全部清单' }, ...groups.map(({ name }) => ({ value: name, label: name }))]} />
         )}
-        <select aria-label="稍后再看排序" value={sort} className={toolbarControl} onChange={(event) => setSort(event.target.value)}>
-          <option value="added">添加顺序</option><option value="up">按 UP 主</option>
-          <option value="short">时长从短到长</option><option value="long">时长从长到短</option>
-        </select>
+        <Select label="稍后再看排序" value={sort} onChange={setSort}
+          options={[{ value: 'added', label: '添加顺序' }, { value: 'up', label: '按 UP 主' },
+            { value: 'short', label: '时长从短到长' }, { value: 'long', label: '时长从长到短' }]} />
         <button type="button" aria-pressed={managing} disabled={busy} className={toolbarControl}
           onClick={() => { setManaging(!managing); setSelected([]) }}>{managing ? '完成' : '批量整理'}</button>
         {managing && <>

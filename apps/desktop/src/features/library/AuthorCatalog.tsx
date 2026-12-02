@@ -1,3 +1,4 @@
+import { Select } from '../../shared/ui/Select'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore, type AuthorRoute } from '../../app/appStore'
 import { toastFailure } from '../../app/notice'
@@ -38,7 +39,7 @@ function CatalogContent({ view, mid, order }: Props & { order: number[] }) {
   const [attempt, retry] = useState(0)
   const offset = catalogOffsets?.[page - 2]
   const title = groups.flatMap(group => [...group.choices]).find(([kind]) => kind === catalog)![1]
-  const start = useRef<HTMLSelectElement>(null)
+  const start = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     let active = true
@@ -82,14 +83,13 @@ function CatalogContent({ view, mid, order }: Props & { order: number[] }) {
 
   return <section aria-label={child?.title ?? title}>
     <div className="mb-4 flex flex-wrap items-center gap-3">
-      <select ref={start} aria-label="选择空间栏目" value={catalog} className="t rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-3 py-1.5 text-[14px] text-[var(--text-1)]"
-        onChange={event => {
+      <Select ref={start} label="选择空间栏目" value={catalog}
+        options={groups.flatMap(group => [...group.choices].sort(([a], [b]) => position(a) - position(b))
+          .map(([value, label]) => ({ value, label, group: group.title })))}
+        onChange={value => {
           if (child) goBack()
-          replace({ kind: 'author', name: view.name, mid, section: 'catalog', catalog: event.target.value as CatalogKind })
-        }}>
-        {groups.map(group => <optgroup key={group.title} label={group.title}>{[...group.choices].sort(([a], [b]) => position(a) - position(b)).map(([kind, label]) =>
-          <option key={kind} value={kind}>{label}</option>)}</optgroup>)}
-      </select>
+          replace({ kind: 'author', name: view.name, mid, section: 'catalog', catalog: value })
+        }} />
       {child && <button type="button" className={link + ' inline-flex items-center gap-1'} onClick={goBack}>
         <Icon name="chevronLeft" size={14} />返回{title}
       </button>}

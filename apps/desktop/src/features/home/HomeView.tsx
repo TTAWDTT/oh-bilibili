@@ -1,8 +1,10 @@
+import { EmptyState } from '../../shared/ui/EmptyState'
+import { PageError } from '../../shared/ui/PageError'
 import { TrackByline } from '../tracks/TrackByline'
 import { TrackDirectory } from '../tracks/TrackDirectory'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { ContentGrid } from '../tracks/ContentGrid'
 import { usePlayerStore } from '../player/playerStore'
@@ -63,7 +65,7 @@ export function HomeView() {
   const itemsRef = useRef<Track[]>(feedMemory.items)
   const heroRef = useRef<Track[]>(feedMemory.hero)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | WireError | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [slow, setSlow] = useState(false)
   /** 上次失败是网络抖动：只有这种情况才给「重试」，到底了给的是「换一批」。 */
@@ -139,7 +141,7 @@ export function HomeView() {
       if (!merged.length) setError('这次没拿到推荐，换一批试试。')
     } catch (e) {
       if (requestSeq.current !== ticket) return
-      setError(toWireError(e).message)
+      setError(toWireError(e))
       setCanRetry(true)
     } finally {
       if (requestSeq.current === ticket) {
@@ -290,18 +292,9 @@ export function HomeView() {
       </header>
 
       {/* 首屏没内容才把错误摆在顶部；已经有一屏推荐时，这句话属于列表末尾。 */}
-      {!scope && error && items.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 py-6">
-          <p className="text-[13px] text-[var(--text-3)]">{error}</p>
-          <button
-            type="button"
-            onClick={refreshAll}
-            className="t press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-          >
-            重新取一次
-          </button>
-        </div>
-      ) : null}
+      {!scope && error && items.length === 0 && (typeof error === 'string'
+        ? <EmptyState icon="biliTv" mascot="peek" title={error} action={{ label: '换一批', onClick: refreshAll }} />
+        : <PageError error={error} title="推荐没取到" retry={refreshAll} />)}
       {!scope && slow && !attempt.current.append ? slowNotice : null}
 
       {!scope && hero.length > 0 ? (
@@ -393,7 +386,7 @@ export function HomeView() {
       {!scope && slow && attempt.current.append ? slowNotice : null}
       {!scope && error && items.length > 0 ? (
         <div className="flex flex-col items-center gap-2 py-6">
-          <p className="text-center text-[12.5px] text-[var(--text-3)]">{error}</p>
+          <p className="text-center text-[12.5px] text-[var(--text-3)]">{typeof error === 'string' ? error : error.message}</p>
           <button
             type="button"
             onClick={canRetry ? retrySlow : refreshAll}

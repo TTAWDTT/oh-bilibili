@@ -1,3 +1,4 @@
+import { Cover } from '../../shared/ui/Cover'
 import { useCardGrid } from '../../shared/ui/useCardGrid'
 import { useEffect, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
@@ -109,16 +110,7 @@ export function BangumiTimeline() {
               className="group flex min-w-0 items-center gap-2.5 text-left"
             >
               <span className="h-[52px] w-[40px] shrink-0 overflow-hidden rounded-[4px] bg-[var(--ga1)]">
-                {ep.cover ? (
-                  <img
-                    src={ep.cover}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    decoding="async"
-                    className="h-full w-full object-cover"
-                  />
-                ) : null}
+                <Cover cover={ep.cover} title={ep.title} className="h-full w-full" />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="line-clamp-1 text-[13px] text-[var(--text-1)] group-hover:text-[var(--accent)]">

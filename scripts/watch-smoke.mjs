@@ -1,3 +1,4 @@
+import { chooseOption } from './select-option.mjs'
 // 观看页面板冒烟：用无头 Chrome 打开 dev 服务器上的页面，挨个点开
 // 分享 / 弹幕列表 / 弹幕设置，确认面板真的出来了。
 //
@@ -1761,7 +1762,7 @@ async function checkDiscoveryFeed(page) {
   await waitFor("document.body.innerText.includes('连不上 B 站')")
   check('推荐失败时提示重试，不用历史或分区内容填充', await page.evaluate(`(() => {
     const home = document.getElementById('scroll-main')
-    return [...home.querySelectorAll('button')].some((button) => button.textContent.trim() === '重新取一次') &&
+    return [...home.querySelectorAll('button')].some((button) => button.textContent.trim() === '重试') &&
       !home.querySelector('[data-home-recommend], [data-home-resume], [data-track-card], .discovery-shelf')
   })()`))
 }
@@ -4637,6 +4638,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
+    if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4651,6 +4653,11 @@ async function main() {
 
   const page = await connect()
   try {
+    if (process.argv.includes('--visual-consistency-only')) {
+      const { checkVisualConsistency } = await import('./visual-consistency-smoke.mjs')
+      await checkVisualConsistency(page, WEB, watchUiWait(page), check)
+      return
+    }
     if (process.argv.includes('--following-inbox-only')) {
       const { checkFollowingInbox } = await import('./following-inbox-smoke.mjs')
       await checkFollowingInbox(page, WEB, watchUiWait(page), check)
@@ -6937,7 +6944,7 @@ async function main() {
     const failedHome = await page.evaluate(`({
       error: document.body.innerText.includes('连不上 B 站，检查一下网络。'),
       slow: !!document.querySelector('[data-home-slow]'),
-      retry: [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '重新取一次'),
+      retry: [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '重试'),
     })`)
     check('请求失败立即报错且不显示加载较慢', failedHome.error && !failedHome.slow && failedHome.retry)
 

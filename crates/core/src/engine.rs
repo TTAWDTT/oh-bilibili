@@ -38,6 +38,7 @@ const WATCH_REFRESH_AFTER_PAUSE: std::time::Duration = std::time::Duration::from
 pub struct DownloadView {
     pub key: String,
     pub title: String,
+    pub cover: Option<String>,
     pub state: String,
     pub progress: f32,
     pub path: Option<String>,
@@ -1381,7 +1382,8 @@ wait "$downloader"
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.join("fixture.m4s"), audio_fixture()).unwrap();
 
-        let video = track("BV1vs411n7TH");
+        let mut video = track("BV1vs411n7TH");
+        video.cover = Some("https://example.com/cover.jpg".into());
         let legacy = track("BV1vs411n7TH_p1");
         let startup_download = track("BV1xx411c7mD");
         for (case, tracks, expected) in [
@@ -1407,6 +1409,7 @@ wait "$downloader"
                 .unwrap();
             assert_eq!(view.key, video.key.as_opaque(), "{case}");
             assert_eq!(view.title, expected.title, "{case}");
+            assert_eq!(view.cover, expected.cover, "{case}");
             let items = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     let items = engine.downloads();
@@ -1423,6 +1426,9 @@ wait "$downloader"
             let rows = library.downloads().unwrap();
             assert_eq!(rows.len(), 1, "{case}");
             assert_eq!(rows[0].key, video.key, "{case}");
+            drop(engine);
+            let reopened = Engine::new(&db).unwrap();
+            assert_eq!(reopened.downloads()[0].cover, expected.cover, "{case}");
         }
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -5796,18 +5802,19 @@ impl Engine {
                 continue;
             }
             let track_key = TrackKey::from_provider(key.clone());
-            let title = self
+            let (title, cover) = self
                 .library
                 .track_by_key(&track_key)
                 .ok()
                 .flatten()
-                .map(|track| track.title)
-                .unwrap_or(fallback_title);
+                .map(|track| (track.title, track.cover))
+                .unwrap_or((fallback_title, None));
             let path_text = path.to_string_lossy().to_string();
             let _ = self.library.adopt_download(&track_key, &title, &path_text);
             views.push(DownloadView {
                 key,
                 title,
+                cover,
                 state: "done".into(),
                 progress: 1.0,
                 path: Some(path_text),
@@ -5851,6 +5858,7 @@ impl Engine {
         let view = DownloadView {
             key: track.key.as_opaque().to_string(),
             title: track.title.clone(),
+            cover: track.cover.clone(),
             state: "running".into(),
             progress: 0.0,
             path: None,
@@ -6435,6 +6443,7 @@ fn restored_download(record: &StoredDownload) -> DownloadView {
     let mut view = DownloadView {
         key: record.key.as_opaque().to_string(),
         title: record.title.clone(),
+        cover: record.cover.clone(),
         state: state.into(),
         progress: 0.0,
         path: record.path.clone(),

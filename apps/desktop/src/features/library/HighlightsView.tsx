@@ -1,3 +1,8 @@
+import { PageError } from '../../shared/ui/PageError'
+import { toWireError } from '../../shared/lib/errors'
+import type { WireError } from '../../shared/lib/contract'
+import { EmptyState } from '../../shared/ui/EmptyState'
+import { PageTitle } from '../../shared/ui/PageTitle'
 import { useEffect, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
@@ -27,10 +32,14 @@ export function FavoritesPage({ moments }: { moments: boolean }) {
 
 function HighlightsView() {
   const [items, setItems] = useState<Highlight[] | null>(null)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<WireError | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [removing, setRemoving] = useState<Highlight | null>(null)
   const navigate = useAppStore((state) => state.navigate)
-  useEffect(() => { void listHighlights().then(setItems).catch((e) => setError(String(e))) }, [])
+  useEffect(() => {
+    setError(null)
+    void listHighlights().then(setItems).catch(cause => setError(toWireError(cause)))
+  }, [attempt])
 
   async function exportImage(card: Highlight) {
     try {
@@ -49,10 +58,12 @@ function HighlightsView() {
     } catch (e) { toastFailure('移除名场面', e) }
   }
 
-  if (error) return <p role="alert" className="p-4">读取名场面失败：{error}</p>
+  if (error) return <PageError error={error} title="读取名场面失败" retry={() => setAttempt(n => n + 1)} />
   if (!items) return <BiliLoader compact label="正在读名场面…" />
-  if (!items.length) return <p className="p-6 text-[13px] text-[var(--text-2)]">还没有名场面。观看视频时，在书签旁点「收藏名场面」。</p>
   return <section aria-label="名场面" id="scroll-main" className="min-h-0 flex-1 overflow-y-auto p-4">
+    <PageTitle>名场面</PageTitle>
+    {items.length === 0 && <EmptyState mascot="peek" icon="bookmark" title="还没有名场面"
+      detail="观看视频时，在书签旁点「收藏名场面」。" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />}
     <div className="grid grid-cols-[repeat(auto-fill,minmax(min(216px,100%),1fr))] gap-x-4 gap-y-6">
       {items.map((card) => <article key={card.id} className="min-w-0">
         <button type="button" data-focus-id={card.id} className="group block w-full text-left" onClick={() => navigate({ kind: 'watch', track: card.track, page: card.page, atMs: card.atMs }, undefined, card.id)}>

@@ -322,6 +322,7 @@ export type DownloadState = 'queued' | 'running' | 'done' | 'failed' | 'missing'
 export type DownloadView = {
   key: string
   title: string
+  cover: string | null
   state: DownloadState
   progress: number
   path: string | null

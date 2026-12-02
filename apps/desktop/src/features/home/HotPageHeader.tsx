@@ -1,3 +1,4 @@
+import { PageTitle } from '../../shared/ui/PageTitle'
 import type { ReactNode } from 'react'
 import type { HotChannel } from '../../shared/lib/biliChannels'
 
@@ -24,10 +25,7 @@ export function HotPageHeader({
       data-hot-page={active}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 md:grid-cols-[auto_minmax(0,1fr)_auto]">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h2 className="text-page-title text-[var(--text-1)]">{title}</h2>
-          {extra ? <span className="num text-page-meta text-[var(--text-3)]">{extra}</span> : null}
-        </div>
+        <PageTitle flush extra={extra}>{title}</PageTitle>
         {children ? (
           <div className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-2 md:col-span-1 md:col-start-2 md:row-start-1">
             {children}
