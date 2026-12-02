@@ -880,14 +880,15 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return snapshot()
     }
     case 'home_feed': {
-      if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('heroAllocation')) {
+      const allocation = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('heroAllocation') : null
+      if (allocation !== null) {
         const fresh = Math.max(0, Math.trunc(num(args, 'fresh')))
         const original = CATALOG.slice(0, 16).map((track, index) => ({
           ...track,
           key: `allocation-${index}`,
           title: `首页分配 ${index + 1}`,
         }))
-        if (fresh === 1) return original
+        if (fresh === 1) return allocation === 'short' ? original.slice(0, 8) : original
         return [
           ...Array.from({ length: 5 }, (_, index) => ({
             ...original[index],

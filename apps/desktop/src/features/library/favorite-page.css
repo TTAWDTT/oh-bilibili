@@ -1,17 +1,24 @@
-.favorite-page {
-  background: var(--panel);
-  --page-max-width: 1560px;
-}
-
 .favorite-page-inner {
-  width: min(100%, var(--page-max-width));
-  margin-inline: auto;
-  padding: 24px clamp(16px, 2.4vw, 36px) 40px;
+  padding-block: var(--browse-section-gap) 40px;
 }
 
+.highlight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+  gap: 28px 20px;
+}
+.highlight-actions button {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 6px;
+}
+.highlight-actions button:hover { color: var(--accent-strong); background: var(--accent-soft); }
 .favorite-directory-pane { min-height: 0; overflow-y: auto; }
 .favorite-videos { min-width: 0; }
-.favorite-heading { margin-block-end: 18px; }
+.favorite-heading { margin-block-end: 16px; }
 .favorite-back {
   display: inline-flex;
   align-items: center;
@@ -54,25 +61,13 @@
 .favorite-search svg { flex-shrink: 0; }
 
 @media (min-width: 1024px) {
-  .favorite-directory-pane { flex: none; border-bottom: 1px solid var(--line); }
+  .favorite-directory-pane { flex: none; }
   .favorite-directory-pane .favorite-page-inner { padding-bottom: 16px; }
-  .favorite-directory-pane + .favorite-videos .favorite-page-inner { padding-top: 18px; }
-}
-@media (min-width: 1024px) and (max-height: 720px) {
-  .favorite-directory-pane .favorite-page-inner { padding-block: 12px; }
-  .favorite-folder-strip { grid-auto-columns: 168px; }
-  .favorite-folder-strip .favorite-folder {
-    display: grid;
-    grid-template-columns: 68px minmax(0, 1fr);
-    align-items: end;
-    column-gap: 8px;
-  }
-  .favorite-folder-strip .favorite-folder-cover { grid-row: span 2; }
-  .favorite-folder-strip .favorite-folder-name { margin: 0; }
-  .favorite-folder-strip .favorite-folder-count { align-self: start; }
+  .favorite-directory-pane + .favorite-videos .favorite-page-inner { padding-top: 0; }
+  .favorite-directory-pane + .favorite-videos .favorite-heading { border-top: 1px solid var(--line); padding-top: 16px; }
 }
 @media (max-width: 639px) {
-  .favorite-page-inner { padding-top: 16px; }
+  .highlight-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 12px; }
   .favorite-heading-title { width: 100%; }
   .favorite-tools { width: 100%; }
   .favorite-search { flex: 1; }

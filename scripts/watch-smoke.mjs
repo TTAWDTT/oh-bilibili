@@ -1674,6 +1674,20 @@ async function checkHeroAllocation(page) {
   ) {
     console.log(JSON.stringify({ refreshed, refreshedNarrow, refreshedTitles }))
   }
+  await page.viewport(1440, 900)
+  url.searchParams.set('heroAllocation', 'short')
+  await page.cdp('Page.navigate', { url: url.href })
+  const wait = watchUiWait(page)
+  await wait("document.querySelector('[data-focus-id=\"hero:allocation-0\"]')")
+  const short = await read()
+  const rows = await page.evaluate("new Set([...document.querySelectorAll('[data-home-hero-grid] > div')].map(card => Math.round(card.getBoundingClientRect().top))).size")
+  check('宽窗收到八条推荐时显示两排封面，每条都有入口', rows === 2 && short.carousel.length === 2 &&
+    short.grid.length === 6 && placedOnce(initialTitles.slice(0, 8), [...short.carousel, ...short.grid, ...short.feed]))
+  await page.viewport(380, 800)
+  await wait("document.querySelectorAll('[data-home-hero-grid] > div').length === 2")
+  const shortNarrow = await read()
+  check('窄窗保留同一组轮播，其余推荐仍能逐条找到', shortNarrow.carousel.join() === short.carousel.join() &&
+    placedOnce(initialTitles.slice(0, 8), [...shortNarrow.carousel, ...shortNarrow.grid, ...shortNarrow.feed]))
   await page.viewport(1320, 900)
 }
 
@@ -4640,7 +4654,7 @@ async function main() {
     if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
     if (process.argv.includes('--desktop-native-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--watch-gestures-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (process.argv.includes('--page-flows-only')) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (process.argv.includes('--page-flows-only') || process.argv.includes('--browse-layout-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4663,6 +4677,11 @@ async function main() {
     if (process.argv.includes('--page-flows-only')) {
       const { checkPageFlows } = await import('./page-flows-smoke.mjs')
       await checkPageFlows(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--browse-layout-only')) {
+      const { checkBrowseLayout } = await import('./browse-layout-smoke.mjs')
+      await checkBrowseLayout(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--following-inbox-only')) {

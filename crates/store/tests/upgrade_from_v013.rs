@@ -8,8 +8,15 @@ fn upgraded_v013_library_retains_local_data_after_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("library.sqlite");
     let old = Connection::open(&path).unwrap();
+    old.pragma_update(None, "foreign_keys", false).unwrap();
     old.execute_batch(include_str!("fixtures/v013-library.sql"))
         .unwrap();
+    let broken_links = old
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap();
+    assert!(!broken_links);
     drop(old);
 
     let key = "BV1Upgrade01";

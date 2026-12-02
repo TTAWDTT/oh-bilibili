@@ -1,0 +1,58 @@
+.browse-page {
+  --browse-inset: clamp(16px, 2.5vw, 32px);
+  --browse-max: 1560px;
+  --browse-section-gap: clamp(16px, 1.7vw, 24px);
+  background: var(--panel);
+}
+
+.browse-inner {
+  width: min(100%, var(--browse-max));
+  margin-inline: auto;
+  padding-inline: var(--browse-inset);
+}
+
+.browse-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding-inline: max(var(--browse-inset), calc((100% - var(--browse-max)) / 2 + var(--browse-inset)));
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.browse-tabs {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.browse-tabs > button {
+  position: relative;
+  flex: none;
+  height: 48px;
+  color: var(--text-2);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.browse-tabs > button:where([aria-pressed=true], [aria-current=page]) {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.browse-tabs > button:where([aria-pressed=true], [aria-current=page])::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.browse-tabs > button:hover { color: var(--accent-strong); }
+.browse-tabs > button:focus-visible { outline-offset: -3px; }
+
+@media (max-width: 767px) {
+  .browse-tabs { gap: 14px; }
+  .browse-tabs > button { height: 44px; }
+}

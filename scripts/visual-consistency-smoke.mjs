@@ -91,5 +91,43 @@ export async function checkVisualConsistency(page, web, wait, check) {
     await wait("document.querySelector('main .text-page-title') && !document.querySelector('main').innerText.includes('读不到收藏夹')")
     check(login ? '登录后收藏夹自动重试' : '收藏夹在原页重试 ' + failure, true)
   }
+  await page.viewport(1440, 900)
+  await open('loggedIn=1&seasonFollow=1&multiP=1')
+  await page.evaluate("document.querySelector('[data-track-card] button[aria-label^=观看]').click()")
+  await wait("document.querySelector('[data-season-episode] button[aria-current]')")
+  check('正在观看的合集封面完整显示，并与侧栏和分 P 使用同一选中标记', await page.evaluate(`(() => {
+    const selected = [
+      document.querySelector('nav[aria-label="主导航"] [aria-current]'),
+      document.querySelector('[data-watch-pages] [aria-pressed="true"]'),
+      document.querySelector('[data-season-episode] button[aria-current]')
+    ]
+    const [nav, part, episode] = selected
+    const color = getComputedStyle(nav).backgroundColor
+    return color !== 'rgba(0, 0, 0, 0)' && episode.disabled && [part, episode].every(row =>
+      getComputedStyle(row).opacity === '1' && getComputedStyle(row).backgroundColor === color &&
+      getComputedStyle(row, '::before').content !== 'none')
+  })()`))
+  const selectedNav = 'nav[aria-label="主导航"] [aria-current]'
+  const navPoint = await page.evaluate(`(() => {
+    const row = document.querySelector('${selectedNav}')
+    const rect = row.getBoundingClientRect()
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+  })()`)
+  await page.mouseEvent({ type: 'mouseMoved', ...navPoint })
+  check('指针移到当前导航仍保留选中底色', await page.evaluate(`(() => {
+    const nav = document.querySelector('${selectedNav}:hover')
+    const part = document.querySelector('[data-watch-pages] [aria-pressed="true"]')
+    return nav && getComputedStyle(nav).backgroundColor === getComputedStyle(part).backgroundColor
+  })()`))
+  check('观看页标题、投稿信息、弹幕输入栏沿用相同正文字体', await page.evaluate(`
+    ['.watch-head-stats','.watch-dm-toolbar','.watch-actions'].every(selector =>
+      getComputedStyle(document.querySelector(selector)).fontFamily === getComputedStyle(document.querySelector('.watch-head h1')).fontFamily)
+  `))
+  await page.viewport(380, 760)
+  check('窄窗标题和听视频入口各自完整可见', await page.evaluate(`(() => {
+    const title = document.querySelector('.watch-head h1').getBoundingClientRect()
+    const listen = document.querySelector('.watch-listen-button').getBoundingClientRect()
+    return listen.top >= title.bottom && listen.right <= innerWidth && listen.left >= 0 && listen.width > 30
+  })()`))
   check('页面没有脚本异常', page.runtimeErrors.length === 0)
 }

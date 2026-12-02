@@ -20,6 +20,26 @@
   color: var(--text-2);
 }
 
+.watch-listen-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  margin-inline-start: auto;
+  padding-inline: 9px;
+  border-radius: 6px;
+  background: var(--ga0);
+  color: var(--text-2);
+}
+.watch-listen-button:hover { color: var(--accent-strong-hover); background: var(--accent-soft); }
+
+[data-watch-rail] > :is([data-watch-pages], .watch-season, .watch-owner-rail, .watch-chapters) {
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+[data-watch-rail] > .watch-owner-rail { padding-block: 16px; }
+[data-watch-rail] h3 { font-size: 14px; font-weight: 600; }
+
 .watch-details {
   container-type: inline-size;
   padding-block-end: 16px;
@@ -95,10 +115,6 @@
 /* 只裁画面圆角，弹幕设置和播放器菜单仍可伸出画框。 */
 .watch-inline-player video {
   border-radius: inherit;
-}
-
-.watch-head-stats, .watch-actions, .watch-dm-directory {
-  font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 .watch-dm-directory {
