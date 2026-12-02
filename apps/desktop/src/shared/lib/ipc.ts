@@ -1014,11 +1014,12 @@ export function watchOpen(
   key: string,
   page?: number,
   resumeAt?: number,
-  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, localResume }: {
+  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false, localResume }: {
     backupLine?: boolean
     paused?: boolean
     preserveListenQueue?: boolean
     continueAudio?: boolean
+    refreshMedia?: boolean
     localResume?: PlaybackResume | undefined
   } = {},
 ): Promise<WatchView> {
@@ -1030,6 +1031,7 @@ export function watchOpen(
     preserve_listen_queue: preserveListenQueue,
     continue_audio: continueAudio,
     backup_line: backupLine,
+    refresh_media: refreshMedia,
     local_resume: localResume ?? null,
   })
 }

@@ -346,6 +346,7 @@ export type AppEvent =
     }
   | { type: 'now_playing'; track: Track; index: number | null }
   | { type: 'buffering'; track: Track }
+  | { type: 'watch_audio_recovered'; key: string; page: number; position_ms: number; backup_line: boolean }
   | { type: 'stopped' }
   | { type: 'auth_changed'; auth: AuthSnapshot }
   | { type: 'notice'; error: WireError; op: string }

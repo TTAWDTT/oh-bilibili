@@ -408,6 +408,7 @@ pub enum PlayerState {
         token: LoadToken,
         track: TrackKey,
         prepared: Prepared,
+        since: std::time::Instant,
     },
     Ended {
         token: LoadToken,
@@ -519,7 +520,7 @@ impl PlayerState {
 
     pub fn play(self) -> PlayerState {
         match self {
-            PlayerState::Paused { token, track, prepared }
+            PlayerState::Paused { token, track, prepared, .. }
             | PlayerState::Ready { token, track, prepared }
             | PlayerState::Ended { token, track, prepared } => PlayerState::Playing {
                 token,
@@ -542,6 +543,7 @@ impl PlayerState {
                 token,
                 track,
                 prepared,
+                since: std::time::Instant::now(),
             },
             other => other,
         }
@@ -550,7 +552,7 @@ impl PlayerState {
     pub fn ended(self) -> PlayerState {
         match self {
             PlayerState::Playing { token, track, prepared, .. }
-            | PlayerState::Paused { token, track, prepared }
+            | PlayerState::Paused { token, track, prepared, .. }
             | PlayerState::Ready { token, track, prepared }
             | PlayerState::Ended { token, track, prepared } => PlayerState::Ended { token, track, prepared },
             other => other.stopped(),

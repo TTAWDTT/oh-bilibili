@@ -83,16 +83,16 @@ impl MediaSession {
 
 fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
     match event {
-        MediaControlEvent::Play => {
-            if engine.snapshot().phase != "playing" {
-                engine.toggle();
-            }
-        }
+        MediaControlEvent::Play if engine.snapshot().phase == "playing" => {}
         MediaControlEvent::Pause => {
             engine.pause();
         }
-        MediaControlEvent::Toggle => {
-            engine.toggle();
+        MediaControlEvent::Play | MediaControlEvent::Toggle => {
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = engine.toggle_or_load().await {
+                    engine.emit_public(AppEvent::Notice { error, op: "播放".into() });
+                }
+            });
         }
         MediaControlEvent::Next => {
             tauri::async_runtime::spawn(async move {

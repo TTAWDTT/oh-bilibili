@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WatchView as WatchData } from '../../shared/lib/contract'
+import { subscribeEvents } from '../../shared/lib/events'
 import { toWireError } from '../../shared/lib/errors'
 import { toDanmakuItems } from '../player/DanmakuField'
 import type { DanmakuItem } from '../player/DanmakuField'
@@ -672,8 +673,9 @@ export function WatchView({
         const next = await ipc.watchOpen(track.key, page, pendingResume.at, {
           localResume: localPage ? { page: localPage, position_ms: loadPagePos(track.key, localPage) ?? 0 } : undefined,
           paused: pendingResume.paused,
-          continueAudio: pendingResume.source === 'audio',
+          continueAudio: pendingResume.source === 'audio' || pendingResume.source === 'audio-recovery',
           backupLine: pendingResume.backupLine,
+          refreshMedia: pendingResume.source === 'recovery' || pendingResume.source === 'audio-recovery',
           preserveListenQueue: currentWatchSession(track.key) !== null
             || useAppStore.getState().history.at(-1)?.view.kind === 'watchLater',
         })
@@ -698,6 +700,30 @@ export function WatchView({
       cancelled = true
     }
   }, [track.key, page, pendingResume, nonce])
+
+  useEffect(() => {
+    let cancelled = false
+    let unsubscribe: (() => void) | undefined
+    void subscribeEvents((event) => {
+      if (event.type !== 'watch_audio_recovered' || event.key !== track.key
+        || dataRef.current?.current_page !== event.page || pageLoading.current) return
+      pageLoading.current = true
+      setPage(event.page)
+      setPendingResume({
+        at: event.position_ms,
+        paused: false,
+        source: 'audio-recovery',
+        backupLine: event.backup_line,
+      })
+    }).then((stop) => {
+      if (cancelled) stop()
+      else unsubscribe = stop
+    })
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [track.key])
 
   // 离开这一页就停掉声音。切到「听」时引擎已经把模式改成 listen，
   // 那边的 close_watch 不会误停用户主动选的后台播放。
@@ -919,10 +945,11 @@ export function WatchView({
                 onPage={changePage}
                 resumeAt={pageLoading.current || resume?.key !== track.key ? null : resume.at}
                 commentSeek={pendingResume.source !== 'history'}
-                recovering={pendingResume.source === 'recovery' && pageLoading.current
+                recovering={(pendingResume.source === 'recovery' || pendingResume.source === 'audio-recovery') && pageLoading.current
                   ? pendingResume.backupLine === data.on_backup ? '正在重新加载' : '正在切换线路'
                   : null}
                 onRecover={(backupLine, at, paused) => {
+                  if (pageLoading.current) return
                   pageLoading.current = true
                   setPage(data.current_page)
                   setPendingResume({ at, paused, source: 'recovery', backupLine })

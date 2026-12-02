@@ -115,7 +115,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       sleepFired,
       progress: { position_ms: next.position_ms, duration_ms: next.duration_ms },
     })
-    syncPlayhead(next.position_ms, next.phase === 'playing', next.duration_ms)
+    syncPlayhead(next.position_ms, next.phase === 'playing', next.duration_ms, next.speed)
   }
 
   const run = async (op: string, task: () => Promise<PlayerSnapshot>): Promise<boolean> => {
@@ -291,7 +291,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       setLevel(level)
       // 位置只放在 anchor 里，不写回 snapshot：写回会让所有订阅 snapshot 的
       // 组件每秒重渲染 5 次，而它们真正需要的只有「当前是第几行」。
-      syncPlayhead(positionMs, current.phase === 'playing', durationMs, sentAtMs)
+      syncPlayhead(positionMs, current.phase === 'playing', durationMs, current.speed, sentAtMs)
       set({ progress: { position_ms: positionMs, duration_ms: durationMs } })
     },
     applySnapshot: (snapshot) => apply(snapshot),
@@ -317,7 +317,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         snapshot: { ...current, phase: 'ended', position_ms: current.duration_ms },
         progress: { position_ms: current.duration_ms, duration_ms: current.duration_ms },
       })
-      syncPlayhead(current.duration_ms, false, current.duration_ms)
+      syncPlayhead(current.duration_ms, false, current.duration_ms, current.speed)
     },
     sleepFired: null,
   }

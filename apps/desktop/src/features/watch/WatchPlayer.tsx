@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -52,6 +52,7 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
  */
 const DRIFT_SEEK_MS = 1200
 const DRIFT_NUDGE_MS = 80
+const DRIFT_ALIGNED_MS = 40
 /**
  * 画面落后声音多少才值得 seek。
  *
@@ -135,11 +136,15 @@ function saveQualityHeight(height: number): void {
  * 用户看到的是 `shaka.util.Error { "severity": 2, ... }`。这既看不懂，
  * 也不该出现在产品里。
  */
-function describePlaybackError(e: unknown): string {
-  const detail = e as { data?: unknown[]; code?: number } | null
-  const status = typeof detail?.data?.[2] === 'number' ? (detail.data[2] as number) : null
-  if (status === 403) return '这一档画面的地址被拒了，换一档画质或稍后再试。'
-  if (status === 404) return '这段画面取不到了，稍后再试。'
+type PlaybackError = { data?: unknown[]; code?: number; handled?: boolean }
+
+function isExpiredMedia(detail: PlaybackError | null): boolean {
+  const status = detail?.code === 1001 ? detail.data?.[1] : null
+  return status === 403 || status === 404
+}
+
+function describePlaybackError(detail: PlaybackError | null): string {
+  if (isExpiredMedia(detail)) return '画面地址已失效。'
   if (detail?.code === 1001 || detail?.code === 1002) return '连不上 B 站的视频服务器，检查一下网络。'
   if (detail?.code === 1006) return '这条视频的编码本机不支持。'
   // 其余错误带上 shaka 的码：用户报「放不出来」时能直接对上原因。
@@ -316,7 +321,12 @@ export function WatchPlayer({
   const currentHeight = useRef<number>(0)
   /** 出错后想降到的目标高度；为 0 表示按 shaka 的默认选择。 */
   const wantHeight = useRef<number>(0)
+  const refreshedPage = useRef('')
   const [retry, setRetry] = useState(0)
+  const manifestStartedAt = useRef<number | null>(null)
+  const seekStartedAt = useRef<number | null>(null)
+  const [firstFrameMs, setFirstFrameMs] = useState<number | null>(null)
+  const [seekMs, setSeekMs] = useState<number | null>(null)
 
   const [error, setError] = useState<string | null>(null)
   const [loadedData, setLoadedData] = useState<typeof data | null>(null)
@@ -455,6 +465,7 @@ export function WatchPlayer({
     hideTimer.current = window.setTimeout(() => setControls(false), 2500)
   }
   const seekAudio = useCallback(async (at: number): Promise<boolean> => {
+    seekStartedAt.current = performance.now()
     const request = usePlayerStore.getState().seek(at)
     pendingSeek.current = request
     setNow(at)
@@ -650,6 +661,7 @@ export function WatchPlayer({
   // 只看引擎的状态，不看视频自己的 play/pause，避免两个真值打架。
   useEffect(() => {
     if (!ready) return
+    let nudging = false
     const timer = window.setInterval(() => {
       const v = videoRef.current
       if (!v) return
@@ -679,6 +691,7 @@ export function WatchPlayer({
       const drift = v.currentTime * 1000 - head
       // 重播时画面还停在片尾、声音已从头走：这个差距等不回来，直接拉回声音位置。
       if (drift > 5000) {
+        nudging = false
         v.currentTime = head / 1000
         void v.play().catch(() => {})
         return
@@ -691,15 +704,13 @@ export function WatchPlayer({
       if (v.paused) void v.play().catch(() => {})
       // 画面落后太多才 seek 追上；小落后靠加速慢慢追。
       if (drift < -DRIFT_LAG_SEEK_MS) {
+        nudging = false
         v.currentTime = head / 1000
         v.playbackRate = speed
         return
       }
-      // 画面跑快了就放慢一点，落后就加快一点；偏差回到阈值内就恢复原速。
-      const wanted =
-        Math.abs(drift) > DRIFT_NUDGE_MS
-          ? speed * (drift > 0 ? 1 - NUDGE_RATIO : 1 + NUDGE_RATIO)
-          : speed
+      nudging = Math.abs(drift) > (nudging ? DRIFT_ALIGNED_MS : DRIFT_NUDGE_MS)
+      const wanted = nudging ? speed * (1 - Math.sign(drift) * NUDGE_RATIO) : speed
       if (Math.abs(v.playbackRate - wanted) > 0.001) v.playbackRate = wanted
     }, 250)
     return () => window.clearInterval(timer)
@@ -721,6 +732,14 @@ export function WatchPlayer({
     setResumeNotice(null)
   }, [data.manifest_url])
 
+  const refreshExpiredMedia = useEffectEvent((): boolean => {
+    const page = `${track.key}/${currentPage}`
+    if (refreshedPage.current === page) return false
+    refreshedPage.current = page
+    recover(data.on_backup)
+    return true
+  })
+
   // Shaka 的 destroy 会异步清空共用的 video.src。必须等旧实例释放后再挂下一 P。
   const releasingPlayer = useRef<Promise<void> | null>(null)
   useEffect(() => {
@@ -732,8 +751,30 @@ export function WatchPlayer({
       return
     }
     let cancelled = false
+    let handledFailure = false
     setError(null)
     setBuffering(false)
+    setFirstFrameMs(null)
+    setSeekMs(null)
+    seekStartedAt.current = null
+    manifestStartedAt.current = performance.now()
+    const failed = (detail: PlaybackError | null, canLower: boolean): void => {
+      if (cancelled || handledFailure) return
+      handledFailure = true
+      const expired = isExpiredMedia(detail)
+      if (expired && refreshExpiredMedia()) return
+      if (canLower || expired) {
+        const heights = [...new Set(data.qualities.map((q) => q.height))].sort((a, b) => b - a)
+        const lower = heights.find((h) => h < (currentHeight.current || heights[0]!))
+        if (lower !== undefined) {
+          currentHeight.current = lower
+          wantHeight.current = lower
+          setRetry((n) => n + 1)
+          return
+        }
+      }
+      setError(describePlaybackError(detail))
+    }
     void (async () => {
       try {
         await releasingPlayer.current
@@ -745,27 +786,14 @@ export function WatchPlayer({
           if (!cancelled) setBuffering(Boolean(event.buffering))
         })
         player.addEventListener('error', (event: { detail?: unknown }) => {
-          // shaka 的可恢复错误它自己会重试（例如某个分片 404 之后换 CDN）。
-          const detail = event.detail as { handled?: boolean } | undefined
-          if (cancelled || detail?.handled) return
-          // 这一档取不到就退一档。B 站的 1080P 分片偶尔会被 CDN 直接拒，
-          // 让用户自己去画质菜单里试是多余的；低一档几乎总能放。
-          const heights = [...new Set(data.qualities.map((q) => q.height))].sort((a, b) => b - a)
-          const lower = heights.find((h) => h < (currentHeight.current || heights[0]!))
-          if (lower !== undefined) {
-            // 先记下这一档，下一次失败才会继续往下退；
-            // 否则 load 在选轨之前就失败时会永远停在同一档来回重试。
-            currentHeight.current = lower
-            wantHeight.current = lower
-            setRetry((n) => n + 1)
-            return
-          }
-          setError(describePlaybackError(detail))
+          const detail = event.detail as PlaybackError | undefined
+          if (!detail?.handled) failed(detail ?? null, true)
         })
         // 缓冲目标放宽：分片要经本机代理去 CDN 取，默认 10 秒的余量
         // 遇到一段网络抖动就会断供，画面上就是「转圈 / 停顿」。
         player.configure?.({
           streaming: { bufferingGoal: 30, rebufferingGoal: 3, bufferBehind: 30 },
+          ...(wantHeight.current ? { abr: { restrictions: { maxHeight: wantHeight.current } } } : {}),
         })
         video.muted = true
         video.volume = 0
@@ -816,7 +844,7 @@ export function WatchPlayer({
         }
         setLoadedData(data)
       } catch (e) {
-        if (!cancelled) setError(describePlaybackError(e))
+        failed(e as PlaybackError | null, false)
       }
     })()
     return () => {
@@ -1259,7 +1287,17 @@ export function WatchPlayer({
     >
       <video
         ref={videoRef}
-        onLoadedData={() => { if (previousFrame.current) previousFrame.current.hidden = true }}
+        onLoadedData={() => {
+          if (previousFrame.current) previousFrame.current.hidden = true
+          if (manifestStartedAt.current === null) return
+          setFirstFrameMs(Math.round(performance.now() - manifestStartedAt.current))
+          manifestStartedAt.current = null
+        }}
+        onSeeked={() => {
+          if (seekStartedAt.current === null) return
+          setSeekMs(Math.round(performance.now() - seekStartedAt.current))
+          seekStartedAt.current = null
+        }}
         onTimeUpdate={(event) => {
           if (!playing || !autoplay || loopOne || sleep?.kind === 'end_of_track' || preloadPolicy === 'off') return
           const hasNext = data.pages.length > 1 && data.pages.at(-1)?.no !== data.current_page
@@ -1338,16 +1376,21 @@ export function WatchPlayer({
           ) : null}
         </div>
       ) : null}
-      {error && !forceEnded ? (
+      {error && !recovering && !forceEnded ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 px-6 text-center text-[13px] text-white">
           <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => recover(data.on_backup)}
-            className="t press mt-1 rounded-full border border-white/30 px-3 py-1 text-[12px] text-white hover:border-white/70"
-          >
-            重试
-          </button>
+          <div className="mt-1 flex gap-2">
+            <button type="button" onClick={() => recover(data.on_backup)}
+              className="t press rounded-full border border-white/30 px-3 py-1 text-[12px] hover:border-white/70">
+              从这里重试
+            </button>
+            {data.has_backup && (
+              <button type="button" onClick={() => recover(!data.on_backup)}
+                className="t press rounded-full border border-white/30 px-3 py-1 text-[12px] hover:border-white/70">
+                换线路
+              </button>
+            )}
+          </div>
           <button type="button" onClick={() => setStatsOn(true)} className="text-[12px] underline underline-offset-2">播放诊断</button>
         </div>
       ) : null}
@@ -1689,6 +1732,7 @@ export function WatchPlayer({
           playing={playing} onOpen={() => setStatsOn(true)}
           quality={`${qualityAuto ? '自动画质' : data.qualities.find((q) => q.id === activeId)?.label ?? '手动画质'} · ${data.on_backup ? '备用线路' : '主线路'}`}
           buffering={buffering} waitingForAudio={audioLoading} localAudio={!!localAudio} loading={!ready}
+          firstFrameMs={firstFrameMs} seekMs={seekMs}
           recovering={recovering} error={error} canSwitch={data.has_backup} lowerQuality={lowerQuality?.label}
           onSwitch={() => recover(!data.on_backup)} onLower={lower} onReload={() => recover(data.on_backup)}
           onClose={() => setStatsOn(false)} />
