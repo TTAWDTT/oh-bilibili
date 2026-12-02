@@ -320,7 +320,7 @@ pub(crate) mod tests {
                 .as_nanos(),
         ));
         std::fs::create_dir(&dir).unwrap();
-        let engine = Engine::new(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
         (engine, dir)
     }
 

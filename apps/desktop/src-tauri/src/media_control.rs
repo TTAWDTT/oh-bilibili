@@ -152,6 +152,7 @@ mod tests {
                 "key": "BVtestSeek", "title": "测试进度", "artist": "测试作者", "duration_ms": 90_000
             })).unwrap()]);
             let mut events = engine.subscribe();
+            let limit = Duration::from_secs(2);
             for (event, expected) in [
                 (MediaControlEvent::SetPosition(MediaPosition(Duration::from_secs(45))), 45_000),
                 (MediaControlEvent::SeekBy(SeekDirection::Forward, Duration::from_secs(5)), 50_000),
@@ -160,7 +161,7 @@ mod tests {
                 (MediaControlEvent::SeekBy(SeekDirection::Backward, Duration::from_secs(60)), 0),
             ] {
                 handle_event(event, engine.clone());
-                let snapshot = timeout(Duration::from_secs(2), async {
+                let snapshot = timeout(limit, async {
                     loop {
                         if let AppEvent::State { snapshot } = events.recv().await.unwrap() {
                             break snapshot;
@@ -170,6 +171,13 @@ mod tests {
                 assert_eq!(snapshot.position_ms, expected);
                 assert_eq!(snapshot.phase, "idle");
             }
+            timeout(limit, async {
+                while Arc::strong_count(&engine) > 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("媒体定位任务未结束");
             drop(engine);
             std::fs::remove_dir_all(dir).unwrap();
         });
@@ -258,7 +266,8 @@ mod tests {
             );
             drop(events);
             media.await.unwrap();
-            let _ = std::fs::remove_dir_all(dir);
+            drop(engine);
+            std::fs::remove_dir_all(dir).unwrap();
         });
     }
 }
