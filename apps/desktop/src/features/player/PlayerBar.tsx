@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AnchoredPanel, buttonAnchor, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { useAppStore } from '../../app/appStore'
 import { AddToPlaylistModal } from '../library/AddToPlaylist'
@@ -52,6 +52,22 @@ function RailToggle({
 }
 
 function TrackInfo({ track, quality }: { track: Track | null; quality: number | null }) {
+  const titleBox = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const box = titleBox.current
+    const text = box?.firstElementChild
+    if (!box || !text) return
+    const measure = () => {
+      const distance = Math.max(0, text.scrollWidth - box.clientWidth)
+      box.toggleAttribute('data-overflow', distance > 1)
+      box.style.setProperty('--title-travel', `-${distance}px`)
+      box.style.setProperty('--title-duration', `${Math.max(2, distance / 42)}s`)
+    }
+    const resize = new ResizeObserver(measure)
+    resize.observe(box)
+    resize.observe(text)
+    return () => resize.disconnect()
+  }, [track?.title])
   const page = usePlayerStore((state) => state.snapshot?.page)
   const setStage = useAppStore((state) => state.setStage)
   const playing = usePlayerStore((state) => state.snapshot?.phase === 'playing')
@@ -100,8 +116,8 @@ function TrackInfo({ track, quality }: { track: Track | null; quality: number | 
         ) : null}
       </button>
       <div className="min-w-0 flex-1">
-        <div className="bili-marquee truncate text-[14px] font-medium leading-tight text-[var(--text-1)]" title={track.title}>
-          {track.title}
+        <div ref={titleBox} className="bili-marquee truncate text-[14px] font-medium leading-tight text-[var(--text-1)]" title={track.title}>
+          <span>{track.title}</span>
         </div>
         <div className="mt-1 hidden items-center gap-2 md:flex">
           <span className="truncate text-[14px] text-[var(--text-2)]" title={subtitle}>
@@ -176,18 +192,18 @@ export function PlayerBar() {
   return (
     // 三等分列宽让控制区真正落在窗口中线，两侧对称才不会显得偏。
     /* 只裁横向：进度条的悬停时间标签要能露到播放条上方，不能被整条裁掉。 */
-    <section className="relative z-20 flex h-[64px] shrink-0 items-center gap-1.5 overflow-x-clip border-t border-hairline bg-[var(--panel)] px-3 md:grid md:grid-cols-[minmax(0,1fr)_minmax(220px,1fr)_minmax(0,1fr)] md:gap-3">
+    <section className="listening-bar relative z-20 flex h-[64px] shrink-0 items-center gap-1.5 overflow-x-clip border-t border-hairline bg-[var(--panel)] px-3 md:grid md:grid-cols-[minmax(0,1fr)_minmax(220px,1fr)_minmax(0,1fr)] md:gap-3">
       <AddToPlaylistModal track={track} open={adding} onClose={() => setAdding(false)} />
       <TrackInfo track={track} quality={snapshot?.quality_kbps ?? null} />
 
-      <div className="flex min-w-0 flex-col items-center gap-0">
+      <div className="listening-transport flex min-w-0 flex-col items-center gap-0">
         <Transport />
         <div className="hidden w-full md:block">
           <PlaybackProgress />
         </div>
       </div>
 
-      <div className="flex min-w-0 shrink-0 items-center justify-end gap-0.5 md:gap-1.5">
+      <div className="listening-tools flex min-w-0 shrink-0 items-center justify-end gap-0.5 md:gap-1.5">
         {track ? <ReactionButtons track={track} size={15} className="hidden 2xl:flex" /> : null}
         <span className="hidden items-center gap-2 md:flex">
           <SpeedButton />

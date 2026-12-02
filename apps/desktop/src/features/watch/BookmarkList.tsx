@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { toastDone, toastFailure } from '../../app/notice'
 import { formatTime } from '../../shared/lib/format'
+import { TimeMark } from '../../shared/ui/TimeMark'
 import { readPlayhead } from '../../shared/lib/playhead'
 import * as ipc from '../../shared/lib/ipc'
 import { noteMarkdown, parseBookmarks } from './bookmarkNotes'
@@ -77,7 +78,7 @@ export function BookmarkList({
                 onClick={() => onSeek(bookmark.at)}
                 className="t flex w-full items-baseline gap-2 rounded-[4px] px-2 py-1 text-left hover:bg-[var(--panel-alt)]"
               >
-                <span className="num shrink-0 text-[11px] text-[var(--accent)]">{formatTime(bookmark.at)}</span>
+                <TimeMark at={bookmark.at} page={bookmark.page} />
                 <span className="line-clamp-1 min-w-0 text-[12px] text-[var(--text-1)]">
                   {bookmark.remark || (pageCount > 1 ? `P${bookmark.page}` : '')}
                 </span>

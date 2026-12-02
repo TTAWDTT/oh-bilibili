@@ -33,7 +33,7 @@ export type View =
   | { kind: 'favs'; moments?: boolean }
   | AuthorRoute
   /** `page`/`atMs` 用于从弹幕引文直接落到那一分 P 的那一刻。 */
-  | { kind: 'watch'; track: Track; page?: number; atMs?: number; audioPaused?: boolean }
+  | { kind: 'watch'; track: Track; page?: number; atMs?: number; audioPaused?: boolean; startPaused?: boolean }
   | { kind: 'watchLater' }
   | { kind: 'seasonFollows' }
   | { kind: 'seasonFollow'; id: number }

@@ -179,12 +179,13 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     }
     case 'queue_move': {
       const from = str(args, 'from')
-      const to = str(args, 'to')
+      const to = args.to === null ? null : str(args, 'to')
       const i = state.keys.indexOf(from)
-      const j = state.keys.indexOf(to)
-      if (i >= 0 && j >= 0 && i !== j) {
-        const [moved] = state.keys.splice(i, 1)
-        if (moved) state.keys.splice(j, 0, moved)
+      if (i >= 0 && from !== to && (to === null || state.keys.includes(to))) {
+        const current = state.index === null ? null : state.keys[state.index]
+        state.keys.splice(i, 1)
+        state.keys.splice(to === null ? state.keys.length : state.keys.indexOf(to), 0, from)
+        if (current) state.index = state.keys.indexOf(current)
       }
       return queueView()
     }

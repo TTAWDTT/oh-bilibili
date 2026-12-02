@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LyricDoc, LyricLine, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { clamp } from '../../shared/lib/format'
@@ -11,21 +11,21 @@ import { useAppStore } from '../../app/appStore'
 import { usePlayerStore } from './playerStore'
 import { useSmoothIndex } from '../../shared/lib/useSmoothIndex'
 
-function ActiveLine({ line, nextAt }: { line: LyricLine; nextAt: number }) {
+function ActiveLine({ line, nextAt, pausedAt }: { line: LyricLine; nextAt: number; pausedAt: number | null }) {
   const fillRef = useRef<HTMLSpanElement | null>(null)
 
   useEffect(() => {
     let frame = 0
     const paint = (): void => {
       const end = Math.max(nextAt, line.at_ms + 800)
-      const progress = clamp((readPlayhead() - line.at_ms) / (end - line.at_ms), 0, 1)
+      const progress = clamp(((pausedAt ?? readPlayhead()) - line.at_ms) / (end - line.at_ms), 0, 1)
       const node = fillRef.current
       if (node) node.style.clipPath = `inset(0 ${(1 - progress) * 100}% 0 0)`
-      frame = requestAnimationFrame(paint)
+      if (pausedAt === null) frame = requestAnimationFrame(paint)
     }
-    frame = requestAnimationFrame(paint)
+    paint()
     return () => cancelAnimationFrame(frame)
-  }, [line.at_ms, nextAt])
+  }, [line.at_ms, nextAt, pausedAt])
 
   return (
     <span className="relative block">
@@ -61,7 +61,9 @@ export function LyricsView({ track }: { track: Track | null }) {
   const [nonce, setNonce] = useState(0)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const lineRefs = useRef<Array<HTMLDivElement | null>>([])
-  const [offset, setOffset] = useState(0)
+  const [following, setFollowing] = useState(true)
+  const resumeTimer = useRef(0)
+  const pausedAt = usePlayerStore(state => state.snapshot?.phase === 'playing' ? null : state.snapshot?.position_ms ?? 0)
   const key = track?.key ?? null
   const cid = usePlayerStore((state) => state.snapshot?.page?.cid)
 
@@ -106,23 +108,25 @@ export function LyricsView({ track }: { track: Track | null }) {
     }
   }, [key, cid, nonce])
 
-  const lineTimes = doc && doc.synced ? doc.lines.map((l) => l.at_ms) : EMPTY_TIMES
-  const active = useSmoothIndex(lineTimes, Boolean(doc && doc.synced))
+  const lineTimes = useMemo(() => doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc])
+  const active = useSmoothIndex(lineTimes, pausedAt)
+
+  useEffect(() => {
+    setFollowing(true)
+    return () => window.clearTimeout(resumeTimer.current)
+  }, [key, cid])
 
   useEffect(() => {
     const scroller = scrollerRef.current
-    if (!scroller) return
+    if (!scroller || !following) return
     let frame = 0
     // 量在帧回调里做：既不与 React 提交同帧布局，也能合并 ResizeObserver 的连续触发。
     const recalc = (): void => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         const line = lineRefs.current[active]
-        if (!line) {
-          setOffset(0)
-          return
-        }
-        setOffset(scroller.clientHeight * 0.42 - line.offsetTop - line.offsetHeight / 2)
+        if (line) scroller.scrollTo({ top: line.offsetTop - scroller.clientHeight * 0.42 + line.offsetHeight / 2,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
       })
     }
     recalc()
@@ -132,7 +136,7 @@ export function LyricsView({ track }: { track: Track | null }) {
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [active, doc])
+  }, [active, doc, following])
 
   if (loading) return <BiliLoader compact label="正在取歌词…" />
 
@@ -172,11 +176,12 @@ export function LyricsView({ track }: { track: Track | null }) {
         <span>歌词</span>
         <span>{doc.source}</span>
       </div>
-      <div ref={scrollerRef} className="selectable lyrics-mask min-h-0 flex-1 overflow-hidden px-5">
-        <div
-          className="t relative aspect-square"
-          style={{ transform: `translateY(${offset}px)` }}
-        >
+      <div ref={scrollerRef} data-lyrics-following={following} onWheel={() => {
+        setFollowing(false)
+        window.clearTimeout(resumeTimer.current)
+        resumeTimer.current = window.setTimeout(() => setFollowing(true), 3000)
+      }} className="selectable lyrics-mask relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">
+        <div className="pb-16 pt-6">
           {doc.lines.map((line, index) => {
             const next = doc.lines[index + 1]
             const nextAt = next ? next.at_ms : line.at_ms + 4000
@@ -189,16 +194,17 @@ export function LyricsView({ track }: { track: Track | null }) {
                 }}
                 className={isActive ? 'py-3' : 'py-2'}
               >
-                <button type="button" data-row="lyric"
+                  <button type="button" data-row="lyric" aria-current={isActive ? 'time' : undefined}
                     onClick={(event) => {
                       const selection = window.getSelection()
                       if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
+                      setFollowing(true)
                       void seek(line.at_ms)
                     }}
                     className="t w-full text-center" tabIndex={-1}>
                   {isActive ? (
                     <span className="block text-[22px] font-medium leading-[1.5] tracking-[-0.01em] text-[var(--text-1)]">
-                      <ActiveLine line={line} nextAt={nextAt} />
+                      <ActiveLine line={line} nextAt={nextAt} pausedAt={pausedAt} />
                     </span>
                   ) : (
                     <span className="t block text-[14px] leading-[1.6] text-[var(--text-3)] hover:text-[var(--text-2)]">

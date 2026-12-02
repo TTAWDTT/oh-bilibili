@@ -48,19 +48,26 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
     if ((!text.trim() && !image) || sending.current.has(peer.mid)) return
     sending.current.add(peer.mid)
     update(peer.mid, { sending: true, error: null })
-    try {
-      const message = image ? await ipc.sendDirectImage(peer.mid, image) : await ipc.sendDirectText(peer.mid, text.trim())
-      received(message)
-      const unread = sessions.items.find((item) => item.mid === peer.mid)?.unread ?? 0
-      sessions.addLatest({ ...peer, preview: message.text, at: message.at, unread })
-      update(peer.mid, { ...(image ? { image: null } : { text: '' }), sending: false, error: null })
-    } catch (cause) {
-      const failure = toWireError(cause)
-      if (failure.class === 'needs_login') useAppStore.getState().setAuthOpen(true)
-      update(peer.mid, { error: failure.message, sending: false })
-    } finally {
-      sending.current.delete(peer.mid)
+    const parts = [
+      ...(image ? [{ label: '图片', submit: () => ipc.sendDirectImage(peer.mid, image), clear: { image: null } }] : []),
+      ...(text.trim() ? [{ label: '文字', submit: () => ipc.sendDirectText(peer.mid, text.trim()), clear: { text: '' } }] : []),
+    ]
+    const errors: string[] = []
+    for (const part of parts) {
+      try {
+        const message = await part.submit()
+        received(message)
+        const unread = sessions.items.find(item => item.mid === peer.mid)?.unread ?? 0
+        sessions.addLatest({ ...peer, preview: message.text, at: message.at, unread })
+        update(peer.mid, part.clear)
+      } catch (cause) {
+        const failure = toWireError(cause)
+        if (failure.class === 'needs_login') useAppStore.getState().setAuthOpen(true)
+        errors.push(part.label + '未发送：' + failure.message)
+      }
     }
+    update(peer.mid, { sending: false, error: errors.join('；') || null })
+    sending.current.delete(peer.mid)
   }
 
   return (

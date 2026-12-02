@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Chapter } from '../../shared/lib/chapters'
 import { chaptersFrom } from '../../shared/lib/chapters'
-import { formatTime } from '../../shared/lib/format'
+import { TimeMark } from '../../shared/ui/TimeMark'
 import { readPlayhead } from '../../shared/lib/playhead'
 
 /**
@@ -57,13 +57,7 @@ export function ChapterList({
                     on ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--panel-alt)]'
                   }`}
                 >
-                  <span
-                    className={`num shrink-0 text-[11px] ${
-                      on ? 'text-[var(--accent)]' : 'text-[var(--text-3)]'
-                    }`}
-                  >
-                    {formatTime(chapter.at)}
-                  </span>
+                  <TimeMark at={chapter.at} current={on} />
                   <span
                     className={`line-clamp-1 min-w-0 text-[12px] ${
                       on ? 'text-[var(--accent)]' : 'text-[var(--text-1)]'

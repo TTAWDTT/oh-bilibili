@@ -1,4 +1,5 @@
 import { useShortcutLabel } from '../settings/shortcutSettings'
+import { TimeMark } from '../../shared/ui/TimeMark'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -651,9 +652,9 @@ export function WatchInfo({
                   closeNote()
                   onSeekPage(bookmark.at, bookmark.page)
                 }}
-                className="t press rounded-[4px] bg-[var(--accent-soft)] px-2 py-0.5 text-[12px] text-[var(--accent)] hover:bg-[color-mix(in_oklab,var(--accent)_18%,white)]"
+                className="t press"
               >
-                {bookmark.label}
+                <TimeMark at={bookmark.at} page={bookmark.page}>{bookmark.label}</TimeMark>
               </button>
             ))}
           </div>

@@ -7,6 +7,8 @@ import { useEffect, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { formatTime } from '../../shared/lib/format'
+import { TimeMark, timeMarkLabel } from '../../shared/ui/TimeMark'
+import { usePlayerStore } from '../player/playerStore'
 import { saveScreenshot } from '../../shared/lib/ipc'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -66,10 +68,14 @@ function HighlightsView() {
       detail="观看视频时，在书签旁点「收藏名场面」。" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />}
     <div className="grid grid-cols-[repeat(auto-fill,minmax(min(216px,100%),1fr))] gap-x-4 gap-y-6">
       {items.map((card) => <article key={card.id} className="min-w-0">
-        <button type="button" data-focus-id={card.id} className="group block w-full text-left" onClick={() => navigate({ kind: 'watch', track: card.track, page: card.page, atMs: card.atMs }, undefined, card.id)}>
+        <button type="button" data-focus-id={card.id} className="group block w-full text-left" onClick={() => {
+          navigate({ kind: 'watch', track: card.track, page: card.page, atMs: card.atMs,
+            startPaused: usePlayerStore.getState().snapshot?.phase === 'paused' }, undefined, card.id)
+          toastDone(`前往 ${timeMarkLabel(card.atMs, card.page)}`)
+        }}>
           <span className="relative block overflow-hidden rounded-[6px] bg-[var(--panel-alt)]">
             <img src={card.thumbnail} alt="" loading="lazy" className="aspect-video w-full object-contain" />
-            <span className="num absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 text-[11px] text-white">P{card.page} · {formatTime(card.atMs)}</span>
+            <span className="absolute bottom-1.5 right-1.5"><TimeMark at={card.atMs} page={card.page}>P{card.page} · {formatTime(card.atMs)}</TimeMark></span>
           </span>
           <span className="mt-1.5 line-clamp-2 text-[14px] text-[var(--text-1)] group-hover:text-[var(--accent)]">{card.title}</span>
         </button>

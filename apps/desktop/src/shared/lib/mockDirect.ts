@@ -7,6 +7,7 @@ const threads = new Map<number, Thread>()
 let owner: number | null = null
 let nextId = 1000
 let failSend = import.meta.env.DEV && new URLSearchParams(window.location.search).has('failDirectSendOnce')
+let failText = import.meta.env.DEV && new URLSearchParams(window.location.search).has('failDirectTextOnce')
 const recallSample = import.meta.env.DEV && new URLSearchParams(window.location.search).has('directRecall')
 let firstAck = true
 let deliveredRecall = false
@@ -76,8 +77,9 @@ export function mockDirectAck(mid: number, seqno: string) {
 
 export function mockSendDirect(mid: number, text: string, image: string | null = null) {
   const all = conversations()
-  if (failSend) {
+  if (failSend || (failText && !image)) {
     failSend = false
+    failText = false
     throw fail('input', '这条私信未发出，请重试。')
   }
   const source = CATALOG.find((track) => track.up_mid === mid)

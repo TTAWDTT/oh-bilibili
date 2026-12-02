@@ -961,7 +961,7 @@ wait "$downloader"
 
         engine.persist_history_progress();
         engine
-            .queue_move(queued[1].key.as_opaque(), local.key.as_opaque())
+            .queue_move(queued[1].key.as_opaque(), Some(local.key.as_opaque()))
             .unwrap();
         let saved_queue: serde_json::Value =
             serde_json::from_str(&engine.library.load_queue().unwrap().unwrap()).unwrap();
@@ -1845,7 +1845,7 @@ mod queue_restore_tests {
         let engine = Engine::new(&db).unwrap();
         let before = engine.snapshot();
         let reordered = engine
-            .queue_move(c.key.as_opaque(), b.key.as_opaque())
+            .queue_move(c.key.as_opaque(), Some(b.key.as_opaque()))
             .unwrap();
         let after = engine.snapshot();
         let persisted = saved.persisted();
@@ -1862,6 +1862,25 @@ mod queue_restore_tests {
         assert_eq!(after.track.as_ref(), Some(&a));
         assert_eq!(after.position_ms, 65_000);
         assert_eq!(restarted.track, Some(a));
+        assert_eq!(restarted.position_ms, 65_000);
+    }
+
+    #[test]
+    fn 当前曲目移到队尾后重启仍从原处续播() {
+        let first = track("BV1");
+        let second = track("BV2");
+        let third = track("BV3");
+        let saved = SavedQueue::new(&[first.clone(), second.clone(), third.clone()]);
+        let db = saved.db();
+        let engine = Engine::new(&db).unwrap();
+
+        let reordered = engine.queue_move(first.key.as_opaque(), None).unwrap();
+        assert_eq!(reordered.items, [second, third, first.clone()]);
+        assert_eq!(reordered.index, Some(2));
+        drop(engine);
+
+        let restarted = Engine::new(&db).unwrap().snapshot();
+        assert_eq!(restarted.track, Some(first));
         assert_eq!(restarted.position_ms, 65_000);
     }
 
@@ -4692,15 +4711,16 @@ impl Engine {
     }
 
     /// 队列内重排。`from` 与 `to` 都是条目身份，不是下标，所以重排后光标不会错位。
-    pub fn queue_move(&self, from: &str, to: &str) -> Result<QueueView, WireError> {
+    pub fn queue_move(&self, from: &str, to: Option<&str>) -> Result<QueueView, WireError> {
         let mut queue = lock(&self.queue);
         let from_id = queue
             .entry_id_of(from)
             .ok_or_else(|| WireError::input("from", "这一项不在队列里"))?;
-        let to_id = queue
-            .entry_id_of(to)
-            .ok_or_else(|| WireError::input("to", "目标项不在队列里"))?;
-        queue.move_entry(from_id, Some(to_id));
+        let before = to.map(|key| queue.entry_id_of(key)
+            .ok_or_else(|| WireError::input("to", "目标项不在队列里"))).transpose()?;
+        if before != Some(from_id) {
+            queue.move_entry(from_id, before);
+        }
         drop(queue);
         self.persist_queue();
         let queue = lock(&self.queue);

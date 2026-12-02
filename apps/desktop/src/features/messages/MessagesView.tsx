@@ -225,7 +225,7 @@ export function MessagesView({ view }: { view: Extract<View, { kind: 'messages' 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--ga0)]">
       <header className="shrink-0 border-b border-[var(--line)] bg-[var(--panel)] pt-5">
-        <div className={`messages-header-content ${kind === 'direct' ? 'mx-auto w-full max-w-[1120px] px-4 md:px-6' : CONTENT}`}>
+        <div className="messages-header-content mx-auto w-full max-w-[1120px] px-4 md:px-6">
           <div className="flex items-center gap-2">
             {fromAuthor && <button type="button" onClick={goBack} aria-label="返回个人空间" title="返回个人空间"
               className="press rounded p-1 hover:bg-[var(--ga0)]"><Icon name="chevronLeft" size={18} /></button>}

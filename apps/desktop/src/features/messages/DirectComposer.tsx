@@ -51,7 +51,18 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
         onClick={() => onChange({ image: null, error: null })}><Icon name="close" size={16} /></button>
     </div>}
     <textarea ref={input} aria-label={`给${peer.name}发私信`} placeholder="写私信…" rows={2} readOnly={value.sending}
-      value={value.text} onChange={(e) => onChange({ text: e.target.value, error: null })} />
+      value={value.text} onChange={(e) => onChange({ text: e.target.value, error: null })}
+      onPaste={event => {
+        const file = Array.from(event.clipboardData.files).find(item => item.type.startsWith('image/'))
+        if (!file || value.sending) return
+        event.preventDefault()
+        selectImage(file)
+      }}
+      onKeyDown={event => {
+        if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        event.preventDefault()
+        if (!event.repeat) onSend()
+      }} />
     <div className="dm-compose-actions">
       <button type="button" className="dm-icon" aria-label="选择表情" title="选择表情" aria-expanded={showEmotes}
         disabled={value.sending} onClick={() => setShowEmotes(!showEmotes)}><Icon name="emoji" size={19} /></button>
@@ -66,7 +77,7 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
         onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) selectImage(file) }} />
       {value.error && <p role="alert" className="dm-error">{value.error}</p>}
       <button type="submit" className="dm-send" disabled={value.sending || (!value.image && !value.text.trim())}>
-        {value.sending ? '发送中…' : value.image ? '发送图片' : '发送'}
+        {value.sending ? '发送中…' : value.image && !value.text.trim() ? '发送图片' : '发送'}
       </button>
     </div>
   </form>

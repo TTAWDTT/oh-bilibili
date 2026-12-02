@@ -4,7 +4,7 @@ import { formatCount } from '../../shared/lib/format'
 import { partColor } from '../../shared/lib/biliParts'
 import { FavPicker } from '../library/FavPicker'
 import { useReactionStore } from '../reactions/reactionStore'
-import { CardActions } from './CardActions'
+import { CardActions, type CardMenuAction } from './CardActions'
 import { CardDanmaku } from './CardDanmaku'
 import { TrackDirectory } from './TrackDirectory'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -81,7 +81,7 @@ type ContentGridProps = {
   ranked?: boolean
   pinnedKey?: string | undefined
   /** 额外动作（比如「从收藏夹移出」），渲染在动作行末尾。 */
-  extraAction?: (track: Track) => React.ReactNode
+  extraAction?: (track: Track) => CardMenuAction
   /** 已看进度 0~1。历史页用它画封面底部那条进度，没有就不画。 */
   progress?: (track: Track) => number | null
   /** 卡片推荐语，渲染在 UP 主下面一行。入站必刷用它，其它页面不传。 */
@@ -122,7 +122,7 @@ type CardProps = {
   noteText: string | null
   highlight: string | undefined
   confirming: boolean
-  extra: React.ReactNode
+  extra: CardMenuAction | undefined
   onOpen: (track: Track) => void
   onPlay: (index: number) => void
   onCoin: (track: Track) => void
@@ -438,7 +438,7 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
               noteText={note?.(track) ?? null}
               highlight={highlight}
               confirming={confirming === track.key}
-              extra={extraAction ? extraAction(track) : null}
+              extra={extraAction?.(track)}
               onOpen={onOpen}
               onPlay={onPlay}
               onCoin={onCoin}

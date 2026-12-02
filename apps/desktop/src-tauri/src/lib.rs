@@ -842,9 +842,9 @@ fn queue_restore_progress(engine: tauri::State<'_, Arc<Engine>>) -> Option<(usiz
 fn queue_move(
     engine: tauri::State<'_, Arc<Engine>>,
     from: String,
-    to: String,
+    to: Option<String>,
 ) -> Result<QueueView, WireError> {
-    engine.queue_move(&from, &to)
+    engine.queue_move(&from, to.as_deref())
 }
 
 #[tauri::command(rename_all = "snake_case")]

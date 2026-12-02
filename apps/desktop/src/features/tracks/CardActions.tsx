@@ -6,6 +6,8 @@ import { Icon } from '../../shared/ui/Icon'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import type { Track } from '../../shared/lib/contract'
 
+export type CardMenuAction = { label: string; onSelect: () => void }
+
 function MenuItem({
   icon,
   label,
@@ -52,7 +54,7 @@ export function CardActions({
   onCoin: () => void
   onFav: (faved: boolean) => void
   onLater: () => void
-  extraAction?: React.ReactNode
+  extraAction?: CardMenuAction | undefined
 }) {
   const liked = useReactionStore((st) => st.liked[track.key] ?? false)
   const faved = useReactionStore((st) => st.faved[track.key] ?? false)
@@ -178,7 +180,10 @@ export function CardActions({
               variant="menu"
               onInvoke={() => setMoreOpen(false)}
             />
-            {extraAction ? <div className="border-t border-white/10">{extraAction}</div> : null}
+            {extraAction && <div className="border-t border-white/10">
+              <MenuItem icon={<Icon name="close" size={13} />} label={extraAction.label}
+                onSelect={() => { setMoreOpen(false); extraAction.onSelect() }} />
+            </div>}
           </div>
         ) : null}
       </div>

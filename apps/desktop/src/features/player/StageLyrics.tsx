@@ -138,13 +138,13 @@ export function StageLyrics({
                 setFollowing(true)
               }}
               className={[
-                't block min-h-9 w-full rounded-[6px] px-3 py-1.5 text-left leading-[1.55]',
+                't block min-h-9 w-full rounded-[6px] px-3 py-1.5 text-left text-[20px] leading-[1.55]',
                 current
-                  ? 'text-[24px] font-semibold text-[var(--text-1)]'
-                  : 'text-[16px] text-[var(--text-3)] hover:bg-[var(--panel)]/55 hover:text-[var(--text-2)]',
+                  ? 'text-[var(--text-1)]'
+                  : 'text-[var(--text-3)] hover:bg-[var(--panel)]/55 hover:text-[var(--text-2)]',
               ].join(' ')}
             >
-              {line.text}
+              <span className={`block origin-left transition-transform duration-200 motion-reduce:transition-none ${current ? 'scale-100' : 'scale-[.84]'}`}>{line.text}</span>
             </button>
           )
         })}

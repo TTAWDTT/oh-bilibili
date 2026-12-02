@@ -1609,6 +1609,9 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
     case 'inbox_tags': {
       const key = str(args, 'key')
+      if (import.meta.env.DEV && key === 'BV1xx411c7mD' && new URLSearchParams(location.search).has('inboxHoldFirstTag')) {
+        await new Promise(resolve => window.addEventListener('preview-inbox-release-tag', resolve, { once: true }))
+      }
       const track = findTrack(key)
       const season = key === 'BV1xx411c7mD' ? mockSeasonOf(key) : null
       return { category: track?.tname ?? (season ? '音乐' : '生活'), season: season && { id: season.id, title: season.title } }

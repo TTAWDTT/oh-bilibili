@@ -7,18 +7,18 @@ import { readPlayhead } from './playhead'
  * 原来直接订阅 snapshot.position_ms：后端每 200ms 推一次，整个歌词列表
  * 每秒重渲染 5 次，而真正变化的只有「当前行」这一个整数。
  */
-export function useSmoothIndex(times: readonly number[], enabled: boolean): number {
+export function useSmoothIndex(times: readonly number[], pausedAt: number | null): number {
   const [index, setIndex] = useState(-1)
 
   useEffect(() => {
-    if (!enabled || times.length === 0) {
+    if (times.length === 0) {
       setIndex(-1)
       return
     }
     let raf = 0
     let last = -2
     const tick = (): void => {
-      const ms = readPlayhead()
+      const ms = pausedAt ?? readPlayhead()
       let idx = -1
       for (let i = 0; i < times.length; i += 1) {
         const at = times[i]
@@ -30,11 +30,11 @@ export function useSmoothIndex(times: readonly number[], enabled: boolean): numb
         last = idx
         setIndex(idx)
       }
-      raf = requestAnimationFrame(tick)
+      if (pausedAt === null) raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
+    tick()
     return () => cancelAnimationFrame(raf)
-  }, [times, enabled])
+  }, [times, pausedAt])
 
   return index
 }

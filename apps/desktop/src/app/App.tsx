@@ -138,6 +138,7 @@ function CurrentView({ view }: { view: View }) {
         <WatchView
           key={`${view.track.key}:${view.page ?? ''}:${view.atMs ?? ''}`}
           track={view.track}
+          startPaused={view.startPaused ?? false}
           {...(view.page !== undefined ? { page: view.page } : {})}
           {...(view.atMs !== undefined ? { atMs: view.atMs } : {})}
           {...(view.audioPaused !== undefined ? { audioPaused: view.audioPaused } : {})}
