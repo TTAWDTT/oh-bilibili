@@ -107,9 +107,9 @@ export function Sidebar() {
         aria-label={label}
         title={collapsed ? label : undefined}
         className={[
-          'bili-sidebar-row bili-nav-item bili-icon-btn t relative h-9 rounded-lg text-[14px]',
+          'bili-sidebar-row bili-nav-item navigation-row bili-icon-btn t relative h-9 rounded-lg text-[14px]',
           active
-            ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
+            ? 'font-semibold'
             : 'text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]',
         ].join(' ')}
       >
@@ -133,7 +133,7 @@ export function Sidebar() {
       data-collapsed={collapsed}
       data-toggled={toggledIn === mode}
       className={[
-        'bili-sidebar h-full shrink-0 flex-col gap-5 overflow-x-hidden overflow-y-auto border-r border-hairline bg-[var(--panel)] px-2 py-4',
+        'bili-sidebar h-full shrink-0 flex-col gap-5 overflow-x-hidden overflow-y-auto border-r border-hairline bg-[var(--ga0)] px-2 py-4',
         // 观看页在中等宽度先让出这一栏：播放器控制条在 768 加上侧栏会被裁。
         onWatch ? 'hidden lg:flex' : 'hidden md:flex',
       ].join(' ')}
@@ -143,14 +143,14 @@ export function Sidebar() {
           {group.title && (
             <h2 aria-hidden={collapsed} className="relative mx-2 mb-1 flex h-6 items-center text-[12px] font-semibold text-[var(--text-2)]">
               <span className="absolute inset-x-0 border-t border-hairline" />
-              <span className="bili-sidebar-label relative bg-[var(--panel)] pr-2">{group.title}</span>
+              <span className="bili-sidebar-label relative bg-[var(--ga0)] pr-2">{group.title}</span>
             </h2>
           )}
           {group.items.map((entry) => item(entry, entry.view.kind === 'messages' ? unread : entry.view.kind === 'seasonFollows' ? newCount : 0))}
         </div>
       ))}
       {/* 设置与收起键钉在底部：收起之后条目变窄但数量不变，靠滚动才能碰到它们就没法展开了。 */}
-      <div className="sticky bottom-0 mt-auto flex flex-col gap-0.5 bg-[var(--panel)] pt-1">
+      <div className="sticky bottom-0 mt-auto flex flex-col gap-0.5 bg-[var(--ga0)] pt-1">
         {item(PERSONAL_NAV.settings)}
         <button
           type="button"

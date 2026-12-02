@@ -520,11 +520,17 @@
   text-align: start;
 }
 
-.bili-nav-item[aria-current="page"]::before {
+.navigation-row { position: relative; }
+.navigation-row:where(:not(:disabled)):hover { background-color: var(--panel-hover); }
+.navigation-row:is([aria-current], [aria-pressed="true"]) {
+  background-color: var(--accent-soft);
+  color: var(--accent-strong-hover);
+}
+.navigation-row:disabled[aria-current] { opacity: 1; }
+.navigation-row:is([aria-current], [aria-pressed="true"])::before {
   position: absolute;
   inset-inline-start: 0;
-  top: 10px;
-  bottom: 10px;
+  inset-block: 22%;
   width: 3px;
   border-radius: 2px;
   background: var(--accent-strong);

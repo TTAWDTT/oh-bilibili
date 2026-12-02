@@ -129,23 +129,18 @@ export function PageList({
                   aria-pressed={active}
                   onClick={() => onPage(page.no)}
                   title={page.title}
-                  className={`t relative flex w-full items-start gap-2 rounded-[4px] px-2 py-1.5 text-left ${
-                    active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--panel-alt)]'
-                  }`}
+                  className="navigation-row t flex w-full items-start gap-2 rounded-[6px] px-2 py-1.5 text-left"
                 >
-                  {active ? (
-                    <span className="absolute inset-y-1.5 left-0 w-[2px] rounded-full bg-[var(--accent)]" />
-                  ) : null}
                   <span
                     className={`num w-6 shrink-0 pt-0.5 text-[11px] ${
-                      active ? 'text-[var(--accent)]' : 'text-[var(--text-3)]'
+                      active ? '' : 'text-[var(--text-3)]'
                     }`}
                   >
                     P{page.no}
                   </span>
                   <span
-                    className={`line-clamp-2 min-w-0 flex-1 text-[12px] leading-[1.4] ${
-                      active ? 'text-[var(--accent)]' : 'text-[var(--text-1)]'
+                    className={`line-clamp-2 min-w-0 flex-1 text-[13px] leading-[1.4] ${
+                      active ? 'font-semibold' : 'text-[var(--text-1)]'
                     }`}
                   >
                     {page.title || `第 ${page.no} P`}

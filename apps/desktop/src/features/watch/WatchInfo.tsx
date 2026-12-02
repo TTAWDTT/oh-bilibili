@@ -122,36 +122,23 @@ export function WatchHead({
   onListen: (atMs: number) => void
 }) {
   const page = data.pages.find((entry) => entry.no === currentPage)
+  const partTitle = page?.title.trim()
   return (
     <div className="watch-head">
-      <div className="flex items-start gap-2">
-        <h1
-          className="selectable min-w-0 flex-1 text-[19px] leading-snug font-semibold md:text-[22px] text-[var(--text-1)]"
-          title={track.title}
-        >
-          {track.title}
-        </h1>
-        <button
-          type="button"
-          onClick={() => onListen(Math.round(readPlayhead()))}
-          className="t press mt-0.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-2)] hover:bg-[var(--panel-alt)] hover:text-[var(--accent)]"
-        >
-          <Icon name="headphones" size={14} /> 听视频
-        </button>
-      </div>
-
-      {data.pages.length > 1 && page ? (
-        <div className="mt-1 flex min-w-0 items-baseline gap-2 text-[13px] text-[var(--text-2)]">
-          <span className="num shrink-0 rounded-[3px] bg-[var(--accent-soft)] px-1.5 leading-[20px] text-[var(--accent)]">
-            P{currentPage}
-          </span>
-          <span className="truncate" title={page.title}>
-            {page.title || `第 ${currentPage} P`}
-          </span>
-        </div>
-      ) : null}
+      <h1
+        className="selectable text-[19px] leading-snug font-semibold md:text-[21px] text-[var(--text-1)]"
+        title={track.title}
+      >
+        {track.title}
+      </h1>
 
       <div className="watch-head-stats">
+        {data.pages.length > 1 && page ? (
+          <span className="inline-flex max-w-full items-baseline gap-1.5">
+            <span className="num shrink-0 rounded bg-[var(--accent-soft)] px-1.5 text-[var(--accent-strong-hover)]">P{page.no}</span>
+            {partTitle && partTitle !== track.title.trim() && <span className="truncate" title={partTitle}>{partTitle}</span>}
+          </span>
+        ) : null}
         <span className="num"><Icon name="play" size={13} />{formatCount(data.stats.views)} 播放</span>
         <span className="num"><Icon name="danmaku" size={14} />{formatCount(data.stats.danmaku)} 弹幕</span>
         <button
@@ -184,6 +171,10 @@ export function WatchHead({
           className="num rounded-[3px] px-1.5 leading-[18px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
         >
           {track.key}
+        </button>
+        <button type="button" className="watch-listen-button t"
+          onClick={() => onListen(Math.round(readPlayhead()))}>
+          <Icon name="headphones" size={14} /> 听视频
         </button>
       </div>
 
