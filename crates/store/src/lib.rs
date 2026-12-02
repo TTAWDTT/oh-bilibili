@@ -4,12 +4,17 @@
 //! schema 版本用 `PRAGMA user_version`，迁移只追加。
 
 use std::path::Path;
+use std::time::Duration;
 use std::sync::Mutex;
 
 use bilimusic_model::{Millis, PageCursor, Track, TrackId, TrackKey};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
-pub const SCHEMA_VERSION: i64 = 9;
+mod recovery;
+mod watch_progress;
+pub use watch_progress::{WatchPart, WatchProgress};
+
+pub const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, serde::Serialize)]
 pub struct HistoryEntry {
@@ -34,6 +39,8 @@ pub struct SearchHistoryDownload {
 pub enum StoreError {
     #[error("数据库错误：{0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("数据库文件错误：{0}")]
+    Io(#[from] std::io::Error),
     #[error("数据不合法：{0}")]
     Invalid(String),
 }
@@ -119,6 +126,7 @@ impl Library {
     }
 
     fn from_connection(conn: Connection) -> Result<Library> {
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let library = Library {
@@ -129,9 +137,9 @@ impl Library {
     }
 
     fn migrate(&self) -> Result<()> {
-        let mut conn = self.conn.lock().expect("数据库连接被毒化");
+        let mut conn = self.connection()?;
         loop {
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
             if version >= SCHEMA_VERSION {
                 return Ok(());
@@ -147,8 +155,12 @@ impl Library {
         }
     }
 
+    fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| StoreError::Invalid("数据库连接已中断".into()))
+    }
+
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        let conn = self.conn.lock().expect("数据库连接被毒化");
+        let conn = self.connection()?;
         Ok(f(&conn)?)
     }
 
@@ -375,7 +387,7 @@ impl Library {
             let rows = stmt.query_map(params![playlist_id], |r| r.get(0))?;
             rows.collect()
         })?;
-        let conn = self.conn.lock().expect("数据库连接被毒化");
+        let conn = self.connection()?;
         for (i, id) in ids.iter().enumerate() {
             conn.execute(
                 "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
@@ -390,8 +402,9 @@ impl Library {
         &self, track_id: TrackId, position_ms: u64, page: Option<(u32, u64)>,
     ) -> Result<()> {
         let (page_no, duration) = page.unzip();
-        self.with(|conn| {
-            conn.execute(
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        tx.execute(
                 // 同一 P 重开先报 0，保留旧断点；换 P 时断点从新 P 的位置算。
                 "INSERT INTO history (track_id, played_at, position_ms, page_no, page_duration_ms) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(track_id) DO UPDATE SET
@@ -404,9 +417,19 @@ impl Library {
                      ELSE history.position_ms
                    END",
                 params![track_id.0, now_ms(), position_ms as i64, page_no, duration.map(|ms| ms as i64)],
+        )?;
+        if let Some((page, duration)) = page {
+            tx.execute(
+                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms)
+                 SELECT provider_key, ?2, ?3, ?4 FROM tracks WHERE id = ?1
+                 ON CONFLICT(provider_key, page) DO UPDATE SET
+                   position_ms = CASE WHEN excluded.position_ms > 0 THEN excluded.position_ms ELSE watch_parts.position_ms END,
+                   duration_ms = excluded.duration_ms",
+                params![track_id.0, page, position_ms as i64, duration as i64],
             )?;
-            Ok(())
-        })
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// 只更新已存在的那条历史的位置，不新增行。
@@ -416,15 +439,23 @@ impl Library {
         &self, provider_key: &str, position_ms: u64, page: Option<(u32, u64)>,
     ) -> Result<()> {
         let (page_no, duration) = page.unzip();
-        self.with(|conn| {
-            conn.execute(
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
                 "UPDATE history SET position_ms = ?2,
                    page_no = coalesce(?3, page_no), page_duration_ms = coalesce(?4, page_duration_ms)
                  WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)",
                 params![provider_key, position_ms as i64, page_no, duration.map(|ms| ms as i64)],
+        )?;
+        if let Some((page, duration)) = page.filter(|_| updated > 0) {
+            tx.execute(
+                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(provider_key, page) DO UPDATE SET position_ms = excluded.position_ms, duration_ms = excluded.duration_ms",
+                params![provider_key, page, position_ms as i64, duration as i64],
             )?;
-            Ok(())
-        })
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn history(&self, limit: u32) -> Result<Vec<Track>> {
@@ -443,18 +474,25 @@ impl Library {
 
     /// 删掉某首歌的全部历史记录。
     pub fn delete_history(&self, provider_key: &str) -> Result<usize> {
-        self.with(|conn| {
-            let n = conn.execute(
-                "DELETE FROM history WHERE track_id IN (SELECT id FROM tracks WHERE provider_key = ?1)",
-                params![provider_key],
-            )?;
-            Ok(n)
-        })
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [provider_key])?;
+        let count = tx.execute(
+            "DELETE FROM history WHERE track_id IN (SELECT id FROM tracks WHERE provider_key = ?1)",
+            [provider_key],
+        )?;
+        tx.commit()?;
+        Ok(count)
     }
 
     /// 清空全部历史。
     pub fn clear_history(&self) -> Result<usize> {
-        self.with(|conn| Ok(conn.execute("DELETE FROM history", [])?))
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM watch_parts", [])?;
+        let count = tx.execute("DELETE FROM history", [])?;
+        tx.commit()?;
+        Ok(count)
     }
 
     /// 带播放时间的历史。前端要按「今天 / 昨天 / 更早」分组，得知道每条什么时候播的。
@@ -774,7 +812,7 @@ impl Library {
     }
 
     pub fn rekey_download(&self, from: &str, to: &str) -> Result<()> {
-        let mut conn = self.conn.lock().expect("数据库连接被毒化");
+        let mut conn = self.connection()?;
         let tx = conn.transaction()?;
         let source: i64 = tx.query_row(
             "SELECT id FROM tracks WHERE provider_key = ?1",
@@ -901,7 +939,7 @@ impl Migration {
 }
 
 /// 只追加。已经发布的迁移不许改，改了会让老用户的库停在半路。
-const MIGRATIONS: [Migration; 9] = [
+const MIGRATIONS: [Migration; 10] = [
     Migration::Sql(
         r#"
 CREATE TABLE tracks (
@@ -1030,6 +1068,21 @@ WHEN NEW.position_ms > 0 AND (OLD.position_ms <= 0 OR OLD.page_no IS NOT NEW.pag
   INSERT OR IGNORE INTO heard_parts VALUES (NEW.track_id, coalesce(NEW.page_no, 1));
 END;
 "#),
+    Migration::Sql(r#"
+CREATE TABLE watch_parts (
+  provider_key TEXT NOT NULL,
+  page INTEGER NOT NULL,
+  position_ms INTEGER NOT NULL,
+  duration_ms INTEGER,
+  finished INTEGER NOT NULL DEFAULT 0,
+  last_page INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (provider_key, page)
+);
+
+INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms)
+  SELECT t.provider_key, h.page_no, h.position_ms, h.page_duration_ms
+  FROM history h JOIN tracks t ON t.id = h.track_id WHERE h.page_no IS NOT NULL;
+"#),
 ];
 
 fn complete_v4_track_metadata(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -1093,6 +1146,102 @@ mod tests {
         assert_eq!((history.page, history.position_ms), (Some(2), 45_000));
         let local = rows.iter().find(|row| row.track.key == track("local").key).unwrap();
         assert!(local.downloaded && !local.in_history);
+        Ok(())
+    }
+
+    #[test]
+    fn 旧分集断点迁移后互不覆盖并随历史删除() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("library.sqlite");
+        let old = migration_fixture(&path, 9);
+        old.execute("UPDATE history SET page_no = 2, position_ms = 12000, page_duration_ms = 48000", [])?;
+        drop(old);
+
+        let library = Library::open(&path)?;
+        let key = String::from("BVlegacy");
+        let legacy = serde_json::from_str(r#"{
+            "BVlegacy": {"last_page":1, "parts":[
+                {"page":1, "position_ms":8000, "duration_ms":31000, "finished":false},
+                {"page":2, "position_ms":9000, "duration_ms":44000, "finished":false}
+            ]},
+            "BVorphan": {"last_page":3, "parts":[
+                {"page":3, "position_ms":6000, "duration_ms":22000, "finished":false}
+            ]}
+        }"#).unwrap();
+        library.import_watch_progress(&legacy)?;
+        library.import_watch_progress(&legacy)?;
+        let read = |lib: &Library| lib.watch_progress(std::slice::from_ref(&key)).map(|mut rows| rows.remove(&key).unwrap());
+        let progress = read(&library)?;
+        assert_eq!(progress.last_page, Some(2));
+        assert_eq!((progress.parts[0].position_ms, progress.parts[1].position_ms), (8_000, 12_000));
+        assert_eq!(progress.parts[1].duration_ms, Some(48_000));
+        assert_eq!(library.watch_progress(&["BVorphan".into()])?["BVorphan"].last_page, Some(3));
+        library.set_history_position(&key, 15_000, Some((1, 31_000)))?;
+        library.finish_watch_part(&key, 2)?;
+        drop(library);
+
+        let library = Library::open(&path)?;
+        let progress = read(&library)?;
+        assert_eq!(progress.last_page, Some(1));
+        assert_eq!(progress.parts[0].position_ms, 15_000);
+        assert!(progress.parts[1].finished);
+        assert_eq!(progress.parts[1].position_ms, 0);
+        library.delete_history(&key)?;
+        library.set_history_position(&key, 20_000, Some((1, 31_000)))?;
+        assert!(library.watch_progress(&[key.clone()])?.is_empty());
+        library.clear_history()?;
+        assert!(library.watch_progress(&[key, "BVorphan".into()])?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn 升级旧断点时补上缺失位置并保留完播状态() -> Result<()> {
+        for (db_page, db_at, page, web_at, finished, expected) in [
+            (Some(2), 0, 2, 11_000, false, 11_000),
+            (None, 24_000, 1, 0, false, 24_000),
+            (Some(2), 44_000, 2, 0, true, 0),
+            (None, 24_000, 1, 0, true, 0),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("library.sqlite");
+            let old = migration_fixture(&path, 9);
+            old.execute("UPDATE history SET page_no = ?1, position_ms = ?2", params![db_page, db_at])?;
+            drop(old);
+
+            let key = String::from("BVlegacy");
+            let legacy = std::collections::HashMap::from([(key.clone(), WatchProgress {
+                last_page: Some(page),
+                parts: vec![WatchPart { page, position_ms: web_at, duration_ms: Some(45_000), finished }],
+            })]);
+            let lib = Library::open(&path)?;
+            lib.import_watch_progress(&legacy)?;
+            lib.import_watch_progress(&legacy)?;
+            drop(lib);
+
+            let lib = Library::open(&path)?;
+            let saved = lib.watch_progress(std::slice::from_ref(&key))?;
+            let part = &saved[&key].parts[0];
+            assert_eq!((saved[&key].last_page, part.page, part.position_ms, part.finished),
+                (Some(page), page, expected, finished));
+            assert_eq!(part.duration_ms, Some(45_000));
+            assert_eq!(lib.history_resume(&key)?, Some((Some(page), expected)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn 没有分集号的旧历史接住网页断点() -> Result<()> {
+        let library = lib();
+        let video = track("legacy");
+        library.push_history(library.upsert_track(&video)?, 24_000, None)?;
+        let legacy = serde_json::from_str(r#"{
+            "BVlegacy": {"last_page":2, "parts":[
+                {"page":2, "position_ms":10000, "duration_ms":31000, "finished":false}
+            ]}
+        }"#).unwrap();
+        library.import_watch_progress(&legacy)?;
+        let entry = &library.history_with_time(1, None)?[0];
+        assert_eq!((entry.page_no, entry.position_ms, entry.page_duration_ms), (Some(2), 10_000, Some(31_000)));
         Ok(())
     }
 

@@ -211,25 +211,31 @@ impl Engine {
 }
 
 pub(super) fn accept_download(
-    path: PathBuf,
-    dir: &Path,
+    path: &Path,
+    target: PathBuf,
     available: Option<u64>,
-    staged: bool,
+    retry_path: Option<&Path>,
 ) -> std::io::Result<PathBuf> {
+    if target.exists() && retry_path != Some(&target) {
+        if available.is_none() && retry_path.is_none() {
+            return Ok(target);
+        }
+        return Err(std::io::Error::other("下载目录已有同名文件"));
+    }
     let bytes = path.metadata()?.len();
     if available.is_some_and(|limit| bytes > limit) {
         return Err(std::io::Error::other("下载空间不足，请清理文件或调高上限"));
     }
-    if !staged {
-        return Ok(path);
+    std::fs::rename(path, &target)?;
+    if let Some(old) = retry_path.filter(|old| *old != target) {
+        match std::fs::remove_file(old) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                std::fs::rename(&target, path)?;
+                return Err(error);
+            }
+        }
     }
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("没有音频文件名"))?;
-    let target = dir.join(name);
-    if target.exists() {
-        return Err(std::io::Error::other("下载目录已有同名文件"));
-    }
-    std::fs::rename(&path, &target)?;
     Ok(target)
 }

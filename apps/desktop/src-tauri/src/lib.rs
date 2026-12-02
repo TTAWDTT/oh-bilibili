@@ -28,6 +28,7 @@ struct Health {
     version: &'static str,
     engine: &'static str,
     platform: &'static str,
+    database_backup: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -543,7 +544,6 @@ async fn watch_open(
     preserve_listen_queue: Option<bool>,
     continue_audio: Option<bool>,
     backup_line: Option<bool>,
-    local_resume: Option<HistoryResume>,
 ) -> Result<bilimusic_core::wire::WatchView, WireError> {
     let origin = format!("http://127.0.0.1:{}", port.0);
     engine
@@ -557,7 +557,6 @@ async fn watch_open(
                 preserve_listen_queue: preserve_listen_queue.unwrap_or(false),
                 continue_audio: continue_audio.unwrap_or(false),
                 backup_line: backup_line.unwrap_or(false),
-                local_resume,
             },
         )
         .await
@@ -593,12 +592,13 @@ async fn mv_source(
 }
 
 #[tauri::command]
-fn health() -> Health {
+fn health(engine: tauri::State<'_, Arc<Engine>>) -> Health {
     Health {
         ok: true,
         version: env!("CARGO_PKG_VERSION"),
         engine: "tauri",
         platform: std::env::consts::OS,
+        database_backup: engine.database_backup().map(|path| path.to_string_lossy().into_owned()),
     }
 }
 
@@ -882,6 +882,22 @@ fn history_positions(
     keys: Vec<String>,
 ) -> Result<Vec<(String, u64)>, WireError> {
     engine.history_positions(&keys)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn watch_progress(
+    engine: tauri::State<'_, Arc<Engine>>,
+    keys: Vec<String>,
+) -> Result<std::collections::HashMap<String, bilimusic_core::wire::WatchProgress>, WireError> {
+    engine.watch_progress(&keys)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn import_watch_progress(
+    engine: tauri::State<'_, Arc<Engine>>,
+    legacy: std::collections::HashMap<String, bilimusic_core::wire::WatchProgress>,
+) -> Result<(), WireError> {
+    engine.import_watch_progress(legacy)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1562,15 +1578,38 @@ async fn sync_now(engine: tauri::State<'_, Arc<Engine>>) -> Result<SyncOutcome, 
     arc.sync_now().await
 }
 
+struct ProfileLock {
+    _file: std::fs::File,
+}
+
+fn lock_profile(dir: &std::path::Path) -> std::io::Result<ProfileLock> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("instance.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|error| {
+        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "oh-bilibili 已打开")
+        } else {
+            error
+        }
+    })?;
+    Ok(ProfileLock { _file: file })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            app.manage(lock_profile(&dir)?);
             let db_path = dir.join("library.sqlite");
 
             let engine = Engine::new(&db_path)?;
+            engine.clean_download_staging();
             mv::apply_env_failures();
             let mv_port = mv::spawn(engine.clone())
                 .map_err(|e| format!("MV 代理起不来：{e}"))?;
@@ -1716,6 +1755,8 @@ pub fn run() {
             save_local_search_cloud,
             history_position,
             history_positions,
+            watch_progress,
+            import_watch_progress,
             history_delete,
             history_clear,
             library_playlists,
@@ -1782,13 +1823,32 @@ pub fn run() {
             download_enqueue,
             sync_now,
         ])
-        .run(tauri::generate_context!())
-        .expect("oh-bilibili 启动失败");
+        .build(tauri::generate_context!())
+        .expect("oh-bilibili 启动失败")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Arc<listening_devices::ListenPower>>().shutdown();
+                app.state::<Arc<Engine>>().shutdown();
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::screenshot_stem;
+    use super::{lock_profile, screenshot_stem};
+
+    #[test]
+    fn 同一个资料目录只能打开一个实例() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("oh-bilibili-profile-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let lock = lock_profile(&dir)?;
+        let second = lock_profile(&dir);
+        assert!(matches!(second, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+        drop(lock);
+        drop(lock_profile(&dir)?);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn 截图文件名去掉路径分隔符() {
