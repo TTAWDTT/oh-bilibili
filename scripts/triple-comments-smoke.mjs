@@ -80,6 +80,7 @@ try {
 window.smokeReactions = [];
 window.smokeRelations = [];
 window.smokeCommentsLoads = 0;
+const relationFixture = JSON.parse(new URLSearchParams(location.search).get('smokeRelation'));
 let holdRelations = true;
 window.releaseSmokeRelations = () => {
   holdRelations = false;
@@ -93,6 +94,7 @@ export async function mockInvoke(command, args) {
   const result = await runMock(command, args);
   if (command === 'relation_states' && holdRelations) {
     await new Promise(resolve => window.smokeRelations.push(resolve));
+    if (relationFixture) return result.map(([key]) => [key, ...relationFixture]);
   }
   if (command === 'comment_add' && args.text.endsWith('展开后加载的自有回复')) {
     nestedReplyId = result;
@@ -139,20 +141,28 @@ export async function mockInvoke(command, args) {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   await send('Fetch.enable', { patterns: [{ urlPattern: `${web.origin}/src/shared/lib/mock.ts*` }] })
   web.searchParams.set('loggedIn', '1')
-  await send('Page.navigate', { url: web.href })
   const card = "document.querySelectorAll('[data-track-card]')[1]?.querySelector('button')"
-  assert(await waitFor(`!!${card}`, 10000), '发现页没有视频卡片')
-  assert(fixtures.length > 0, '未拦截 mock 模块')
-  await Promise.all(fixtures)
-  await evaluate(`${card}.click()`)
   const buttons = "[...document.querySelectorAll('[data-watch-actions] .bili-tri-btn')]"
-  assert(await waitFor(`${buttons}.length === 3`), '观看页未显示三连按钮')
-  const likePoint = await evaluate(`(() => {
+  const openWatch = async (relationFixture) => {
+    const previousFixtures = fixtures.length
+    web.searchParams.set('smokeRun', String(previousFixtures))
+    if (relationFixture) web.searchParams.set('smokeRelation', JSON.stringify(relationFixture))
+    await send('Page.navigate', { url: web.href })
+    assert(await waitFor(`!!${card}`, 10000), '发现页没有视频卡片')
+    assert(fixtures.length > previousFixtures, '未拦截 mock 模块')
+    await Promise.all(fixtures.slice(previousFixtures))
+    await evaluate(`${card}.click()`)
+    assert(await waitFor(`${buttons}.length === 3`), '观看页未显示三连按钮')
+    assert(await waitFor('smokeRelations.length > 0'), '打开视频时没有发出互动状态查询')
+  }
+  const reactionPoint = () => evaluate(`(() => {
     const button = ${buttons}[0]
     button.scrollIntoView({ block: 'center' })
     const box = button.getBoundingClientRect()
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   })()`)
+  await openWatch()
+  const likePoint = await reactionPoint()
   const reactions = () => evaluate(`${buttons}.map(button => button.getAttribute('aria-pressed') === 'true')`)
   const counts = () => evaluate(`${buttons}.map(button => Number(button.textContent.trim()))`)
   const fill = () => evaluate(`${buttons}[1].querySelector('svg[viewBox="0 0 28 28"]').getAttribute('fill')`)
@@ -166,8 +176,12 @@ export async function mockInvoke(command, args) {
     else entry.resolve()
     return true
   })()`)
+  const afterPaint = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+  const releaseRelations = async () => {
+    await evaluate('releaseSmokeRelations()')
+    await afterPaint()
+  }
   const initial = await counts()
-  assert(await waitFor('smokeRelations.length > 0'), '打开视频时没有发出互动状态查询')
   check('未投币时图标为空心', await fill() === 'none')
   await mouse('mousePressed', likePoint)
   await sleep(100)
@@ -197,10 +211,7 @@ export async function mockInvoke(command, args) {
   await mouse('mouseReleased', likePoint)
   await settle('like_set')
   await settle('fav_set')
-  await evaluate(`(async () => {
-    releaseSmokeRelations()
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-  })()`)
+  await releaseRelations()
   const afterRelation = await reactions()
   check(`旧查询返回后已确认的收藏和待确认的投币仍点亮（${afterRelation.join()}）`, afterRelation.every(Boolean))
   await settle('coin_set', '服务端未确认投币')
@@ -220,9 +231,9 @@ export async function mockInvoke(command, args) {
     (await reactions()).every(Boolean) && await fill() === 'currentColor' &&
     (await counts()).map((count, index) => count - initial[index]).join() === '1,2,1')
 
-  const tap = async () => {
-    await mouse('mousePressed', likePoint)
-    await mouse('mouseReleased', likePoint)
+  const tap = async (point = likePoint) => {
+    await mouse('mousePressed', point)
+    await mouse('mouseReleased', point)
   }
   await tap()
   await tap()
@@ -352,6 +363,57 @@ export async function mockInvoke(command, args) {
   await evaluate(`if (${emoji}.getAttribute('aria-expanded') === 'false') ${emoji}.click()`)
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
   check('Escape 关闭表情浮层', await waitFor(`${emoji}.getAttribute('aria-expanded') === 'false'`))
+
+  for (const likeConfirmed of [false, true]) {
+    await openWatch([false, true, 1])
+    const point = await reactionPoint()
+    await tap(point)
+    assert(await waitFor("smokeReactions.some(entry => entry.command === 'like_set' && entry.args.liked)"), '点赞请求未发出')
+    if (likeConfirmed) {
+      assert(await settle('like_set'), '点赞请求未确认')
+      await afterPaint()
+    }
+    await releaseRelations()
+    const timing = likeConfirmed ? '点赞确认后' : '点赞等待确认时'
+    const active = await reactions()
+    check(`${timing}，旧查询仍同步投币和收藏，点赞保持点亮（${active.join()}）`, active.every(Boolean))
+    if (!likeConfirmed) {
+      assert(await settle('like_set'), '点赞请求未确认')
+      await afterPaint()
+    }
+    await mouse('mousePressed', point)
+    assert(await waitFor("smokeReactions.some(entry => entry.command === 'coin_set')"), '后续三连没有投币请求')
+    await mouse('mouseReleased', point)
+    const writes = await evaluate('smokeReactions.map(({ command, args }) => ({ command, count: args.count }))')
+    check(`${timing}，随后三连只补一枚币（${JSON.stringify(writes)}）`,
+      writes.length === 1 && writes[0].command === 'coin_set' && writes[0].count === 1)
+    await settle('coin_set')
+  }
+
+  await openWatch([false, true, 0])
+  await evaluate(`${buttons}[1].click()`)
+  const coin = "[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '投 1 枚')"
+  assert(await waitFor(`!!${coin}`), '投币面板未打开')
+  await evaluate(`${coin}.click()`)
+  assert(await waitFor("smokeReactions.some(entry => entry.command === 'coin_set' && entry.args.also_like)"), '未提交同时点赞的投币请求')
+  assert(await settle('coin_set'), '投币请求未确认')
+  assert(await waitFor("document.body.innerText.includes('同时点了个赞')"), '投币成功提示未显示')
+  await releaseRelations()
+  const afterCoin = await reactions()
+  check(`投币同时点赞后，旧查询仍同步收藏，点赞和投币保持点亮（${afterCoin.join()}）`, afterCoin.every(Boolean))
+
+  web.searchParams.set('favThree', '1')
+  await openWatch([true, false, 1])
+  await evaluate(`${buttons}[2].click()`)
+  const folder = "[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent.includes('空收藏夹'))"
+  assert(await waitFor(`!!${folder}`), '指定收藏夹未显示')
+  await evaluate(`${folder}.click()`)
+  assert(await waitFor("smokeReactions.some(entry => entry.command === 'fav_set' && entry.args.folder_id === 3)"), '未提交指定收藏夹的请求')
+  assert(await settle('fav_set'), '收藏请求未确认')
+  assert(await waitFor("document.body.innerText.includes('已收进所选收藏夹')"), '收藏成功提示未显示')
+  await releaseRelations()
+  const afterFav = await reactions()
+  check(`收藏到指定文件夹后，旧查询仍同步点赞和投币，收藏保持点亮（${afterFav.join()}）`, afterFav.every(Boolean))
 
   console.log(`${passed} 项通过，${failed} 项失败`)
   assert.equal(failed, 0)
