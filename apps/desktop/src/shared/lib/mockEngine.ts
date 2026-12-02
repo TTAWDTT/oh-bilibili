@@ -19,6 +19,7 @@ export type MockState = {
   position: number
   duration: number
   volume: number
+  holdingSpeed: boolean
   repeat: RepeatMode
   sleep: SleepTimer | null
   shuffle: boolean
@@ -89,6 +90,7 @@ export const state: MockState = {
   position: 0,
   duration: 0,
   volume: 0.72,
+  holdingSpeed: false,
   repeat: 'off',
   sleep: null,
   shuffle: false,
@@ -192,6 +194,7 @@ export function snapshot(): PlayerSnapshot {
     duration_ms: state.duration,
     volume: state.volume,
     ...(audioProfiles.get(audioScope(track)) ?? audioProfiles.get('') ?? audioDefaults),
+    ...(state.holdingSpeed ? { speed: 2 } : {}),
     repeat: state.repeat,
     sleep: state.sleep,
     shuffle: state.shuffle,

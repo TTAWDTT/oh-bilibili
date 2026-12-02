@@ -3,6 +3,14 @@ import type { ReactNode } from 'react'
 
 export type Anchor = { left: number; top: number; anchorTop: number; trigger?: HTMLElement }
 
+export function buttonAnchor(trigger: HTMLButtonElement, width: number): Anchor {
+  const rect = trigger.getBoundingClientRect()
+  return {
+    trigger, left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+    top: rect.bottom + 6, anchorTop: rect.top,
+  }
+}
+
 export function AnchoredPanel({
   anchor,
   onClose,

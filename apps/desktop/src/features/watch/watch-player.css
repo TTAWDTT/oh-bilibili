@@ -262,10 +262,6 @@
 }
 
 .watch-overlay { container-type: inline-size; }
-[data-watch-controls] .media-watch-next { display: none; }
-@container (min-width: 590px) {
-  [data-watch-controls] .media-watch-next { display: inline-grid; }
-}
 [data-watch-controls] .volume-compact [data-volume-panel] {
   left: -8px;
   right: auto;
@@ -274,18 +270,51 @@
 
 
 [data-watch-time] { margin-inline-start: 6px; }
-@container (max-width: 360px) {
+@container (max-width: 408px) {
   [data-watch-controls] { flex-wrap: wrap; }
   [data-watch-controls] .watch-chapter-space {
     flex: 1 0 100%;
     height: 0;
   }
-  [data-watch-controls] .media-watch-next { display: inline-grid; }
   [data-watch-controls] > button:last-child { margin-inline-start: auto; }
 }
 
 [data-watch-player] { container: watch-frame / inline-size; }
-@container watch-frame (max-width: 392px) {
+.watch-feedback {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  pointer-events: none;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 24px;
+  background: rgb(22 24 28 / 83%);
+  color: white;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.watch-feedback-volume {
+  width: 44px;
+  height: 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 28%);
+}
+.watch-feedback-volume i { display: block; height: 100%; background: white; }
+@media (prefers-reduced-motion: no-preference) {
+  .watch-feedback { animation: watch-feedback-in 100ms ease-out; }
+  @keyframes watch-feedback-in { from { opacity: 0; } }
+}
+.watch-settings { max-height: min(46vh, 230px); }
+.watch-settings > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 12px; }
+.watch-settings > button:is(:hover, :focus-visible) { background: rgb(255 255 255 / 10%); }
+.watch-settings > button[aria-pressed="true"] { color: var(--accent); }
+@container watch-frame (max-width: 440px) {
   [data-controls-visible="true"] .watch-subtitle { bottom: 102px; }
   [data-controls-visible="true"][data-watch-cinema="true"] .watch-subtitle { bottom: 140px; }
 }

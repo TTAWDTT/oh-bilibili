@@ -32,6 +32,7 @@ type PlayerStore = {
   setVolume: (volume: number, persist?: boolean) => Promise<void>
   toggleMute: () => Promise<void>
   setSpeed: (speed: number) => Promise<void>
+  holdSpeed: (held: boolean) => Promise<void>
   setAudioEffect: (effect: 'normalize' | 'voice', enabled: boolean) => Promise<void>
   cycleRepeat: () => Promise<void>
   setShuffle: (on: boolean) => void
@@ -47,6 +48,8 @@ type PlayerStore = {
   applyBuffering: (track: Track, positionMs: number) => void
   applyStopped: () => void
 }
+
+export const PLAYBACK_SPEEDS = [2, 1.5, 1.25, 1, 0.75, 0.5] as const
 
 /** 旧版只在浏览器里保存全局倍速。迁移成功后移除。 */
 const SPEED_KEY = 'bilimusic.speed'
@@ -205,6 +208,9 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     replay: () => run('重新播放', ipc.playerReplay),
     setSpeed: async (speed) => {
       await run('调整倍速', () => ipc.playerSetSpeed(speed))
+    },
+    holdSpeed: async (held) => {
+      await run('临时倍速', () => ipc.playerHoldSpeed(held))
     },
     setAudioEffect: async (effect, enabled) => {
       await run('调整音效', () => ipc.playerAudioEffect(effect, enabled))

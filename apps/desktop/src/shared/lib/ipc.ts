@@ -130,6 +130,10 @@ export function playerAudioEffect(effect: 'normalize' | 'voice', enabled: boolea
   return call<PlayerSnapshot>('player_audio_effect', { effect, enabled })
 }
 
+export function playerHoldSpeed(held: boolean): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('player_hold_speed', { held })
+}
+
 export function playerVolume(volume: number): Promise<PlayerSnapshot> {
   return call<PlayerSnapshot>('player_volume', { volume })
 }

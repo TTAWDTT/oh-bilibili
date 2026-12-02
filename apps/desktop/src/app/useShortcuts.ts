@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { usePlayerStore } from '../features/player/playerStore'
 import { useDanmakuSettings } from '../features/player/danmakuSettings'
 import { readPlayhead } from '../shared/lib/playhead'
-import { addCurrentBookmark, openSubtitleSearch, watchFav } from '../features/watch/watchActions'
+import { addCurrentBookmark, handleWatchSeekKey, openSubtitleSearch, watchFav } from '../features/watch/watchActions'
 import {
   SHORTCUT_ACTIONS,
   isSearchShortcut,
@@ -117,13 +117,13 @@ export function useShortcuts(): void {
           return
         }
         case 'seekBack':
+        case 'seekForward': {
           event.preventDefault()
-          seekBy(-5_000)
+          const step = action === 'seekBack' ? -5000 : 5000
+          const hold = action === 'seekForward' && plainKey && !binding.shift && event.code === 'ArrowRight'
+          if (!handleWatchSeekKey(step, hold)) seekBy(step)
           return
-        case 'seekForward':
-          event.preventDefault()
-          seekBy(5_000)
-          return
+        }
         case 'volumeDown':
         case 'volumeUp': {
           if (!player.snapshot?.track) return

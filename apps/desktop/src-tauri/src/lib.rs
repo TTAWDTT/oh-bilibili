@@ -746,6 +746,11 @@ fn player_speed(engine: tauri::State<'_, Arc<Engine>>, speed: f32, import_defaul
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn player_hold_speed(engine: tauri::State<'_, Arc<Engine>>, held: bool) -> PlayerSnapshot {
+    engine.hold_speed(held)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn player_audio_effect(
     engine: tauri::State<'_, Arc<Engine>>,
     effect: bilimusic_core::wire::AudioEffect,
@@ -1701,6 +1706,7 @@ pub fn run() {
             player_replay,
             player_volume,
             player_speed,
+            player_hold_speed,
             player_audio_effect,
             player_repeat,
             player_sleep,

@@ -148,6 +148,9 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     case 'player_speed':
       updateMockAudio({ speed: clamp(num(args, 'speed'), 0.5, 2) }, args.import_default === true)
       return snapshot()
+    case 'player_hold_speed':
+      state.holdingSpeed = bool(args, 'held')
+      return snapshot()
     case 'player_sleep': {
       const endsAt = args.ends_at_ms
       state.sleep = bool(args, 'end_of_track')

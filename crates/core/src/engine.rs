@@ -3809,6 +3809,15 @@ impl Engine {
         self.change_audio_profile(|profile| profile.speed = speed.clamp(0.5, 2.0))
     }
 
+    pub fn hold_speed(&self, held: bool) -> PlayerSnapshot {
+        {
+            let mut profiles = lock(&self.audio_profiles);
+            profiles.holding_speed = held;
+            lock(&self.player).set_speed(profiles.current().speed.into());
+        }
+        self.snapshot()
+    }
+
     pub fn import_default_speed(&self, speed: f32) -> Result<PlayerSnapshot, WireError> {
         {
             let mut profiles = lock(&self.audio_profiles);

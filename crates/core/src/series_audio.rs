@@ -39,6 +39,8 @@ pub(crate) struct SeriesAudio {
     profiles: HashMap<String, AudioProfile>,
     #[serde(skip)]
     current: String,
+    #[serde(skip)]
+    pub holding_speed: bool,
 }
 
 impl SeriesAudio {
@@ -67,6 +69,7 @@ impl SeriesAudio {
 
     pub fn select(&mut self, key: &str) {
         self.current = self.by_track.get(key).cloned().unwrap_or_default();
+        self.holding_speed = false;
     }
 
     pub fn remember_series(&mut self, key: &str, parts: usize, season: Option<&SeasonRef>) -> bool {
@@ -89,6 +92,14 @@ impl SeriesAudio {
     }
 
     pub fn current(&self) -> AudioProfile {
+        let mut profile = self.preferred();
+        if self.holding_speed {
+            profile.speed = 2.0;
+        }
+        profile
+    }
+
+    fn preferred(&self) -> AudioProfile {
         self.profiles
             .get(&self.current)
             .or_else(|| self.profiles.get(""))
@@ -97,7 +108,7 @@ impl SeriesAudio {
     }
 
     pub fn update(&mut self, change: impl FnOnce(&mut AudioProfile)) {
-        let mut profile = self.current();
+        let mut profile = self.preferred();
         change(&mut profile);
         self.profiles.insert(self.current.clone(), profile);
     }
@@ -107,5 +118,29 @@ impl SeriesAudio {
             speed,
             ..Default::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 长按两倍速不覆盖合集偏好() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(&dir.path().join("library.sqlite")).unwrap();
+        let mut audio = SeriesAudio::load(&library).unwrap();
+        audio.remember_series("video", 2, None);
+        audio.select("video");
+        audio.update(|p| p.speed = 1.25);
+        audio.holding_speed = true;
+        audio.update(|p| p.voice = true);
+        audio.save(&library).unwrap();
+        assert_eq!(audio.current().speed, 2.0);
+        audio.holding_speed = false;
+        assert_eq!(audio.current().speed, 1.25);
+        let mut restored = SeriesAudio::load(&library).unwrap();
+        restored.select("video");
+        assert_eq!(restored.current(), audio.current());
     }
 }

@@ -87,7 +87,7 @@ export function SeasonList({
         ) : null}
         <ol
           ref={listRef}
-          className={`flex flex-col gap-y-1.5 overflow-y-auto px-2 py-2 ${embedded ? '' : 'max-h-[320px]'}`}
+          className={`relative flex flex-col gap-y-1.5 overflow-y-auto px-2 py-2 ${embedded ? '' : 'max-h-[320px]'}`}
         >
           {season.episodes.map((ep, index) => {
             const resume = resumeLabel(ep, seen[ep.key])
