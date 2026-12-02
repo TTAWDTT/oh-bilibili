@@ -3464,8 +3464,7 @@ async function controlFit(page) {
       inline: visible('[data-watch-inline]'),
       totalTime: visible('[data-watch-controls] [data-watch-time] > span'),
       volumeFits: volumePanel?.width > 0 && volumePanel.left >= frameBox.left && volumePanel.right <= frameBox.right,
-      shot: visible('button[aria-label="截图"]'),
-      pip: visible('button[aria-label="画中画"]'),
+      settings: visible('button[aria-label="播放设置"]'),
       volume: visible('button[aria-label="静音"], button[aria-label="取消静音"]'),
       web: visible('button[aria-label="网页全屏"], button[aria-label="退出网页全屏"]'),
       full: visible('button[aria-label="全屏"], button[aria-label="退出全屏"]'),
@@ -4639,6 +4638,7 @@ async function checkCommentPauseIntent(page) {
 async function main() {
   if (!existsSync(CHROME)) {
     if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
+    if (process.argv.includes('--watch-gestures-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4671,6 +4671,11 @@ async function main() {
     if (process.argv.includes('--media-controls-only')) {
       const { checkMediaControls } = await import('./media-controls-smoke.mjs')
       await checkMediaControls(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--watch-gestures-only')) {
+      const { checkWatchGestures } = await import('./watch-gestures-smoke.mjs')
+      await checkWatchGestures(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--preload-only')) {
@@ -5208,19 +5213,19 @@ async function main() {
         keySent && keyBefore !== null && keyAfter !== null && keyAfter !== keyBefore && keyAfter > 0,
       )
 
-      const pipAt1320 = await page.evaluate(`(() => {
-        const enabled = !!document.pictureInPictureEnabled
-        const btn = document.querySelector('button[aria-label="画中画"]')
-        return { enabled, visible: btn ? getComputedStyle(btn).display !== 'none' : false }
-      })()`)
-      check('支持画中画时桌面控制条有入口', !pipAt1320.enabled || pipAt1320.visible)
+      await page.evaluate(`document.querySelector('button[aria-label="播放设置"]').click()`)
+      check('播放设置里有截图和受支持的画中画', await page.evaluate(`(() => {
+        const labels = [...document.querySelectorAll('.watch-settings button')].map(b => b.textContent.trim())
+        return labels.includes('截图') && (!document.pictureInPictureEnabled || labels.includes('画中画'))
+      })()`))
+      await page.evaluate(`document.querySelector('button[aria-label="播放设置"]').click()`)
     }
 
     const fit1320 = await controlFit(page)
     check('1320 宽右栏出现', !!fit1320?.rail)
     check('1320 宽正文不重复右栏内容', !!fit1320 && !fit1320.inline)
     check('1320 宽控制条没有被裁切', !!fit1320 && fit1320.overflow <= 1 && fit1320.outside === 0)
-    check('1320 宽保留截图入口', !!fit1320?.shot)
+    check('1320 宽保留播放设置入口', !!fit1320?.settings)
 
     for (const width of [768, 980]) {
       await page.viewport(width, 860)
@@ -5229,8 +5234,7 @@ async function main() {
       check(`${width} 宽控制条没有被裁切`, !!fit && fit.overflow <= 1 && fit.outside === 0)
       check(`${width} 宽不出双栏`, !!fit && !fit.rail)
       check(`${width} 宽右栏内容留在正文`, !!fit && fit.inline)
-      check(`${width} 宽保留画中画、音量、网页全屏、全屏`, !!fit && fit.pip && fit.volume && fit.web && fit.full)
-      check(`${width} 宽截图入口按空间收起`, !!fit && !fit.shot)
+      check(`${width} 宽保留播放设置、音量、网页全屏、全屏`, !!fit && fit.settings && fit.volume && fit.web && fit.full)
 
       const speaker = `document.querySelector('[data-watch-controls] button:is([aria-label="静音"], [aria-label="取消静音"])')`
       const speakerCenter = () => page.evaluate(`(() => {
@@ -5332,7 +5336,7 @@ async function main() {
     })()`)
     check('700 宽仍能改播放倍速', !!speedAt700?.visible)
     const fit700 = await controlFit(page)
-    check('700 宽保留总时长、音量和截图', fit700?.totalTime && fit700.volume && fit700.shot)
+    check('700 宽保留总时长、音量和播放设置', fit700?.totalTime && fit700.volume && fit700.settings)
     if (speedAt700?.visible) {
       await page.evaluate(`document.querySelector('button[aria-label^="播放倍速"]')?.click()`)
       await sleep(200)
@@ -6520,13 +6524,14 @@ async function main() {
           if (paths.length !== 2) return null
           const bar = paths[0].getBBox()
           const triangle = paths[1].getBBox()
-          const apex = paths[1].getPointAtLength(0)
+          const y = triangle.y + triangle.height / 4
+          const filled = (x) => paths[1].isPointInFill(new DOMPoint(x, y))
           return {
             label,
             lineLeft: bar.x < triangle.x,
             lineRight: bar.x > triangle.x + triangle.width,
-            apexLeft: Math.abs(apex.x - triangle.x) < 0.5,
-            apexRight: Math.abs(apex.x - (triangle.x + triangle.width)) < 0.5,
+            apexLeft: !filled(triangle.x + triangle.width * 0.2) && filled(triangle.x + triangle.width * 0.8),
+            apexRight: filled(triangle.x + triangle.width * 0.2) && !filled(triangle.x + triangle.width * 0.8),
           }
         }
         return [read('上一首'), read('下一首')]

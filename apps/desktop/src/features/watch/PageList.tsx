@@ -113,7 +113,7 @@ export function PageList({
         ) : null}
         <ol
           ref={listRef}
-          className={`flex flex-col overflow-y-auto px-1.5 py-1 ${bare ? 'max-h-[52vh]' : 'max-h-[320px]'}`}
+          className={`relative flex flex-col overflow-y-auto px-1.5 py-1 ${bare ? 'max-h-[52vh]' : 'max-h-[320px]'}`}
         >
           {visible.map((page) => {
             const active = page.no === current
