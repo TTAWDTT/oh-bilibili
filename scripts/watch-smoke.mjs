@@ -4049,14 +4049,18 @@ async function checkPopularPaging(page) {
     })()`)
 
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&popularFailOnce=1`)}`)
-  await sleep(2200)
-  const clicked = await page.evaluate(`(() => {
-    const hit = document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')
-    hit?.click()
-    return !!hit
-  })()`)
-  const firstReady = clicked && await waitFor(`document.querySelectorAll('[data-wide-card]').length === 20`)
+  const url = new URL(WEB)
+  url.searchParams.set('loggedIn', '1')
+  url.searchParams.set('popularFailOnce', '1')
+  const entry = `document.querySelector('nav[aria-label="主导航"] button[aria-label="热门"]')`
+  await page.cdp('Page.navigate', { url: url.href })
+  const ready = await waitFor(`location.href === ${JSON.stringify(url.href)} && ${entry}?.getClientRects().length > 0`)
+  if (!ready) {
+    check('目标页面显示热门入口', false)
+    return
+  }
+  await page.evaluate(`${entry}.click()`)
+  const firstReady = await waitFor(`document.querySelectorAll('[data-wide-card]').length === 20`)
   await page.evaluate(`(() => {
     const box = document.getElementById('scroll-main')
     if (box) box.scrollTop = box.scrollHeight

@@ -172,7 +172,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     } else {
       void fetchUploads(name, mid, order).then((page) => {
         if (loadEpoch.current !== epoch) return
-        if (!page.fallback || page.tracks.length > 0) session.uploads.set(order, page)
+        if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
         setUploads(page)
       })
     }
