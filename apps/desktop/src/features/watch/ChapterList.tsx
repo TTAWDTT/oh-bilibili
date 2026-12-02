@@ -38,7 +38,7 @@ export function ChapterList({
   }
 
   return (
-    <div className="px-2 py-1">
+    <div className="watch-chapters px-2 py-1">
       <div className="overflow-hidden">
         <div className="flex items-baseline gap-2 px-2 py-2">
           <h3 className="min-w-0 truncate text-[13px] font-medium text-[var(--text-1)]">{title}</h3>
@@ -53,14 +53,13 @@ export function ChapterList({
                   type="button"
                   onClick={() => onSeek(chapter.at)}
                   title={chapter.title}
-                  className={`t flex w-full items-baseline gap-2 px-3 py-1 text-left ${
-                    on ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--panel-alt)]'
-                  }`}
+                  aria-current={on ? 'time' : undefined}
+                  className="navigation-row t flex w-full items-baseline gap-2 rounded-[6px] px-3 py-1.5 text-left"
                 >
                   <TimeMark at={chapter.at} current={on} />
                   <span
-                    className={`line-clamp-1 min-w-0 text-[12px] ${
-                      on ? 'text-[var(--accent)]' : 'text-[var(--text-1)]'
+                    className={`line-clamp-1 min-w-0 text-[13px] ${
+                      on ? 'font-semibold' : 'text-[var(--text-1)]'
                     }`}
                   >
                     {chapter.title || `第 ${index + 1} 节`}

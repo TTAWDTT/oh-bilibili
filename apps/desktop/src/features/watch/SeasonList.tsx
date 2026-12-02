@@ -71,7 +71,7 @@ export function SeasonList({
   }, [season])
 
   return (
-    <div className={bare ? '' : 'px-2 pb-2'}>
+    <div className={bare ? '' : 'watch-season px-2 pb-2'}>
       <div className={bare ? '' : 'overflow-hidden'}>
         {!embedded ? (
           <div className="flex items-baseline gap-2 px-2 py-2">
@@ -104,6 +104,7 @@ export function SeasonList({
                 <button
                   type="button"
                   disabled={ep.current}
+                  aria-current={ep.current ? 'true' : undefined}
                   onClick={() =>
                     openEpisode({
                       kind: 'watch',
@@ -118,8 +119,8 @@ export function SeasonList({
                     })
                   }
                   title={ep.title}
-                  className={`group flex w-full items-start gap-2 rounded-[4px] px-1 py-1 text-left ${
-                    ep.current || next ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--panel-alt)]'
+                  className={`navigation-row group flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${
+                    next && !ep.current ? 'bg-[var(--ga0)]' : ''
                   }`}
                 >
                   {next ? <span className="sr-only">下一集未看完</span> : null}
@@ -127,15 +128,14 @@ export function SeasonList({
                     {index + 1}
                   </span>
                   <span
-                    className="relative w-[88px] shrink-0 overflow-hidden rounded-[3px]"
-                    style={{ aspectRatio: '16 / 10' }}
+                    className="relative aspect-video w-[88px] shrink-0 overflow-hidden rounded-[6px]"
                   >
                     <Cover cover={ep.cover} title={ep.title} width={88} className="h-full w-full" />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span
-                      className={`line-clamp-2 text-[12px] leading-[1.35] ${
-                        ep.current ? 'text-[var(--accent)]' : 'text-[var(--text-1)] group-hover:text-[var(--accent)]'
+                      className={`line-clamp-2 text-[13px] leading-[1.4] ${
+                        ep.current ? 'font-semibold' : 'text-[var(--text-1)] group-hover:text-[var(--accent-strong)]'
                       }`}
                     >
                       {ep.title}
@@ -154,9 +154,6 @@ export function SeasonList({
                       {resume ? ` · ${resume}` : ''}
                     </span>
                   </span>
-                  {ep.current ? (
-                    <Icon name="play" size={12} className="mt-0.5 shrink-0 text-[var(--accent)]" />
-                  ) : null}
                 </button>
               </li>
             )
