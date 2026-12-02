@@ -5653,11 +5653,12 @@ async function main() {
     }
 
     const filters = ['音乐', '最多播放', '10 分钟以下']
+    await page.evaluate(`document.querySelector('button[aria-controls="search-video-filters"][aria-expanded="false"]')?.click()`)
     const filtersSelected = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
       const buttons = [...(dialog?.querySelectorAll('button') ?? [])]
       return ${JSON.stringify(filters)}.every((label) => {
-        const button = buttons.find((button) => button.textContent.trim() === label)
+        const button = buttons.find((button) => button.textContent.trim() === label && button.getClientRects().length)
         button?.click()
         return !!button
       })
@@ -5720,7 +5721,7 @@ async function main() {
         card?.getAttribute('aria-label') === ${JSON.stringify(manyResults?.focused)} &&
         results.scrollTop === ${returnedMany.scrollTop}
     })()`))
-    await page.evaluate(`[...document.querySelectorAll('[data-search-results] button')].find(b => b.textContent.trim() === '返回')?.click()`)
+    await page.evaluate(`document.querySelector('button[aria-label="返回"]').click()`)
     check(
       '主动关闭搜索后露出原页面',
       await page.evaluate(`!document.querySelector('[data-search-results]') && !!document.querySelector('[data-home-recommend]')`),

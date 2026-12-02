@@ -173,17 +173,19 @@ function FocusRestore() {
     if (!focus) return
     // 历史页自己按行恢复焦点（空态、删除相邻行都归它管），这里不插手。
     if (focus.kind === 'history' && focus.id !== 'player-stage') return
-    let stopped = false
     let tries = 0
     let timer: number | null = null
     const fixes: number[] = []
     /** 用户一动就停：返回后的自动校正不能跟人抢滚动。 */
-    const stopFixes = (): void => {
+    const cancelRestore = (): void => {
+      if (timer !== null) window.clearTimeout(timer)
       for (const id of fixes) window.clearTimeout(id)
       fixes.length = 0
     }
     const onUserAction = (): void => {
-      stopFixes()
+      cancelRestore()
+      const app = useAppStore.getState()
+      if (app.returnFocus === focus) app.clearReturnFocus()
     }
     window.addEventListener('wheel', onUserAction, { passive: true })
     window.addEventListener('pointerdown', onUserAction, true)
@@ -209,7 +211,6 @@ function FocusRestore() {
     let candidate: HTMLElement | null = null
     let since = 0
     const run = (): void => {
-      if (stopped) return
       const app = useAppStore.getState()
       if (app.view.kind !== focus.kind) return
       const target = find()
@@ -242,9 +243,7 @@ function FocusRestore() {
     }
     run()
     return () => {
-      stopped = true
-      if (timer !== null) window.clearTimeout(timer)
-      stopFixes()
+      cancelRestore()
       window.removeEventListener('wheel', onUserAction)
       window.removeEventListener('pointerdown', onUserAction, true)
       window.removeEventListener('keydown', onUserAction, true)
