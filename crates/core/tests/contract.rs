@@ -183,6 +183,7 @@ fn 事件类型标签_ts_联合里有() {
         },
         AppEvent::Buffering {
             track: sample_track(),
+            position_ms: 45_000,
         },
         AppEvent::Stopped,
         AppEvent::LibraryChanged,

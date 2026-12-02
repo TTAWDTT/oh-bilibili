@@ -439,6 +439,7 @@ pub enum AppEvent {
     },
     Buffering {
         track: Track,
+        position_ms: u64,
     },
     WatchAudioRecovered {
         key: String,

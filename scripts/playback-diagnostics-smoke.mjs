@@ -18,7 +18,11 @@ export async function checkDiagnostics(page, web, wait, check) {
       window.variants = [{height:1080, bandwidth:2400000, active:true}, {height:720, bandwidth:1200000, active:false}]
       proto.getVariantTracks = () => window.variants
       proto.selectVariantTrack = (selected) => window.variants.forEach((v) => { v.active = v === selected })
-      proto.load = async function(url) { window.playbackTestPlayer = this; window.loads.push(url) }
+      proto.load = async function(url) {
+        window.playbackTestPlayer = this
+        window.loads.push(url)
+        await window.holdLoad
+      }
       document.querySelector('[data-track-card] button[aria-label^="观看"]').click()
     })()`)
     await wait('window.__ohBilibiliWatch?.state().ready')
@@ -33,6 +37,7 @@ export async function checkDiagnostics(page, web, wait, check) {
     await wait(panel)
   }
   await page.viewport(1280, 840)
+  await page.cdp('Storage.clearDataForOrigin', { origin: new URL(web).origin, storageTypes: 'local_storage' })
   await open('?commentJumps=1')
   await page.evaluate(`import('/src/features/player/playerStore.ts').then(async ({usePlayerStore}) => {
     const store = usePlayerStore.getState()
@@ -40,8 +45,22 @@ export async function checkDiagnostics(page, web, wait, check) {
     await store.seek(45000)
   })`)
   await wait('Math.abs(window.__ohBilibiliWatch.state().now - 45000) < 1000')
+  await page.evaluate(`(() => {
+    const slider = document.querySelector('[aria-label="播放进度"]')
+    window.reloadTimes = []
+    window.reloadObserver = new MutationObserver(() => window.reloadTimes.push(slider.getAttribute('aria-valuetext')))
+    window.reloadObserver.observe(slider, { attributes: true, attributeFilter: ['aria-valuetext'] })
+    window.holdLoad = new Promise(resolve => { window.finishLoad = resolve })
+  })()`)
   await page.evaluate(`${action('换线路')}.click()`)
+  await wait("window.loads.at(-1).includes('-backup.mpd')")
+  await page.evaluate('window.finishLoad()')
   await wait("window.loads.at(-1).includes('-backup.mpd') && window.__ohBilibiliWatch.state().ready")
+  check('备用画面加载期间进度条保持在暂停位置', await page.evaluate(`(() => {
+    window.reloadObserver.disconnect()
+    return document.querySelector('[aria-label="播放进度"]').getAttribute('aria-valuetext').startsWith('0:45')
+      && window.reloadTimes.every(value => value.startsWith('0:45'))
+  })()`))
   const opens = "performance.getEntriesByName('comment-page-ready')"
   check('换线路载入不同清单，保留 45 秒与暂停', await page.evaluate(`${opens}.at(-1).detail.at === 45000 && ${opens}.at(-1).detail.paused && ${panel}.textContent.includes('备用线路')`))
   const failure = (status) => `window.playbackTestPlayer.dispatchEvent(Object.assign(new Event('error'),{

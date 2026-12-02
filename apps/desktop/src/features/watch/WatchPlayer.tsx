@@ -343,7 +343,7 @@ export function WatchPlayer({
   /** 画中画只在浏览器/WebView 支持时出现；不支持就不摆假按钮。 */
   const [pip, setPip] = useState(false)
   const pipSupported = typeof document !== 'undefined' && document.pictureInPictureEnabled
-  const [now, setNow] = useState(0)
+  const [now, setNow] = useState(data.resume_ms)
   /**
    * 字幕：开着哪一轨（null 表示关）。台词只在打开时取一次，
    * 不在每次进视频都白拉一份 JSON——多数字幕轨是 AI 生成的长列表。
@@ -727,10 +727,9 @@ export function WatchPlayer({
     setSubTrack(null)
     lastSubtitleLanguage.current = null
     setMenu(null)
-    // 时间与续播提示也属于上一条，跟着清单一起换掉。
-    setNow(0)
+    setNow(data.resume_ms)
     setResumeNotice(null)
-  }, [data.manifest_url])
+  }, [data.manifest_url, data.resume_ms])
 
   const refreshExpiredMedia = useEffectEvent((): boolean => {
     const page = `${track.key}/${currentPage}`

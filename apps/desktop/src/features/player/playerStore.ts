@@ -44,7 +44,7 @@ type PlayerStore = {
   applyProgress: (positionMs: number, durationMs: number, level?: number, sentAtMs?: number) => void
   applySnapshot: (snapshot: PlayerSnapshot) => void
   applyTrack: (track: Track) => void
-  applyBuffering: (track: Track) => void
+  applyBuffering: (track: Track, positionMs: number) => void
   applyStopped: () => void
 }
 
@@ -305,10 +305,10 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       apply({ ...current, track, page, local: false, duration_ms: page?.duration_ms || track.duration_ms || 0 })
       void refreshQueue()
     },
-    applyBuffering: (track) => {
+    applyBuffering: (track, positionMs) => {
       const current = get().snapshot
       if (!current) return
-      apply({ ...current, track, page: null, local: false, phase: 'loading', position_ms: 0, duration_ms: track.duration_ms ?? 0 })
+      apply({ ...current, track, page: null, local: false, phase: 'loading', position_ms: positionMs, duration_ms: track.duration_ms ?? 0 })
     },
     applyStopped: () => {
       const current = get().snapshot

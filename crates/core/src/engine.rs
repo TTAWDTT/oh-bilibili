@@ -2568,6 +2568,7 @@ impl Engine {
         }
         self.emit(AppEvent::Buffering {
             track: track.clone(),
+            position_ms: self.pending_resume_for(key).unwrap_or(0),
         });
 
         match self.fetch_and_load(key, token, history_resume.map(|r| r.page), backup_line).await {
