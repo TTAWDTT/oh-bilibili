@@ -1260,7 +1260,10 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const explicitAt = args.page == null || args.page === part.no ? args.resume_at as number | null : null
       const resume = Math.min(explicitAt ?? savedAt ?? partAt ?? legacyAt ?? 0, part.duration_ms)
       if (commentJumps && part.no === 2) await sleep(600)
-      if (commentJumps) performance.mark('comment-page-ready', { detail: { page: part.no, paused: args.paused, at: args.resume_at } })
+      if (commentJumps) performance.mark('comment-page-ready', { detail: {
+        page: part.no, paused: args.paused, at: args.resume_at,
+        backup: args.backup_line, refresh: args.refresh_media, continueAudio: args.continue_audio,
+      } })
       const currentPage = part.no
       state.watchPage = { key: track.key, page: part }
       if (!args.preserve_listen_queue) {

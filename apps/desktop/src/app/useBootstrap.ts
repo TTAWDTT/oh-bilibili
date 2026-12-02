@@ -54,7 +54,7 @@ export function useBootstrap(): void {
           player.applyTrack(event.track)
           break
         case 'buffering':
-          player.applyBuffering(event.track)
+          player.applyBuffering(event.track, event.position_ms)
           break
         case 'stopped':
           player.applyStopped()

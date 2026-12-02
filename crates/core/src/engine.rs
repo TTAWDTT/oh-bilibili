@@ -32,6 +32,7 @@ pub use next_page::VideoHint;
 pub use output_route::OutputRoute;
 
 const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下载";
+const WATCH_REFRESH_AFTER_PAUSE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DownloadView {
@@ -65,13 +66,15 @@ struct WatchGate {
 struct WatchGateState {
     generation: u64,
     key: Option<String>,
+    backup_line: bool,
 }
 
 impl WatchGate {
-    fn begin(&self, key: &str) -> u64 {
+    fn begin(&self, key: &str, backup_line: bool) -> u64 {
         let mut state = lock(&self.state);
         state.generation += 1;
         state.key = Some(key.to_string());
+        state.backup_line = backup_line;
         state.generation
     }
 
@@ -81,6 +84,21 @@ impl WatchGate {
 
     fn is_key(&self, key: &str) -> bool {
         lock(&self.state).key.as_deref() == Some(key)
+    }
+
+    fn backup_line(&self, key: &TrackKey) -> Option<bool> {
+        let state = lock(&self.state);
+        (state.key.as_deref() == Some(key.as_opaque())).then_some(state.backup_line)
+    }
+
+    fn needs_audio_refresh(&self, playback: &PlayerState, now: std::time::Instant) -> bool {
+        let track = match playback {
+            PlayerState::Faulted { track, .. } => track,
+            PlayerState::Paused { track, since, .. }
+                if now.duration_since(*since) >= WATCH_REFRESH_AFTER_PAUSE => track,
+            _ => return false,
+        };
+        self.is_key(track.as_opaque())
     }
 
     fn cancel_for(&self, key: &str) {
@@ -101,35 +119,78 @@ impl WatchGate {
 
 #[cfg(test)]
 mod watch_gate_tests {
-    use super::WatchGate;
+    use super::{LoadToken, PlayerState, Prepared, WatchGate, WATCH_REFRESH_AFTER_PAUSE};
+    use crate::state::Fault;
+    use bilimusic_model::{Millis, Quality, TrackKey};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn 旧的打开和旧的关闭都碰不到新的观看页() {
         let gate = WatchGate::default();
-        let first = gate.begin("BV1A");
+        let first = gate.begin("BV1A", true);
+        let a = TrackKey::from_provider("BV1A");
+        let b = TrackKey::from_provider("BV1B");
         assert!(gate.is_current(first));
         assert!(gate.is_key("BV1A"));
+        assert_eq!(gate.backup_line(&a), Some(true));
 
-        let second = gate.begin("BV1B");
+        let second = gate.begin("BV1B", false);
         assert!(!gate.is_current(first));
         assert!(gate.is_current(second));
         assert!(!gate.is_key("BV1A"));
         assert!(gate.is_key("BV1B"));
+        assert_eq!(gate.backup_line(&a), None);
+        assert_eq!(gate.backup_line(&b), Some(false));
 
         gate.cancel_for("BV1A");
         assert!(gate.is_current(second));
         gate.cancel_for("BV1B");
         assert!(!gate.is_current(second));
         assert!(!gate.is_key("BV1B"));
+        assert_eq!(gate.backup_line(&b), None);
     }
 
     #[test]
     fn 关闭全部会取消当前() {
         let gate = WatchGate::default();
-        let generation = gate.begin("BV1A");
+        let generation = gate.begin("BV1A", false);
         gate.cancel();
         assert!(!gate.is_current(generation));
         assert!(!gate.is_key("BV1A"));
+    }
+
+    #[test]
+    fn 当前观看页暂停满三十分钟才重取媒体() {
+        let gate = WatchGate::default();
+        let track = TrackKey::from_provider("BV1A");
+        gate.begin(track.as_opaque(), true);
+        let since = Instant::now();
+        let paused = PlayerState::Paused {
+            token: LoadToken(1),
+            track,
+            prepared: Prepared { quality: Quality::BEST, duration: Millis(60_000) },
+            since,
+        };
+        let expiry = since + WATCH_REFRESH_AFTER_PAUSE;
+        assert!(!gate.needs_audio_refresh(&paused, expiry - Duration::from_millis(1)));
+        assert!(gate.needs_audio_refresh(&paused, expiry));
+        assert!(!gate.needs_audio_refresh(&paused.clone().play(), expiry));
+        gate.begin("BV1B", false);
+        assert!(!gate.needs_audio_refresh(&paused, expiry));
+    }
+
+    #[test]
+    fn 当前观看音轨失败后按播放会沿原线路重取媒体() {
+        let gate = WatchGate::default();
+        let track = TrackKey::from_provider("BV1A");
+        gate.begin(track.as_opaque(), true);
+        let faulted = PlayerState::Idle
+            .begin_load(LoadToken(1), track.clone())
+            .fail(Fault::Network("地址过期".into()));
+        assert!(gate.needs_audio_refresh(&faulted, Instant::now()));
+        assert_eq!(gate.backup_line(&track), Some(true));
+        gate.begin("BV1B", false);
+        assert!(!gate.needs_audio_refresh(&faulted, Instant::now()));
     }
 }
 
@@ -2146,6 +2207,7 @@ pub struct WatchOptions {
     pub paused: bool,
     pub preserve_listen_queue: bool,
     pub continue_audio: bool,
+    pub refresh_media: bool,
 }
 
 fn watch_start<'a>(
@@ -2629,6 +2691,7 @@ impl Engine {
         }
         self.emit(AppEvent::Buffering {
             track: track.clone(),
+            position_ms: self.pending_resume_for(key).unwrap_or(0),
         });
 
         match self.fetch_and_load(key, token, history_resume.map(|r| r.page), backup_line).await {
@@ -2843,7 +2906,7 @@ impl Engine {
         options: WatchOptions,
     ) -> Result<WatchView, WireError> {
         self.persist_history_progress();
-        let generation = self.watch_gate.begin(key.as_opaque());
+        let generation = self.watch_gate.begin(key.as_opaque(), options.backup_line);
         // 打开观看页就是「看」模式：底部音频条按模式隐藏，
         // 不会出现「没在听却挂着一条音频」。
         *lock(&self.mode) = crate::wire::PlayMode::Watch;
@@ -2873,6 +2936,9 @@ impl Engine {
             &saved,
         );
         let page_cid = current.map(|p| p.cid);
+        if options.refresh_media {
+            self.discard_preloaded_page(key, page_cid.unwrap_or(detail.cid));
+        }
         // 多 P 视频的总时长是整条投稿的 14 小时，不是当前这一 P 的时长。
         // 进度条和 MPD 都必须用当前 P 的时长，否则切到 P2 还显示 14:10:58。
         let duration = current
@@ -2959,6 +3025,13 @@ impl Engine {
             qualities,
             audio_quality: None,
         })
+    }
+
+    fn discard_preloaded_page(&self, key: &TrackKey, cid: u64) {
+        let mut preload = lock(&self.preloaded_page);
+        if preload.as_ref().is_some_and(|page| page.matches(key, cid)) {
+            *preload = None;
+        }
     }
 
     fn select_listen_track(&self, track: &Track) {
@@ -3581,14 +3654,19 @@ impl Engine {
     /// 队列是从快照恢复的，音频从未加载过；这种状态下 `player.play()` 是空操作，
     /// 用户点了播放键会觉得「点了没反应」。
     pub async fn toggle_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
-        let (phase, failed) = {
+        let watching = *lock(&self.mode) == crate::wire::PlayMode::Watch;
+        let (phase, failed, refresh_watch) = {
             let state = lock(&self.state);
             let failed = match &*state {
                 PlayerState::Faulted { track, .. } => Some(track.clone()),
                 _ => None,
             };
-            (state.phase(), failed)
+            let refresh_watch = watching && self.watch_gate.needs_audio_refresh(&state, std::time::Instant::now());
+            (state.phase(), failed, refresh_watch)
         };
+        if refresh_watch {
+            return self.refresh_online_audio(self.snapshot()).await;
+        }
         if phase == "ended" {
             return self.replay().await;
         }
@@ -4128,16 +4206,46 @@ impl Engine {
                         continue;
                     }
                     stalled = 0;
-                    let snapshot = engine.snapshot();
-                    if let Some(track) = snapshot.track {
-                        *lock(&engine.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
-                        let _ = rt.block_on(engine.start_playback(&track, false, None, None, false));
-                    }
+                    let _ = rt.block_on(engine.refresh_online_audio(engine.snapshot()));
                 }
             });
         if let Err(e) = spawned {
             eprintln!("结束检测线程起不来: {e}");
         }
+    }
+
+    async fn refresh_online_audio(
+        self: &Arc<Self>,
+        snapshot: PlayerSnapshot,
+    ) -> Result<PlayerSnapshot, WireError> {
+        let Some(track) = snapshot.track else {
+            return Ok(self.snapshot());
+        };
+        let line = if snapshot.mode == crate::wire::PlayMode::Watch {
+            self.watch_gate.backup_line(&track.key)
+        } else {
+            None
+        };
+        if let Some(page) = &snapshot.page {
+            self.discard_preloaded_page(&track.key, page.cid);
+        }
+        *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
+        let next = self.start_playback(
+            &track,
+            false,
+            line.map(|_| Millis(snapshot.duration_ms)),
+            None,
+            line.unwrap_or(false),
+        ).await?;
+        if let Some(backup_line) = line {
+            self.emit(AppEvent::WatchAudioRecovered {
+                key: track.key.as_opaque().to_owned(),
+                page: snapshot.page.map_or(1, |page| page.no),
+                position_ms: snapshot.position_ms,
+                backup_line,
+            });
+        }
+        Ok(next)
     }
 
     fn persist_history_progress(&self) {

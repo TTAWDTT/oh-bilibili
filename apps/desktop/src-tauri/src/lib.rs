@@ -544,6 +544,7 @@ async fn watch_open(
     preserve_listen_queue: Option<bool>,
     continue_audio: Option<bool>,
     backup_line: Option<bool>,
+    refresh_media: Option<bool>,
 ) -> Result<bilimusic_core::wire::WatchView, WireError> {
     let origin = format!("http://127.0.0.1:{}", port.0);
     engine
@@ -557,6 +558,7 @@ async fn watch_open(
                 preserve_listen_queue: preserve_listen_queue.unwrap_or(false),
                 continue_audio: continue_audio.unwrap_or(false),
                 backup_line: backup_line.unwrap_or(false),
+                refresh_media: refresh_media.unwrap_or(false),
             },
         )
         .await

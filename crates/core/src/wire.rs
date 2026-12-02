@@ -440,6 +440,13 @@ pub enum AppEvent {
     },
     Buffering {
         track: Track,
+        position_ms: u64,
+    },
+    WatchAudioRecovered {
+        key: String,
+        page: u32,
+        position_ms: u64,
+        backup_line: bool,
     },
     Stopped,
     AuthChanged {

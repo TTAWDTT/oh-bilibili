@@ -2,7 +2,7 @@
 export type ShakaVariant = { height: number; bandwidth: number | null; active?: boolean }
 
 export type ShakaPlayer = {
-  load: (url: string) => Promise<void>
+  load: (url: string, startTime?: number) => Promise<void>
   destroy: () => Promise<void>
   getVariantTracks: () => ShakaVariant[]
   selectVariantTrack: (track: ShakaVariant, clearBuffer: boolean) => void

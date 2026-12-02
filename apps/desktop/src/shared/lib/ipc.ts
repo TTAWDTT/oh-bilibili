@@ -1039,11 +1039,12 @@ export async function watchOpen(
   key: string,
   page?: number,
   resumeAt?: number,
-  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false }: {
+  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false }: {
     backupLine?: boolean
     paused?: boolean
     preserveListenQueue?: boolean
     continueAudio?: boolean
+    refreshMedia?: boolean
   } = {},
 ): Promise<WatchView> {
   await prepareWatchProgress()
@@ -1055,6 +1056,7 @@ export async function watchOpen(
     preserve_listen_queue: preserveListenQueue,
     continue_audio: continueAudio,
     backup_line: backupLine,
+    refresh_media: refreshMedia,
   })
 }
 
