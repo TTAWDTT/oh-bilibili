@@ -469,7 +469,7 @@ export function FavFoldersView() {
       {!single && (
         <div ref={directoryRef} hidden={!wide && !!picked} id={!wide && !picked ? 'scroll-main' : undefined}
           className="favorite-directory-pane">
-          <div className="favorite-page-inner">
+          <div className="browse-inner favorite-page-inner">
             <FavoriteDirectory folders={folders} pickedId={pickedId} compact={wide} onPick={(folder) => {
               if (!wide) directoryTop.current = directoryRef.current?.scrollTop ?? 0
               openFolder(folder)
@@ -479,7 +479,7 @@ export function FavFoldersView() {
       )}
       {picked && (
         <section ref={scrollRef} id="scroll-main" aria-label="夹内视频" className="favorite-videos min-h-0 flex-1 overflow-y-auto">
-          <div className="favorite-page-inner">{content}</div>
+          <div className="browse-inner favorite-page-inner">{content}</div>
         </section>
       )}
     </div>

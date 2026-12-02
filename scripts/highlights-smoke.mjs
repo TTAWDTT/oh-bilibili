@@ -83,7 +83,13 @@ export async function checkHighlights(page, web, wait, check, contrastRatio) {
   await wait(article)
   check('刷新后保留收藏', true)
   await page.viewport(380, 800)
-  check('窄窗卡片和导出键都可见', await page.evaluate(`(() => { const r=(${article}).getBoundingClientRect(); return r.width>200 && r.right<=innerWidth })()`))
+  check('窄窗双列卡片内有足够空间点导出和移除', await page.evaluate(`(() => {
+    const card=(${article}), bounds=card.getBoundingClientRect()
+    const buttons=[...card.querySelectorAll('button[aria-label]')].map(b=>b.getBoundingClientRect())
+    return bounds.width >= 150 && bounds.right <= innerWidth && buttons.length===2 &&
+      buttons.every(b=>b.width>=32 && b.height>=32 && b.left>=bounds.left && b.right<=bounds.right) &&
+      buttons[0].right <= buttons[1].left
+  })()`))
   check('名场面标记记录分集和毫秒位置', await page.evaluate(`(${article}).querySelector('.time-mark[data-page="2"][data-at-ms="5000"]') !== null`))
   const colors = await page.evaluate(`(() => {
     const style = getComputedStyle((${article}).querySelector('.time-mark'))
