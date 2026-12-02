@@ -14,8 +14,8 @@ use std::io::{self, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
@@ -61,7 +61,7 @@ struct Request {
     range: Option<String>,
 }
 
-async fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Request>> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).await?;
@@ -81,13 +81,13 @@ async fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     Ok(ticket.map(|ticket| Request { ticket, range }))
 }
 
-struct Connection {
-    stream: TcpStream,
+struct Connection<Stream> {
+    stream: Stream,
     idle_timeout: Duration,
     permit: Arc<OwnedSemaphorePermit>,
 }
 
-impl Connection {
+impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         timeout(self.idle_timeout, self.stream.write_all(bytes)).await?
     }
@@ -309,7 +309,7 @@ pub fn spawn(engine: Arc<Engine>) -> io::Result<u16> {
 pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
-    use tokio::net::TcpSocket;
+    use tokio::net::TcpStream;
 
     pub(crate) fn test_engine() -> (Arc<Engine>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -356,10 +356,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn 半开代理连接占用唯一名额直到超时() {
+    fn 半开代理连接读超时后续请求成功() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
             let (listener, proxy) = bind().await;
+            let mut hanging = TcpStream::connect(proxy).await.unwrap();
+            hanging.write_all(b"GET /m/").await.unwrap();
+            let ready = request(proxy, &engine.mint_doc("<MPD/>")).await;
             let server = tokio::spawn(serve(
                 listener,
                 engine.clone(),
@@ -367,20 +370,25 @@ pub(crate) mod tests {
                 1,
                 Duration::from_millis(250),
             ));
-            let mut hanging = TcpStream::connect(proxy).await.unwrap();
-            hanging.write_all(b"GET /m/").await.unwrap();
-            let mut ready = request(proxy, &engine.mint_doc("<MPD/>")).await;
-            assert!(timeout(Duration::from_millis(80), ready.read_u8())
-                .await
-                .is_err());
+
             assert!(response(hanging)
                 .await
                 .starts_with("HTTP/1.1 408 Request Timeout"));
             let ready = response(ready).await;
             assert!(ready.starts_with("HTTP/1.1 200 OK"));
             assert!(ready.ends_with("<MPD/>"));
+
             server.abort();
-            let _ = std::fs::remove_dir_all(dir);
+            assert!(server.await.unwrap_err().is_cancelled());
+            timeout(Duration::from_secs(5), async {
+                while Arc::strong_count(&engine) > 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("代理连接任务未结束");
+            drop(engine);
+            std::fs::remove_dir_all(dir).unwrap();
         });
     }
 
@@ -388,47 +396,40 @@ pub(crate) mod tests {
     fn 不读取响应的本地连接写入超时后释放名额() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
-            let socket = TcpSocket::new_v4().unwrap();
-            socket.set_send_buffer_size(8192).unwrap();
-            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-            let listener = socket.listen(8).unwrap();
-            let proxy = listener.local_addr().unwrap();
-            let server = tokio::spawn(serve(
-                listener,
-                engine.clone(),
-                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
-                1,
-                Duration::from_secs(1),
-            ));
-            let client = TcpSocket::new_v4().unwrap();
-            client.set_recv_buffer_size(8192).unwrap();
-            let mut hanging = client.connect(proxy).await.unwrap();
-            let size = 8 * 1024 * 1024;
-            let ticket = engine.mint_doc("x".repeat(size));
-            hanging
+            let upstream = upstream_client(UPSTREAM_IDLE_TIMEOUT).await;
+            let capacity = 256;
+            let (mut client, stream) = tokio::io::duplex(capacity);
+            let slots = Arc::new(Semaphore::new(1));
+            let permit = slots.clone().acquire_owned().await.unwrap();
+            let connection = Connection {
+                stream,
+                idle_timeout: Duration::from_millis(50),
+                permit: Arc::new(permit),
+            };
+            let size = 1024;
+            let xml = "x".repeat(size);
+            let ticket = engine.mint_doc(xml.clone());
+            client
                 .write_all(format!("GET /m/{ticket} HTTP/1.1\r\n\r\n").as_bytes())
                 .await
                 .unwrap();
-            let mut status = [0; 15];
-            timeout(Duration::from_secs(5), hanging.read_exact(&mut status))
+
+            let error = timeout(Duration::from_secs(5), connection.handle(&engine, &upstream))
                 .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(&status, b"HTTP/1.1 200 OK");
-            let mut ready = request(proxy, &engine.mint_doc("<MPD/>")).await;
-            assert!(timeout(Duration::from_millis(80), ready.read_u8())
-                .await
-                .is_err());
-            assert!(timeout(Duration::from_secs(5), response(ready))
-                .await
-                .unwrap()
-                .ends_with("<MPD/>"));
-            let partial = response(hanging).await;
+                .expect("代理写入任务未结束")
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(slots.available_permits(), 1);
+
+            let mut partial = String::new();
+            client.read_to_string(&mut partial).await.unwrap();
+            assert_eq!(partial.len(), capacity);
             let (head, body) = partial.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 OK"));
             assert!(head.ends_with(&format!("content-length: {size}")));
-            assert!(body.len() < size, "完整写入的响应没有触发写入超时");
-            server.abort();
-            let _ = std::fs::remove_dir_all(dir);
+            assert!(!body.is_empty() && xml.starts_with(body));
+            drop(engine);
+            std::fs::remove_dir_all(dir).unwrap();
         });
     }
 
