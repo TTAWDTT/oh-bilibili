@@ -1,10 +1,10 @@
-import type { DownloadView, QrStatus, Track, WatchContinuation, WireError } from './contract'
-import type { HistoryEntry, LocalSearchCatalog, PlaybackResume, SearchGroup } from './ipc'
+import type { DownloadView, QrStatus, Track, WatchContinuation, WatchProgress, WireError } from './contract'
+import type { HistoryEntry, LocalSearchCatalog, SearchGroup } from './ipc'
 import { DISCOVERY_REGIONS } from './discoveryRegions'
 import { CATALOG, avatarArt, buildLyrics, findTrack, registerTrack } from './mockCatalog'
 import { REAL_COVERS } from './realCovers'
 import { bool, num, sleep, str } from './mockArgs'
-import { emit, ensureClock, fail, playlistOf, previewPages, setDuration, snapshot, state, trackOf } from './mockEngine'
+import { emit, ensureClock, fail, playlistOf, previewPages, saveMockWatchProgress, setDuration, snapshot, state, trackOf } from './mockEngine'
 import { playerCommand } from './mockPlayer'
 import { mockDirectAck, mockDirectHistory, mockDirectSessions, mockDirectUnread, mockSendDirect } from './mockDirect'
 import {
@@ -261,8 +261,13 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
   }
 
-  if (listError && (command === 'watch_later_list' || command === 'following')) {
+  if (listError && (command === 'watch_later_list' || command === 'following' || command === 'fav_folders')) {
     if (listError === 'needs_login' && !state.auth.logged_in) throw fail('needs_login', '需要登录')
+    if (listError === 'rate_limited' && !settledListFailures.has(command)) {
+      await sleep(50)
+      settledListFailures.add(command)
+      throw { class: 'rate_limited', message: '请求太频繁', retry_after_ms: 3000 } satisfies WireError
+    }
     if (!settledListFailures.has(command) && (listError === 'retryable' || listError === 'input')) {
       await sleep(50)
       settledListFailures.add(command)
@@ -670,6 +675,20 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         return position === undefined ? [] : [[key, position] as [string, number]]
       })
     }
+    case 'import_watch_progress': {
+      const legacy = args.legacy as Record<string, WatchProgress>
+      for (const [key, progress] of Object.entries(legacy)) {
+        if (!state.watchProgress.has(key)) state.watchProgress.set(key, progress)
+      }
+      return null
+    }
+    case 'watch_progress': {
+      const keys = args.keys as string[]
+      return Object.fromEntries(keys.flatMap((key) => {
+        const progress = state.watchProgress.get(key)
+        return progress ? [[key, progress]] : []
+      }))
+    }
     case 'fav_tracks': {
       if (new URLSearchParams(location.search).has('favManyFolders')) return { tracks: CATALOG.slice(0,1), has_more: false }
       // `?favError` 让第一页失败，用来验「失败」与「空夹」没有混在一起。
@@ -706,10 +725,12 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'history_delete': {
       const key = str(args, 'key')
       state.historyHidden.add(key)
+      state.watchProgress.delete(key)
       return null
     }
     case 'history_clear':
       state.historyCleared = true
+      state.watchProgress.clear()
       return null
     case 'local_search_catalog': {
       const rows = await mockInvoke('library_history_timed', { limit: 500 }) as HistoryEntry[]
@@ -749,7 +770,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const long = import.meta.env.DEV && new URLSearchParams(window.location.search).has('historyLong')
       const manyPages = new URLSearchParams(window.location.search).has('manyPages')
       const watchHistory = new URLSearchParams(window.location.search).has('watchHistory')
-      const all = long
+      const all: HistoryEntry[] = long
         ? [
             ...Array.from({ length: 98 }, (_, i) => {
               const track = { ...seed, key: `history-${i}`, title: `历史记录 ${i + 1} · ${seed.title}` }
@@ -759,8 +780,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
                 id: i + 1,
                 track,
                 played_at: now - Math.floor(i / 3) * 86_400_000 - (i % 3) * 3_600_000,
-                page_no: page?.no,
-                page_duration_ms: page?.duration_ms,
+                page_no: page?.no ?? null,
+                page_duration_ms: page?.duration_ms ?? null,
                 position_ms: page && i === 2 ? page.duration_ms - 500 : position,
               }
             }),
@@ -787,7 +808,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
             track,
             played_at: now - i * 9.5 * 3600_000,
             page_no: watchHistory && i === 0 ? 2 : null,
-            page_duration_ms: watchHistory && i === 0 ? previewPages(track)[1]?.duration_ms : null,
+            page_duration_ms: watchHistory && i === 0 ? previewPages(track)[1]?.duration_ms ?? null : null,
             position_ms: watchHistory && i === 0 ? 77_000 : [12_000, 0, 20_000, 0, 0, 26_000, 0][i] ?? 0,
           }))
       for (const entry of all) registerTrack(entry.track)
@@ -801,6 +822,13 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         )
         .sort((a, b) => b.played_at - a.played_at)
         .slice(0, limit)
+        .map((entry) => {
+          const progress = state.watchProgress.get(entry.track.key)
+          const part = progress?.parts.find((part) => part.page === progress.last_page)
+          return entry.page_no == null && part && part.position_ms > 0
+            ? { ...entry, page_no: part.page, page_duration_ms: part.duration_ms, position_ms: part.position_ms }
+            : entry
+        })
     }
     case 'library_history':
       // 预览模式给几条近期记录，让「继续听」区块有内容可看。
@@ -845,6 +873,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'close_watch': {
       // 真实应用里离开观看页会停声音；预览也照做，否则退回列表还在响。
       if (state.mode === 'watch') {
+        saveMockWatchProgress()
         state.mode = 'listen'
         if (state.phase === 'playing') state.phase = 'paused'
       }
@@ -1225,16 +1254,16 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const pages = previewPages(track)
       const rows = await mockInvoke('library_history_timed', { limit: 500 }) as HistoryEntry[]
       const saved = rows.find((entry) => entry.track.key === track.key)
-      const local = args.local_resume as PlaybackResume | null
-      const savedPage = pages.find((entry) => entry.no === saved?.page_no)
-      const localPage = pages.find((entry) => entry.no === local?.page)
-      const chosen = args.page == null ? savedPage ?? localPage : pages.find((entry) => entry.no === args.page)
+      saveMockWatchProgress()
+      const progress = state.watchProgress.get(track.key)
+      const selected = saved?.page_no ?? progress?.last_page
+      const chosen = pages.find((entry) => entry.no === (args.page ?? selected))
       const part = chosen ?? pages[0]!
       const savedAt = saved?.page_no === part.no ? saved.position_ms : null
+      const partAt = progress?.parts.find((entry) => entry.page === part.no)?.position_ms
       const legacyAt = args.page == null && part.no === 1 && saved?.page_no == null ? saved?.position_ms : null
-      const localAt = local?.page === part.no ? local.position_ms : null
       const explicitAt = args.page == null || args.page === part.no ? args.resume_at as number | null : null
-      const resume = Math.min(explicitAt ?? savedAt ?? localAt ?? legacyAt ?? 0, part.duration_ms)
+      const resume = Math.min(explicitAt ?? savedAt ?? partAt ?? legacyAt ?? 0, part.duration_ms)
       if (commentJumps && part.no === 2) await sleep(600)
       if (commentJumps) performance.mark('comment-page-ready', { detail: {
         page: part.no, paused: args.paused, at: args.resume_at,
@@ -1280,6 +1309,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         tname: track.tname ?? null,
         pages,
         current_page: currentPage,
+        page_progress: progress?.parts ?? [],
         resume_ms: resume,
         // 预览给一个三集合集：换成别的视频时把当前这条换进第一集，右栏合集能验到。
         season: new URLSearchParams(window.location.search).has('seasonNone') ? null : {
@@ -1921,7 +1951,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const existing = state.downloads.find((item) => item.key === key)
       if (existing && (existing.state === 'queued' || existing.state === 'running')) return { ...existing }
       const title = part ? `${track.title} · P${part[2]}` : track.title
-      const view: DownloadView = { key, title, state: 'queued', progress: 0, path: null, error: null }
+      const view: DownloadView = { key, title, cover: track.cover, state: 'queued', progress: 0, path: null, error: null }
       const index = state.downloads.findIndex((item) => item.key === key)
       if (index >= 0) state.downloads[index] = view
       else state.downloads.push(view)

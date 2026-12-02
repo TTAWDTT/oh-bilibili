@@ -10,13 +10,15 @@ export function PageTitle({
   children,
   extra,
   action,
+  flush = false,
 }: {
   children: ReactNode
   extra?: ReactNode
+  flush?: boolean
   action?: ReactNode
 }) {
   return (
-    <div className="mb-4 flex items-center gap-2">
+    <div className={flush ? 'flex min-w-0 items-center gap-2' : 'mb-4 flex min-w-0 items-center gap-2'}>
       {/* 页面级 h1 由 App 提供（读屏用的隐藏标题），这里从 h2 起，标题层级不重复。 */}
       <h2 className="text-page-title text-[var(--text-1)]">{children}</h2>
       {extra ? <span className="num text-page-meta self-baseline text-[var(--text-3)]">{extra}</span> : null}

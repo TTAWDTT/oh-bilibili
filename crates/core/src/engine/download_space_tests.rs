@@ -194,11 +194,12 @@ printf '"%s"\n' "$name"
         engine.download_space().unwrap().sizes.values().sum::<u64>(),
         700_000
     );
-    assert!(std::fs::read_dir(dir.path()).unwrap().all(|file| !file
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .starts_with(".oh-bilibili-")));
+    assert_eq!(
+        std::fs::read_dir(dir.path().join(".oh-bilibili-downloads"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[cfg(unix)]

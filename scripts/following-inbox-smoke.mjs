@@ -1,3 +1,4 @@
+import { chooseOption } from './select-option.mjs'
 export async function checkFollowingInbox(page, web, wait, check) {
   const root = 'document.querySelector(\'section[aria-label="投稿收件箱"]\')'
   const rows = root + ".querySelectorAll('[data-dynamic-id]')"
@@ -7,9 +8,7 @@ export async function checkFollowingInbox(page, web, wait, check) {
     await wait(`${btn} && !${btn}.disabled`)
     await page.evaluate(`${btn}.click()`)
   }
-  const select = async (label, value) => {
-    await page.evaluate(`(() => { const el = ${root}.querySelector('select[aria-label="${label}"]'); el.value=${JSON.stringify(value)}; el.dispatchEvent(new Event('change',{bubbles:true})) })()`)
-  }
+  const select = (label, value) => chooseOption(page, '[role=combobox][aria-label="' + label + '"]', value)
   const enter = async () => {
     await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().navigate({kind:'dynamic'}))")
     await wait("document.querySelector('nav[aria-label=动态分类]')")
@@ -31,7 +30,7 @@ export async function checkFollowingInbox(page, web, wait, check) {
   check('动态中的投稿收件箱按两位 UP 主分组，排除图文、直播和转发', await page.evaluate(`${root}.querySelectorAll(':scope > section').length===2 && !${root}.textContent.includes('拍摄日记') && ${root}.querySelectorAll('[aria-label=未看]').length===2`))
   check('380px 下分组、封面和工具栏都在窗口内', await page.evaluate(`[...${root}.querySelectorAll('button,select,img')].every(el=>{const r=el.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth+1})`))
   await click('分区与合集')
-  await wait(`${root}.querySelector('select[aria-label=所属合集] option[value="1"]') && !${root}.querySelector('[role=status]')`)
+  await wait(`${root}.querySelector('[role=combobox][aria-label=所属合集]') && !${root}.querySelector('[role=status]')`)
   await select('所属合集', '1')
   await wait(`${rows}.length===1`)
   check('合集只留下所属投稿', await page.evaluate(`${rows}[0].textContent.includes('晴天')`))
@@ -68,7 +67,7 @@ export async function checkFollowingInbox(page, web, wait, check) {
   await page.evaluate(`${rows}[0].querySelector('button').click()`)
   await wait('!'+root)
   await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().goBack())")
-  await wait(`${root} && ${rows}.length===1 && ${root}.querySelector('select[aria-label=所属合集]')?.value==='1'`)
+  await wait(`${root} && ${rows}.length===1 && ${root}.querySelector('[role=combobox][aria-label=所属合集]')?.value==='1'`)
   check('打开投稿自动标已看，返回时保留合集筛选', await page.evaluate(`${root}.querySelectorAll('[aria-label=未看]').length===0`))
   await select('所属合集','')
   await click('只看未看')

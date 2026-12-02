@@ -20,11 +20,7 @@ const GROUPS: { title: string | null; items: Item[] }[] = [
       { view: { kind: 'home' }, label: '发现', icon: 'biliTv' },
       { view: { kind: 'dynamic' }, label: '动态', icon: 'feedPaperplane' },
       { view: { kind: 'messages' }, label: '消息', icon: 'msgEnvelope' },
-      ...HOT_CHANNELS.map((channel) => ({
-        view: { kind: channel.view } as View,
-        label: channel.label,
-        icon: channel.icon,
-      })),
+      { view: { kind: 'popular' }, label: '热门', icon: 'popularFlame' },
       { view: { kind: 'live' }, label: '直播', icon: 'liveCamera' },
       { view: { kind: 'bangumi' }, label: '番剧', icon: 'bangumiClapper' },
     ],
@@ -50,6 +46,7 @@ export function Sidebar() {
   const navigate = useAppStore((state) => state.navigate)
   const preference = useAppStore((state) => state.sidebar)
   const watchNav = useAppStore((state) => state.watchNav)
+  const unread = useAppStore((state) => state.messageUnread?.total ?? 0)
   const newCount = useSeasonFollowStore((state) => (state.items ?? []).reduce((sum, item) => sum + item.new_count, 0))
   /** 观看页没有自己的导航项，用进入它的那一页（历史栈顶）保留来源高亮。 */
   const previousView = useAppStore((state) => state.history.at(-1)?.view.kind ?? null)
@@ -96,14 +93,15 @@ export function Sidebar() {
     const source = view.kind === 'watch' ? previousView : view.kind
     const active =
       source === entry.view.kind ||
+      (entry.view.kind === 'popular' && HOT_CHANNELS.some((channel) => channel.view === source)) ||
       (entry.view.kind === 'library' && source === 'playlist') ||
       (entry.view.kind === 'seasonFollows' && source === 'seasonFollow')
-    const label = badge > 0 ? `${entry.label}，${badge} 条新稿` : entry.label
+    const badgeLabel = entry.view.kind === 'messages' ? '未读' : '新稿'
+    const label = badge > 0 ? `${entry.label}，${badge} 条${badgeLabel}` : entry.label
     return (
       <button
         key={entry.label}
         type="button"
-        data-hot-channel={HOT_CHANNELS.some((channel) => channel.view === entry.view.kind) ? entry.view.kind : undefined}
         onClick={() => navigate(entry.view)}
         aria-current={active ? 'page' : undefined}
         aria-label={label}
@@ -118,7 +116,7 @@ export function Sidebar() {
         <span className="relative flex h-6 w-6 items-center justify-center justify-self-center [&_img]:size-6">
           <Icon name={entry.icon} size={18} className={active ? 'bili-icon-pop' : ''} />
           {badge > 0 ? (
-            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--accent)] px-1 text-[10px] leading-4 text-white">
+            <span className={`num absolute -right-1 -top-0.5 min-w-4 rounded-full px-1 text-[10px] leading-4 text-white ${entry.view.kind === 'messages' ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'}`}>
               {badge > 99 ? '99+' : badge}
             </span>
           ) : null}
@@ -148,7 +146,7 @@ export function Sidebar() {
               <span className="bili-sidebar-label relative bg-[var(--panel)] pr-2">{group.title}</span>
             </h2>
           )}
-          {group.items.map((entry) => item(entry, entry.view.kind === 'seasonFollows' ? newCount : 0))}
+          {group.items.map((entry) => item(entry, entry.view.kind === 'messages' ? unread : entry.view.kind === 'seasonFollows' ? newCount : 0))}
         </div>
       ))}
       {/* 设置与收起键钉在底部：收起之后条目变窄但数量不变，靠滚动才能碰到它们就没法展开了。 */}

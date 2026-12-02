@@ -4,6 +4,36 @@ import * as ipc from '../../shared/lib/ipc'
 import { toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
 
+type ReactionMode = 'single' | 'triple'
+
+type LikeRequests = {
+  latest: number
+  confirmed: boolean
+  pending: Promise<boolean | null | void>
+}
+
+const relationFields = ['liked', 'faved', 'coins'] as const
+type RelationField = (typeof relationFields)[number]
+
+const likeRequests = new Map<string, LikeRequests>()
+const pendingRelationReads = new Set<Map<string, Set<RelationField>>>()
+const pendingRelationWrites = new Map<string, Record<RelationField, number>>()
+
+function beginRelationWrite(key: string, ...fields: RelationField[]): () => void {
+  for (const read of pendingRelationReads) {
+    const readable = read.get(key)
+    for (const field of fields) readable?.delete(field)
+  }
+
+  const writes = pendingRelationWrites.get(key) ?? { liked: 0, faved: 0, coins: 0 }
+  for (const field of fields) writes[field] += 1
+  pendingRelationWrites.set(key, writes)
+  return () => {
+    for (const field of fields) writes[field] -= 1
+    if (relationFields.every((field) => writes[field] === 0)) pendingRelationWrites.delete(key)
+  }
+}
+
 type ReactionStore = {
   liked: Record<string, boolean>
   faved: Record<string, boolean>
@@ -17,9 +47,10 @@ type ReactionStore = {
   refresh: (keys: string[]) => Promise<void>
   /** 点赞/取消点赞。返回服务端确认后的新状态；失败返回 null。 */
   toggleLike: (track: Track) => Promise<boolean | null>
-  toggleFav: (track: Track) => Promise<boolean | null>
-  /** 投币。成功后本地计数 +count，与账号一致；返回是否真的成功。 */
-  addCoin: (track: Track, count: number, alsoLike?: boolean) => Promise<boolean>
+  hasConfirmedLike: (key: string) => boolean
+  setLike: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
+  toggleFav: (track: Track, mode?: ReactionMode) => Promise<boolean | null>
+  addCoin: (track: Track, count: number, alsoLike?: boolean, mode?: ReactionMode) => Promise<boolean>
   /** 收进指定收藏夹后把本地状态点亮点。 */
   favTo: (track: Track, folderId: number | null) => Promise<void>
 }
@@ -33,91 +64,131 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     // 只查没查过的：列表越滚越长时，总请求数等于「看过的视频数」而不是「渲染次数」
     const fresh = keys.filter((k) => !get().known[k])
     if (fresh.length === 0) return
-    const rows = await ipc.relationStates(fresh)
-    set((state) => {
-      const liked = { ...state.liked }
-      const faved = { ...state.faved }
-      const coins = { ...state.coins }
-      const known = { ...state.known }
-      for (const [key, isLiked, isFaved, coin] of rows) {
-        liked[key] = isLiked
-        faved[key] = isFaved
-        coins[key] = coin
-        known[key] = true
-      }
-      return { liked, faved, coins, known }
-    })
+    await get().refresh(fresh)
   },
   refresh: async (keys) => {
-    const rows = await ipc.relationStates(keys)
+    const readable = new Map(keys.map((key) => {
+      const writes = pendingRelationWrites.get(key)
+      return [key, new Set(relationFields.filter((field) => !writes?.[field]))]
+    }))
+    pendingRelationReads.add(readable)
+    let rows
+    try {
+      rows = await ipc.relationStates(keys)
+    } finally {
+      pendingRelationReads.delete(readable)
+    }
     set((state) => {
       const liked = { ...state.liked }
       const faved = { ...state.faved }
       const coins = { ...state.coins }
       const known = { ...state.known }
       for (const [key, isLiked, isFaved, coin] of rows) {
-        liked[key] = isLiked
-        faved[key] = isFaved
-        coins[key] = coin
-        known[key] = true
+        const fields = readable.get(key)
+        if (!fields) continue
+        if (fields.has('liked')) liked[key] = isLiked
+        if (fields.has('faved')) faved[key] = isFaved
+        if (fields.has('coins')) coins[key] = coin
+        if (fields.size === relationFields.length) known[key] = true
       }
       return { liked, faved, coins, known }
     })
   },
-  toggleLike: async (track) => {
-    const previous = get().liked[track.key] ?? false
-    const next = !previous
-    // 先请求，成功了再改本地状态。
-    //
-    // 早先是乐观更新：先点亮再发请求，失败再回滚。可是这条写路径会被服务端拒
-    // （实测返回 65006 / -400），而回滚在某些时序下没跑到，界面就一直亮着——
-    // 用户看到的是「已点赞」，服务端根本没记上。宁可点下去有半秒延迟，
-    // 也不要让界面撒谎。
-    try {
-      await ipc.likeSet(track.key, next)
-    } catch (cause) {
-      toastFailure(next ? '喜欢' : '取消喜欢', cause)
-      return null
-    }
-    set((state) => ({
-      liked: { ...state.liked, [track.key]: next },
-    }))
-    return next
+  toggleLike: ({ key }) => get().setLike(key, !get().liked[key], 'single'),
+  hasConfirmedLike: (key) => !likeRequests.has(key) && get().liked[key] === true,
+  setLike: (key, next, mode) => {
+    const previous = get().liked[key] ?? false
+    const requests = likeRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
+    const sequence = ++requests.latest
+    likeRequests.set(key, requests)
+    const finishWrite = beginRelationWrite(key, 'liked')
+    set((state) => ({ liked: { ...state.liked, [key]: next } }))
+
+    const pending = requests.pending.then(async () => {
+      try {
+        if (mode === 'triple' && requests.confirmed === next) return next
+        await ipc.likeSet(key, next)
+        requests.confirmed = next
+        return next
+      } catch (cause) {
+        if (requests.latest === sequence) {
+          set((state) => ({ liked: { ...state.liked, [key]: requests.confirmed } }))
+          if (mode === 'single') toastFailure(next ? '点赞' : '取消点赞', cause)
+        }
+        return null
+      } finally {
+        if (requests.latest === sequence) likeRequests.delete(key)
+        finishWrite()
+      }
+    })
+    requests.pending = pending
+    return pending
   },
-  addCoin: async (track, count, alsoLike = true) => {
-    const previous = get().coins[track.key] ?? 0
+  addCoin: async (track, count, alsoLike = true, mode = 'single') => {
+    const { key } = track
+    const previous = get().coins[key] ?? 0
+    const next = Math.min(2, previous + count)
+    const finishWrite = alsoLike
+      ? beginRelationWrite(key, 'coins', 'liked')
+      : beginRelationWrite(key, 'coins')
+    if (mode === 'triple') {
+      set((state) => ({ coins: { ...state.coins, [key]: next } }))
+    }
     try {
-      await ipc.coinAdd(track.key, count, alsoLike)
-      // 投币不可撤销，只有成功才改本地
-      set((state) => ({
-        coins: { ...state.coins, [track.key]: Math.min(2, previous + count) },
-        liked: alsoLike ? { ...state.liked, [track.key]: true } : state.liked,
-      }))
+      await ipc.coinAdd(key, count, alsoLike)
+      if (mode === 'single') {
+        set((state) => ({
+          coins: { ...state.coins, [key]: next },
+          liked: alsoLike ? { ...state.liked, [key]: true } : state.liked,
+        }))
+      }
       return true
     } catch (cause) {
-      reportActionError('投币', cause)
+      if (mode === 'triple') {
+        set((state) => ({ coins: { ...state.coins, [key]: previous } }))
+      } else {
+        reportActionError('投币', cause)
+      }
       return false
+    } finally {
+      finishWrite()
     }
   },
   favTo: async (track, folderId) => {
+    const finishWrite = beginRelationWrite(track.key, 'faved')
     try {
       await ipc.favSet(track.key, true, folderId)
       set((state) => ({ faved: { ...state.faved, [track.key]: true } }))
     } catch (cause) {
       reportActionError('收藏', cause)
       throw cause
+    } finally {
+      finishWrite()
     }
   },
-  toggleFav: async (track) => {
-    const previous = get().faved[track.key] ?? false
+  toggleFav: async (track, mode = 'single') => {
+    const { key } = track
+    const previous = get().faved[key] ?? false
     const next = !previous
-    try {
-      await ipc.favSet(track.key, next)
-    } catch (cause) {
-      toastFailure(next ? '收藏' : '取消收藏', cause)
-      return null
+    const finishWrite = beginRelationWrite(key, 'faved')
+    if (mode === 'triple') {
+      set((state) => ({ faved: { ...state.faved, [key]: next } }))
     }
-    set((state) => ({ faved: { ...state.faved, [track.key]: next } }))
+    try {
+      await ipc.favSet(key, next)
+    } catch (cause) {
+      if (mode === 'triple') {
+        set((state) => ({ faved: { ...state.faved, [key]: previous } }))
+      } else {
+        toastFailure(next ? '收藏' : '取消收藏', cause)
+      }
+      return null
+    } finally {
+      finishWrite()
+    }
+    if (mode === 'single') {
+      set((state) => ({ faved: { ...state.faved, [key]: next } }))
+    }
     return next
   },
 }))

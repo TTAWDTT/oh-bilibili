@@ -60,6 +60,18 @@ export function useShortcuts(): void {
       )
       const dialogOpen = dialogs.length > 0
       const modalOpen = dialogs.some((el) => el.getAttribute('aria-modal') === 'true')
+      const back = !event.ctrlKey && !event.shiftKey && (
+        (event.metaKey && !event.altKey && event.code === 'BracketLeft') ||
+        (event.altKey && !event.metaKey && event.code === 'ArrowLeft')
+      )
+      if (back && !dialogOpen && target !== 'text') {
+        const app = useAppStore.getState()
+        if (app.history.length || app.view.kind === 'watch') {
+          event.preventDefault()
+          if (!event.repeat) app.goBack()
+          return
+        }
+      }
       const binding: ShortcutBinding = {
         code: event.code,
         meta: event.metaKey,

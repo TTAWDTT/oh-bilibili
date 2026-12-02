@@ -1,3 +1,4 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -24,7 +25,6 @@ export function LikedView() {
   const [query, setQuery] = useState(memory.query)
   const scroller = useRef<HTMLDivElement | null>(null)
   const navigate = useAppStore((state) => state.navigate)
-  const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const snapshot = usePlayerStore((state) => state.snapshot)
   const playContext = usePlayerStore((state) => state.playContext)
 
@@ -56,19 +56,7 @@ export function LikedView() {
   }, [tracks])
 
   if (error) {
-    const needLogin = error.class === 'needs_login'
-    return (
-      <EmptyState
-        icon="heart"
-        title={needLogin ? '登录后才能读到赞过的视频' : '赞过的视频没取到'}
-        detail={needLogin ? '这份记录在 B 站账号里，本机没有副本。' : error.message}
-        action={
-          needLogin
-            ? { label: '去登录', onClick: () => setAuthOpen(true) }
-            : { label: '重试', onClick: () => setNonce((n) => n + 1) }
-        }
-      />
-    )
+    return <PageError title={error.class === 'needs_login' ? '登录后才能读到赞过的视频' : '赞过的视频没取到'} loginDetail="这份记录在 B 站账号里，本机没有副本。" error={error} retry={() => setNonce(n => n + 1)} />
   }
 
   if (tracks === null) {

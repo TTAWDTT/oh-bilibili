@@ -1,3 +1,4 @@
+import { Select } from '../../shared/ui/Select'
 import { useEffect, useState, type MouseEvent } from 'react'
 import type { InboxFilters } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
@@ -108,25 +109,18 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={button + (filters.unread ? ' ' + active : '')}
           disabled={busy} aria-pressed={filters.unread} onClick={() => changeFilter('unread', !filters.unread)}>只看未看</button>
-        <select aria-label="投稿时长" className={button} value={filters.duration} disabled={busy}
-          onChange={(event) => changeFilter('duration', event.target.value)}>
-          <option value="">全部时长</option><option value="short">10 分钟以下</option>
-          <option value="medium">10 至 30 分钟</option><option value="long">30 分钟及以上</option>
-        </select>
+        <Select label="投稿时长" value={filters.duration} disabled={busy} onChange={value => changeFilter('duration', value)}
+          options={[{ value: '', label: '全部时长' }, { value: 'short', label: '10 分钟以下' },
+            { value: 'medium', label: '10 至 30 分钟' }, { value: 'long', label: '30 分钟及以上' }]} />
         <button type="button" className={button} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>分区与合集</button>
         <button type="button" className={button + ' ml-auto'} aria-pressed={selecting} disabled={busy}
           onClick={() => { setSelecting(!selecting); setSelected(new Set()) }}>{selecting ? '取消多选' : '多选'}</button>
       </div>
       {expanded && <div className="mt-2 flex flex-wrap items-center gap-2">
-        <select aria-label="投稿分区" className={button + ' max-w-full'} value={filters.category} disabled={busy}
-          onChange={(event) => changeFilter('category', event.target.value)}>
-          <option value="">全部分区</option>{[...categories].sort().map((name) => <option key={name}>{name}</option>)}
-        </select>
-        <select aria-label="所属合集" className={button + ' max-w-full'} value={filters.season} disabled={busy}
-          onChange={(event) => changeFilter('season', event.target.value)}>
-          <option value="">全部合集</option><option value="none">无合集</option>
-          {[...seasons].map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-        </select>
+        <Select label="投稿分区" value={filters.category} disabled={busy} onChange={value => changeFilter('category', value)}
+          options={[{ value: '', label: '全部分区' }, ...[...categories].sort().map(label => ({ value: label, label }))]} />
+        <Select label="所属合集" value={filters.season} disabled={busy} onChange={value => changeFilter('season', value)}
+          options={[{ value: '', label: '全部合集' }, { value: 'none', label: '无合集' }, ...[...seasons].map(([id, label]) => ({ value: String(id), label }))]} />
         {failed ? <button type="button" className={button} onClick={() => setAttempt(attempt + 1)}>重试未取到的资料</button>
           : tagsMissing && <span role="status" className="text-[12px] text-[var(--text-3)]">正在读取投稿资料…</span>}
       </div>}

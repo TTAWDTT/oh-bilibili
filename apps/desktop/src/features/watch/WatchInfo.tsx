@@ -25,7 +25,8 @@ import { SummaryCard } from './SummaryCard'
 import { watchUrl } from './watchUrl'
 import './watch-details.css'
 
-const TRIPLE_HOLD_MS = 550
+const TRIPLE_START_MS = 180
+const TRIPLE_CHARGE_MS = 550
 
 function ReactionGlyph({
   kind, holding, burst, children,
@@ -35,6 +36,16 @@ function ReactionGlyph({
   burst: number
   children: React.ReactNode
 }) {
+  const iconRef = useRef<HTMLSpanElement | null>(null)
+  useEffect(() => {
+    if (!holding || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const pulse = iconRef.current?.animate(
+      [{ transform: 'scale(1)' }, { transform: 'scale(.92)' }, { transform: 'scale(1.06)' }],
+      { duration: TRIPLE_CHARGE_MS, easing: 'ease-in-out', fill: 'both' },
+    )
+    return () => pulse?.cancel()
+  }, [holding])
+
   return (
     <span className={`bili-tri-glyph bili-tri-${kind}`}>
       {holding ? (
@@ -42,7 +53,7 @@ function ReactionGlyph({
           <circle cx="18" cy="18" r="16" pathLength="1" />
         </svg>
       ) : null}
-      <span key={burst} className={burst ? 'bili-tri-celebrate' : 'inline-flex'}>
+      <span key={burst} ref={iconRef} className={burst ? 'bili-tri-celebrate' : 'inline-flex'}>
         {children}
       </span>
     </span>
@@ -114,7 +125,7 @@ export function WatchHead({
     <div className="watch-head">
       <div className="flex items-start gap-2">
         <h1
-          className="min-w-0 flex-1 text-[19px] leading-snug font-semibold md:text-[22px] text-[var(--text-1)]"
+          className="selectable min-w-0 flex-1 text-[19px] leading-snug font-semibold md:text-[22px] text-[var(--text-1)]"
           title={track.title}
         >
           {track.title}
@@ -179,12 +190,6 @@ export function WatchHead({
   )
 }
 
-/**
- * 观看页的信息与互动：UP 主、关注、计数、三连、稍后再看、简介、分P。
- *
- * 每个按钮都复述服务端的真实状态：点赞/收藏/投币来自 reaction store 的
- * 一次批量刷新，关注与稍后再看在这里各自读一次，读不到就不显示或标成未点。
- */
 export function WatchInfo({
   track,
   data,
@@ -208,7 +213,7 @@ export function WatchInfo({
   likeDelta: number
   favDelta: number
   coinDelta: number
-  onLike: () => Promise<boolean | null>
+  onLike: () => void
   onFav: () => void
   onCoin: (count: number, alsoLike: boolean) => void
   /** 长按点赞：B 站的一键三连。 */
@@ -282,7 +287,6 @@ export function WatchInfo({
   const downloaded = download?.state === 'done'
   const [coinPick, setCoinPick] = useState(1)
   const [alsoLike, setAlsoLike] = useState(true)
-  /** 长按点赞：按住 550ms 触发一键三连。松手就算普通点赞。 */
   const [holding, setHolding] = useState(false)
   const holdTimer = useRef<number | null>(null)
   const skipPointerClick = useRef(false)
@@ -358,9 +362,9 @@ export function WatchInfo({
     setAlsoLike(!liked)
   }
 
-  const tapLike = async (button: HTMLButtonElement): Promise<void> => {
-    const next = await onLike()
-    if (!next || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const tapLike = (button: HTMLButtonElement): void => {
+    onLike()
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     button.querySelector('.bili-tri-like')?.animate(
       [
         { transform: 'none' },
@@ -373,13 +377,15 @@ export function WatchInfo({
 
   const startHold = (): void => {
     skipPointerClick.current = false
-    setHolding(true)
     holdTimer.current = window.setTimeout(() => {
-      holdTimer.current = null
-      skipPointerClick.current = true
-      setHolding(false)
-      onTriple()
-    }, TRIPLE_HOLD_MS)
+      setHolding(true)
+      holdTimer.current = window.setTimeout(() => {
+        holdTimer.current = null
+        skipPointerClick.current = true
+        setHolding(false)
+        onTriple()
+      }, TRIPLE_CHARGE_MS)
+    }, TRIPLE_START_MS)
   }
 
   const endHold = (cancelled = false): void => {
@@ -438,7 +444,7 @@ export function WatchInfo({
       <div
         data-watch-actions
         className="watch-actions"
-        style={{ '--hold-duration': `${TRIPLE_HOLD_MS}ms` } as React.CSSProperties}
+        style={{ '--hold-duration': `${TRIPLE_CHARGE_MS}ms` } as React.CSSProperties}
       >
         <button
           type="button"
@@ -460,10 +466,10 @@ export function WatchInfo({
             event.preventDefault()
             if (holdTimer.current === null) return
             endHold()
-            void tapLike(event.currentTarget)
+            tapLike(event.currentTarget)
           }}
           onClick={(event) => {
-            if (!skipPointerClick.current || event.detail === 0) void tapLike(event.currentTarget)
+            if (!skipPointerClick.current || event.detail === 0) tapLike(event.currentTarget)
           }}
           className={`${action(liked)} bili-tri-btn`}
           title={liked ? '取消点赞（长按一键三连）' : '点赞（长按一键三连）'}
@@ -482,7 +488,7 @@ export function WatchInfo({
           title="投币"
         >
           <ReactionGlyph kind="coin" holding={holding} burst={burst}>
-            <BiliCoin size={24} />
+            <BiliCoin size={24} filled={coins > 0} />
           </ReactionGlyph>
           {formatCount(data.stats.coins + coinDelta)}
         </button>
@@ -686,7 +692,7 @@ export function WatchInfo({
         <div className="mt-3 max-w-[820px]">
           <p
             ref={descRef}
-            className={`whitespace-pre-wrap text-[13px] leading-[1.6] text-[var(--text-2)] ${
+            className={`selectable whitespace-pre-wrap text-[13px] leading-[1.6] text-[var(--text-2)] ${
               descOpen ? '' : 'line-clamp-2'
             }`}
           >

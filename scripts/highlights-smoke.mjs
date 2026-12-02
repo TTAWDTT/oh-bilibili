@@ -45,7 +45,7 @@ export async function checkHighlights(page, web, wait, check) {
   await wait("document.querySelector('[data-watch-player] video').readyState >= 2")
   await page.clickExactText('收藏名场面')
   await wait(`(${dialog})?.querySelector('img')?.naturalWidth === 320`)
-  check('截图、P2、时间和对应弹幕同时出现', await page.evaluate(`(${dialog}).textContent.includes('P2 · 0:05') && (${dialog}).querySelector('select')?.value === '这段变奏好喜欢'`))
+  check('截图、P2、时间和对应弹幕同时出现', await page.evaluate(`(${dialog}).textContent.includes('P2 · 0:05') && (${dialog}).querySelector('[role=combobox][aria-label=弹幕]')?.value === '这段变奏好喜欢'`))
   await page.evaluate(`(${dialog}).querySelector('button[aria-label=关闭]').click()`)
   const store = "import('/src/features/watch/highlightStore.ts')"
   check('取消时不存图', await page.evaluate(`(async () => (await (await ${store}).listHighlights()).length === 0)()`))

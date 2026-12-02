@@ -1,7 +1,8 @@
+import { PageError } from '../../shared/ui/PageError'
 import { TrackByline } from '../tracks/TrackByline'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Cover } from '../../shared/ui/Cover'
@@ -175,13 +176,12 @@ function RankSkeletonRow({ rank }: { rank: number }) {
  * 排行榜。读的是 B 站公开榜单，一次 100 条；名次就是接口返回的顺序。
  * 名次单独成列、自上而下排成一张榜，前三名用一点颜色。
  */
-export function RankingView({ initialRid = 0 }: { initialRid?: number }) {
-  const [rid, setRid] = useState(initialRid)
+export function RankingView({ initialRid: rid = 0 }: { initialRid?: number }) {
   const replace = useAppStore((s) => s.replace)
   const navigate = useAppStore((s) => s.navigate)
   const [nonce, setNonce] = useState(0)
   const [tracks, setTracks] = useState<Track[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const restoreTop = useRef(0)
   const snapshot = usePlayerStore((state) => state.snapshot)
@@ -203,7 +203,7 @@ export function RankingView({ initialRid = 0 }: { initialRid?: number }) {
         if (!cancelled) setTracks(list)
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause).message)
+        if (!cancelled) setError(toWireError(cause))
       })
     return () => {
       cancelled = true
@@ -241,7 +241,6 @@ export function RankingView({ initialRid = 0 }: { initialRid?: number }) {
                 type="button"
                 aria-pressed={part.rid === rid}
                 onClick={() => {
-                  setRid(part.rid)
                   // 记进当前视图：从视频页返回时还落在同一个分区
                   replace({ kind: 'ranking', rid: part.rid })
                 }}
@@ -259,12 +258,7 @@ export function RankingView({ initialRid = 0 }: { initialRid?: number }) {
       />
       <div className="px-4 md:px-8">
       {error ? (
-        <EmptyState
-          icon="alert"
-          title="榜单没取到"
-          detail={error}
-          action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }}
-        />
+        <PageError error={error} title="榜单没取到" retry={() => setNonce((n) => n + 1)} />
       ) : tracks === null ? (
         <div data-rank-skeleton aria-busy="true" className="flex flex-col gap-5 pb-6">
           <span className="sr-only">正在取榜单…</span>

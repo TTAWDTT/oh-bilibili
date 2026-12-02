@@ -1,3 +1,8 @@
+import { CoverSkeleton } from '../../shared/ui/CoverSkeleton'
+import type { WireError } from '../../shared/lib/contract'
+import { PageError } from '../../shared/ui/PageError'
+import { PageTitle } from '../../shared/ui/PageTitle'
+import { Cover } from '../../shared/ui/Cover'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import { toWireError } from '../../shared/lib/errors'
@@ -21,15 +26,7 @@ function LiveFeature({ room, hero }: { room: ipc.LiveRoom; hero: boolean }) {
         className="relative block w-full overflow-hidden rounded-[8px] bg-[var(--ga1)]"
         style={{ aspectRatio: '16 / 9' }}
       >
-        {room.cover ? (
-          <img
-            src={room.cover}
-            alt=""
-            referrerPolicy="no-referrer"
-            decoding="async"
-            className="h-full w-full object-contain"
-          />
-        ) : null}
+        <Cover cover={room.cover} title={room.title} className="h-full w-full" />
         <span className="absolute left-2 top-2 flex items-center gap-1 rounded-[3px] bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-medium leading-[16px] text-white">
           <span className="bili-live-dot" aria-hidden />
           LIVE
@@ -70,8 +67,8 @@ function LiveFeature({ room, hero }: { room: ipc.LiveRoom; hero: boolean }) {
 export function LiveView() {
   const [rooms, setRooms] = useState<ipc.LiveRoom[]>([])
   const [page, setPage] = useState(0)
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<WireError | null>(null)
+  const [loading, setLoading] = useState(true)
   const [hasMore, setHasMore] = useState(true)
   const seen = useRef(new Set<number>())
   const pending = useRef(false)
@@ -96,7 +93,7 @@ export function LiveView() {
         setHasMore(fresh.length > 0)
         setRooms((prev) => [...prev, ...fresh])
       })
-      .catch((cause) => setError(toWireError(cause).message))
+      .catch((cause) => setError(toWireError(cause)))
       .finally(() => {
         pending.current = false
         setLoading(false)
@@ -125,18 +122,6 @@ export function LiveView() {
   const side = rooms.slice(1, 3)
   const tail = rooms.slice(3)
 
-  if (page === 0 && loading) return <BiliLoader label="正在取直播间…" />
-  if (page === 0 && error) {
-    return (
-      <EmptyState
-        icon="alert"
-        title="直播列表没取到"
-        detail={error}
-        action={{ label: '重试', onClick: () => load(1) }}
-      />
-    )
-  }
-
   return (
     <div
       ref={boxRef}
@@ -147,7 +132,7 @@ export function LiveView() {
       <nav className="mb-4 bg-[var(--panel)] px-4 py-4 md:px-8">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <h2 className="text-[17px] font-medium text-[var(--text-1)]">直播</h2>
+            <PageTitle flush>直播</PageTitle>
             <span className="flex items-center gap-1 rounded-[3px] bg-[var(--accent)] px-1.5 text-[11px] leading-[17px] text-white">
               <span className="bili-live-dot" aria-hidden />
               LIVE
@@ -163,7 +148,12 @@ export function LiveView() {
           </button>
         </div>
       </nav>
-      {!lead && !loading && !error ? <EmptyState icon="biliTv" title="暂时没有直播间" action={null} /> : null}
+      {page === 0 && loading && <div role="status" aria-label="正在取直播间" className="grid gap-3 px-4 md:px-8 lg:grid-cols-[2fr_1fr]">
+        <CoverSkeleton aspect="video" />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-1"><CoverSkeleton aspect="video" /><CoverSkeleton aspect="video" /></div>
+      </div>}
+      {page === 0 && error && <PageError error={error} title="直播列表没取到" retry={() => load(1)} />}
+      {!lead && !loading && !error ? <EmptyState icon="biliTv" mascot="peek" title="暂时没有直播间" action={null} /> : null}
       {lead ? (
         <div className="mb-5 px-4 md:px-8">
           <div
@@ -195,16 +185,7 @@ export function LiveView() {
             className="group min-w-0 text-left"
           >
             <span className="relative block overflow-hidden rounded-[6px] bg-[var(--ga1)]" style={{ aspectRatio: '16 / 10' }}>
-              {room.cover ? (
-                <img
-                  src={room.cover}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  decoding="async"
-                  className="h-full w-full object-cover transition-transform duration-[220ms] group-hover:scale-[1.03]"
-                />
-              ) : null}
+              <Cover cover={room.cover} title={room.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
               <span className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-[linear-gradient(180deg,transparent,rgba(0,0,0,0.62))]" />
               <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-[var(--accent)] px-1 text-[10px] leading-[16px] text-white">
                 <span className="bili-live-dot" aria-hidden />
@@ -230,7 +211,7 @@ export function LiveView() {
           </button>
         ))}
       </div>
-      {loading ? <BiliLoader compact label="正在取更多直播间…" /> : null}
+      {loading && page > 0 ? <BiliLoader compact label="正在取更多直播间…" /> : null}
       {error && page > 0 ? (
         <div className="flex justify-center py-3">
           <button

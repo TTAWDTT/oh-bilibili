@@ -1,8 +1,9 @@
+import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toastDone, toastWarn } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
 import { useAppStore, type View } from '../../app/appStore'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
 import type { FavFolder } from '../../shared/lib/ipc'
@@ -43,7 +44,7 @@ export function FavFoldersView() {
   const visit = useRef(useAppStore.getState().view).current
   const savedVisit = visits.get(visit)
   const [folders, setFolders] = useState<FavFolder[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [pickedId, setPickedId] = useState<number | null>(null)
   const [tracks, setTracks] = useState<Track[] | null>(null)
   const [trackError, setTrackError] = useState<string | null>(null)
@@ -70,7 +71,7 @@ export function FavFoldersView() {
   /** 切回某个夹子时，等列表渲染出来再落位。 */
   const restoreTop = useRef<number | null>(null)
   const memory = useRef(savedVisit?.folders ?? new Map<number, FolderSnapshot>())
-  const setAuthOpen = useAppStore((state) => state.setAuthOpen)
+  const [attempt, setAttempt] = useState(0)
   const navigate = useAppStore((state) => state.navigate)
   const snapshot = usePlayerStore((state) => state.snapshot)
   const playContext = usePlayerStore((state) => state.playContext)
@@ -86,18 +87,19 @@ export function FavFoldersView() {
 
   useEffect(() => {
     let cancelled = false
+    setError(null)
     void ipc
       .favFolders()
       .then((list) => {
         if (!cancelled) setFolders(list)
       })
       .catch((e) => {
-        if (!cancelled) setError(toWireError(e).message)
+        if (!cancelled) setError(toWireError(e))
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   const snapshotOf = (): FolderSnapshot => ({
     tracks,
@@ -315,12 +317,7 @@ export function FavFoldersView() {
 
   if (error) {
     return (
-      <EmptyState
-        icon="alert"
-        title="读不到收藏夹"
-        detail={error.includes('登录') ? '收藏夹在 B 站账号里，登录后才能读取。' : error}
-        action={{ label: '去登录', onClick: () => setAuthOpen(true) }}
-      />
+      <PageError error={error} title="读不到收藏夹" retry={() => setAttempt(n => n + 1)} loginDetail="收藏夹在 B 站账号里，登录后才能读取。" />
     )
   }
   if (folders === null) return <BiliLoader label="正在读 B 站收藏夹…" />

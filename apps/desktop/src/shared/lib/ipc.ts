@@ -1,6 +1,6 @@
 import type { DiscoveryRegion } from './discoveryRegions'
 import { invoke } from '@tauri-apps/api/core'
-import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchView,
+import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchProgress, WatchView,
   AuthSnapshot,
   DownloadView,
   LyricDoc,
@@ -23,12 +23,14 @@ import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchView,
 } from './contract'
 import { mockInvoke } from './mock'
 import { isTauri } from './runtime'
+import { clearLegacyHistory, readLegacyWatchProgress } from './legacyWatchProgress'
 
 export type Health = {
   ok: boolean
   version: string
   engine: string
   platform: string
+  database_backup?: string | null
 }
 
 type Args = Record<string, unknown>
@@ -226,10 +228,11 @@ export type HistoryEntry = {
 }
 
 /** 带播放时间的历史。翻页传上一页最旧一条的 (played_at, id) 作为边界。 */
-export function libraryHistoryTimed(
+export async function libraryHistoryTimed(
   limit: number,
   before?: { played_at: number; id: number },
 ): Promise<HistoryEntry[]> {
+  await prepareWatchProgress()
   return call<HistoryEntry[]>('library_history_timed', {
     limit,
     before_played_at: before?.played_at ?? null,
@@ -243,18 +246,40 @@ export function historyPosition(key: string): Promise<number | null> {
 }
 
 /** 批量查历史进度：[key, position_ms]。右栏推荐用它画看过的进度条。 */
-export function historyPositions(keys: string[]): Promise<[string, number][]> {
+export async function historyPositions(keys: string[]): Promise<[string, number][]> {
+  await prepareWatchProgress()
   return call<[string, number][]>('history_positions', { keys })
 }
 
-/** 删掉某首歌的历史。 */
-export function historyDelete(key: string): Promise<null> {
-  return call<null>('history_delete', { key })
+let watchProgressReady: Promise<void> | undefined
+
+export function prepareWatchProgress(): Promise<void> {
+  watchProgressReady ??= Promise.resolve().then(async () => {
+    const { records, keys } = readLegacyWatchProgress()
+    if (keys.length === 0) return
+    await call<void>('import_watch_progress', { legacy: records })
+    for (const key of keys) localStorage.removeItem(key)
+  }).catch(() => { watchProgressReady = undefined })
+  return watchProgressReady
 }
 
-/** 清空历史。 */
-export function historyClear(): Promise<null> {
-  return call<null>('history_clear', {})
+export async function watchProgress(keys: string[]): Promise<Record<string, WatchProgress>> {
+  await prepareWatchProgress()
+  return call<Record<string, WatchProgress>>('watch_progress', { keys })
+}
+
+export async function historyDelete(key: string): Promise<null> {
+  await prepareWatchProgress()
+  const result = await call<null>('history_delete', { key })
+  clearLegacyHistory(key)
+  return result
+}
+
+export async function historyClear(): Promise<null> {
+  await prepareWatchProgress()
+  const result = await call<null>('history_clear', {})
+  clearLegacyHistory()
+  return result
 }
 
 export function libraryHistory(limit: number): Promise<Track[]> {
@@ -1014,19 +1039,19 @@ export function hotSearch(): Promise<HotSearchItem[]> {
 }
 
 /** 打开观看页。返回的清单地址指向本机代理，不含任何远端地址。 */
-export function watchOpen(
+export async function watchOpen(
   key: string,
   page?: number,
   resumeAt?: number,
-  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false, localResume }: {
+  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false }: {
     backupLine?: boolean
     paused?: boolean
     preserveListenQueue?: boolean
     continueAudio?: boolean
     refreshMedia?: boolean
-    localResume?: PlaybackResume | undefined
   } = {},
 ): Promise<WatchView> {
+  await prepareWatchProgress()
   return call<WatchView>('watch_open', {
     key,
     page: page ?? null,
@@ -1036,7 +1061,6 @@ export function watchOpen(
     continue_audio: continueAudio,
     backup_line: backupLine,
     refresh_media: refreshMedia,
-    local_resume: localResume ?? null,
   })
 }
 

@@ -1,8 +1,10 @@
+import { recentPositionKey, setCappedCache } from '../../shared/lib/legacyWatchProgress.ts'
+
 export type RecentPosition = { page: number; at: number; leftAt: number }
 
 export function readRecentPositions(key: string): RecentPosition[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(`oh-bilibili:recent-positions:${key}`) ?? '[]')
+    const raw = JSON.parse(localStorage.getItem(recentPositionKey + key) ?? '[]')
     if (!Array.isArray(raw)) return []
     return raw
       .filter((item): item is RecentPosition =>
@@ -45,7 +47,7 @@ export function rememberRecentPosition(
     .sort((left: RecentPosition, right: RecentPosition) => right.leftAt - left.leftAt)
     .slice(0, 3)
   try {
-    localStorage.setItem(`oh-bilibili:recent-positions:${key}`, JSON.stringify(next))
+    setCappedCache(recentPositionKey, key, JSON.stringify(next))
   } catch {
     return current
   }

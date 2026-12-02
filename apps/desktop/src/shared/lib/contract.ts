@@ -136,6 +136,15 @@ export type WatchStats = {
   replies: number
 }
 
+export type WatchPart = {
+  page: number
+  position_ms: number
+  duration_ms: number | null
+  finished: boolean
+}
+
+export type WatchProgress = { last_page: number | null; parts: WatchPart[] }
+
 export type WatchView = {
   key: string
   desc: string
@@ -147,6 +156,7 @@ export type WatchView = {
   tname: string | null
   pages: PageRef[]
   current_page: number
+  page_progress: WatchPart[]
   resume_ms: number
   /** 所属合集；没有合集时为 null。 */
   season: SeasonView | null
@@ -312,6 +322,7 @@ export type DownloadState = 'queued' | 'running' | 'done' | 'failed' | 'missing'
 export type DownloadView = {
   key: string
   title: string
+  cover: string | null
   state: DownloadState
   progress: number
   path: string | null

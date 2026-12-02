@@ -1,7 +1,10 @@
+import { PageError } from '../../shared/ui/PageError'
+import type { WireError } from '../../shared/lib/contract'
 import { isFinished } from '../../shared/lib/playbackProgress'
 import { Icon } from '../../shared/ui/Icon'
 import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone } from '../../app/notice'
+import { PERSONAL_NAV } from '../../app/personalNavigation'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
@@ -36,7 +39,8 @@ const historyMemory: {
 export function HistoryView() {
   const restored = historyMemory.entries.length > 0
   const [entries, setEntries] = useState<Entry[] | null>(restored ? historyMemory.entries : null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [hasMore, setHasMore] = useState(restored ? historyMemory.hasMore : true)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -88,18 +92,19 @@ export function HistoryView() {
 
   useEffect(() => {
     let cancelled = false
+    setError(null)
     void ipc
       .libraryHistoryTimed(HISTORY_PAGE)
       .then((list) => {
         return applyFirstPage(list)
       })
       .catch((e) => {
-        if (!cancelled) setError(toWireError(e).message)
+        if (!cancelled) setError(toWireError(e))
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   useEffect(() => {
     historyMemory.entries = entries ?? []
@@ -243,7 +248,7 @@ export function HistoryView() {
   })()
 
   if (error) {
-    return <EmptyState icon="alert" title="读取历史失败" detail={error} action={null} />
+    return <PageError title="读取历史失败" error={error} retry={() => setAttempt(n => n + 1)} />
   }
   if (entries === null) return <BiliLoader label="正在取历史…" />
   if (entries.length === 0) {
@@ -281,7 +286,7 @@ export function HistoryView() {
       className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
     >
       <div className="mb-4 flex items-center justify-between">
-        <PageTitle>历史记录</PageTitle>
+        <PageTitle>{PERSONAL_NAV.history.label}</PageTitle>
         {confirmingClear ? (
           <div className="flex items-center gap-2">
             <span className="text-[12px] text-[var(--text-3)]">清空后无法恢复</span>

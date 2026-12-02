@@ -1,13 +1,14 @@
+import { chooseOption } from './select-option.mjs'
 export async function checkPreload(page, web, wait, check) {
   await page.evaluate(`location.href = ${JSON.stringify(web + '?multiP=1&preloadCheck=1')}`)
   await wait("location.search.includes('preloadCheck') && !!document.querySelector('[data-home-recommend]')")
   await page.evaluate("localStorage.removeItem('bilimusic.nextPagePreload'); location.reload()")
   await wait("!!document.querySelector('[data-home-recommend]')")
   await page.evaluate("import('/src/app/appStore.ts').then(m => m.useAppStore.getState().navigate({ kind: 'settings' }))")
-  const select = 'document.querySelector(\'select[aria-label="下一 P 预加载"]\')'
+  const select = 'document.querySelector(\'[role=combobox][aria-label="下一 P 预加载"]\')'
   await wait(select)
   check('默认仅 Wi-Fi 预加载', await page.evaluate(`(${select}).value === 'wifi'`))
-  await page.evaluate(`(${select}).value = 'off'; (${select}).dispatchEvent(new Event('change', {bubbles:true}))`)
+  await chooseOption(page, '[role=combobox][aria-label="下一 P 预加载"]', 'off')
   await page.evaluate('location.reload()')
   await wait("!!document.querySelector('#main-content')")
   await page.evaluate("import('/src/app/appStore.ts').then(m => m.useAppStore.getState().navigate({ kind: 'settings' }))")

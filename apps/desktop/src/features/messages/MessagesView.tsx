@@ -1,3 +1,6 @@
+import type { WireError } from '../../shared/lib/contract'
+import { PageError } from '../../shared/ui/PageError'
+import { PageTitle } from '../../shared/ui/PageTitle'
 import { quoteNodes } from './quoteNodes'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore, type View } from '../../app/appStore'
@@ -115,7 +118,7 @@ function MessageList({ kind, emotes }: { kind: ipc.MessageKind; emotes: Map<stri
   const [cursor, setCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const pending = useRef(false)
   const request = useRef(0)
 
@@ -135,8 +138,7 @@ function MessageList({ kind, emotes }: { kind: ipc.MessageKind; emotes: Map<stri
     } catch (cause) {
       if (sequence !== request.current) return
       const failure = toWireError(cause)
-      if (failure.class === 'needs_login') useAppStore.getState().setAuthOpen(true)
-      setError(failure.message)
+      setError(failure)
     } finally {
       if (sequence === request.current) {
         pending.current = false
@@ -167,7 +169,7 @@ function MessageList({ kind, emotes }: { kind: ipc.MessageKind; emotes: Map<stri
       <div className={`${CONTENT} flex flex-col gap-3 py-5`}>
         {page === 0 && loading ? <BiliLoader label="正在取消息…" /> : null}
         {error && items.length === 0 ? (
-          <EmptyState icon="alert" title="消息没取到" detail={error} action={{ label: '重试', onClick: () => void load(null, 1) }} />
+          <PageError error={error} title="消息没取到" retry={() => void load(null, 1)} />
         ) : null}
         {page > 0 && !loading && !error && items.length === 0 ? (
           <EmptyState icon="message" mascot="peek" title="还没有消息" action={{ label: '刷新', onClick: () => void load(null, 1) }} />
@@ -227,7 +229,7 @@ export function MessagesView({ view }: { view: Extract<View, { kind: 'messages' 
           <div className="flex items-center gap-2">
             {fromAuthor && <button type="button" onClick={goBack} aria-label="返回个人空间" title="返回个人空间"
               className="press rounded p-1 hover:bg-[var(--ga0)]"><Icon name="chevronLeft" size={18} /></button>}
-            <h2 className="text-[20px] font-semibold text-[var(--text-1)]">消息中心</h2>
+            <PageTitle flush>消息中心</PageTitle>
           </div>
           <nav aria-label="消息分类" className="mt-3 flex flex-wrap gap-x-4 sm:gap-x-6">
             {TABS.map((tab) => (
