@@ -91,10 +91,14 @@ impl WatchGate {
         (state.key.as_deref() == Some(key.as_opaque())).then_some(state.backup_line)
     }
 
-    fn paused_stream_expired(&self, playback: &PlayerState, now: std::time::Instant) -> bool {
-        matches!(playback, PlayerState::Paused { track, since, .. }
-            if now.duration_since(*since) >= WATCH_REFRESH_AFTER_PAUSE
-                && self.is_key(track.as_opaque()))
+    fn needs_audio_refresh(&self, playback: &PlayerState, now: std::time::Instant) -> bool {
+        let track = match playback {
+            PlayerState::Faulted { track, .. } => track,
+            PlayerState::Paused { track, since, .. }
+                if now.duration_since(*since) >= WATCH_REFRESH_AFTER_PAUSE => track,
+            _ => return false,
+        };
+        self.is_key(track.as_opaque())
     }
 
     fn cancel_for(&self, key: &str) {
@@ -116,6 +120,7 @@ impl WatchGate {
 #[cfg(test)]
 mod watch_gate_tests {
     use super::{LoadToken, PlayerState, Prepared, WatchGate, WATCH_REFRESH_AFTER_PAUSE};
+    use crate::state::Fault;
     use bilimusic_model::{Millis, Quality, TrackKey};
     use std::time::{Duration, Instant};
 
@@ -167,11 +172,25 @@ mod watch_gate_tests {
             since,
         };
         let expiry = since + WATCH_REFRESH_AFTER_PAUSE;
-        assert!(!gate.paused_stream_expired(&paused, expiry - Duration::from_millis(1)));
-        assert!(gate.paused_stream_expired(&paused, expiry));
-        assert!(!gate.paused_stream_expired(&paused.clone().play(), expiry));
+        assert!(!gate.needs_audio_refresh(&paused, expiry - Duration::from_millis(1)));
+        assert!(gate.needs_audio_refresh(&paused, expiry));
+        assert!(!gate.needs_audio_refresh(&paused.clone().play(), expiry));
         gate.begin("BV1B", false);
-        assert!(!gate.paused_stream_expired(&paused, expiry));
+        assert!(!gate.needs_audio_refresh(&paused, expiry));
+    }
+
+    #[test]
+    fn 当前观看音轨失败后按播放会沿原线路重取媒体() {
+        let gate = WatchGate::default();
+        let track = TrackKey::from_provider("BV1A");
+        gate.begin(track.as_opaque(), true);
+        let faulted = PlayerState::Idle
+            .begin_load(LoadToken(1), track.clone())
+            .fail(Fault::Network("地址过期".into()));
+        assert!(gate.needs_audio_refresh(&faulted, Instant::now()));
+        assert_eq!(gate.backup_line(&track), Some(true));
+        gate.begin("BV1B", false);
+        assert!(!gate.needs_audio_refresh(&faulted, Instant::now()));
     }
 }
 
@@ -3533,16 +3552,16 @@ impl Engine {
     /// 用户点了播放键会觉得「点了没反应」。
     pub async fn toggle_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
         let watching = *lock(&self.mode) == crate::wire::PlayMode::Watch;
-        let (phase, failed, expired_watch) = {
+        let (phase, failed, refresh_watch) = {
             let state = lock(&self.state);
             let failed = match &*state {
                 PlayerState::Faulted { track, .. } => Some(track.clone()),
                 _ => None,
             };
-            let expired_watch = watching && self.watch_gate.paused_stream_expired(&state, std::time::Instant::now());
-            (state.phase(), failed, expired_watch)
+            let refresh_watch = watching && self.watch_gate.needs_audio_refresh(&state, std::time::Instant::now());
+            (state.phase(), failed, refresh_watch)
         };
-        if expired_watch {
+        if refresh_watch {
             return self.refresh_online_audio(self.snapshot()).await;
         }
         if phase == "ended" {

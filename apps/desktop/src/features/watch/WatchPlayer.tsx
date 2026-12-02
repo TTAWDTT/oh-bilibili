@@ -321,7 +321,7 @@ export function WatchPlayer({
   const currentHeight = useRef<number>(0)
   /** 出错后想降到的目标高度；为 0 表示按 shaka 的默认选择。 */
   const wantHeight = useRef<number>(0)
-  const refreshedPage = useRef('')
+  const refreshAttemptedPage = useRef('')
   const [retry, setRetry] = useState(0)
   const manifestStartedAt = useRef<number | null>(null)
   const seekStartedAt = useRef<number | null>(null)
@@ -329,8 +329,8 @@ export function WatchPlayer({
   const [seekMs, setSeekMs] = useState<number | null>(null)
 
   const [error, setError] = useState<string | null>(null)
-  const [loadedData, setLoadedData] = useState<typeof data | null>(null)
-  const ready = loadedData === data
+  const [loaded, setLoaded] = useState<{ data: WatchData; retry: number } | null>(null)
+  const ready = loaded?.data === data && loaded.retry === retry
   /** 播放器自己报的缓冲态：卡住时画面上要有转圈，不然只能看到画面定格。 */
   const [buffering, setBuffering] = useState(false)
   const [activeId, setActiveId] = useState<number | null>(null)
@@ -592,7 +592,6 @@ export function WatchPlayer({
     return seekAudio(at)
   }
 
-  /** 已经为哪条清单续过播。同一份清单（含降档重载）只续一次。 */
   const resumedFor = useRef<string | null>(null)
   /** 声音真的开始走之前的进度锚点；画面要等它越过锚点才起播。 */
   const audioAnchor = useRef<number | null>(null)
@@ -720,7 +719,6 @@ export function WatchPlayer({
   useEffect(() => {
     currentHeight.current = 0
     wantHeight.current = 0
-    setRetry(0)
     audioAnchor.current = null
     audioLive.current = false
     // 字幕属于上一条：换片就该关掉，别把上一部的台词挂在新画面上。
@@ -733,8 +731,8 @@ export function WatchPlayer({
 
   const refreshExpiredMedia = useEffectEvent((): boolean => {
     const page = `${track.key}/${currentPage}`
-    if (refreshedPage.current === page) return false
-    refreshedPage.current = page
+    if (refreshAttemptedPage.current === page) return false
+    refreshAttemptedPage.current = page
     recover(data.on_backup)
     return true
   })
@@ -751,6 +749,10 @@ export function WatchPlayer({
     }
     let cancelled = false
     let handledFailure = false
+    const onPlaying = (): void => {
+      if (!handledFailure) refreshAttemptedPage.current = ''
+    }
+    video.addEventListener('playing', onPlaying)
     setError(null)
     setBuffering(false)
     setFirstFrameMs(null)
@@ -796,7 +798,8 @@ export function WatchPlayer({
         })
         video.muted = true
         video.volume = 0
-        await player.load(data.manifest_url)
+        const startTime = wantHeight.current ? localPlayhead() / 1000 : undefined
+        await player.load(data.manifest_url, startTime)
         if (cancelled) return
         // shaka 会自动选一档。把当前档位映射回 B 站的画质 id，
         // 否则按钮上只能显示兜底文案，用户不知道现在是多少。
@@ -841,13 +844,14 @@ export function WatchPlayer({
             )[0]
           if (match) setActiveId(match.id)
         }
-        setLoadedData(data)
+        setLoaded({ data, retry })
       } catch (e) {
         failed(e as PlaybackError | null, false)
       }
     })()
     return () => {
       cancelled = true
+      video.removeEventListener('playing', onPlaying)
       const player = playerRef.current
       playerRef.current = null
       if (player) {
@@ -896,7 +900,7 @@ export function WatchPlayer({
   const pickAutoQuality = (): void => {
     const player = playerRef.current
     if (!player) return
-    player.configure?.({ abr: { enabled: true } })
+    player.configure?.({ abr: { enabled: true, restrictions: { maxHeight: Infinity } } })
     wantHeight.current = 0
     setActiveId(null)
     setQualityAuto(true)

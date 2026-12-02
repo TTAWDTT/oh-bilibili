@@ -18,9 +18,10 @@ export async function checkDiagnostics(page, web, wait, check) {
       window.variants = [{height:1080, bandwidth:2400000, active:true}, {height:720, bandwidth:1200000, active:false}]
       proto.getVariantTracks = () => window.variants
       proto.selectVariantTrack = (selected) => window.variants.forEach((v) => { v.active = v === selected })
-      proto.load = async function(url) {
+      proto.load = async function(url, startTime) {
         window.playbackTestPlayer = this
         window.loads.push(url)
+        window.loadStartTime = startTime
         await window.holdLoad
       }
       document.querySelector('[data-track-card] button[aria-label^="观看"]').click()
@@ -146,15 +147,29 @@ export async function checkDiagnostics(page, web, wait, check) {
   await page.evaluate(`${action('复制诊断')}.click()`)
   check('诊断可复制首帧耗时，摘要只含统计和状态', await wait("window.copiedDiag?.includes('画面首帧') && window.copiedDiag.includes('备用线路') && !/https?:|token|private/.test(window.copiedDiag)"))
   await page.evaluate("localStorage.removeItem('bilimusic.quality.auto')")
-  await open('?singleLine=1')
+  await open('?commentJumps=1&singleLine=1')
   check('源站只提供一条线路时隐藏换线路', await page.evaluate(`!${action('换线路')}`))
+  await page.evaluate(`import('/src/features/player/playerStore.ts').then(({usePlayerStore}) => usePlayerStore.getState().seek(45000))`)
+  await wait('window.__ohBilibiliWatch.state().now === 45000')
+  const beforeMissing = await page.evaluate(`${opens}.length`)
   const missingCount = await page.evaluate('window.loads.length')
   await page.evaluate(failure(404))
   await wait(`window.loads.length > ${missingCount} && window.__ohBilibiliWatch.state().ready`)
   await page.evaluate(failure(404))
-  await wait(`window.loads.length > ${missingCount + 1}`)
+  await wait(`window.loads.length > ${missingCount + 1} && window.__ohBilibiliWatch.state().ready`)
   await wait('window.variants.find(v => v.active)?.height === 720')
-  check('新清单仍报 404 时降至下一档', true)
+  check('新清单仍报 404 时从 45 秒降档，同一次故障只刷新一次', await page.evaluate(`
+    ${opens}.length === ${beforeMissing + 1} && window.loadStartTime === 45 &&
+    window.playbackTestPlayer.getConfiguration().abr.restrictions.maxHeight === 720`))
+  const quality = `document.querySelector('[data-watch-player] button[title="画质"]')`
+  const auto = `[...${quality}.parentElement.querySelectorAll('button')].slice(1).find(b => b.textContent.trim() === '自动')`
+  await page.evaluate(`${quality}.click()`)
+  await wait(auto)
+  await page.evaluate(`${auto}.click()`)
+  check('选回自动画质会解除降档上限', await page.evaluate(`(() => {
+    const abr = window.playbackTestPlayer.getConfiguration().abr
+    return abr.enabled && abr.restrictions.maxHeight === Infinity
+  })()`))
   await page.evaluate(failure(404))
   const directRetry = "[...document.querySelectorAll('[data-watch-player] button')].find(b => b.textContent.trim() === '从这里重试')"
   check('最低画质也失败时可直接从画面重试', await wait(directRetry))
