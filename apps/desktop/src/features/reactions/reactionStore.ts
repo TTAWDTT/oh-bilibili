@@ -12,19 +12,25 @@ type LikeRequests = {
   pending: Promise<boolean | null | void>
 }
 
+const relationFields = ['liked', 'faved', 'coins'] as const
+type RelationField = (typeof relationFields)[number]
+
 const likeRequests = new Map<string, LikeRequests>()
-const pendingRelationReads = new Set<Set<string>>()
-const pendingRelationWrites = new Map<string, { count: number }>()
+const pendingRelationReads = new Set<Map<string, Set<RelationField>>>()
+const pendingRelationWrites = new Map<string, Record<RelationField, number>>()
 
-function beginRelationWrite(key: string): () => void {
-  for (const keys of pendingRelationReads) keys.delete(key)
+function beginRelationWrite(key: string, ...fields: RelationField[]): () => void {
+  for (const read of pendingRelationReads) {
+    const readable = read.get(key)
+    for (const field of fields) readable?.delete(field)
+  }
 
-  const writes = pendingRelationWrites.get(key) ?? { count: 0 }
-  writes.count += 1
+  const writes = pendingRelationWrites.get(key) ?? { liked: 0, faved: 0, coins: 0 }
+  for (const field of fields) writes[field] += 1
   pendingRelationWrites.set(key, writes)
   return () => {
-    writes.count -= 1
-    if (writes.count === 0) pendingRelationWrites.delete(key)
+    for (const field of fields) writes[field] -= 1
+    if (relationFields.every((field) => writes[field] === 0)) pendingRelationWrites.delete(key)
   }
 }
 
@@ -61,7 +67,10 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     await get().refresh(fresh)
   },
   refresh: async (keys) => {
-    const readable = new Set(keys.filter((key) => !pendingRelationWrites.has(key)))
+    const readable = new Map(keys.map((key) => {
+      const writes = pendingRelationWrites.get(key)
+      return [key, new Set(relationFields.filter((field) => !writes?.[field]))]
+    }))
     pendingRelationReads.add(readable)
     let rows
     try {
@@ -75,11 +84,12 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
       const coins = { ...state.coins }
       const known = { ...state.known }
       for (const [key, isLiked, isFaved, coin] of rows) {
-        if (!readable.has(key)) continue
-        liked[key] = isLiked
-        faved[key] = isFaved
-        coins[key] = coin
-        known[key] = true
+        const fields = readable.get(key)
+        if (!fields) continue
+        if (fields.has('liked')) liked[key] = isLiked
+        if (fields.has('faved')) faved[key] = isFaved
+        if (fields.has('coins')) coins[key] = coin
+        if (fields.size === relationFields.length) known[key] = true
       }
       return { liked, faved, coins, known }
     })
@@ -91,7 +101,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     const requests = likeRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
     const sequence = ++requests.latest
     likeRequests.set(key, requests)
-    const finishWrite = beginRelationWrite(key)
+    const finishWrite = beginRelationWrite(key, 'liked')
     set((state) => ({ liked: { ...state.liked, [key]: next } }))
 
     const pending = requests.pending.then(async () => {
@@ -118,7 +128,9 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     const { key } = track
     const previous = get().coins[key] ?? 0
     const next = Math.min(2, previous + count)
-    const finishWrite = beginRelationWrite(key)
+    const finishWrite = alsoLike
+      ? beginRelationWrite(key, 'coins', 'liked')
+      : beginRelationWrite(key, 'coins')
     if (mode === 'triple') {
       set((state) => ({ coins: { ...state.coins, [key]: next } }))
     }
@@ -143,7 +155,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     }
   },
   favTo: async (track, folderId) => {
-    const finishWrite = beginRelationWrite(track.key)
+    const finishWrite = beginRelationWrite(track.key, 'faved')
     try {
       await ipc.favSet(track.key, true, folderId)
       set((state) => ({ faved: { ...state.faved, [track.key]: true } }))
@@ -158,7 +170,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     const { key } = track
     const previous = get().faved[key] ?? false
     const next = !previous
-    const finishWrite = beginRelationWrite(key)
+    const finishWrite = beginRelationWrite(key, 'faved')
     if (mode === 'triple') {
       set((state) => ({ faved: { ...state.faved, [key]: next } }))
     }
