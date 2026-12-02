@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { Icon } from './Icon'
 
 type Choice<T> = { value: T; label: string; disabled?: boolean; group?: string }
@@ -101,6 +101,27 @@ export function Select<T extends string | number>({
     if (open) document.getElementById(id + '-' + active)?.scrollIntoView({ block: 'nearest' })
   }, [active, open, id])
 
+  function menuOptions() {
+    const groups: { label: string | undefined; start: number; options: Choice<T>[] }[] = []
+    options.forEach((option, index) => {
+      const last = groups.at(-1)
+      if (last && last.label === option.group) last.options.push(option)
+      else groups.push({ label: option.group, start: index, options: [option] })
+    })
+    return groups.map(group => {
+      const items = group.options.map((option, offset) => {
+        const index = group.start + offset
+        return <div key={option.value} id={id + '-' + index} role="option" aria-selected={index === selected}
+          aria-disabled={option.disabled} data-active={index === active} data-value={option.value} onClick={() => choose(index)}>
+          {option.label}{index === selected && <Icon name="check" size={13} />}
+        </div>
+      })
+      return group.label ? <div key={group.start} role="group" aria-label={group.label}>
+        <div aria-hidden="true" className="choice-group">{group.label}</div>{items}
+      </div> : <Fragment key={group.start}>{items}</Fragment>
+    })
+  }
+
   return <>
     <button {...attributes} type="button" popoverTarget={id} role="combobox" aria-label={label} aria-controls={id} ref={ref}
       value={value ?? ''} disabled={disabled} aria-expanded={open} aria-activedescendant={open && active >= 0 ? id + '-' + active : undefined}
@@ -112,13 +133,7 @@ export function Select<T extends string | number>({
     <div id={id} ref={list} popover="auto" role={open ? 'listbox' : undefined} aria-label={label} className="choice-menu"
       onToggle={event => { if (event.newState === 'closed') setAnchor(null) }}
       onMouseDown={event => event.preventDefault()} onClick={event => event.preventDefault()}>
-      {open && options.map((option, i) => <div key={option.value}>
-        {option.group && option.group !== options[i - 1]?.group && <div className="choice-group">{option.group}</div>}
-        <div id={id + '-' + i} role="option" aria-selected={i === selected} aria-disabled={option.disabled}
-          data-active={i === active} data-value={option.value} onClick={() => choose(i)}>
-          {option.label}{i === selected && <Icon name="check" size={13} />}
-        </div>
-      </div>)}
+      {open && menuOptions()}
     </div>
   </>
 }
