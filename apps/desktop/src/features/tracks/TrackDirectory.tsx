@@ -5,7 +5,8 @@ import { formatDuration } from '../../shared/lib/format'
 import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { Cover } from '../../shared/ui/Cover'
 import { useAppStore } from '../../app/appStore'
-import { knownPageCount, readResumePage, spineLabel } from './pageSpineLabel'
+import { knownPageCount, spineLabel } from './pageSpineLabel'
+import { useResumePage, watchResume } from './watchResume'
 import { readSeasonMark, seasonLabel } from './seasonMark'
 
 type DirectoryItem = { track: Track; page?: number; current: boolean }
@@ -13,7 +14,7 @@ type Directory = { title: string; items: DirectoryItem[] }
 
 export function TrackDirectory({ track, sourceId = track.key }: { track: Track; sourceId?: string }) {
   const count = knownPageCount(track.key, track.pages)
-  const resume = count && count > 1 ? readResumePage(track.key) : null
+  const resume = useResumePage(count && count > 1 ? track.key : undefined)
   const parts = spineLabel(count, resume)
   const continued = resume !== null && count !== null && resume <= count
   const season = readSeasonMark(track.key)
@@ -110,8 +111,8 @@ function DirectoryButton({ track, kind, label, name, sourceId }: {
 
 async function readDirectory(track: Track, kind: 'parts' | 'season'): Promise<Directory> {
   if (kind === 'parts') {
-    const { pages } = await ipc.videoMeta(track.key)
-    const resume = readResumePage(track.key)
+    const [{ pages }, progress] = await Promise.all([ipc.videoMeta(track.key), ipc.watchProgress([track.key])])
+    const resume = watchResume(progress[track.key])?.page
     return {
       title: track.title,
       items: pages.map((page) => ({

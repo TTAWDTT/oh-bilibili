@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 
 const values = new Map()
 globalThis.localStorage = {
+  get length() { return values.size },
+  key: (index) => [...values.keys()][index] ?? null,
   getItem: (key) => values.get(key) ?? null,
   setItem: (key, value) => values.set(key, value),
   removeItem: (key) => values.delete(key),
@@ -67,4 +69,9 @@ values.set(`oh-bilibili:recent-positions:${key}`, JSON.stringify([
 assert.deepEqual(readRecentPositions(key), [], '无效位置不显示')
 values.set(`oh-bilibili:recent-positions:${key}`, '{bad json')
 assert.deepEqual(readRecentPositions(key), [], '损坏数据不崩溃')
+for (let index = 0; index < 210; index += 1) {
+  rememberRecentPosition(`BV${index}`, 1, 10_000, index)
+}
+assert.equal(values.size, 200, '最多保存两百个视频的离开点')
+assert.equal(readRecentPositions('BV209')[0]?.at, 10_000)
 console.log('recent positions ok')
