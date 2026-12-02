@@ -1618,21 +1618,7 @@ pub fn run() {
             .inspect_err(|error| eprintln!("系统媒体控制起不来：{error:?}"))
             .ok();
             if let Some(media) = media {
-                let media = std::sync::Arc::new(media);
-                let media_for_state = media.clone();
-                let mut rx = engine.subscribe();
-                tauri::async_runtime::spawn(async move {
-                    while let Ok(event) = rx.recv().await {
-                        match event {
-                            bilimusic_core::wire::AppEvent::State { snapshot } => {
-                                media_for_state.apply(&snapshot).await
-                            }
-                            bilimusic_core::wire::AppEvent::Stopped => media_for_state.clear().await,
-                            _ => {}
-                        }
-                    }
-                });
-                app.manage(media);
+                tauri::async_runtime::spawn(media.run(engine.subscribe()));
             }
 
             // 进度心跳。只有真的在播才发，避免空转。

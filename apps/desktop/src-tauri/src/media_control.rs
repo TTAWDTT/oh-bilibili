@@ -10,13 +10,14 @@ use std::time::Duration;
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
-use tokio::sync::Mutex;
+use tokio::sync::broadcast::{error::RecvError, Receiver};
+use tokio::task::JoinSet;
 
 use bilimusic_core::engine::Engine;
 use bilimusic_core::wire::{AppEvent, PlayerSnapshot};
 
 pub struct MediaSession {
-    controls: Mutex<MediaControls>,
+    controls: MediaControls,
     engine: Arc<Engine>,
     cache_dir: PathBuf,
 }
@@ -38,47 +39,196 @@ impl MediaSession {
             move |event| handle_event(event, engine.clone())
         })?;
         Ok(Self {
-            controls: Mutex::new(controls),
+            controls,
             engine,
             cache_dir,
         })
     }
 
-    pub async fn apply(&self, snapshot: &PlayerSnapshot) {
-        let Some(track) = snapshot.track.as_ref() else {
-            self.clear().await;
-            return;
-        };
-        let cover_path = match track.cover.as_deref() {
-            Some(cover) => self.engine.cache_cover(cover, &self.cache_dir).await,
-            None => None,
-        };
-        let cover_url = cover_path
-            .as_ref()
-            .and_then(|path| path.to_str())
-            .map(|path| format!("file://{path}"));
-        let progress = Some(MediaPosition(Duration::from_millis(snapshot.position_ms)));
-        let playback = match snapshot.phase.as_str() {
-            "playing" => MediaPlayback::Playing { progress },
-            "paused" | "loading" => MediaPlayback::Paused { progress },
-            _ => MediaPlayback::Stopped,
-        };
-        let mut controls = self.controls.lock().await;
-        let _ = controls.set_metadata(MediaMetadata {
-            title: Some(&track.title),
-            album: None,
-            artist: Some(&track.artist),
-            cover_url: cover_url.as_deref(),
-            duration: (snapshot.duration_ms > 0).then(|| Duration::from_millis(snapshot.duration_ms)),
-        });
-        let _ = controls.set_playback(playback);
+    pub async fn run(self, events: Receiver<AppEvent>) {
+        let Self {
+            mut controls,
+            engine,
+            cache_dir,
+        } = self;
+        follow_playback(engine, cache_dir, events, |snapshot, cover_url| {
+            apply(&mut controls, snapshot, cover_url);
+        })
+        .await;
     }
+}
 
-    pub async fn clear(&self) {
-        let mut controls = self.controls.lock().await;
+fn apply(controls: &mut MediaControls, snapshot: Option<&PlayerSnapshot>, cover_url: Option<&str>) {
+    let Some((snapshot, track)) =
+        snapshot.and_then(|snap| snap.track.as_ref().map(|track| (snap, track)))
+    else {
         let _ = controls.set_playback(MediaPlayback::Stopped);
-    }
+        return;
+    };
+    let progress = Some(MediaPosition(Duration::from_millis(snapshot.position_ms)));
+    let playback = match snapshot.phase.as_str() {
+        "playing" => MediaPlayback::Playing { progress },
+        "paused" | "loading" => MediaPlayback::Paused { progress },
+        _ => MediaPlayback::Stopped,
+    };
+    let _ = controls.set_metadata(MediaMetadata {
+        title: Some(&track.title),
+        album: None,
+        artist: Some(&track.artist),
+        cover_url,
+        duration: (snapshot.duration_ms > 0).then(|| Duration::from_millis(snapshot.duration_ms)),
+    });
+    let _ = controls.set_playback(playback);
+}
 
+async fn follow_playback(
+    engine: Arc<Engine>,
+    cache_dir: PathBuf,
+    mut events: Receiver<AppEvent>,
+    mut apply: impl FnMut(Option<&PlayerSnapshot>, Option<&str>),
+) {
+    let mut snapshot: Option<PlayerSnapshot> = None;
+    let mut cover_source = None;
+    let mut cover_url = None;
+    let mut covers = JoinSet::new();
+    loop {
+        let next = tokio::select! {
+            event = events.recv() => match event {
+                Ok(AppEvent::State { snapshot }) => Some(snapshot),
+                Ok(AppEvent::Stopped) => None,
+                Ok(_) => continue,
+                Err(RecvError::Lagged(_)) => {
+                    events = events.resubscribe();
+                    Some(engine.snapshot())
+                }
+                Err(RecvError::Closed) => break,
+            },
+            Some(result) = covers.join_next(), if !covers.is_empty() => {
+                cover_url = result.ok().flatten();
+                if cover_url.is_some() {
+                    apply(snapshot.as_ref(), cover_url.as_deref());
+                }
+                continue;
+            }
+        };
+
+        let next_cover = next
+            .as_ref()
+            .and_then(|snap| snap.track.as_ref())
+            .and_then(|track| track.cover.as_ref());
+        if cover_source.as_ref() != next_cover {
+            covers = JoinSet::new();
+            cover_url = None;
+            cover_source = next_cover.cloned();
+            if let Some(url) = cover_source.clone() {
+                let engine = engine.clone();
+                let cache_dir = cache_dir.clone();
+                covers.spawn(async move {
+                    let path = engine.cache_cover(&url, &cache_dir).await?;
+                    Some(format!("file://{}", path.to_str()?))
+                });
+            }
+        }
+        snapshot = next;
+        apply(snapshot.as_ref(), cover_url.as_deref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mv::tests::test_engine;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::{broadcast, mpsc};
+    use tokio::time::timeout;
+
+    #[test]
+    fn 系统媒体状态在事件积压或封面阻塞时仍更新() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let cache_dir = dir.join("media-covers");
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cover = format!("http://{}/slow.png", listener.local_addr().unwrap());
+            let (events, receiver) = broadcast::channel(2);
+            for _ in 0..3 {
+                events.send(AppEvent::Stopped).unwrap();
+            }
+            let (updates, mut observed) = mpsc::unbounded_channel();
+            let media = tokio::spawn(follow_playback(
+                engine.clone(),
+                cache_dir,
+                receiver,
+                move |snapshot, art| {
+                    updates
+                        .send((
+                            snapshot.map(|snap| snap.phase.clone()),
+                            snapshot
+                                .and_then(|snap| snap.track.as_ref())
+                                .map(|track| track.title.clone()),
+                            art.is_some(),
+                        ))
+                        .unwrap();
+                },
+            ));
+            let limit = Duration::from_secs(2);
+            assert_eq!(
+                timeout(limit, observed.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .0
+                    .as_deref(),
+                Some("idle")
+            );
+
+            let mut snapshot = engine.snapshot();
+            snapshot.phase = "playing".into();
+            snapshot.track = Some(
+                serde_json::from_value(serde_json::json!({
+                    "key": "BVtestMedia",
+                    "title": "测试曲目",
+                    "artist": "测试作者",
+                    "cover": cover,
+                }))
+                .unwrap(),
+            );
+            events
+                .send(AppEvent::State {
+                    snapshot: snapshot.clone(),
+                })
+                .unwrap();
+            let (mut request, _) = timeout(limit, listener.accept()).await.unwrap().unwrap();
+            request.read(&mut [0; 1024]).await.unwrap();
+            assert_eq!(
+                timeout(limit, observed.recv()).await.unwrap(),
+                Some((Some("playing".into()), Some("测试曲目".into()), false)),
+            );
+
+            snapshot.phase = "paused".into();
+            events.send(AppEvent::State { snapshot }).unwrap();
+            assert_eq!(
+                timeout(limit, observed.recv()).await.unwrap(),
+                Some((Some("paused".into()), Some("测试曲目".into()), false)),
+            );
+
+            request.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+            ).await.unwrap();
+            assert_eq!(
+                timeout(limit, observed.recv()).await.unwrap(),
+                Some((Some("paused".into()), Some("测试曲目".into()), true)),
+            );
+            events.send(AppEvent::Stopped).unwrap();
+            assert_eq!(
+                timeout(limit, observed.recv()).await.unwrap(),
+                Some((None, None, false))
+            );
+            drop(events);
+            media.await.unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
 }
 
 fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {

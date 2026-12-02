@@ -1,9 +1,13 @@
-//! 二维码登录。
+//! 二维码登录与登录态续期。
 //!
 //! 流程三步：拿二维码 -> 轮询状态 -> 成功后从 Set-Cookie 里取 SESSDATA 与 bili_jct。
 //! 这两个 cookie 是后续点赞、收藏、高码率取流的凭据。
 
-use crate::client::{Client, PASSPORT};
+use std::time::Duration;
+
+use rsa::{rand_core::OsRng, sha2::Sha256, BigUint, Oaep, RsaPublicKey};
+
+use crate::client::{Client, SessionCookies, CONFIRM_REFRESH, COOKIE_REFRESH, PASSPORT, REFERER};
 use crate::error::BiliError;
 
 #[derive(Debug, Clone)]
@@ -47,6 +51,44 @@ fn challenge_from_response(value: &serde_json::Value) -> Result<QrChallenge, Bil
     Ok(QrChallenge { key, url, svg })
 }
 
+fn refresh_token(value: &serde_json::Value) -> Option<&str> {
+    value["data"]["refresh_token"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+}
+
+fn correspond_path(timestamp: u64) -> Option<String> {
+    let modulus = BigUint::parse_bytes(
+        concat!(
+            "cb81dd8e02470656da04dd38544446e2a3412051cfe9adc6a330a5ef90228509",
+            "684960970b91c3360ca29c49e1690ff8fa068cb9dfc6179d1e9585cb9424e847",
+            "db1ef59f33e37dd4dca8ccfb7631ee9b4a92640d00c8204300152a0ab7cd8028",
+            "89d3445aec69918fe6022b534912e7b095be3424dad1ba81145e969b533181f1",
+        )
+        .as_bytes(),
+        16,
+    )?;
+    let key = RsaPublicKey::new(modulus, BigUint::from(65_537u32)).ok()?;
+    let plaintext = format!("refresh_{timestamp}");
+    let ciphertext = key
+        .encrypt(&mut OsRng, Oaep::new::<Sha256>(), plaintext.as_bytes())
+        .ok()?;
+    Some(
+        ciphertext
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+async fn refresh_payload(response: reqwest::Response) -> Option<serde_json::Value> {
+    if !response.status().is_success() {
+        return None;
+    }
+    let payload = response.json::<serde_json::Value>().await.ok()?;
+    (payload["code"].as_i64() == Some(0)).then_some(payload)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QrStatus {
     Waiting,
@@ -59,8 +101,8 @@ impl Client {
     pub async fn qrcode_generate(&self) -> Result<QrChallenge, BiliError> {
         let v = self
             .get_json(
-                &format!("{PASSPORT}/x/passport-login/web/qrcode/generate"),
-                std::time::Duration::from_millis(300),
+                &self.endpoint(PASSPORT, "/x/passport-login/web/qrcode/generate"),
+                Duration::from_millis(300),
             )
             .await?;
         challenge_from_response(&v)
@@ -68,19 +110,84 @@ impl Client {
 
     /// 轮询。`Confirmed` 时 cookie 已经落进罐里，调用方接着刷 nav。
     pub async fn qrcode_poll(&self, key: &str) -> Result<QrStatus, BiliError> {
-        let url = format!("{PASSPORT}/x/passport-login/web/qrcode/poll?qrcode_key={key}");
-        let v = self
-            .get_json(&url, std::time::Duration::from_millis(300))
-            .await?;
+        let url = self.endpoint(
+            PASSPORT,
+            &format!("/x/passport-login/web/qrcode/poll?qrcode_key={key}"),
+        );
+        let v = self.get_json(&url, Duration::from_millis(300)).await?;
         let code = v["data"]["code"].as_i64().unwrap_or(-1);
         let status = match code {
-            0 => QrStatus::Confirmed,
+            0 => {
+                self.set_refresh_token(refresh_token(&v).map(str::to_owned));
+                QrStatus::Confirmed
+            }
             86101 => QrStatus::Waiting,
             86090 => QrStatus::Scanned,
             86038 => QrStatus::Expired,
             _ => QrStatus::Waiting,
         };
         Ok(status)
+    }
+
+    pub(crate) async fn renew_session(
+        &self,
+        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
+    ) -> Option<()> {
+        let _refresh = self.cookie_refresh.try_lock().ok()?;
+        let old_token = self.refresh_token()?;
+        let csrf = self.csrf()?;
+        let interval = Duration::from_millis(200);
+        let info = self.endpoint(PASSPORT, "/x/passport-login/web/cookie/info");
+        let info = refresh_payload(self.send_session_get(&info, interval).await.ok()?).await?;
+        if !info["data"]["refresh"].as_bool()? {
+            return Some(());
+        }
+
+        let path = correspond_path(info["data"]["timestamp"].as_u64()?)?;
+        let url = self.endpoint(
+            REFERER.trim_end_matches('/'),
+            &format!("/correspond/1/{path}"),
+        );
+        let response = self.send_session_get(&url, interval).await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let html = response.text().await.ok()?;
+        let (_, tail) = html.split_once(r#"<div id="1-name">"#)?;
+        let (refresh_csrf, _) = tail.split_once("</div>")?;
+        let refresh_csrf = refresh_csrf.trim();
+        if refresh_csrf.is_empty() {
+            return None;
+        }
+
+        let refresh = self.endpoint(PASSPORT, COOKIE_REFRESH);
+        let form = [
+            ("csrf", csrf.as_str()),
+            ("refresh_csrf", refresh_csrf),
+            ("refresh_token", old_token.as_str()),
+            ("source", "main_web"),
+        ];
+        let response = self
+            .send_session_post(&refresh, |req| req.form(&form))
+            .await
+            .ok()?;
+        let headers = response.headers().clone();
+        let payload = refresh_payload(response).await?;
+        let new_token = refresh_token(&payload)?.to_owned();
+        let new_csrf = self.rotate_session(&old_token, new_token, &headers, save)?;
+
+        // 确认会使旧凭据失效。
+        let confirm = self.endpoint(PASSPORT, CONFIRM_REFRESH);
+        let form = [
+            ("csrf", new_csrf.as_str()),
+            ("refresh_token", old_token.as_str()),
+        ];
+        let response = self
+            .send_session_post(&confirm, |req| req.form(&form))
+            .await
+            .ok()?;
+        refresh_payload(response).await?;
+        Some(())
     }
 
     pub fn logged_in_mid(&self) -> Option<u64> {
@@ -95,6 +202,190 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::http_tests::local_client;
+
+    #[tokio::test]
+    async fn 扫码确认保存续期令牌但不把它作为_cookie_发送() {
+        let client = local_client(|path, headers, _| match path {
+            "/x/frontend/finger/spi" => {
+                (200, vec![], r#"{"code":0,"data":{"b_3":"guest"}}"#.into())
+            }
+            "/x/passport-login/web/qrcode/poll?qrcode_key=test" => (
+                200,
+                vec!["Set-Cookie: SESSDATA=test-session; Path=/"],
+                r#"{"code":0,"data":{"code":0,"refresh_token":"test-renewal"}}"#.into(),
+            ),
+            "/next" => {
+                assert!(headers.contains("SESSDATA=test-session"));
+                assert!(!headers.contains("test-renewal"));
+                (200, vec![], r#"{"code":0}"#.into())
+            }
+            _ => panic!("意外的请求 {path}"),
+        })
+        .await;
+        assert_eq!(
+            client.qrcode_poll("test").await.unwrap(),
+            QrStatus::Confirmed
+        );
+        assert_eq!(
+            client.export_session().refresh_token.as_deref(),
+            Some("test-renewal")
+        );
+        client
+            .get_json(&client.endpoint(PASSPORT, "/next"), Duration::ZERO)
+            .await
+            .unwrap();
+        client.clear_cookies();
+        assert!(client.export_session().refresh_token.is_none());
+    }
+
+    const REFRESH_NEEDED: &str = r#"{"code":0,"data":{"refresh":true,"timestamp":1684466082562}}"#;
+    const REFRESHED: &str = r#"{"code":0,"data":{"status":0,"refresh_token":"new-token"}}"#;
+    const NEW_COOKIES: [&str; 2] = [
+        "Set-Cookie: SESSDATA=new-session; Path=/",
+        "Set-Cookie: bili_jct=new-csrf; Path=/",
+    ];
+
+    fn load_old_session(client: &Client) {
+        client.import_session(SessionCookies {
+            cookies: vec![
+                ("buvid3".into(), "guest".into()),
+                ("SESSDATA".into(), "old-session".into()),
+                ("bili_jct".into(), "old-csrf".into()),
+            ],
+            refresh_token: Some("old-token".into()),
+        });
+    }
+
+    #[tokio::test]
+    async fn 无需续期时只检查_cookie_info() {
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received = requests.clone();
+        let client = local_client(move |path, headers, _| {
+            received.lock().unwrap().push(path.to_owned());
+            assert!(headers.contains("SESSDATA=old-session"));
+            (200, vec![], r#"{"code":0,"data":{"refresh":false}}"#.into())
+        })
+        .await;
+        load_old_session(&client);
+
+        assert_eq!(client.renew_session(|_| panic!("无需写盘")).await, Some(()));
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["/x/passport-login/web/cookie/info"]
+        );
+        assert_eq!(client.refresh_token().as_deref(), Some("old-token"));
+    }
+
+    #[tokio::test]
+    async fn 新凭据先落盘再用旧令牌确认() {
+        let dir = std::env::temp_dir();
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let file = dir.join(format!(
+            "bilimusic-cookie-refresh-{}-{}.json",
+            std::process::id(),
+            epoch.as_nanos()
+        ));
+        let saved_file = file.clone();
+        let client = local_client(move |path, headers, body| match path {
+            "/x/passport-login/web/cookie/info" => (200, vec![], REFRESH_NEEDED.into()),
+            path if path.starts_with("/correspond/1/") => {
+                let challenge = path.strip_prefix("/correspond/1/").unwrap();
+                assert_eq!(challenge.len(), 256);
+                assert!(challenge.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                (200, vec![], r#"<div id="1-name">temporary-csrf</div>"#.into())
+            }
+            "/x/passport-login/web/cookie/refresh" => {
+                assert!(headers.contains("SESSDATA=old-session"));
+                assert_eq!(body, "csrf=old-csrf&refresh_csrf=temporary-csrf&refresh_token=old-token&source=main_web");
+                assert!(!saved_file.exists());
+                (200, NEW_COOKIES.to_vec(), REFRESHED.into())
+            }
+            "/x/passport-login/web/confirm/refresh" => {
+                let saved: SessionCookies =
+                    serde_json::from_slice(&std::fs::read(&saved_file).unwrap()).unwrap();
+                assert_eq!(saved.refresh_token.as_deref(), Some("new-token"));
+                assert!(saved.cookies.contains(&("SESSDATA".into(), "new-session".into())));
+                assert!(saved.cookies.contains(&("buvid3".into(), "guest".into())));
+                assert!(headers.contains("SESSDATA=new-session"));
+                assert!(!headers.contains("new-token"));
+                assert_eq!(body, "csrf=new-csrf&refresh_token=old-token");
+                (200, vec![], r#"{"code":0}"#.into())
+            }
+            _ => panic!("意外的请求 {path}"),
+        })
+        .await;
+        load_old_session(&client);
+
+        let result = client
+            .renew_session(|session| {
+                let writer = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&file)?;
+                serde_json::to_writer(writer, session)?;
+                Ok(())
+            })
+            .await;
+        if file.exists() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        assert_eq!(result, Some(()));
+        assert_eq!(
+            client.cookie_value("SESSDATA").as_deref(),
+            Some("new-session")
+        );
+        assert_eq!(client.refresh_token().as_deref(), Some("new-token"));
+    }
+
+    #[tokio::test]
+    async fn 服务端或写盘失败都保留旧凭据() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        for status in [500, 200] {
+            let confirm_called = Arc::new(AtomicBool::new(false));
+            let observed = confirm_called.clone();
+            let client = local_client(move |path, _, _| match path {
+                "/x/passport-login/web/cookie/info" => (200, vec![], REFRESH_NEEDED.into()),
+                path if path.starts_with("/correspond/1/") => (
+                    200,
+                    vec![],
+                    r#"<div id="1-name">temporary-csrf</div>"#.into(),
+                ),
+                "/x/passport-login/web/cookie/refresh" => {
+                    (status, NEW_COOKIES.to_vec(), REFRESHED.into())
+                }
+                "/x/passport-login/web/confirm/refresh" => {
+                    observed.store(true, Ordering::Relaxed);
+                    (200, vec![], r#"{"code":0}"#.into())
+                }
+                _ => panic!("意外的请求 {path}"),
+            })
+            .await;
+            load_old_session(&client);
+            let mut write_called = false;
+            assert_eq!(
+                client
+                    .renew_session(|_| {
+                        write_called = true;
+                        Err(std::io::ErrorKind::PermissionDenied.into())
+                    })
+                    .await,
+                None
+            );
+            assert_eq!(write_called, status == 200);
+            assert!(!confirm_called.load(Ordering::Relaxed));
+            assert_eq!(
+                client.cookie_value("SESSDATA").as_deref(),
+                Some("old-session")
+            );
+            assert_eq!(client.refresh_token().as_deref(), Some("old-token"));
+        }
+    }
 
     #[test]
     fn 二维码是合法_svg_且带深色模块() {

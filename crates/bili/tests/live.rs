@@ -23,12 +23,14 @@ fn live_cookies() -> Vec<(String, String)> {
             path.display()
         )
     });
-    serde_json::from_str(&raw).unwrap_or_else(|error| {
-        panic!(
-            "{LIVE_COOKIES_ENV} 必须是 cookies.json 的 [(name, value)] 数组（{}）：{error}",
-            path.display()
-        )
-    })
+    let session: bilimusic_bili::client::SessionCookies = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| {
+            panic!(
+                "{LIVE_COOKIES_ENV} 不是可读取的 cookies.json（{}）：{error}",
+                path.display()
+            )
+        });
+    session.cookies
 }
 
 async fn source_with_live_cookies() -> Source {
