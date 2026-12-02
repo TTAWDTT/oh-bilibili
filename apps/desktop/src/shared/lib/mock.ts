@@ -1613,6 +1613,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const season = key === 'BV1xx411c7mD' ? mockSeasonOf(key) : null
       return { category: track?.tname ?? (season ? '音乐' : '生活'), season: season && { id: season.id, title: season.title } }
     }
+    case 'double_click_interval_ms':
+      return 500
     case 'listen_awake':
       if (typeof args.enabled === 'boolean') localStorage.setItem('preview.listenAwake', String(args.enabled))
       return localStorage.getItem('preview.listenAwake') === 'true'

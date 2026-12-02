@@ -50,6 +50,7 @@ export async function checkWatchGestures(page, web, wait, check) {
   await wait(`${state}.phase === 'playing' && ${notice}?.textContent === '播放'`)
   await page.evaluate('window.gesturePhases.length = 0')
   await tap(point)
+  await sleep(450)
   await tap(point, 2)
   await wait(`${frame}.dataset.watchCinema === 'true'`)
   await sleep(480)
@@ -106,7 +107,7 @@ export async function checkWatchGestures(page, web, wait, check) {
   const at = ms => ({x: Math.round(coordinates.left + ms / coordinates.duration * coordinates.width), y: coordinates.y})
   const drag = async (from, to) => {
     await mouse('mousePressed', at(from))
-    await page.mouseEvent({type:'mouseMoved', ...at(to), buttons:1})
+    await page.mouseEvent({type:'mouseMoved', ...at(to), button:'left', buttons:1, pointerType:'mouse'})
     await mouse('mouseReleased', at(to))
   }
   const near = 15000 + 2 * coordinates.duration / coordinates.width

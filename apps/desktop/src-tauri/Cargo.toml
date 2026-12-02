@@ -24,5 +24,8 @@ tokio = { workspace = true, features = ["rt", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

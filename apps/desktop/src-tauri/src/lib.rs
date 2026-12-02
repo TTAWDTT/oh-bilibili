@@ -54,6 +54,22 @@ struct QrStatusView {
 /// MV 代理监听的端口，界面用它拼视频地址。
 struct MvPort(u16);
 
+#[tauri::command]
+fn double_click_interval_ms() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        (objc2_app_kit::NSEvent::doubleClickInterval() * 1000.0).ceil() as u32
+    }
+    #[cfg(windows)]
+    {
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        500
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 fn listen_awake(engine: tauri::State<'_, Arc<Engine>>, power: tauri::State<'_, Arc<listening_devices::ListenPower>>, enabled: Option<bool>) -> Result<bool, WireError> {
     power.preference(&engine, enabled)
@@ -1659,6 +1675,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             health,
             listen_awake,
+            double_click_interval_ms,
             mv_port,
             danmaku,
             danmaku_colored,

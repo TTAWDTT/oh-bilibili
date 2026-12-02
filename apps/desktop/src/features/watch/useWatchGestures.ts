@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, type RefObject } from 'react'
 import { clamp } from '../../shared/lib/format'
+import { doubleClickIntervalMs } from '../../shared/lib/ipc'
 import { usePlayerStore } from '../player/playerStore'
 import { setWatchSeekKeyHandler } from './watchActions'
 
@@ -15,6 +16,8 @@ export function useWatchGestures(
     const video = videoRef.current
     if (!video) return
     let clickTimer: number | undefined
+    let clickInterval = 500
+    void doubleClickIntervalMs().then(interval => { clickInterval = interval })
     let holdTimer: number | undefined
     let source: 'pointer' | 'key' | null = null
     let held = false
@@ -49,7 +52,7 @@ export function useWatchGestures(
     const click = (event: MouseEvent) => {
       if (skipClick || event.detail > 1) return
       if (event.detail === 0) play()
-      else clickTimer = window.setTimeout(play, 420)
+      else clickTimer = window.setTimeout(play, clickInterval)
     }
     const doubleClick = () => {
       clearTimeout(clickTimer)
