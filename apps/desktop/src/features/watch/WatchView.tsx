@@ -34,6 +34,7 @@ import { type RecentPosition, readRecentPositions, rememberRecentPosition } from
 import { useVideoNoteStore } from './videoNoteStore'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { formatTime } from '../../shared/lib/format'
+import { timeMarkLabel } from '../../shared/ui/TimeMark'
 import { NoteReader } from './NoteReader'
 import type { CommentNote } from './NoteReader'
 import { rememberPageCount } from '../tracks/pageSpineLabel'
@@ -65,9 +66,11 @@ export function WatchView({
   page: startPage,
   atMs,
   audioPaused,
+  startPaused = false,
 }: {
   track: Track
   audioPaused?: boolean
+  startPaused?: boolean
   /** 从弹幕引文进来时直接落在这一分 P。 */
   page?: number
   /** 同一次跳转还要落到这条弹幕的时刻。 */
@@ -148,8 +151,8 @@ export function WatchView({
   /** 下一次取清单时要告诉引擎从这个 P 的哪个位置起播。 */
   const [pendingResume, setPendingResume] = useState({
     at: atMs,
-    paused: audioPaused ?? false,
-    source: audioPaused === undefined ? 'history' : 'audio',
+    paused: audioPaused ?? startPaused,
+    source: audioPaused !== undefined ? 'audio' : atMs === undefined ? 'history' : 'marker',
     backupLine: false,
   })
   const pageLoading = useRef(false)
@@ -205,6 +208,11 @@ export function WatchView({
       return
     }
     seekTo(ms)
+  }
+  const openTimeMark = (ms: number, pageNo?: number): void => {
+    seekToPart(ms, pageNo)
+    const part = (data?.pages.length ?? 0) > 1 ? pageNo ?? data?.current_page : undefined
+    toastDone(`前往 ${timeMarkLabel(ms, part)}`)
   }
   /** 上一次取清单的视频；同一条视频换 P 时保留旧画面，别闪一下黑屏。 */
   const lastTrackRef = useRef<string | null>(null)
@@ -723,7 +731,7 @@ export function WatchView({
               pageCount={data.pages.length}
               onSeek={(at) => {
                 setPickingPage(false)
-                seekTo(at)
+                openTimeMark(at)
               }}
             />
           </>
@@ -915,7 +923,7 @@ export function WatchView({
               onTriple={triple}
               burst={burst}
               onSeek={seekTo}
-              onSeekPage={seekToPart}
+              onSeekPage={openTimeMark}
               ownerRow={
                 <div className="xl:hidden">
                   <OwnerCard
@@ -940,7 +948,7 @@ export function WatchView({
               <ChapterList
                 desc={data.desc}
                 chapters={chapters}
-                onSeek={seekTo}
+                onSeek={openTimeMark}
                 title={hasPageDirectory ? '本集章节' : '章节'}
               />
             </div>
@@ -957,7 +965,7 @@ export function WatchView({
                 trackKey={track.key}
                 ownerMid={data?.owner_mid ?? null}
                 pages={data?.pages ?? []}
-                onSeek={seekToPart}
+                onSeek={openTimeMark}
                 note={watchNote}
                 onNote={openNote}
                 onBackToComment={backToComment}
@@ -979,7 +987,7 @@ export function WatchView({
                 key={watchNote.id}
                 note={watchNote}
                 pages={data?.pages ?? []}
-                onSeek={seekToPart}
+                onSeek={openTimeMark}
                 onBack={backToComment}
               />
             ) : null}
@@ -1008,7 +1016,7 @@ export function WatchView({
               <ChapterList
                 desc={data.desc}
                 chapters={chapters}
-                onSeek={seekTo}
+                onSeek={openTimeMark}
                 title={hasPageDirectory ? '本集章节' : '章节'}
               />
             ) : null}
@@ -1018,7 +1026,7 @@ export function WatchView({
                 track={track}
                 currentPage={currentPageNo}
                 pageCount={data.pages.length}
-                onSeek={seekTo}
+                onSeek={openTimeMark}
               />
             ) : null}
             {data && recentVisible.length > 0 ? (

@@ -188,9 +188,8 @@ export function queueRestoreProgress(): Promise<[number, number] | null> {
   return call<[number, number] | null>('queue_restore_progress', {})
 }
 
-/** 队列内重排。两个参数都是曲目键，后端换成条目身份再移动。 */
-export function queueMove(from: string, to: string): Promise<QueueView> {
-  return call<QueueView>('queue_move', { from, to })
+export function queueMove(from: string, before: string | null): Promise<QueueView> {
+  return call<QueueView>('queue_move', { from, to: before })
 }
 
 export function libraryPlaylists(): Promise<Playlist[]> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import { useSmoothIndex } from '../../shared/lib/useSmoothIndex'
@@ -143,8 +143,8 @@ export function StageView() {
     onRight: () => void prev(),
   })
 
-  const lineTimes = doc && doc.synced ? doc.lines.map((l) => l.at_ms) : EMPTY_TIMES
-  const activeLine = useSmoothIndex(lineTimes, Boolean(doc && doc.synced))
+  const lineTimes = useMemo(() => open && doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc, open])
+  const activeLine = useSmoothIndex(lineTimes, snapshot?.phase === 'playing' ? null : snapshot?.position_ms ?? 0)
 
   if (!open || !track) return null
 

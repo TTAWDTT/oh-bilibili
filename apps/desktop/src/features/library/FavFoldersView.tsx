@@ -435,17 +435,7 @@ export function FavFoldersView() {
             activeKey={snapshot?.track?.key ?? null}
             playing={snapshot?.phase === 'playing'}
             onNeedMore={() => void loadMore()}
-            extraAction={(track) => (
-              <button
-                type="button"
-                aria-label={`从收藏夹移出 ${track.title}`}
-                title="从这个收藏夹移出"
-                onClick={() => void removeOne(track)}
-                className="bili-icon-hover text-[var(--text-3)] hover:text-[var(--accent)]"
-              >
-                <Icon name="close" size={12} />
-              </button>
-            )}
+            extraAction={track => ({ label: '移出收藏夹', onSelect: () => void removeOne(track) })}
           />
           <div className="mt-6 flex justify-center">
             {exhausted ? (

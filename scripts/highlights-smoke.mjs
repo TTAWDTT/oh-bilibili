@@ -1,4 +1,4 @@
-export async function checkHighlights(page, web, wait, check) {
+export async function checkHighlights(page, web, wait, check, contrastRatio) {
   await page.evaluate(`location.href = ${JSON.stringify(web + '?multiP=1&commentJumps=1')}`)
   await wait("window.shaka?.Player && document.querySelector('[data-track-card] button[aria-label^=观看]')")
   await page.evaluate("window.shaka.Player.prototype.load = async () => {}; document.querySelector('[data-track-card] button[aria-label^=观看]').click()")
@@ -84,9 +84,16 @@ export async function checkHighlights(page, web, wait, check) {
   check('刷新后保留收藏', true)
   await page.viewport(380, 800)
   check('窄窗卡片和导出键都可见', await page.evaluate(`(() => { const r=(${article}).getBoundingClientRect(); return r.width>200 && r.right<=innerWidth })()`))
+  check('名场面标记记录分集和毫秒位置', await page.evaluate(`(${article}).querySelector('.time-mark[data-page="2"][data-at-ms="5000"]') !== null`))
+  const colors = await page.evaluate(`(() => {
+    const style = getComputedStyle((${article}).querySelector('.time-mark'))
+    return [style.color, style.backgroundColor]
+  })()`)
+  check('缩略图上的时间码使用不透明底色，文字对比度至少为 4.5', colors[1].startsWith('rgb(') && contrastRatio(...colors) >= 4.5)
+  await page.evaluate("import('/src/features/player/playerStore.ts').then(m=>{const p=m.usePlayerStore.getState();p.applySnapshot({...p.snapshot, phase:'paused'})})")
   await page.evaluate(`(${article}).querySelector('button').click()`)
   await wait("document.querySelector('[data-watch-player]') && performance.getEntriesByName('comment-page-ready').some(e=>e.detail.page===2 && e.detail.at===5000)")
-  check('重开后从 P2 第 5 秒观看', true)
+  check('暂停时重开名场面停在 P2 第 5 秒，并显示跳转位置', await wait("performance.getEntriesByName('comment-page-ready').at(-1)?.detail.paused && document.body.textContent.includes('前往 P2 0:05')"))
   await page.evaluate("document.querySelector('button[aria-label=返回]').click()")
   await wait(article)
   await page.evaluate(`(${article}).querySelector('button[aria-label^=移除]').click()`)

@@ -7,6 +7,7 @@ import { toWireError } from '../../shared/lib/errors'
 import { formatDuration } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { Avatar } from '../../shared/ui/Avatar'
+import { Icon } from '../../shared/ui/Icon'
 import { Cover } from '../../shared/ui/Cover'
 import { usePlayerStore } from '../player/playerStore'
 
@@ -37,23 +38,24 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     if (!expanded || !keys) return
     let closed = false
     setFailed(false)
+    const missing = keys.split(',').filter(key => !tagsByKey.has(key))
+    let limited = false
     async function loadTags() {
-      for (const key of keys.split(',')) {
-        if (closed) return
-        const existing = tagsByKey.get(key)
+      while (missing.length && !closed && !limited) {
+        const key = missing.shift()!
         try {
-          const detail = existing ?? await ipc.inboxTags(key)
+          const detail = await ipc.inboxTags(key)
           if (closed) return
           tagsByKey.set(key, detail)
           setTags((prev) => prev.get(key) === detail ? prev : new Map(prev).set(key, detail))
         } catch (cause) {
           if (closed) return
           setFailed(true)
-          if (toWireError(cause).class === 'rate_limited') return
+          if (toWireError(cause).class === 'rate_limited') limited = true
         }
       }
     }
-    void loadTags()
+    for (let i = 0; i < 3; i++) void loadTags()
     return () => { closed = true }
   }, [expanded, keys, attempt])
 
@@ -78,14 +80,14 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     }
   }
 
-  async function addPicked(destination: 'queue' | 'later') {
+  async function addPicked(destination: 'queue' | 'later', posts = picked) {
     setBusy(true)
     try {
       if (destination === 'queue') {
-        const queue = await ipc.queueAppend(picked.map(trackFromPost))
+        const queue = await ipc.queueAppend(posts.map(trackFromPost))
         usePlayerStore.setState({ queue })
       } else {
-        for (const post of picked) {
+        for (const post of posts) {
           await ipc.watchLaterSet(post.bvid, true)
           setSelected((prev) => {
             const next = new Set(prev)
@@ -142,7 +144,7 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
         <h3 className="min-w-0 truncate text-[14px] font-medium">{posts[0]!.author}</h3>
         <span className="ml-auto shrink-0 text-[12px] text-[var(--text-3)]">{posts.filter((post) => !read.has(post.bvid)).length} 条未看</span>
       </header>
-      {posts.map((item) => <div key={item.id} data-dynamic-id={item.id} className="flex items-center gap-2 py-2">
+      {posts.map((item) => <div key={item.id} data-dynamic-id={item.id} className="group/post flex items-center gap-2 py-2">
         {selecting && <input type="checkbox" aria-label={'选择 ' + item.title} checked={selected.has(item.bvid)} disabled={busy}
           onChange={() => {
             const next = new Set(selected)
@@ -161,6 +163,11 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
             <span className="mt-1 block truncate text-[12px] text-[var(--text-3)]">{item.pub_time} · {formatDuration(item.duration_ms)}</span>
           </span>
         </button>
+        {!selecting && <div className="flex gap-0.5 opacity-100 sm:opacity-0 sm:group-hover/post:opacity-100 sm:group-focus-within/post:opacity-100">
+          {!read.has(item.bvid) && <button type="button" aria-label="标为已看" title="标为已看" className="p-1.5" onClick={() => markRead([item])}><Icon name="check" size={16} /></button>}
+          <button type="button" aria-label="稍后再看" title="稍后再看" className="p-1.5" disabled={busy} onClick={() => void addPicked('later', [item])}><Icon name="clock" size={16} /></button>
+          <button type="button" aria-label="加入听视频队列" title="加入听视频队列" className="p-1.5" disabled={busy} onClick={() => void addPicked('queue', [item])}><Icon name="queue" size={16} /></button>
+        </div>}
       </div>)}
     </section>)}
     {!visible.length && <p className="rounded-[6px] bg-[var(--panel)] py-8 text-center text-[13px] text-[var(--text-3)]">

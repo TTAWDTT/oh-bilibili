@@ -1,0 +1,113 @@
+export async function checkPageFlows(page, web, wait, check) {
+  const one = selector => `document.querySelector(${JSON.stringify(selector)})`
+  const click = async selector => {
+    await wait(one(selector))
+    await page.evaluate(`${one(selector)}.click()`)
+  }
+  await page.viewport(1320, 780)
+  await page.evaluate(`location.href=${JSON.stringify(web + '?loggedIn=1&favThree=1')}`)
+  await wait(one('[data-track-card]'))
+  await click('nav[aria-label="主导航"] [aria-label="收藏夹"]')
+  const favCards = "document.querySelector('[data-shown]').querySelectorAll('[data-track-card]')"
+  await wait(`${favCards}.length > 0`)
+  const oldTitle = await page.evaluate(`${favCards}[0].querySelector('button[aria-label^="观看"]').ariaLabel`)
+  await page.evaluate(`${favCards}[0].querySelector('button[aria-label=更多]').click()`)
+  const remove = "[...document.querySelectorAll('[role=menuitem]')].find(b=>b.textContent==='移出收藏夹')"
+  await wait(remove)
+  await page.evaluate(`${remove}.click()`)
+  check('移出收藏后菜单关闭，投稿从夹中消失', await wait(`!document.querySelector('[role=menu]') && ![...${favCards}].some(c=>c.querySelector('button[aria-label^="观看"]').ariaLabel === ${JSON.stringify(oldTitle)})`))
+  await page.evaluate("import('/src/app/appStore.ts').then(m=>m.useAppStore.getState().setHeroQuery('晴天'))")
+  const order = "[...document.querySelectorAll('.search-filter-row button')].find(b=>b.textContent==='最多播放')"
+  await wait(order)
+  await page.evaluate(`${order}.click()`)
+  const clear = one('.search-filter-summary button')
+  check('桌面搜索保留清除入口，选中的排序有底色', await wait(`${clear}?.getClientRects().length && ${order}.ariaPressed === 'true' && getComputedStyle(${order}).backgroundColor !== 'rgba(0, 0, 0, 0)'`))
+  await page.evaluate(`${clear}.click()`)
+  check('清除恢复综合排序', await wait(`!${clear} && ${order}.ariaPressed === 'false'`))
+
+  const keys = await page.evaluate(`(async () => {
+    const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
+    const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
+    const ks = CATALOG.slice(0,4).map(t => t.key)
+    await usePlayerStore.getState().playContext(ks, 0)
+    return ks
+  })()`)
+  await click('[aria-label="播放队列"]')
+  const queueRow = k => `${one('[data-queue-remove="' + k + '"]')}.closest('[draggable]')`
+  await wait(one('[data-queue-remove="' + keys[0] + '"]'))
+  const drag = async (type, k, side) => page.evaluate(`(() => {
+    const row = ${queueRow(k)}
+    if ('${type}' === 'dragstart') window.queueDragTest = new DataTransfer()
+    const rect = row.getBoundingClientRect()
+    row.dispatchEvent(new DragEvent('${type}', { dataTransfer:window.queueDragTest, bubbles:true,
+      cancelable:true, clientY:rect.top + rect.height * ${side === 'top' ? 0.2 : 0.8} }))
+  })()`)
+  await drag('dragstart',keys[0])
+  check('拖动行显示半透明', await wait(`Number(getComputedStyle(${queueRow(keys[0])}).opacity) < 1`))
+  await drag('dragover',keys[3],'top')
+  check('上半行显示上方插入线', await wait(`${queueRow(keys[3])}.dataset.dropEdge === 'before' && getComputedStyle(${queueRow(keys[3])}).boxShadow !== 'none'`))
+  await drag('dragover',keys[3],'bottom')
+  check('下半行切换到下方插入线', await wait(`${queueRow(keys[3])}.dataset.dropEdge === 'after'`))
+  await drag('drop',keys[3],'bottom')
+  await drag('dragend',keys[0])
+  const orderKeys = `[...${queueRow(keys[0])}.closest('.overflow-y-auto').querySelectorAll('[data-queue-remove]')].map(b=>b.dataset.queueRemove).join(',')`
+  check('拖到底部后当前曲目仍亮在最后，拖动样式清除', await wait(`${orderKeys} === ${JSON.stringify([...keys.slice(1),keys[0]].join(','))} && ${queueRow(keys[0])}.getAttribute('aria-current') === 'true' && !document.querySelector('[data-queue-dragging],[data-drop-edge]')`))
+  await drag('dragstart',keys[0])
+  await drag('dragover',keys[2],'top')
+  await drag('drop',keys[2],'top')
+  await drag('dragend',keys[0])
+  check('向上拖到另一项前方，最终顺序与插入线一致', await wait(`${orderKeys} === ${JSON.stringify([keys[1],keys[0],keys[2],keys[3]].join(','))}`))
+  await click('[aria-label="播放队列"]')
+
+  await page.viewport(380,720)
+  const title = one('.bili-marquee')
+  check('380px 底栏曲名至少 120px，短标题静止', await wait(`${title}.getBoundingClientRect().width >= 120 && !${title}.hasAttribute('data-overflow')`))
+  await page.evaluate(`(async () => {
+    const {usePlayerStore} = await import('/src/features/player/playerStore.ts')
+    const {CATALOG} = await import('/src/shared/lib/mockCatalog.ts')
+    CATALOG[1].title = '一段足够长的完整投稿标题'.repeat(12)
+    await usePlayerStore.getState().playContext(CATALOG.slice(0, 2).map(t => t.key), 1)
+  })()`)
+  await wait(`${title}.hasAttribute('data-overflow')`)
+  const pt = await page.evaluate(`(() => { const r = ${title}.getBoundingClientRect(); return {x:r.x+5,y:r.y+5} })()`)
+  await page.mouseEvent({type:'mouseMoved',...pt})
+  check('长标题悬停后只平移被截断的长度', await wait(`getComputedStyle(${title}.firstElementChild).animationName === 'player-title-scroll' &&
+    Math.abs(parseFloat(${title}.style.getPropertyValue('--title-travel')) + ${title}.firstElementChild.scrollWidth - ${title}.clientWidth) < 2`))
+  await page.viewport(1320,520)
+  await click('button[aria-label="歌词栏"]')
+  const rail = one('[data-lyrics-following]')
+  await wait(`(() => { const e = ${rail}; if (!e || e.scrollHeight <= e.clientHeight+80) return false
+    const r=e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) })()`)
+  const cursor = await page.evaluate(`(() => { const r = ${rail}.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2} })()`)
+  const origin = await page.evaluate(`${rail}.scrollTop`)
+  await page.mouseEvent({type:'mouseWheel', ...cursor, deltaX:0, deltaY:150})
+  check('滚轮能向下浏览歌词，浏览时暂停跟随', await wait(`${rail}.dataset.lyricsFollowing === 'false' && ${rail}.scrollTop > ${origin} + 40`))
+  check('三秒后滚动回当前歌词的位置', await wait(`(() => { const e=${rail}, active=e.querySelector('[aria-current=time]')
+    if (!active || e.dataset.lyricsFollowing !== 'true') return false
+    const box=e.getBoundingClientRect(), line=active.getBoundingClientRect()
+    return line.top >= box.top && line.bottom <= box.bottom })()`))
+  const countLyricFrames = () => page.evaluate(`new Promise(resolve => {
+    const original = window.requestAnimationFrame
+    let frames = 0
+    window.requestAnimationFrame = callback => {
+      if (/useSmoothIndex\\.ts|LyricsView\\.tsx/.test(new Error().stack)) frames++
+      return original.call(window, callback)
+    }
+    setTimeout(() => { window.requestAnimationFrame = original; resolve(frames) }, 350)
+  })`)
+  const playingFrames = await countLyricFrames()
+  const toggle = "import('/src/features/player/playerStore.ts').then(m => m.usePlayerStore.getState().toggle())"
+  await page.evaluate(toggle)
+  await wait("document.querySelector('.listening-bar button[aria-label=播放]')")
+  check('播放时歌词逐帧更新，暂停后停止请求动画帧', playingFrames > 2 && await countLyricFrames() === 0)
+  await page.evaluate(toggle)
+  await page.viewport(1320,780)
+  await click('button[aria-label="打开播放舞台"]')
+  const current = one('[data-stage-lyrics] [data-current]')
+  await wait(`${current}?.nextElementSibling?.tagName === 'BUTTON'`)
+  const upcoming = `${current}.nextElementSibling`
+  const targetLine = await page.evaluate(`${upcoming}.textContent`)
+  const previousHeight = await page.evaluate(`${upcoming}.offsetHeight`)
+  await page.evaluate(`${upcoming}.click()`)
+  check('点歌词切句，选中时原行高度不变', await wait(`${current}.textContent === ${JSON.stringify(targetLine)} && ${current}.offsetHeight === ${previousHeight}`))
+}

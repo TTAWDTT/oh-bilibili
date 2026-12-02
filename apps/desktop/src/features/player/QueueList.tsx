@@ -22,6 +22,7 @@ function QueueRow({
   track,
   index,
   active,
+  afterKey,
   onPlay,
   onMove,
   onRemove,
@@ -29,10 +30,13 @@ function QueueRow({
   track: Track
   index: number
   active: boolean
+  afterKey: string | null
   onPlay: () => void
-  onMove: (from: string, to: string) => void
+  onMove: (from: string, before: string | null) => void
   onRemove: (viaKeyboard: boolean) => void
 }) {
+  const [dragging, setDragging] = useState(false)
+  const [edge, setEdge] = useState<'before' | 'after' | null>(null)
   return (
     // 用 div 而不是 button 来承载拖拽：WebKit 对 <button draggable> 起拖不可靠，
     // 实测按住拖不动。键盘可达性用 role + tabIndex + Enter/Space 补回来。
@@ -54,18 +58,30 @@ function QueueRow({
       title="拖动可以调整顺序"
       style={{ height: QUEUE_ROW_HEIGHT }}
       draggable
+      data-queue-dragging={dragging || undefined}
+      data-drop-edge={edge ?? undefined}
       onDragStart={(event) => {
-        event.dataTransfer.setData('text/plain', track.key)
+        event.dataTransfer.setData('application/x-bilimusic-queue', track.key)
         event.dataTransfer.effectAllowed = 'move'
+        setDragging(true)
+      }}
+      onDragEnd={() => { setDragging(false); setEdge(null) }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setEdge(null)
       }}
       onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('application/x-bilimusic-queue') || dragging) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
+        const rect = event.currentTarget.getBoundingClientRect()
+        setEdge(event.clientY < rect.top + rect.height / 2 ? 'before' : 'after')
       }}
       onDrop={(event) => {
         event.preventDefault()
-        const from = event.dataTransfer.getData('text/plain')
-        if (from && from !== track.key) onMove(from, track.key)
+        const from = event.dataTransfer.getData('application/x-bilimusic-queue')
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (from && from !== track.key) onMove(from, event.clientY < rect.top + rect.height / 2 ? track.key : afterKey)
+        setEdge(null)
       }}
       className="t group flex w-full cursor-grab items-center gap-2.5 border-b border-hairline px-4 py-2.5 text-left active:cursor-grabbing"
     >
@@ -207,6 +223,7 @@ export function QueueList() {
       track={track}
       index={index}
       active={queue.index === index}
+      afterKey={queue.items[index + 1]?.key ?? null}
       onPlay={() => void playQueueIndex(index)}
       onMove={(from, to) => void moveInQueue(from, to)}
       onRemove={(viaKeyboard) => void removeAndFocus(track.key, index, viaKeyboard)}

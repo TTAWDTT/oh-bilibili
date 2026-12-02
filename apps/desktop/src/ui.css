@@ -846,7 +846,25 @@
   50% { transform: scaleY(1); }
 }
 
-/* 长标题：hover 时缓慢向左滚动，把后半段也露出来 */
+.time-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--accent-strong-hover);
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.highlight-preview .time-mark {
+  color: white;
+  background: var(--text-1);
+}
+.time-mark[aria-current="time"], button:active .time-mark {
+  color: var(--panel);
+  background: var(--accent-strong);
+}
+
 .bili-marquee {
   transition: color var(--dur) var(--ease);
 }
@@ -854,6 +872,31 @@
 .bili-marquee:hover {
   color: var(--accent);
 }
+.bili-marquee > span { display: inline-block; }
+@media (prefers-reduced-motion: no-preference) {
+  .bili-marquee[data-overflow]:hover > span {
+    animation: player-title-scroll var(--title-duration) .4s linear alternate infinite;
+  }
+}
+@keyframes player-title-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(var(--title-travel)); }
+}
+@media (max-width: 420px) {
+  .listening-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 1fr 1fr;
+    height: 76px;
+    row-gap: 0;
+  }
+  .listening-bar > :first-child { grid-row: 1 / 3; }
+  .listening-transport { grid-column: 2; grid-row: 1; justify-self: end; }
+  .listening-tools { grid-column: 2; grid-row: 2; }
+}
+[data-queue-dragging="true"] { opacity: .45; }
+[draggable="true"][data-drop-edge="before"] { box-shadow: inset 0 2px var(--accent); }
+[draggable="true"][data-drop-edge="after"] { box-shadow: inset 0 -2px var(--accent); }
 
 /* 搜索建议下拉：从输入框下方展开，带一点向下的滑入 */
 @keyframes bili-suggest-in {

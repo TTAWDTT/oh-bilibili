@@ -36,7 +36,7 @@ type PlayerStore = {
   setAudioEffect: (effect: 'normalize' | 'voice', enabled: boolean) => Promise<void>
   cycleRepeat: () => Promise<void>
   setShuffle: (on: boolean) => void
-  moveInQueue: (from: string, to: string) => Promise<void>
+  moveInQueue: (from: string, to: string | null) => Promise<void>
   removeFromQueue: (key: string) => Promise<void>
   clearQueue: () => Promise<void>
   undoClearQueue: () => Promise<void>
@@ -243,12 +243,14 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       if (!current) return
       const items = [...current.items]
       const fromIdx = items.findIndex((t) => t.key === from)
-      const toIdx = items.findIndex((t) => t.key === to)
-      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return
+      if (fromIdx < 0 || from === to) return
       const moved = items.splice(fromIdx, 1)[0]
       if (!moved) return
-      items.splice(toIdx, 0, moved)
-      set({ queue: { ...current, items } })
+      const before = to === null ? items.length : items.findIndex(t => t.key === to)
+      if (before < 0 || before === fromIdx) return
+      items.splice(before, 0, moved)
+      const index = current.index === null ? null : items.indexOf(current.items[current.index]!)
+      set({ queue: { items, index } })
       try {
         set({ queue: await ipc.queueMove(from, to) })
       } catch {

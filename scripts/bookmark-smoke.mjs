@@ -72,6 +72,7 @@ export async function checkBookmarks(page, web, wait, check) {
   await click(`document.querySelectorAll('[data-bookmark-row]')[1]`)
   await wait(`${playheadText}.includes('0:28')`)
   check('点击书签跳到对应时刻', await page.evaluate(`${playheadText}.includes('0:28')`))
+  check('书签时间与跳转反馈相符', await wait(`document.querySelectorAll('[data-bookmark-row]')[1].querySelector('.time-mark').textContent.includes('0:28') && document.body.textContent.includes('前往 P1 0:28')`))
 
   await click(element('button[aria-label="视频笔记"]'))
   await wait(element('textarea[aria-label="视频笔记"]'))

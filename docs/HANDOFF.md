@@ -127,6 +127,7 @@ Bundle identifier `dev.bilimusic.app`、Cargo 包名和 `~/Music/BiliMusic` 下�
 
 45. **消息中心**：顶栏与侧栏共用信封图标，顶栏显示主题蓝未读角标，侧栏「动态」后增加「消息」。
     消息页提供「回复我的 / @我的 / 收到的赞 / 私信」。私信默认列出最近联系人，选择对方后才读取聊天记录并标为已读。
+    同时发送图片和文字时先发图再发文字，每发成一项就从该联系人的草稿移除。失败项留在原处。图片跨端收发和语音仍按 #346 用真实测试会话验收。
     真实接口为 `x/msgfeed/unread`、`x/msgfeed/reply`、`x/msgfeed/at`、`x/msgfeed/like`，
     列表带 `platform=web&build=0&mobi_app=web&ps=20`，请求间隔 400ms。
     续页将响应 `cursor.id`、`cursor.time` 编码成字符串 `next_cursor`（`id:time`），避免 JS 大整数精度丢失；

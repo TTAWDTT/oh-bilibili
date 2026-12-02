@@ -2,6 +2,7 @@ import { Select } from '../../shared/ui/Select'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { CommentAnchor, NotePage } from './commentTime'
+import { TimeMark } from '../../shared/ui/TimeMark'
 
 export function CommentTimeLink({
   anchor, pages, onSeek, children,
@@ -23,7 +24,7 @@ export function CommentTimeLink({
         aria-expanded={ambiguous ? choosing : undefined}
         onClick={() => ambiguous ? setChoosing(!choosing) : onSeek(anchor.ms, anchor.page ?? undefined)}
       >
-        {children}{ambiguous ? '（分 P 未注明）' : ''}
+        <TimeMark at={anchor.ms} page={anchor.page ?? undefined}>{children}</TimeMark>{ambiguous ? '（分 P 未注明）' : ''}
       </button>
       {choosing ? (
         <span className="ml-1 inline-flex flex-wrap items-baseline gap-1">
