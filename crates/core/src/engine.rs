@@ -2370,7 +2370,7 @@ impl Engine {
         Ok(engine)
     }
 
-    fn open(db_path: &Path) -> Result<Arc<Engine>, WireError> {
+    pub fn open(db_path: &Path) -> Result<Arc<Engine>, WireError> {
         let (library, database_backup) = Library::open_recovering(db_path)?;
         let audio_profiles = SeriesAudio::load(&library)?;
         let source = Source::new()?;

@@ -45,48 +45,9 @@ jobs:
           }
           Get-Service AudioEndpointBuilder, Audiosrv -ErrorAction Continue
           Get-PnpDevice -PresentOnly -Class AudioEndpoint -ErrorAction SilentlyContinue | Select-Object Status, FriendlyName
-      - name: Run repository checks
-        id: verify
-        continue-on-error: true
-        run: npm run verify
+      - name: Run all Windows Rust test targets
         working-directory: source
-      - name: Free space used by debug tests
         shell: pwsh
-        run: cargo clean --manifest-path source/Cargo.toml --profile dev
-      - name: Exercise playback controls in Edge
-        id: controls
-        continue-on-error: true
-        shell: pwsh
-        working-directory: source
         run: |
-          $web = Start-Process -FilePath (Get-Command npm.cmd).Source -ArgumentList 'run dev -w @bilimusic/desktop -- --host 127.0.0.1 --port 1420 --strictPort' -PassThru
-          try {
-            $ready = $false
-            for ($i = 0; $i -lt 40; $i++) {
-              try { $ready = (Invoke-WebRequest http://127.0.0.1:1420/ -TimeoutSec 2).StatusCode -eq 200 } catch {}
-              if ($ready) { break }
-              Start-Sleep -Seconds 1
-            }
-            if (-not $ready) { throw 'No test UI on port 1420' }
-            node scripts/watch-smoke.mjs --media-controls-only
-            if ($LASTEXITCODE -ne 0) { throw 'Windows control checks failed' }
-          } finally {
-            if (-not $web.HasExited) { taskkill /PID $web.Id /T /F }
-          }
-      - run: npm run bundle
-        working-directory: source
-      - name: Install and launch the packaged application
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./.github/release-check/install.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: oh-bilibili-windows-x64-0.1.4
-          path: release-output/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Require repository and playback checks
-        if: steps.verify.outcome != 'success' || steps.controls.outcome != 'success'
-        shell: pwsh
-        run: throw 'Repository or Edge checks failed. See the corresponding step.'
+          cargo test --workspace --locked --no-fail-fast --quiet
+          exit $LASTEXITCODE

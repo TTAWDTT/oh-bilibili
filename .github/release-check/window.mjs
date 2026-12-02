@@ -3,7 +3,7 @@ import { close, evaluate, send, waitFor } from './webview.mjs'
 try {
   await waitFor("document.querySelector('input[aria-label=顶栏搜索]') && !!document.querySelector('button[aria-label=发现]')", 'The installed window did not render search and Discover')
   const caption = "document.querySelector('[role=group][aria-label=窗口]')"
-  await waitFor(`${caption}?.querySelector('button[aria-label=最小化]') && ${caption}.querySelector('button[aria-label=关闭窗口]')`, 'The native Windows window controls did not appear')
+  await waitFor(`!!${caption}?.querySelector('button[aria-label=最小化]') && !!${caption}.querySelector('button[aria-label=关闭窗口]')`, 'The native Windows window controls did not appear')
   const maximized = "window.__TAURI_INTERNALS__.invoke('plugin:window|is_maximized',{label:'main'})"
   const initial = await evaluate(maximized)
   const windowStates = [initial]
