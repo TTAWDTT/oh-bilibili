@@ -97,6 +97,44 @@ impl Connection {
         self.write(head.as_bytes()).await
     }
 
+    async fn write_preloaded_range(
+        &mut self,
+        (start, end, total, mut body): (u64, u64, u64, impl Read + Send + 'static),
+    ) -> io::Result<()> {
+        let head = format!(
+            "{}content-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
+            response_head(StatusCode::PARTIAL_CONTENT),
+            end - start + 1,
+        );
+        let (chunks, mut reader) = mpsc::channel(2);
+        let permit = self.permit.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            loop {
+                let mut chunk = vec![0; 64 * 1024];
+                match body.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        chunk.truncate(n);
+                        if chunks.blocking_send(Ok(chunk)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = chunks.blocking_send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        // 响应头和缓存字节先发出，后续读失败时只能结束这次 206。
+        self.write(head.as_bytes()).await?;
+        while let Some(chunk) = reader.recv().await {
+            self.write(&chunk?).await?;
+        }
+        Ok(())
+    }
+
     async fn handle(mut self, engine: &Engine, upstream: &UpstreamClients) -> io::Result<()> {
         let request = match timeout(self.idle_timeout, read_request(&mut self.stream)).await {
             Ok(Ok(Some(request))) => request,
@@ -125,42 +163,12 @@ impl Connection {
         {
             return self.status(StatusCode::FORBIDDEN).await;
         }
-        if let Some((start, end, total, mut body)) = request
+        if let Some(range) = request
             .range
             .as_deref()
             .and_then(|range| engine.preloaded_video_range(&upstream.preloaded, &target, range))
         {
-            let head = format!(
-                "{}content-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
-                response_head(StatusCode::PARTIAL_CONTENT),
-                end - start + 1,
-            );
-            let (chunks, mut reader) = mpsc::channel(2);
-            let permit = self.permit.clone();
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                loop {
-                    let mut chunk = vec![0; 64 * 1024];
-                    match body.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            chunk.truncate(n);
-                            if chunks.blocking_send(Ok(chunk)).is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            let _ = chunks.blocking_send(Err(error));
-                            break;
-                        }
-                    }
-                }
-            });
-            self.write(head.as_bytes()).await?;
-            while let Some(chunk) = reader.recv().await {
-                self.write(&chunk?).await?;
-            }
-            return Ok(());
+            return self.write_preloaded_range(range).await;
         }
 
         let mut upstream = upstream
@@ -239,6 +247,7 @@ impl UpstreamClients {
             .map_err(io::Error::other)?;
         let preloaded = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(5))
+            // 阻塞客户端给等待响应头和每次读取分别计时。
             .timeout(read_timeout)
             .pool_max_idle_per_host(16)
             .build()
@@ -443,6 +452,62 @@ pub(crate) mod tests {
 
             server.abort();
             let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    #[test]
+    fn 预加载续读超时后关闭已发出的_206() {
+        tauri::async_runtime::block_on(async {
+            let (upstream, origin) = bind().await;
+            let stalled = tokio::spawn(async move {
+                let (mut stream, _) = upstream.accept().await.unwrap();
+                let request = read_request(&mut stream).await.unwrap().unwrap();
+                assert_eq!(request.range.as_deref(), Some("bytes=3-9"));
+                stream
+                    .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 7\r\nContent-Range: bytes 3-9/10\r\n\r\nd")
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            });
+            let (listener, proxy) = bind().await;
+            let stream = TcpStream::connect(proxy).await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let upstream = upstream_client(Duration::from_millis(150)).await;
+            let remote = tokio::task::spawn_blocking(move || {
+                upstream
+                    .preloaded
+                    .get(format!("http://{origin}/m/remote"))
+                    .header(header::RANGE, "bytes=3-9")
+                    .send()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+            let mut connection = Connection {
+                stream: socket,
+                idle_timeout: SOCKET_TIMEOUT,
+                permit: Arc::new(permit),
+            };
+            let handler = tokio::spawn(async move {
+                let body = Read::chain(&b"abc"[..], remote);
+                connection.write_preloaded_range((0, 9, 10, body)).await
+            });
+
+            let received = timeout(Duration::from_secs(2), response(stream))
+                .await
+                .unwrap();
+            assert!(received.starts_with("HTTP/1.1 206 Partial Content"));
+            assert!(received.contains("content-length: 10"));
+            assert!(received.ends_with("\r\n\r\nabcd"));
+            assert!(handler
+                .await
+                .unwrap()
+                .unwrap_err()
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<reqwest::Error>())
+                .is_some_and(reqwest::Error::is_timeout));
+            stalled.abort();
         });
     }
 
