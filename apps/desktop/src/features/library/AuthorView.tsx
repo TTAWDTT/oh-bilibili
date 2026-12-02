@@ -1,6 +1,6 @@
 import { formatCount } from '../../shared/lib/format'
-import { useEffect, useRef, useState } from 'react'
-import { useAppStore, type AuthorRoute, type SpaceSection } from '../../app/appStore'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { authorIdentity, useAppStore, type AuthorRoute, type SpaceSection } from '../../app/appStore'
 import { AuthorDynamics } from './AuthorDynamics'
 import { AuthorCatalog } from './AuthorCatalog'
 import { AuthorSubmissions } from './AuthorSubmissions'
@@ -18,6 +18,19 @@ import { ContentGrid } from '../tracks/ContentGrid'
 import { usePlayerStore } from '../player/playerStore'
 import { useAuthStore } from '../auth/authStore'
 
+const ORDERS = ['pubdate', 'click', 'stow'] as const
+type Order = (typeof ORDERS)[number]
+type Uploads = { order: Order; tracks: Track[]; page: number; total: number; fallback: boolean }
+type AuthorSession = {
+  order: Order
+  uploads: Map<Order, Uploads>
+  scroll: Map<string, number>
+  card: ipc.AuthorCard | null
+  pinned: Track | null
+  masterpieces: Track[] | null
+}
+const authorSessions = new Map<string, AuthorSession>()
+
 /**
  * UP 主页面。
  *
@@ -27,35 +40,57 @@ import { useAuthStore } from '../auth/authStore'
  */
 export function AuthorView({ view }: { view: AuthorRoute }) {
   const { name, mid, section = 'videos' } = view
+  const authorKey = authorIdentity(view)
+  const [session] = useState<AuthorSession>(() => authorSessions.get(authorKey) ?? {
+    order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, pinned: null, masterpieces: null,
+  })
+  const scrollKey = JSON.stringify({ ...view, name, mid, section })
+  const scrollRef = useRef<HTMLDivElement>(null)
   const replace = useAppStore((state) => state.replace)
-  const [pinned, setPinned] = useState<Track | null>(null)
-  const [masterpieces, setMasterpieces] = useState<Track[] | null>(null)
+  const [pinned, setPinned] = useState(session.pinned)
+  const [masterpieces, setMasterpieces] = useState(session.masterpieces)
   const [masterpieceFailed, setMasterpieceFailed] = useState(false)
   const [masterpieceAttempt, setMasterpieceAttempt] = useState(0)
   const [brokenBanners, setBrokenBanners] = useState<string[]>([])
-  const [tracks, setTracks] = useState<Track[] | null>(null)
   const snapshot = usePlayerStore((state) => state.snapshot)
   const navigate = useAppStore((state) => state.navigate)
   const goBack = useAppStore((state) => state.goBack)
-  const canGoBack = useAppStore((state) => state.history.length > 0)
   const me = useAuthStore((state) => state.auth?.user ?? null)
   /** null 表示还没问到：按钮先禁用，避免把旧作者的状态带过来。 */
   const [followed, setFollowed] = useState<boolean | null>(null)
   /** 关注请求在飞时不重复发；失败留在按钮上重试，不弹全局提示。 */
   const [followBusy, setFollowBusy] = useState(false)
   const [followFailed, setFollowFailed] = useState(false)
-  const [card, setCard] = useState<import('../../shared/lib/ipc').AuthorCard | null>(null)
+  const [card, setCard] = useState(session.card)
   const profile = useSpaceProfile(mid)
-  const [total, setTotal] = useState(0)
-  /** 是否退回了搜索聚合。界面要如实标注这一点。 */
-  const [isFallback, setIsFallback] = useState(false)
-  /** 排序：B 站空间页那三档。 */
-  const [order, setOrder] = useState<'pubdate' | 'click' | 'stow'>('pubdate')
-  const [cursor, setCursor] = useState({ epoch: 0, page: 1 })
+  const [order, setOrder] = useState(session.order)
+  const [uploads, setUploads] = useState(() => session.uploads.get(order) ?? null)
   const [loadingMore, setLoadingMore] = useState(false)
-  /** 第几次取数：换排序/换作者后，旧的翻页响应直接丢掉。 */
   const loadEpoch = useRef(0)
   const loadingRef = useRef(false)
+  const tracks = uploads?.tracks ?? null
+  const isFallback = uploads?.fallback ?? false
+
+  useLayoutEffect(() => {
+    session.order = order
+    authorSessions.set(authorKey, session)
+  }, [authorKey, order, session])
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    const top = session.scroll.get(scrollKey) ?? 0
+    scroll.scrollTop = top
+    if (scroll.scrollTop === top) return
+
+    const observer = new ResizeObserver(() => {
+      if (scroll.scrollHeight - scroll.clientHeight < top) return
+      scroll.scrollTop = top
+      observer.disconnect()
+    })
+    for (const child of scroll.children) observer.observe(child)
+    return () => observer.disconnect()
+  }, [scrollKey, session])
 
   // 粉丝数与签名走 card 接口，公开可见。
   useEffect(() => {
@@ -64,31 +99,37 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     void ipc
       .authorCard(mid)
       .then((c) => {
-        if (!cancelled) setCard(c)
+        if (cancelled) return
+        session.card = c
+        setCard(c)
       })
-      .catch(() => { if (!cancelled) setCard(null) })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [mid])
+  }, [mid, session])
 
   useEffect(() => {
     if (!mid) return
     let active = true
     void ipc.spacePicks(mid, 'pinned').then(([track]) => {
-      if (active) setPinned(track ?? null)
+      if (!active) return
+      session.pinned = track ?? null
+      setPinned(session.pinned)
     }).catch(() => {})
     return () => { active = false }
-  }, [mid])
+  }, [mid, session])
 
   useEffect(() => {
     if (!mid) return
     let active = true
     void ipc.spacePicks(mid, 'masterpieces').then((list) => {
-      if (active) setMasterpieces(list)
-    }).catch(() => { if (active) setMasterpieceFailed(true) })
+      if (!active) return
+      session.masterpieces = list
+      setMasterpieces(list)
+    }).catch(() => { if (active && session.masterpieces === null) setMasterpieceFailed(true) })
     return () => { active = false }
-  }, [mid, masterpieceAttempt])
+  }, [mid, masterpieceAttempt, session])
 
   // 空间页也要知道自己有没有关注这个人。之前默认 false，已关注的 UP 也显示「+ 关注」。
   useEffect(() => {
@@ -121,72 +162,37 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     }
   }
 
-  useEffect(() => {
-    let cancelled = false
+  useLayoutEffect(() => {
     const epoch = ++loadEpoch.current
     loadingRef.current = false
     setLoadingMore(false)
-    if (mid) {
-      void ipc
-        .spaceVideos(mid, 1, order)
-        .then(([list, total]) => {
-          if (cancelled || loadEpoch.current !== epoch) return
-          setIsFallback(false)
-          setTracks(list)
-          setTotal(total)
-          setCursor({ epoch, page: 1 })
-        })
-        .catch(() => {
-          // 空间接口不通时退回搜索聚合，并在界面上标注
-          if (cancelled || loadEpoch.current !== epoch) return
-          setIsFallback(true)
-          void ipc
-            .searchQ(name, 1)
-            .then((list) => {
-              if (cancelled || loadEpoch.current !== epoch) return
-              const matched = list.filter((t) => t.up_mid === mid)
-              setTracks(matched)
-            })
-            .catch(() => {
-              if (!cancelled && loadEpoch.current === epoch) setTracks([])
-            })
-        })
-      return () => {
-        cancelled = true
-      }
-    }
-    void ipc
-      .searchQ(name, 1)
-      .then((list) => {
-        if (cancelled || loadEpoch.current !== epoch) return
-        setIsFallback(true)
-        const matched = list.filter((t) => t.artist === name)
-        setTracks(matched)
+    const cached = session.uploads.get(order)
+    if (cached) {
+      setUploads(cached)
+    } else {
+      void fetchUploads(name, mid, order).then((page) => {
+        if (loadEpoch.current !== epoch) return
+        if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
+        setUploads(page)
       })
-      .catch(() => {
-        if (!cancelled && loadEpoch.current === epoch) setTracks([])
-      })
-    return () => {
-      cancelled = true
     }
-  }, [name, mid, order])
+    return () => { loadEpoch.current += 1 }
+  }, [name, mid, order, session])
 
-  /** 往下滚到底再取下一页；空间接口一页 50 条。 */
   const loadMore = async (): Promise<void> => {
-    if (!mid || cursor.epoch !== loadEpoch.current || loadingRef.current || isFallback || !tracks || tracks.length >= total) return
+    if (!mid || !uploads || uploads.order !== order || uploads.fallback ||
+      uploads.tracks.length >= uploads.total || loadingRef.current) return
+    const epoch = loadEpoch.current
     loadingRef.current = true
     setLoadingMore(true)
-    const { epoch, page } = cursor
     try {
-      const [list] = await ipc.spaceVideos(mid, page + 1, order)
+      const [list] = await ipc.spaceVideos(mid, uploads.page + 1, order)
       if (loadEpoch.current !== epoch) return
-      if (list.length === 0) {
-        // 接口提前到底：把总数对齐，之后就别再对着同一页空转
-        setTotal(tracks.length)
-      } else {
-        setTracks((prev) => [...(prev ?? []), ...list])
-        setCursor({ epoch, page: page + 1 })
-      }
+      const page = list.length > 0
+        ? { ...uploads, tracks: [...uploads.tracks, ...list], page: uploads.page + 1 }
+        : { ...uploads, total: uploads.tracks.length }
+      session.uploads.set(order, page)
+      setUploads(page)
     } catch {
       // 取不到就停在已加载的那一页，不假装到底
     } finally {
@@ -204,7 +210,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const smallBanner = card?.banner_small && !brokenBanners.includes(card.banner_small) ? card.banner_small : null
   const banner = card?.banner && !brokenBanners.includes(card.banner) ? card.banner : smallBanner
   const isSelf = mid != null && me?.mid === mid
-  const submissionCount = tracks && !isFallback ? total : card?.videos
+  const submissionCount = uploads && !isFallback ? uploads.total : card?.videos
   const show = (next: SpaceSection) => {
     if (view.shelf || view.catalogChild) {
       goBack()
@@ -216,25 +222,24 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const showProfile = !!mid && section === 'videos' && !view.videoQuery
 
   return (
-    <div id="scroll-main" className="author-space min-h-0 flex-1 overflow-y-auto">
+    <div
+      ref={scrollRef}
+      id="scroll-main"
+      className="author-space min-h-0 flex-1 overflow-y-auto"
+      onScroll={(event) => { session.scroll.set(scrollKey, event.currentTarget.scrollTop) }}
+    >
       <header data-up-mid={mid == null ? undefined : String(mid)} className="space-masthead">
-        {(banner || canGoBack) && (
+        {banner && (
           <div className="space-cover-strip">
-            {banner && (
-              <picture>
-                {smallBanner && smallBanner !== banner && <source media="(max-width: 640px)" srcSet={smallBanner} />}
-                <img data-space-banner src={banner} alt="" referrerPolicy="no-referrer"
-                  onError={(event) => {
-                    const failed = event.currentTarget.currentSrc === event.currentTarget.src ? banner : smallBanner
-                    if (failed) setBrokenBanners((previous) => [...previous, failed])
-                  }}
-                  className="space-banner-image" />
-              </picture>
-            )}
-            {canGoBack && (
-              <button type="button" onClick={goBack} data-on-banner={banner ? '' : undefined}
-                className="space-back"><Icon name="chevronLeft" size={16} />返回</button>
-            )}
+            <picture>
+              {smallBanner && smallBanner !== banner && <source media="(max-width: 640px)" srcSet={smallBanner} />}
+              <img data-space-banner src={banner} alt="" referrerPolicy="no-referrer"
+                onError={(event) => {
+                  const failed = event.currentTarget.currentSrc === event.currentTarget.src ? banner : smallBanner
+                  if (failed) setBrokenBanners((previous) => [...previous, failed])
+                }}
+                className="space-banner-image" />
+            </picture>
           </div>
         )}
         <div className="space-inner space-identity">
@@ -344,11 +349,25 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
               <ContentGrid tracks={masterpieces} activeKey={snapshot?.track?.key ?? null} playing={snapshot?.phase === 'playing'} />
             ) : <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
           ) : (
-            <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={cursor.epoch} order={order} onOrder={setOrder}
+            <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
               isFallback={isFallback} loadingMore={loadingMore} onNeedMore={loadMore} />
           )}
         </div>
       </div>
     </div>
   )
+}
+
+async function fetchUploads(name: string, mid: AuthorRoute['mid'], order: Order): Promise<Uploads> {
+  if (mid) {
+    try {
+      const [tracks, total] = await ipc.spaceVideos(mid, 1, order)
+      return { order, tracks, total, page: 1, fallback: false }
+    } catch {
+      // 空间接口不通时退回搜索聚合，界面上仍标明来源。
+    }
+  }
+  const list = await ipc.searchQ(name, 1).catch(() => [])
+  const tracks = list.filter((track) => mid ? track.up_mid === mid : track.artist === name)
+  return { order, tracks, total: tracks.length, page: 1, fallback: true }
 }

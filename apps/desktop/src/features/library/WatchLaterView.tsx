@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WireError } from '../../shared/lib/contract'
@@ -31,9 +31,9 @@ const BUCKETS: { id: Bucket; label: string }[] = [
   { id: 'unknown', label: '时长未知' },
 ]
 
-/** 回到这一页时保留筛选与阅读位置。 */
 const toolbarControl = 't rounded border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--panel-alt)] disabled:opacity-40'
-const memory = { bucket: 'all' as Bucket, top: 0 }
+type LaterMemory = { bucket: Bucket; group: string; sort: string; top: number }
+const laterMemory = new Map<number | undefined, LaterMemory>()
 
 function bucketOf(track: Track): Exclude<Bucket, 'all'> {
   const ms = track.duration_ms
@@ -83,13 +83,14 @@ export function WatchLaterView() {
 }
 
 function WatchLaterList({ account }: { account: number | undefined }) {
+  const [memory] = useState<LaterMemory>(() => laterMemory.get(account) ?? { bucket: 'all', group: '', sort: 'added', top: 0 })
   const navigate = useAppStore((s) => s.navigate)
   const setAuthOpen = useAppStore((s) => s.setAuthOpen)
   const activeKey = usePlayerStore((s) => s.snapshot?.track?.key ?? null)
   const [tracks, setTracks] = useState<ipc.WatchLaterEntry[] | null>(null)
   const [groups, setGroups] = useState(() => loadLaterGroups(account))
-  const [group, setGroup] = useState('')
-  const [sort, setSort] = useState('added')
+  const [group, setGroup] = useState(groups.some((entry) => entry.name === memory.group) ? memory.group : '')
+  const [sort, setSort] = useState(memory.sort)
   const [managing, setManaging] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [picking, setPicking] = useState(false)
@@ -102,6 +103,14 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   const [bucket, setBucket] = useState<Bucket>(memory.bucket)
   const retry = () => setAttempt((n) => n + 1)
   const restored = useRef(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    memory.group = group
+    memory.sort = sort
+    memory.bucket = bucket
+    laterMemory.set(account, memory)
+  }, [account, bucket, group, memory, sort])
 
   useRetryAfterLogin(error, retry)
 
@@ -180,12 +189,11 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     }
   }, [attempt])
 
-  useEffect(() => {
-    if (restored.current || tracks === null) return
+  useLayoutEffect(() => {
+    if (restored.current || !scrollRef.current) return
     restored.current = true
-    const box = document.getElementById('scroll-main')
-    if (box) box.scrollTop = memory.top
-  }, [tracks])
+    scrollRef.current.scrollTop = memory.top
+  }, [memory, tracks])
 
   if (error) {
     const action =
@@ -243,6 +251,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
 
   return (
     <div
+      ref={scrollRef}
       id="scroll-main"
       className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
       onScroll={(event) => {
@@ -278,7 +287,6 @@ function WatchLaterList({ account }: { account: number | undefined }) {
               disabled={busy}
               onClick={() => {
                 setSelected([])
-                memory.bucket = entry.id
                 setBucket(entry.id)
               }}
               className={[
@@ -337,7 +345,6 @@ function WatchLaterList({ account }: { account: number | undefined }) {
             onClick={() => {
               setGroup('')
               setSelected([])
-              memory.bucket = 'all'
               setBucket('all')
             }}
             className="t text-[var(--accent)]"
