@@ -70,8 +70,11 @@ function HighlightsView() {
       <div className="highlight-grid">
         {items.map((card) => <article key={card.id} className="min-w-0">
           <button type="button" data-focus-id={card.id} className="group block w-full text-left" onClick={() => {
-            navigate({ kind: 'watch', track: card.track, page: card.page, atMs: card.atMs,
-              startPaused: usePlayerStore.getState().snapshot?.phase === 'paused' }, undefined, card.id)
+            const phase = usePlayerStore.getState().snapshot?.phase
+            const startPaused = phase === 'idle' || phase === 'ended'
+              ? useAppStore.getState().lastWatchPaused
+              : phase === 'paused'
+            navigate({ kind: 'watch', track: card.track, page: card.page, atMs: card.atMs, startPaused }, undefined, card.id)
             toastDone(`前往 ${timeMarkLabel(card.atMs, card.page)}`)
           }}>
             <span className="highlight-preview relative block overflow-hidden rounded-[6px] bg-[var(--panel-alt)]">
