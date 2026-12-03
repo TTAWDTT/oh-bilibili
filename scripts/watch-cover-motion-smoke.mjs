@@ -43,7 +43,12 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
   for (const [selector, width, height] of [[hero,1320,900], [hero,1200,560], [pick,1320,900], [result,1320,900]]) {
     await page.viewport(width, height)
     if (selector === result) {
-      await page.evaluate(`import('/src/app/appStore.ts').then(m => m.useAppStore.getState().setHeroQuery('修炼爱情'))`)
+      await page.evaluate(`(() => {
+        const input = document.querySelector('input[aria-label="顶栏搜索"]')
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'修炼爱情')
+        input.dispatchEvent(new Event('input',{bubbles:true}))
+        input.form.requestSubmit()
+      })()`)
     }
     await wait(button(selector) + '?.querySelector("img")?.naturalWidth')
     const img = selector + ' img:not([aria-hidden=true])'
@@ -59,12 +64,16 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
     if (!aligned) console.log({ selector, origin, target, positions: open.positions })
     check(`${width}×${height} 封面保持原比例展开至实际画面，画框仍接收鼠标`, open.src === src && open.pointer === 'none' && aligned && open.undistorted)
     await wait("!document.querySelector('.watch-cover-flight')")
+    const departure = await box(frame)
     await click(back)
     await wait('window.coverMoves.length === 2')
     const close = await page.evaluate('window.coverMoves[1]')
-    check('返回时落在原投稿的可见图片上', close.src === src && close.undistorted &&
-      fits(close.positions[0], target, info.ratio, true) && fits(close.positions[1], await box(img), info.ratio, info.contain))
     await wait("!document.querySelector('.watch-cover-flight')")
+    if (selector !== result) {
+      check('回到同一批推荐时原卡片静止', await page.evaluate(`getComputedStyle(${button(selector)}.closest('.bili-hero-swap')).animationName === 'none'`))
+    }
+    check('返回时落在原投稿的可见图片上', close.src === src && close.undistorted &&
+      fits(close.positions[0], departure, info.ratio, true) && fits(close.positions[1], await box(img), info.ratio, info.contain))
   }
   await click(result)
   await wait("document.querySelector('.watch-cover-flight')")
@@ -77,8 +86,11 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
   await page.evaluate('window.coverMoves.length = 0')
   await click(result)
   await wait(button(frame))
+  const painted = 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+  await page.evaluate(painted)
   await click(back)
   await wait(button(result))
+  await page.evaluate(painted)
   check('减少动态效果时往返都直接到位', await page.evaluate('window.coverMoves.length === 0'))
   await page.cdp('Emulation.setEmulatedMedia', { features: [] })
   await page.cdp('Page.navigate', { url: web + '?stageNoCover=1' })

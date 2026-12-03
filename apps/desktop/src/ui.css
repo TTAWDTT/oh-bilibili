@@ -1047,12 +1047,12 @@
   }
 }
 
-.bili-hero-swap {
+[data-new-recommendations="true"] > .bili-hero-swap {
   animation: bili-hero-swap 240ms var(--ease) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bili-hero-swap {
+  [data-new-recommendations="true"] > .bili-hero-swap {
     animation: none;
   }
 }
