@@ -4328,12 +4328,13 @@ async function checkFavoriteFolders(page) {
     return first.top === second.top && second.left >= first.right &&
       ${grid}.getBoundingClientRect().top >= first.bottom && ${folder(1)}.getAttribute('aria-current') === 'true'
   })()`))
-  const emptyIcon = `${folder(3)}.querySelector('img[src$="/favorite-folder.png"]')`
-  await waitFor(`${emptyIcon}?.naturalWidth > 0`)
+  const emptyIcon = `${folder(3)}.querySelector('.favorite-folder-picture > svg')`
+  await waitFor(`${emptyIcon}?.getBBox().width > 0`)
   check('空收藏夹显示完整图标，四周留有空间', await page.evaluate(`(() => {
     const icon = ${emptyIcon}.getBoundingClientRect()
     const cover = ${emptyIcon}.parentElement.getBoundingClientRect()
-    return icon.width > 0 && Math.abs(icon.width - icon.height) < 1 && icon.height < cover.height
+    return icon.width > 0 && Math.abs(icon.width - icon.height) < 1 &&
+      icon.left > cover.left && icon.top > cover.top && icon.right < cover.right && icon.bottom < cover.bottom
   })()`))
   const reading = `${grid}.querySelectorAll('[data-track-card]')[24]`
   await page.evaluate(`${reading}.scrollIntoView({ block: 'start', behavior: 'instant' })`)
