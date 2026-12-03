@@ -9,6 +9,14 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
   const frame = '[data-watch-loading-frame], [data-watch-player]'
   const box = selector => page.evaluate(`(() => {const r=${button(selector)}.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()`)
   const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 3)
+  function fits(picture, bounds, aspect, contain) {
+    if (!contain) return near(picture, bounds)
+    const [x, y, w, h] = picture
+    const [left, top, width, height] = bounds
+    return Math.abs(w / h - aspect) < 0.01 && w <= width + 2 && h <= height + 2 &&
+      (Math.abs(w - width) < 2 || Math.abs(h - height) < 2) &&
+      Math.abs(x + w / 2 - left - width / 2) < 3 && Math.abs(y + h / 2 - top - height / 2) < 3
+  }
   await wait(button(hero) + '?.querySelector("img")?.naturalWidth')
   await page.evaluate(`
     window.coverMoves = []
@@ -22,34 +30,40 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
           const r=img.getBoundingClientRect()
           return [r.x,r.y,r.width,r.height]
         })
-        window.coverMoves.push({positions, src:img.src, pointer:getComputedStyle(img).pointerEvents})
+        a.currentTime=a.effect.getTiming().duration/2
+        const matrix=new DOMMatrix(getComputedStyle(img).transform)
+        window.coverMoves.push({positions, src:img.src, pointer:getComputedStyle(img).pointerEvents,
+          undistorted: Math.abs(matrix.a-matrix.d)<0.001 && getComputedStyle(img).objectFit==='cover'})
         a.currentTime=0
         a.play()
       }
     }).observe(document.body,{childList:true})
   `)
   const result = '[data-search-results] [data-track-card] button[data-focus-id^="card:"]'
-  for (const selector of [hero, pick, result]) {
+  for (const [selector, width, height] of [[hero,1320,900], [hero,1200,560], [pick,1320,900], [result,1320,900]]) {
+    await page.viewport(width, height)
     if (selector === result) {
       await page.evaluate(`import('/src/app/appStore.ts').then(m => m.useAppStore.getState().setHeroQuery('修炼爱情'))`)
     }
     await wait(button(selector) + '?.querySelector("img")?.naturalWidth')
     const img = selector + ' img:not([aria-hidden=true])'
     const origin = await box(img)
+    const info = await page.evaluate(`(() => {const i=${button(img)};return {ratio:i.naturalWidth/i.naturalHeight,contain:getComputedStyle(i).objectFit==='contain'}})()`)
     const src = await page.evaluate(button(img) + '.currentSrc')
     await page.evaluate('window.coverMoves.length = 0')
     await click(selector)
     await wait('window.coverMoves.length === 1')
     const open = await page.evaluate('window.coverMoves[0]')
     const target = await box(frame)
-    const aligned = near(open.positions[0], origin) && near(open.positions[1], target)
+    const aligned = fits(open.positions[0], origin, info.ratio, info.contain) && fits(open.positions[1], target, info.ratio, true)
     if (!aligned) console.log({ selector, origin, target, positions: open.positions })
-    check('从所点封面放大到播放器，画框仍接收鼠标', open.src === src && open.pointer === 'none' && aligned)
+    check(`${width}×${height} 封面保持原比例展开至实际画面，画框仍接收鼠标`, open.src === src && open.pointer === 'none' && aligned && open.undistorted)
     await wait("!document.querySelector('.watch-cover-flight')")
     await click(back)
     await wait('window.coverMoves.length === 2')
     const close = await page.evaluate('window.coverMoves[1]')
-    check('返回时落在原来的投稿', close.src === src && near(close.positions[1], await box(img)))
+    check('返回时落在原投稿的可见图片上', close.src === src && close.undistorted &&
+      fits(close.positions[0], target, info.ratio, true) && fits(close.positions[1], await box(img), info.ratio, info.contain))
     await wait("!document.querySelector('.watch-cover-flight')")
   }
   await click(result)

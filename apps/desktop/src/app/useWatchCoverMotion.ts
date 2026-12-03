@@ -16,6 +16,17 @@ function visibleBox(element: Element | null | undefined) {
   return box
 }
 
+function containedPicture(box: DOMRect, card: HTMLImageElement) {
+  const scale = Math.min(box.width / card.naturalWidth, box.height / card.naturalHeight)
+  const width = card.naturalWidth * scale
+  const height = card.naturalHeight * scale
+  return new DOMRect(box.left + (box.width - width) / 2, box.top + (box.height - height) / 2, width, height)
+}
+
+function picturePosition(box: DOMRect) {
+  return { width: `${box.width}px`, height: `${box.height}px`, transform: `translate(${box.x}px, ${box.y}px)` }
+}
+
 function moveCover(card: HTMLImageElement, from: DOMRect, to: DOMRect, opening: boolean) {
   const image = new Image()
   image.alt = ''
@@ -23,15 +34,12 @@ function moveCover(card: HTMLImageElement, from: DOMRect, to: DOMRect, opening: 
   image.className = 'watch-cover-flight'
   image.src = card.currentSrc || card.src
   if (opening) image.dataset.opening = ''
-  Object.assign(image.style, {
-    left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, height: `${to.height}px`,
-  })
   document.body.append(image)
-  const transform = `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`
+  const landing = picturePosition(to)
   const animation = image.animate([
-    { transform, opacity: opening ? 1 : 0.55 },
-    { transform: 'none', opacity: 1, offset: opening ? 0.85 : 1 },
-    { transform: 'none', opacity: opening ? 0 : 1 },
+    { ...picturePosition(from), opacity: opening ? 1 : 0.55 },
+    { ...landing, opacity: 1, offset: opening ? 0.85 : 1 },
+    { ...landing, opacity: opening ? 0 : 1 },
   ], { duration: opening ? 230 : 190, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' })
   if (!opening) card.classList.add('watch-cover-landing')
   animation.onfinish = animation.oncancel = () => {
@@ -66,13 +74,16 @@ export function useWatchCoverMotion() {
       const source = opening ? cardCover(id) : null
       const from = visibleBox(opening ? source : document.querySelector(frameSelector))
       if (!from) return
+      const containedSource = source && getComputedStyle(source).objectFit === 'contain'
 
       // 导航先照常进行。下一帧只移动封面，长列表和视频都不参与截图。
       frame = requestAnimationFrame(() => {
         const card = source ?? cardCover(id)
         const to = visibleBox(opening ? document.querySelector(frameSelector) : card)
         if (!to || !card?.naturalWidth || card.src.endsWith('/assets/cover-fallback.jpg')) return
-        flight = moveCover(card, from, to, opening)
+        const start = (!opening || containedSource) ? containedPicture(from, card) : from
+        const end = (opening || getComputedStyle(card).objectFit === 'contain') ? containedPicture(to, card) : to
+        flight = moveCover(card, start, end, opening)
       })
     })
     const input = new AbortController()
