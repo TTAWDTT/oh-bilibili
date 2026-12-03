@@ -81,7 +81,7 @@ npm ci
 
 界面使用 React 和 Tauri，Rust 负责取流、音频解码和播放，SQLite 保存本地数据。[项目架构](docs/ARCHITECTURE.md) · [视频播放设计](docs/ARCH-WATCH.md)
 
-侧栏的小电视、纸飞机和信封来自这套项目自制的贴纸图标，也可以单独下载使用。[咔嗒 · Kada Icons](https://github.com/TTAWDTT/kada-icons)
+界面的通用图标使用 [Lucide](https://lucide.dev/)。
 
 [mac-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.4/oh-bilibili-0.1.4-macos-arm64.zip
 [win-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.4/oh-bilibili-0.1.4-windows-x64-setup.exe

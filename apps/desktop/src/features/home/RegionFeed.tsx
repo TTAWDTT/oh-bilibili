@@ -4,6 +4,7 @@ import type { Track } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { Icon, type IconName } from '../../shared/ui/Icon'
 import { ContentGrid } from '../tracks/ContentGrid'
 import { FeedMoreButton } from './FeedMoreButton'
 import { discoveryTabKey } from './discoveryTabs'
@@ -11,10 +12,10 @@ import { discoveryTabKey } from './discoveryTabs'
 type RegionPage = { tracks: Track[]; page: number; hasMore: boolean; top: number; index: number }
 export const regionMemory = new Map<string, RegionPage>()
 
-const illustrations: Record<string, string> = {
-  动画: 'animation-cels',
-  音乐: 'cassette',
-  游戏: 'handheld',
+const regionIcons: Partial<Record<string, IconName>> = {
+  动画: 'bangumiClapper',
+  音乐: 'music',
+  游戏: 'gameHandheld',
 }
 
 export function RegionFeed({ tab, activeKey, playing }: {
@@ -28,7 +29,7 @@ export function RegionFeed({ tab, activeKey, playing }: {
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const { rid, name } = tab
-  const illustration = illustrations[name]
+  const icon = regionIcons[name]
 
   useEffect(() => {
     if (!requested) return
@@ -56,7 +57,7 @@ export function RegionFeed({ tab, activeKey, playing }: {
     <section data-home-region className="browse-inner discovery-recommend">
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 className="flex min-w-0 max-w-full items-center gap-2 text-[16px] font-semibold">
-          {illustration && <img src={`/assets/illustrations/${illustration}.png`} alt="" width={28} height={28} className="h-7 w-7 shrink-0 object-contain" />}
+          {icon && <Icon name={icon} size={20} className="shrink-0" />}
           <span className="min-w-0 truncate">{name}</span>
         </h2>
       </div>

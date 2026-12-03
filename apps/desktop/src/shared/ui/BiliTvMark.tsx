@@ -2,13 +2,12 @@ type BiliTvMarkProps = { size?: number; alt?: string; className?: string | undef
 
 export function BiliTvMark({ size = 24, alt = '', className }: BiliTvMarkProps) {
   return (
-    <img
-      src="/assets/illustrations/wink-tv.png"
-      width={size}
-      height={size}
-      alt={alt}
-      draggable={false}
-      className={className}
+    <span
+      role={alt ? 'img' : undefined}
+      aria-label={alt || undefined}
+      aria-hidden={alt ? undefined : true}
+      className={className ? `inline-block ${className}` : 'inline-block'}
+      style={{ width: size, height: size, backgroundColor: 'currentColor', mask: 'url(/assets/bili-tv-logo.svg) center / contain no-repeat' }}
     />
   )
 }

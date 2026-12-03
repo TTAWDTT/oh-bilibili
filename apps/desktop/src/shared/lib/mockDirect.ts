@@ -23,11 +23,11 @@ function conversations() {
       const at = Math.floor(Date.now() / 1000) - index * 3600 - 600
       const messages: DirectMessage[] = ['看到你发的片段啦。', '谢谢，下次一起看！', '[图片]', '这期投稿更新了。'].map((text, i) => ({
         id: String(++nextId), sender_mid: i === 1 ? me : mid, text,
-        image: i === 2 ? '/assets/illustrations/animation-cels.png' : null, at: at + i * 60,
+        image: i === 2 ? '/assets/illustrations/messages-mail-desk.webp' : null, at: at + i * 60,
       }))
       if (index === 0 && import.meta.env.DEV && new URLSearchParams(window.location.search).has('directMedia')) {
         messages.push({ id: String(++nextId), sender_mid: mid, at: at + 240, image: null, text: '[视频]一起看这期',
-          cards: [{ title: '一起看这期', cover: '/assets/illustrations/animation-cels.png', description: '朋友分享的视频',
+          cards: [{ title: '一起看这期', cover: '/assets/illustrations/precious-editing-desk.webp', description: '朋友分享的视频',
             author: peer.name, url: 'https://www.bilibili.com/video/BV1AeLBzBE9s' }] })
       }
       threads.set(mid, { peer, messages, unread: index === 0 ? 2 : 0 })

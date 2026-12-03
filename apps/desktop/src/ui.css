@@ -417,15 +417,6 @@
   }
 }
 
-@media (min-width: 1024px) {
-  [data-hot-page="weekly"] {
-    background-image: url('/assets/illustrations/weekly-projector.png');
-    background-position: right 2rem center;
-    background-repeat: no-repeat;
-    background-size: auto 38px;
-  }
-}
-
 .danmaku {
   left: 100%;
   /* 单程、播完就停：条目的生命周期由组件按时间收走，不需要无限循环。
@@ -1008,15 +999,11 @@
 }
 
 /* 带图标的按钮：悬停时让图标自己弹一下，而不是整颗按钮变大 */
-.bili-icon-btn svg,
-.bili-icon-btn > img,
-.bili-nav-item img {
+.bili-icon-btn svg {
   transition: transform 160ms var(--spring);
 }
 
-.bili-icon-btn:not(.bili-tri-btn):hover svg,
-.bili-icon-btn:not(.bili-tri-btn):hover > img,
-.bili-nav-item:hover img {
+.bili-icon-btn:not(.bili-tri-btn):hover svg {
   transform: scale(1.12);
 }
 

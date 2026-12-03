@@ -107,14 +107,14 @@ export function Sidebar() {
         aria-label={label}
         title={collapsed ? label : undefined}
         className={[
-          'bili-sidebar-row bili-nav-item navigation-row bili-icon-btn t relative h-9 rounded-lg text-[14px]',
+          'bili-sidebar-row navigation-row bili-icon-btn t relative h-9 rounded-lg text-[14px]',
           active
             ? 'font-semibold'
             : 'text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]',
         ].join(' ')}
       >
-        <span className="relative flex h-6 w-6 items-center justify-center justify-self-center [&_img]:size-6">
-          <Icon name={entry.icon} size={18} className={active ? 'bili-icon-pop' : ''} />
+        <span className="relative flex h-6 w-6 items-center justify-center justify-self-center">
+          <Icon name={entry.icon} size={20} className={active ? 'bili-icon-pop' : ''} />
           {badge > 0 ? (
             <span className={`num absolute -right-1 -top-0.5 min-w-4 rounded-full px-1 text-[10px] leading-4 text-white ${entry.view.kind === 'messages' ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'}`}>
               {badge > 99 ? '99+' : badge}

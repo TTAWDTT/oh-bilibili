@@ -3674,6 +3674,16 @@ async function checkTopbarSites(page) {
   }
 
   const wideReady = await openAtWidth(1440, 900)
+  check('发现按钮的小电视图形可见，浏览器能解码图标', wideReady && await page.evaluate(`(async () => {
+    const mark = document.querySelector('nav[aria-label="主导航"] button[aria-label="发现"] [aria-hidden="true"]')
+    if (!mark || !mark.getBoundingClientRect().width) return false
+    const mask = getComputedStyle(mark).maskImage
+    if (!mask.startsWith('url("')) return false
+    const image = new Image()
+    image.src = mask.slice(5, -2)
+    await image.decode()
+    return image.naturalWidth > 0
+  })()`))
   const wideBefore = await menuState()
   const wideOpened = await openMenu()
   await sleep(120)
@@ -3734,9 +3744,9 @@ async function checkTopbarSites(page) {
       narrowMenu.ext.length === 4 &&
       narrowMenu.overflow <= 0,
   )
-  check('窄窗网站菜单的六项均显示可加载的插画', await waitFor(`(() => {
+  check('窄窗网站菜单的六项均显示图标', await waitFor(`(() => {
     const items = [...document.querySelectorAll('[data-site-menu] [role="menuitem"]')]
-    return items.length === 6 && items.every((item) => item.querySelector('img')?.naturalWidth > 0)
+    return items.length === 6 && items.every((item) => item.querySelector('svg')?.getBBox().width > 0)
   })()`))
   check(
     '窄窗网站按钮与搜索框、消息入口不重叠',
@@ -4234,12 +4244,9 @@ async function checkProfileSettings(page) {
     return services.length === expected.length && expected.every((label) => {
       const service = services.find(button => button.textContent.trim() === label)
       const link = sidebar.find(button => button.getAttribute('aria-label')?.split('，')[0] === label)
-      const icon = service?.querySelector('img, svg')
-      const other = link?.querySelector('img, svg')
-      if (icon instanceof HTMLImageElement) {
-        return icon.naturalWidth > 0 && other instanceof HTMLImageElement && icon.currentSrc === other.currentSrc
-      }
-      return icon instanceof SVGElement && other instanceof SVGElement && icon.innerHTML === other.innerHTML
+      const icon = service?.querySelector('svg')
+      const other = link?.querySelector('svg')
+      return icon?.getBBox().width > 0 && icon.innerHTML === other?.innerHTML
     })
   })()`))
 
@@ -4328,12 +4335,13 @@ async function checkFavoriteFolders(page) {
     return first.top === second.top && second.left >= first.right &&
       ${grid}.getBoundingClientRect().top >= first.bottom && ${folder(1)}.getAttribute('aria-current') === 'true'
   })()`))
-  const emptyIcon = `${folder(3)}.querySelector('img[src$="/favorite-folder.png"]')`
-  await waitFor(`${emptyIcon}?.naturalWidth > 0`)
+  const emptyIcon = `${folder(3)}.querySelector('.favorite-folder-picture > svg')`
+  await waitFor(`${emptyIcon}?.getBBox().width > 0`)
   check('空收藏夹显示完整图标，四周留有空间', await page.evaluate(`(() => {
     const icon = ${emptyIcon}.getBoundingClientRect()
     const cover = ${emptyIcon}.parentElement.getBoundingClientRect()
-    return icon.width > 0 && Math.abs(icon.width - icon.height) < 1 && icon.height < cover.height
+    return icon.width > 0 && Math.abs(icon.width - icon.height) < 1 &&
+      icon.left > cover.left && icon.top > cover.top && icon.right < cover.right && icon.bottom < cover.bottom
   })()`))
   const reading = `${grid}.querySelectorAll('[data-track-card]')[24]`
   await page.evaluate(`${reading}.scrollIntoView({ block: 'start', behavior: 'instant' })`)

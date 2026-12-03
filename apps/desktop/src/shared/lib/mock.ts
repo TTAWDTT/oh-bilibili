@@ -1041,8 +1041,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
             bvid: '',
             title: '十一月的拍摄日记',
             cover: CATALOG[0]?.cover ?? '',
-            images: ['live-camera.png', 'precious-editing-desk.webp', 'animation-cels.png']
-              .map(name => '/assets/illustrations/' + name),
+            images: ['/assets/2233.jpg', '/assets/illustrations/precious-editing-desk.webp', '/assets/illustrations/messages-mail-desk.webp'],
             duration_ms: null,
             views: 0,
             danmaku: 0,
@@ -1201,7 +1200,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
             author: '对话起点',
             avatar: null,
             text: '这是这条对话的起点。',
-            pictures: ['/assets/illustrations/animation-cels.png'],
+            pictures: ['/assets/illustrations/precious-editing-desk.webp'],
             emotes: [],
             mentions: [],
             level: 5,

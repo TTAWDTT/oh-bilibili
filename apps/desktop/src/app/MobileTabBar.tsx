@@ -41,8 +41,8 @@ export function MobileTabBar() {
               active ? 'font-semibold text-[var(--accent-strong)]' : 'text-[var(--text-3)]',
             ].join(' ')}
           >
-            <span className={`flex h-6 w-10 items-center justify-center rounded-full [&_img]:size-6 ${active ? 'bg-[var(--accent-soft)]' : ''}`}>
-              <Icon name={tab.icon} size={19} />
+            <span className={`flex h-6 w-10 items-center justify-center rounded-full ${active ? 'bg-[var(--accent-soft)]' : ''}`}>
+              <Icon name={tab.icon} size={20} />
             </span>
             {tab.label}
           </button>
