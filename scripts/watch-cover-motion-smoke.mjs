@@ -40,6 +40,7 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
     }).observe(document.body,{childList:true})
   `)
   const result = '[data-search-results] [data-track-card] button[data-focus-id^="card:"]'
+  let searchPoint
   for (const [selector, width, height] of [[hero,1320,900], [hero,1200,560], [pick,1320,900], [result,1320,900]]) {
     await page.viewport(width, height)
     if (selector === result) {
@@ -56,7 +57,8 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
     const info = await page.evaluate(`(() => {const i=${button(img)};return {ratio:i.naturalWidth/i.naturalHeight,contain:getComputedStyle(i).objectFit==='contain'}})()`)
     const src = await page.evaluate(button(img) + '.currentSrc')
     await page.evaluate('window.coverMoves.length = 0')
-    await click(selector)
+    if (selector === result) searchPoint = await clickSearchCover(page, wait, check, selector)
+    else await click(selector)
     await wait('window.coverMoves.length === 1')
     const open = await page.evaluate('window.coverMoves[0]')
     const target = await box(frame)
@@ -65,7 +67,10 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
     check(`${width}×${height} 封面保持原比例展开至实际画面，画框仍接收鼠标`, open.src === src && open.pointer === 'none' && aligned && open.undistorted)
     await wait("!document.querySelector('.watch-cover-flight')")
     const departure = await box(frame)
-    await click(back)
+    if (selector === result) {
+      const [x, y, width, height] = await box(back)
+      await clickAt(page, { x: x + width / 2, y: y + height / 2 })
+    } else await click(back)
     await wait('window.coverMoves.length === 2')
     const close = await page.evaluate('window.coverMoves[1]')
     await wait("!document.querySelector('.watch-cover-flight')")
@@ -75,12 +80,12 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
     check('返回时落在原投稿的可见图片上', close.src === src && close.undistorted &&
       fits(close.positions[0], departure, info.ratio, true) && fits(close.positions[1], await box(img), info.ratio, info.contain))
   }
-  await click(result)
+  await clickAt(page, searchPoint)
   await wait("document.querySelector('.watch-cover-flight')")
   await click(back)
   await wait(button(result))
   await wait("!document.querySelector('.watch-cover-flight')")
-  check('打开中立即返回仍可操作原列表', await page.evaluate(`!!${button(result)} && !${button(frame)}`))
+  check('返回后再点封面同一处能打开，立即返回仍可操作原列表', await page.evaluate(`!!${button(result)} && !${button(frame)}`))
 
   await page.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
   await page.evaluate('window.coverMoves.length = 0')
@@ -101,4 +106,41 @@ export async function checkWatchCoverMotion(page, web, wait, check) {
   await click(hero)
   await wait(button('[data-watch-player]'))
   check('没有封面的视频直接打开，兜底图不会盖住画面', await page.evaluate("!window.flew && !document.querySelector('.watch-poster')"))
+}
+
+async function clickSearchCover(page, wait, check, selector) {
+  const cover = `document.querySelector(${JSON.stringify(selector)})`
+  const actions = `${cover}.closest('[data-track-card]').querySelector('[data-card-actions]')`
+  const more = `${actions}.querySelector('button[aria-label="更多"]')`
+  const press = async (key, code) => {
+    for (const type of ['keyDown', 'keyUp']) await page.keyEvent({ type, key, code: key, windowsVirtualKeyCode: code })
+  }
+  await page.mouseEvent({ type: 'mouseMoved', x: 2, y: 2 })
+  await page.evaluate('document.activeElement.blur()')
+  await wait(`getComputedStyle(${actions}).opacity === '0'`)
+  check('封面操作隐藏时不可误点', await page.evaluate(`getComputedStyle(${more}).pointerEvents === 'none'`))
+  await page.evaluate(`${cover}.focus()`)
+  await press('Tab', 9)
+  check('Tab 从封面进入听视频按钮', await page.evaluate(`document.activeElement === ${actions}.querySelector('button')`))
+  await press('Tab', 9)
+  await press('Tab', 9)
+  await press('Enter', 13)
+  check('键盘能打开更多菜单', await wait(`${more}.ariaExpanded === 'true'`))
+  await press('Escape', 27)
+  const point = await page.evaluate(`(() => { const r=${more}.getBoundingClientRect(); return { x:r.x+r.width/2, y:r.y+r.height/2 } })()`)
+  await clickAt(page, point)
+  check('鼠标点更多只打开菜单', await wait(`${more}.ariaExpanded === 'true'`))
+  await press('Escape', 27)
+  const gap = await page.evaluate(`(() => { const r=${actions}.getBoundingClientRect(); return { x:r.x+12, y:r.y+36 } })()`)
+  await page.mouseEvent({type:'mouseMoved', ...gap})
+  const target = await page.evaluate(`document.elementFromPoint(${gap.x}, ${gap.y})?.closest('button')?.dataset.focusId`)
+  check('鼠标悬停后动作栏的空白仍属于投稿封面', target === await page.evaluate(`${cover}.dataset.focusId`))
+  await clickAt(page, gap)
+  return gap
+}
+
+async function clickAt(page, point) {
+  await page.mouseEvent({ type: 'mouseMoved', ...point })
+  await page.mouseEvent({ type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 })
+  await page.mouseEvent({ type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 })
 }
