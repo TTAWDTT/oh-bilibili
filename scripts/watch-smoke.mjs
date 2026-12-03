@@ -619,7 +619,7 @@ async function checkStageLyrics(page) {
   await watchUiWait(page)(`getComputedStyle(${volumePanel}).opacity === '1'`)
   await page.mouseEvent({ type: 'mouseMoved', x: volume.right, y: volume.y })
   await page.mouseEvent({ type: 'mousePressed', x: volume.right, y: volume.y, button: 'left', buttons: 1, clickCount: 1 })
-  await page.mouseEvent({ type: 'mouseMoved', x: volume.left, y: volume.y, buttons: 1 })
+  await page.mouseEvent({ type: 'mouseMoved', x: volume.left, y: volume.y, button: 'left', buttons: 1 })
   check('舞台拖动音量时读数随手势到 0%', await page.evaluate(`${volumePanel}.querySelector('[data-volume-value]').innerText === '0%'`))
   await page.mouseEvent({ type: 'mouseReleased', x: volume.left, y: volume.y, button: 'left', buttons: 0, clickCount: 1 })
   await sleep(250)
