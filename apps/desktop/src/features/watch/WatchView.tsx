@@ -39,7 +39,8 @@ import { NoteReader } from './NoteReader'
 import type { CommentNote } from './NoteReader'
 import { rememberPageCount } from '../tracks/pageSpineLabel'
 import { rememberSeason } from '../tracks/seasonMark'
-import { WatchHead, WatchInfo } from './WatchInfo'
+import { WatchStats, WatchInfo } from './WatchInfo'
+import { WatchPoster } from './WatchPoster'
 import { WatchPlayer, type NextUp } from './WatchPlayer'
 import { setBookmarkHandler, setWatchFavHandler, setWatchSeekHandler } from './watchActions'
 import { FavPicker } from '../library/FavPicker'
@@ -767,7 +768,7 @@ export function WatchView({
           /* 回到顶部按钮按 id 找容器：观看页是最长的一页，少了这个 id 按钮永远不出现。 */
           id="scroll-main"
           className={
-            cinema ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto px-4 pt-4 md:px-6'
+            cinema ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] px-4 pt-4 md:px-6'
           }
         >
           {/* B 站网页端把标题压在画面之上：先知道在放什么，再决定看不看。 */}
@@ -794,23 +795,28 @@ export function WatchView({
               </button>
             </div>
           ) : null}
-          {!cinema && data ? (
-            <WatchHead
-              track={track}
-              data={data}
-              currentPage={currentPageNo}
-              onListen={(at) => {
-                saveRecentPosition(currentPageNo, at)
-                const following = followingWatchTracks(track.key, seasonEpisodes, data.owner)
-                void ipc.setMode('listen', at, track.key, {
-                  following, autoplay: useAutoplay.getState().enabled,
-                }).then(() => {
-                  void usePlayerStore.getState().refreshQueue()
-                  returnAfterListening()
-                }).catch((cause) => reportActionError('听视频', cause))
-              }}
-            />
-          ) : null}
+          {!cinema && (
+            <header className="watch-head">
+              <h1 className="selectable text-[19px] leading-snug font-semibold md:text-[21px] text-[var(--text-1)]" title={track.title}>{track.title}</h1>
+              {data ? (
+                <WatchStats
+                  track={track}
+                  data={data}
+                  currentPage={currentPageNo}
+                  onListen={(at) => {
+                    saveRecentPosition(currentPageNo, at)
+                    const following = followingWatchTracks(track.key, seasonEpisodes, data.owner)
+                    void ipc.setMode('listen', at, track.key, {
+                      following, autoplay: useAutoplay.getState().enabled,
+                    }).then(() => {
+                      void usePlayerStore.getState().refreshQueue()
+                      returnAfterListening()
+                    }).catch((cause) => reportActionError('听视频', cause))
+                  }}
+                />
+              ) : <div className="watch-head-stats" aria-hidden />}
+            </header>
+          )}
           {data ? (
             <div className={cinema ? 'h-full' : 'watch-inline-player'}>
               <WatchPlayer
@@ -850,7 +856,8 @@ export function WatchView({
               />
             </div>
           ) : (
-            <div className={cinema ? 'relative flex h-full items-center justify-center bg-black text-white' : 'flex aspect-video w-full shrink-0 items-center justify-center bg-black text-white'}>
+            <div data-watch-loading-frame data-watch-cinema={cinema} className={cinema ? 'relative flex h-full items-center justify-center bg-black text-white' : 'relative flex aspect-video w-full shrink-0 items-center justify-center bg-black text-white'}>
+              {!error && <WatchPoster cover={track.cover} />}
               {cinema ? (
                 <button
                   type="button"
@@ -863,7 +870,7 @@ export function WatchView({
                   {osFullscreen ? '退出全屏' : '退出网页全屏'}
                 </button>
               ) : null}
-              {!error ? <span className="text-[13px]">正在打开视频…</span> : null}
+              {!error && <span role="status" className="relative rounded bg-black/65 px-2 py-1 text-[13px]">正在打开视频…</span>}
             </div>
           )}
           {!cinema && data && hasDirectory ? (

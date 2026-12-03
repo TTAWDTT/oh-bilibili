@@ -619,7 +619,7 @@ async function checkStageLyrics(page) {
   await watchUiWait(page)(`getComputedStyle(${volumePanel}).opacity === '1'`)
   await page.mouseEvent({ type: 'mouseMoved', x: volume.right, y: volume.y })
   await page.mouseEvent({ type: 'mousePressed', x: volume.right, y: volume.y, button: 'left', buttons: 1, clickCount: 1 })
-  await page.mouseEvent({ type: 'mouseMoved', x: volume.left, y: volume.y, buttons: 1 })
+  await page.mouseEvent({ type: 'mouseMoved', x: volume.left, y: volume.y, button: 'left', buttons: 1 })
   check('舞台拖动音量时读数随手势到 0%', await page.evaluate(`${volumePanel}.querySelector('[data-volume-value]').innerText === '0%'`))
   await page.mouseEvent({ type: 'mouseReleased', x: volume.left, y: volume.y, button: 'left', buttons: 0, clickCount: 1 })
   await sleep(250)
@@ -4654,7 +4654,7 @@ async function main() {
     if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
     if (process.argv.includes('--desktop-native-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--watch-gestures-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (process.argv.includes('--page-flows-only') || process.argv.includes('--browse-layout-only')) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (['--page-flows-only', '--browse-layout-only', '--watch-cover-motion-only'].some(flag => process.argv.includes(flag))) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4677,6 +4677,11 @@ async function main() {
     if (process.argv.includes('--page-flows-only')) {
       const { checkPageFlows } = await import('./page-flows-smoke.mjs')
       await checkPageFlows(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--watch-cover-motion-only')) {
+      const { checkWatchCoverMotion } = await import('./watch-cover-motion-smoke.mjs')
+      await checkWatchCoverMotion(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--browse-layout-only')) {
@@ -5648,11 +5653,12 @@ async function main() {
     }
 
     const filters = ['音乐', '最多播放', '10 分钟以下']
+    await page.evaluate(`document.querySelector('button[aria-controls="search-video-filters"][aria-expanded="false"]')?.click()`)
     const filtersSelected = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
       const buttons = [...(dialog?.querySelectorAll('button') ?? [])]
       return ${JSON.stringify(filters)}.every((label) => {
-        const button = buttons.find((button) => button.textContent.trim() === label)
+        const button = buttons.find((button) => button.textContent.trim() === label && button.getClientRects().length)
         button?.click()
         return !!button
       })
@@ -5715,7 +5721,7 @@ async function main() {
         card?.getAttribute('aria-label') === ${JSON.stringify(manyResults?.focused)} &&
         results.scrollTop === ${returnedMany.scrollTop}
     })()`))
-    await page.evaluate(`[...document.querySelectorAll('[data-search-results] button')].find(b => b.textContent.trim() === '返回')?.click()`)
+    await page.evaluate(`document.querySelector('button[aria-label="返回"]').click()`)
     check(
       '主动关闭搜索后露出原页面',
       await page.evaluate(`!document.querySelector('[data-search-results]') && !!document.querySelector('[data-home-recommend]')`),

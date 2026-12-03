@@ -312,8 +312,11 @@ pub(crate) mod tests {
     use tokio::net::TcpStream;
 
     pub(crate) fn test_engine() -> (Arc<Engine>, std::path::PathBuf) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "bilimusic-network-{}-{}",
+            "bilimusic-network-{}-{}-{id}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

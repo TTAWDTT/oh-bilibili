@@ -61,6 +61,7 @@ export function HomeView() {
   const replace = useAppStore((state) => state.replace)
   const [items, setItems] = useState<Track[]>(feedMemory.items)
   const [hero, setHero] = useState<Track[]>(feedMemory.hero)
+  const [restoredHero] = useState(feedMemory.hero)
   const [wideHero, setWideHero] = useState(() => window.matchMedia('(min-width: 1024px)').matches)
   const [heroLoading, setHeroLoading] = useState(false)
   /** 当前这批曲目的镜像。去重要在 setState 之外算，不然「新增了几条」永远是旧值。 */
@@ -304,7 +305,7 @@ export function HomeView() {
       {!scope && hero.length > 0 ? (
         <div data-home-recommend className="browse-inner discovery-recommend">
           <h2 className="sr-only">推荐</h2>
-          <div className="discovery-lead-grid">
+          <div className="discovery-lead-grid" data-new-recommendations={hero !== restoredHero}>
             <HeroBanner
               tracks={hero.slice(0, carouselCount)}
               onOpen={(track, start) =>

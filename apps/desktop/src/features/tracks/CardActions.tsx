@@ -79,10 +79,10 @@ export function CardActions({
     <div
       data-card-actions
       className={[
-        'absolute inset-x-0 top-0 flex items-center justify-end gap-1 rounded-t-[8px] bg-gradient-to-b from-black/75 via-black/40 to-transparent px-1.5 pb-4 pt-1.5 transition-opacity duration-150',
+        'pointer-events-none absolute inset-x-0 top-0 flex items-center justify-end gap-1 rounded-t-[8px] bg-gradient-to-b from-black/75 via-black/40 to-transparent px-1.5 pb-4 pt-1.5 transition-opacity duration-150',
         moreOpen
-          ? 'pointer-events-auto opacity-100'
-          : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
+          ? '*:pointer-events-auto opacity-100'
+          : 'opacity-0 group-hover:*:pointer-events-auto group-hover:opacity-100 group-focus-within:*:pointer-events-auto group-focus-within:opacity-100',
       ].join(' ')}
       // 互动状态只在这排动作真正被用到时查。整页/预取时逐条查 relation，
       // 会把串行闸门占满，翻页反而被拖慢。

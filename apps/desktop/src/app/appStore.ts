@@ -61,7 +61,7 @@ export type DynamicReturn = {
 }
 
 /** 返回时把焦点还给进入下一页的那张卡；没有入口卡片时为空。 */
-type ReturnFocus = { kind: View['kind']; id: string; scrollerOffset?: number }
+type ReturnFocus = { kind: View['kind']; id: string; scrollerOffset?: number; localSearchLimit?: number }
 type HistoryEntry = { view: View; dynamicReturn: DynamicReturn | undefined; focus: ReturnFocus | null }
 
 export type RailTab = 'lyrics' | 'queue'
@@ -245,12 +245,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 function rememberFocus(kind: View['kind'], id: string | undefined): ReturnFocus | null {
   if (!id) return null
   const focus = { kind, id }
-  if (kind !== 'home') return focus
+  if (kind !== 'home' && kind !== 'search') return focus
 
   const box = globalThis.document?.getElementById('scroll-main')
   const card = box?.querySelector(`[data-focus-id="${CSS.escape(id)}"]`)
   if (!box || !card) return focus
-  return { ...focus, scrollerOffset: card.getBoundingClientRect().top - box.getBoundingClientRect().top }
+  const localLimit = card.closest<HTMLElement>('[data-local-search]')?.dataset.localSearch
+  return {
+    ...focus,
+    scrollerOffset: card.getBoundingClientRect().top - box.getBoundingClientRect().top,
+    ...(localLimit && { localSearchLimit: Number(localLimit) }),
+  }
 }
 
 function restoreHistory(state: AppStore, index: number): Partial<AppStore> {

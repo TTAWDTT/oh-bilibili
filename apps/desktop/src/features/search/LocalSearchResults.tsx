@@ -40,7 +40,7 @@ export function LocalSearchResults({ query }: { query: string }) {
   const [loadingCloud, setLoadingCloud] = useState(false)
   const [failure, setFailure] = useState('')
   const [refresh, setRefresh] = useState(0)
-  const [limit, setLimit] = useState(30)
+  const [limit, setLimit] = useState(() => useAppStore.getState().returnFocus?.localSearchLimit ?? 30)
   useEffect(() => {
     let active = true
     setFailure('')
@@ -74,7 +74,7 @@ export function LocalSearchResults({ query }: { query: string }) {
   }
   const button = 'text-[12px] text-[var(--accent-strong)] hover:underline'
   return (
-    <section data-local-search aria-label="本地搜索">
+    <section data-local-search={limit} aria-label="本地搜索">
       <div className="mb-3 flex flex-wrap items-center gap-3 text-[12px] text-[var(--text-3)]">
         <span>{data ? `${hits.length} 个结果` : ''}</span>
         {failure && <span role="status">{failure}</span>}
