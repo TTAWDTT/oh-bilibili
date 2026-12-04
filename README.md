@@ -4,10 +4,10 @@
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [下载 v0.1.4（ZIP）][mac-download] | 解压后将 `oh-bilibili.app` 拖到「应用程序」。首次打开若提示无法验证开发者，可查看 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。 |
-| Windows · x64 | [下载 v0.1.4（EXE）][win-download] | 双击安装到当前用户。若缺少 WebView2，安装程序会联网获取。 |
+| macOS · Apple 芯片 | [下载 v0.1.5（ZIP）][mac-download] | 解压后将 `oh-bilibili.app` 拖到「应用程序」。首次打开若提示无法验证开发者，可查看 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。 |
+| Windows · x64 | [下载 v0.1.5（EXE）][win-download] | 双击安装到当前用户。若缺少 WebView2，安装程序会联网获取。 |
 
-v0.1.4 支持长按画面临时两倍速，松手回到原速。在画面上滚动鼠标滚轮可以调音量。长视频的播放地址过期时，播放器会重新获取地址，接着原来的位置播。
+v0.1.5 更换了单色图标，点开投稿时封面会展开到播放器。时长和分区收进「筛选」。从视频返回「本地资料」会保留已展开的结果和原位置。
 
 Mac 应用采用本地签名，未经过 Apple 公证。Windows 安装程序未签名。两个安装包的 SHA-256 校验值见[发布说明][release]。
 
@@ -83,6 +83,6 @@ npm ci
 
 界面的通用图标使用 [Lucide](https://lucide.dev/)。
 
-[mac-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.4/oh-bilibili-0.1.4-macos-arm64.zip
-[win-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.4/oh-bilibili-0.1.4-windows-x64-setup.exe
-[release]: https://github.com/TTAWDTT/oh-bilibili/releases/tag/v0.1.4
+[mac-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.5/oh-bilibili-0.1.5-macos-arm64.zip
+[win-download]: https://github.com/TTAWDTT/oh-bilibili/releases/download/v0.1.5/oh-bilibili-0.1.5-windows-x64-setup.exe
+[release]: https://github.com/TTAWDTT/oh-bilibili/releases/tag/v0.1.5
