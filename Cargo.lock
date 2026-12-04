@@ -279,7 +279,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bilimusic"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bilimusic-core",
  "bilimusic-model",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "bilimusic-audio"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cpal",
  "ringbuf",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "bilimusic-bili"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "bilimusic-model",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "bilimusic-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bilimusic-audio",
  "bilimusic-bili",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "bilimusic-model"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "bilimusic-store"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bilimusic-model",
  "rusqlite",
