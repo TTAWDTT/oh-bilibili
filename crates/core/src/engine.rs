@@ -2396,6 +2396,7 @@ pub struct Engine {
     volume: Mutex<PlaybackVolume>,
     audio_profiles: Mutex<SeriesAudio>,
     pending_resume: Mutex<Option<(TrackKey, u64)>>,
+    stopped_resume: Mutex<Option<(TrackKey, u64)>>,
     listen_bookmark: Mutex<Option<QueueBookmark>>,
     /// 看模式下当前 P 的 cid。`detail.cid` 永远是第一 P，多 P 视频取音轨
     /// 必须换成用户正在看的那一 P，否则每一集放的都是 P1 的声音。
@@ -2474,6 +2475,7 @@ impl Engine {
             volume: Mutex::new(PlaybackVolume { level: 0.7, sleep_gain: 1.0 }),
             audio_profiles: Mutex::new(audio_profiles),
             pending_resume: Mutex::new(None),
+            stopped_resume: Mutex::new(None),
             listen_bookmark: Mutex::new(None),
             page: Mutex::new(None),
             repeat: Mutex::new("off".into()),
@@ -2750,6 +2752,7 @@ impl Engine {
     fn begin_playback_state(&self, state: &mut PlayerState, track: &Track, local: bool) -> LoadToken {
         let token = self.next_token();
         *lock(&self.pending_prepared) = None;
+        *lock(&self.stopped_resume) = None;
         *lock(&self.playback_started) = unix_time_ms() as u64 / 1000;
         *lock(&self.local_track) = local.then(|| track.key.clone());
         *state = std::mem::replace(state, PlayerState::Idle).begin_load(token, track.key.clone());
@@ -2931,10 +2934,7 @@ impl Engine {
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         *lock(&self.page) = None;
-        let stopped_at = match &*lock(&self.state) {
-            PlayerState::Stopped { track, position_ms, .. } if track == key && resume => Some(*position_ms),
-            _ => None,
-        };
+        let stopped_at = if resume { self.stopped_resume_for(key) } else { None };
         let token = self.begin_load(&track, true);
         if let Err(err) = self.load_media(Media::new(file), true) {
             let mut st = lock(&self.state);
@@ -3110,6 +3110,7 @@ impl Engine {
             None
         };
 
+        let resume_ms = prepared.as_ref().map_or(resume_ms, |(audio, _)| audio.position_ms());
         let origin = proxy_origin.trim_end_matches('/');
         let manifest_url = opening.commit(|| {
             let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
@@ -3263,10 +3264,10 @@ impl Engine {
         lock(&self.player).stop();
         *state = if restore {
             *lock(&self.mode) = crate::wire::PlayMode::Listen;
+            *lock(&self.stopped_resume) = None;
             PlayerState::Idle
         } else {
-            std::mem::replace(&mut *state, PlayerState::Idle)
-                .stopped(snapshot.position_ms, snapshot.duration_ms)
+            self.stopped_state(&mut state, &snapshot)
         };
         drop(state);
         drop(gate);
@@ -3961,13 +3962,17 @@ impl Engine {
             let mut state = lock(&self.state);
             *lock(&self.pending_prepared) = None;
             lock(&self.player).stop();
-            *state = std::mem::replace(&mut *state, PlayerState::Idle)
-                .stopped(snapshot.position_ms, snapshot.duration_ms);
+            *state = self.stopped_state(&mut state, &snapshot);
         }
         drop(gate);
         self.persist_queue();
         self.emit_state();
         self.snapshot()
+    }
+
+    fn stopped_state(&self, state: &mut PlayerState, snapshot: &PlayerSnapshot) -> PlayerState {
+        *lock(&self.stopped_resume) = state.track().cloned().map(|key| (key, snapshot.position_ms));
+        std::mem::replace(state, PlayerState::Idle).stopped(snapshot.duration_ms)
     }
 
     fn watch_autoplay_for(&self, key: &TrackKey) -> Option<crate::state::WatchAutoplay> {
@@ -4068,7 +4073,7 @@ impl Engine {
     }
 
     fn request_seek(&self, position_ms: u64) -> Result<Option<DecoderSeek>, WireError> {
-        let mut state = lock(&self.state);
+        let state = lock(&self.state);
         if matches!(*state, PlayerState::Faulted { .. }) {
             return Err(WireError::internal("音轨没有打开"));
         }
@@ -4084,9 +4089,9 @@ impl Engine {
         } else {
             position_ms
         };
-        if let PlayerState::Stopped { track, position_ms, .. } = &mut *state {
+        if let PlayerState::Stopped { track, .. } = &*state {
             let key = track.clone();
-            *position_ms = target;
+            *lock(&self.stopped_resume) = Some((key.clone(), target));
             drop(state);
             let page = self.active_page(&key).map(|page| (page.no, page.duration_ms));
             let _ = self.library.set_history_position(key.as_opaque(), target, page);
@@ -4313,11 +4318,16 @@ impl Engine {
             .map(|(_, at)| *at)
     }
 
+    fn stopped_resume_for(&self, key: &TrackKey) -> Option<u64> {
+        lock(&self.stopped_resume)
+            .as_ref()
+            .filter(|(track, _)| track == key)
+            .map(|(_, at)| *at)
+    }
+
     fn position_for(&self, key: &TrackKey, state: &PlayerState) -> u64 {
-        if let PlayerState::Stopped { track, position_ms, .. } = state {
-            if track == key {
-                return *position_ms;
-            }
+        if matches!(state, PlayerState::Stopped { track, .. } if track == key) {
+            return self.stopped_resume_for(key).unwrap_or(0);
         }
         if let Some(at) = self.pending_resume_for(key).filter(|_| !self.is_local_track(key)) {
             at
@@ -4752,13 +4762,8 @@ impl Engine {
 
     fn listen_queue_position(&self, key: &TrackKey) -> u64 {
         let state = lock(&self.state).clone();
-        if lock(&self.local_track).is_some() {
-            if let PlayerState::Stopped { position_ms, .. } = state {
-                return position_ms;
-            }
-            return lock(&self.player).clock().position_ms();
-        }
-        self.position_for(key, &state)
+        let local = lock(&self.local_track).clone();
+        self.position_for(local.as_ref().unwrap_or(key), &state)
     }
 
     /// 启动时恢复上次的队列，缺的曲目在后台慢慢补齐。

@@ -672,6 +672,10 @@ export function WatchPlayer({
       setFinished(sameTrack && snap?.phase === 'ended')
       if (!sameTrack || !enginePlaying || pendingSeek.current !== null) {
         if (!v.paused) v.pause()
+        if (sameTrack && snap?.phase === 'stopped' && pendingSeek.current === null && !v.seeking) {
+          const target = Math.min(snap.position_ms / 1000, v.duration)
+          if (Math.abs(v.currentTime - target) > 0.25) v.currentTime = target
+        }
         return
       }
       // 拉流时状态已经是 playing，但声卡可能还没拿到第一个样本。这时先让画面

@@ -86,6 +86,26 @@ export async function checkHighlightPlayback(page, web, wait, check) {
     await page.cdp('Page.navigate', { url: url.href })
     await wait(`performance.timeOrigin !== ${oldSession} && ${favorites}`)
     await openAndObserve(false, '新会话直接打开已保存名场面，保持默认播放', 'idle')
+
+    await page.evaluate(`(async () => {
+      const { emit, snapshot, state } = await import('/src/shared/lib/mockEngine.ts')
+      state.phase = 'stopped'
+      emit({ type: 'state', snapshot: snapshot() })
+    })()`)
+    await wait(`${video}.paused && ${control}?.ariaLabel === '播放'`)
+    const stoppedAt = await page.evaluate(`${video}.currentTime`)
+    await page.evaluate(`(async () => {
+      const { emit } = await import('/src/shared/lib/mockEngine.ts')
+      const { playerSeek } = await import('/src/shared/lib/ipc.ts')
+      emit({ type: 'state', snapshot: await playerSeek(6000) })
+    })()`)
+    const timeline = "document.querySelector('[data-watch-player] [aria-label=播放进度]')"
+    await wait(`${timeline}?.getAttribute('aria-valuetext')?.startsWith('0:06 /')`)
+    await wait(`${ready} && Math.abs(${video}.currentTime - 6) < 0.1`)
+    const sought = await page.evaluate(clock)
+    console.log(JSON.stringify({ stoppedAt, sought }))
+    check('收到系统定位快照后，停止态画面和进度条同步到 0:06', stoppedAt > 14.9 && sought.paused && sought.button === '播放')
+
     await page.evaluate("import('/src/features/watch/highlightStore.ts').then(api => api.removeHighlight('highlight-clock'))")
   } finally {
     server.closeAllConnections()

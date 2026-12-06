@@ -417,7 +417,6 @@ pub enum PlayerState {
     },
     Stopped {
         track: TrackKey,
-        position_ms: u64,
         duration_ms: u64,
     },
     Faulted {
@@ -559,13 +558,13 @@ impl PlayerState {
             | PlayerState::Ready { token, track, prepared }
             | PlayerState::Ended { token, track, prepared } => PlayerState::Ended { token, track, prepared },
             other @ PlayerState::Stopped { .. } => other,
-            other => other.stopped(0, 0),
+            other => other.stopped(0),
         }
     }
 
-    pub fn stopped(self, position_ms: u64, duration_ms: u64) -> PlayerState {
+    pub fn stopped(self, duration_ms: u64) -> PlayerState {
         match self.track().cloned() {
-            Some(track) => PlayerState::Stopped { track, position_ms, duration_ms },
+            Some(track) => PlayerState::Stopped { track, duration_ms },
             None => PlayerState::Idle,
         }
     }

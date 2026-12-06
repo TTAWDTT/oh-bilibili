@@ -277,6 +277,17 @@ async fn 观看音轨冷开和命中预热且失败时保留原播放() {
     assert_eq!(lock(&media.requests).iter().filter(|path| *path == "/p2").count(), requests_before);
     assert_eq!(lock(&paths).iter().filter(|path| path.contains("cid=202")).count(), 1);
     assert_eq!(lock(&paths).iter().filter(|path| path.contains("bvid=BVWatch") && path.contains("cid=101") && path.contains("fnval=4048")).count(), 1);
+
+    for requested in [5_000, 60_000] {
+        let watch = engine.open_watch_page_with_options(
+            &key, &origin, Some(2), Some(requested),
+            WatchOptions { paused: true, preserve_listen_queue: true, ..Default::default() },
+        ).await.unwrap();
+        assert_eq!(watch.resume_ms, 0);
+        assert_eq!(engine.snapshot().position_ms, watch.resume_ms);
+        assert_eq!(lock(&engine.player).clock().position_ms(), watch.resume_ms);
+    }
+
     let restored = engine.close_watch(Some(&key));
     assert_eq!(restored.mode, crate::wire::PlayMode::Listen);
     assert_eq!(restored.track.unwrap().key, listen.track.key);
