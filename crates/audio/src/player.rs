@@ -21,6 +21,7 @@ use ringbuf::{
 };
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::errors::{Error, SeekErrorKind};
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo, SeekedTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
@@ -43,6 +44,11 @@ enum Cmd {
     Load {
         media: Media,
         measure_duration: bool,
+    },
+    Replace {
+        audio: PreparedAudio,
+        paused: bool,
+        done: Sender<Result<(), AudioError>>,
     },
     Play,
     Seek(u64, Option<SeekReceipt>),
@@ -324,6 +330,15 @@ impl Player {
         })
         .map_err(|_| AudioError::Device("音频线程已退出".into()))
     }
+    pub fn load_prepared(&self, audio: PreparedAudio, paused: bool) -> Result<(), AudioError> {
+        let tx = self.output.lock().unwrap().as_ref().cloned()
+            .ok_or_else(|| AudioError::Device("声卡输出未连接".into()))?;
+        let (done, ready) = channel();
+        tx.send(Cmd::Replace { audio, paused, done })
+            .map_err(|_| AudioError::Device("音频线程已退出".into()))?;
+        ready.recv().map_err(|error| AudioError::Device(error.to_string()))?
+    }
+
     pub fn play(&self) {
         self.lifecycle.set_paused(false);
         self.send(Cmd::Play);
@@ -408,8 +423,6 @@ impl Session {
     }
 
     fn read_pcm(&mut self) -> symphonia::core::errors::Result<Option<PcmChunk>> {
-        use symphonia::core::errors::Error;
-
         loop {
             let packet = match self.next_packet() {
                 Ok(packet) => packet,
@@ -435,6 +448,15 @@ impl Session {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    fn first_pcm(&mut self) -> Result<Option<PcmChunk>, AudioError> {
+        while let Some(chunk) = self.read_pcm().map_err(|error| AudioError::Decode(error.to_string()))? {
+            if !chunk.samples.samples().is_empty() {
+                return Ok(Some(chunk));
+            }
+        }
+        Ok(None)
     }
 
     fn seek(&mut self, ms: u64) -> Result<SeekedTo, AudioError> {
@@ -466,7 +488,13 @@ impl Session {
             .as_mut()
             .unwrap_or(&mut self.format)
             .seek(SeekMode::Accurate, target)
-            .map_err(|e| AudioError::Decode(e.to_string()))?;
+            .map_err(|error| match &error {
+                Error::SeekError(SeekErrorKind::OutOfRange) => AudioError::SeekOutOfRange(error.to_string()),
+                Error::IoError(io) if io.kind() == io::ErrorKind::UnexpectedEof => {
+                    AudioError::SeekOutOfRange(error.to_string())
+                }
+                _ => AudioError::Decode(error.to_string()),
+            })?;
         if let Some(format) = replacement {
             self.format = format;
         }
@@ -582,6 +610,43 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
     })
 }
 
+pub struct PreparedAudio {
+    session: Session,
+    first: PcmChunk,
+    position_ms: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl PreparedAudio {
+    pub fn open(media: Media, position_ms: u64) -> Result<Self, AudioError> {
+        let (source, cancelled) = DecodeSource::wrap(media);
+        let mut session = open_decoder(source, false)?;
+        let past_end = session.duration_ms > 0 && position_ms >= session.duration_ms;
+        let first = if position_ms == 0 {
+            session.first_pcm()?
+        } else {
+            match session.seek(position_ms) {
+                Ok(_) => session.first_pcm()?,
+                Err(AudioError::SeekOutOfRange(_)) if past_end || session.duration_ms == 0 => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let (first, position_ms) = match first {
+            Some(first) => (first, position_ms),
+            None if past_end || (position_ms > 0 && session.duration_ms == 0) => {
+                session.seek(0)?;
+                (session.first_pcm()?.ok_or(AudioError::NoTrack)?, 0)
+            }
+            None => return Err(AudioError::NoTrack),
+        };
+        Ok(Self { session, first, position_ms, cancelled })
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.position_ms
+    }
+}
+
 struct PcmChunk {
     samples: SampleBuffer<f32>,
     channels: usize,
@@ -606,6 +671,12 @@ struct DecodeSource {
 }
 
 impl DecodeSource {
+    fn wrap(media: Media) -> (Media, Arc<AtomicBool>) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let source = Media(Box::new(Self { source: media.into_inner(), cancelled: cancelled.clone() }));
+        (source, cancelled)
+    }
+
     fn check_cancelled(&self) -> io::Result<()> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(io::Error::other("音频解码已取消"));
@@ -638,9 +709,13 @@ impl MediaSource for DecodeSource {
     }
 }
 
+enum DecoderInput {
+    Media { source: Media, measure_duration: bool },
+    Ready(Session),
+}
+
 fn run_decoder(
-    media: Media,
-    measure_duration: bool,
+    input: DecoderInput,
     commands: Receiver<DecodeCommand>,
     events: SyncSender<Result<DecodeEvent, AudioError>>,
     engine: thread::Thread,
@@ -650,19 +725,25 @@ fn run_decoder(
         engine.unpark();
         sent
     };
-    let mut session = match open_decoder(media, measure_duration) {
-        Ok(session) => session,
-        Err(error) => {
-            send(Err(error));
-            return;
+    let mut session = match input {
+        DecoderInput::Ready(session) => session,
+        DecoderInput::Media { source, measure_duration } => {
+            let session = match open_decoder(source, measure_duration) {
+                Ok(session) => session,
+                Err(error) => {
+                    send(Err(error));
+                    return;
+                }
+            };
+            if !send(Ok(DecodeEvent::Opened {
+                sample_rate: session.sample_rate,
+                duration_ms: session.duration_ms,
+            })) {
+                return;
+            }
+            session
         }
     };
-    if !send(Ok(DecodeEvent::Opened {
-        sample_rate: session.sample_rate,
-        duration_ms: session.duration_ms,
-    })) {
-        return;
-    }
     for command in commands {
         let event = match command {
             DecodeCommand::Read => session
@@ -690,17 +771,17 @@ struct Track {
 
 impl Track {
     fn open(media: Media, measure_duration: bool) -> Result<Self, AudioError> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let source = Media(Box::new(DecodeSource {
-            source: media.into_inner(),
-            cancelled: cancelled.clone(),
-        }));
+        let (source, cancelled) = DecodeSource::wrap(media);
+        Self::spawn(DecoderInput::Media { source, measure_duration }, cancelled)
+    }
+
+    fn spawn(input: DecoderInput, cancelled: Arc<AtomicBool>) -> Result<Self, AudioError> {
         let (commands, requests) = channel();
         let (events, received) = sync_channel(1);
         let engine = thread::current();
         thread::Builder::new()
             .name("bilimusic-decode".into())
-            .spawn(move || run_decoder(source, measure_duration, requests, events, engine))
+            .spawn(move || run_decoder(input, requests, events, engine))
             .map_err(|error| AudioError::Decode(error.to_string()))?;
         Ok(Self {
             commands,
@@ -876,6 +957,35 @@ fn run_engine(
                             None
                         }
                     };
+                }
+                Cmd::Replace { audio, paused, done } => {
+                    let result = output.as_mut().filter(|output| !output.failed())
+                        .ok_or_else(|| AudioError::Device("声卡输出不可用".into()))
+                        .and_then(|output| {
+                            let PreparedAudio { session, first, position_ms, cancelled } = audio;
+                            let sample_rate = session.sample_rate;
+                            let duration_ms = session.duration_ms;
+                            let mut replacement = Track::spawn(DecoderInput::Ready(session), cancelled)?;
+                            output.flush();
+                            if output.failed() {
+                                return Err(AudioError::Device("声卡输出不可用".into()));
+                            }
+                            lifecycle.reset_load();
+                            lifecycle.set_paused(paused);
+                            lifecycle.duration_ms.store(duration_ms, Ordering::Release);
+                            clock.seek_to_ms(position_ms);
+                            output.resampler.set_source_rate(sample_rate as f64);
+                            let mut playback = Playback::new(sample_rate, speed);
+                            playback.reset(clock.position_ns(), speed);
+                            playback.append(first, clock.position_ns());
+                            replacement.playback = Some(playback);
+                            track = Some(replacement);
+                            lifecycle.arm();
+                            clock.set_playing(!paused);
+                            output.release();
+                            Ok(())
+                        });
+                    let _ = done.send(result);
                 }
                 Cmd::SetSpeed(next) if next != speed => {
                     speed = next;
@@ -1304,6 +1414,36 @@ mod output_tests {
 
     fn fixture() -> Media {
         Media::new(Cursor::new(CLIP))
+    }
+
+    #[test]
+    fn 超出音轨时长的续播从头准备音频() {
+        let clip = include_bytes!("../../core/tests/fixtures/local-playback.m4a");
+        for (requested, expected) in [(400, 400), (5000, 0), (60000, 0)] {
+            let prepared = PreparedAudio::open(Media::new(Cursor::new(clip)), requested).unwrap();
+            assert_eq!(prepared.position_ms(), expected);
+            assert!(!prepared.first.samples.samples().is_empty());
+        }
+    }
+
+    #[test]
+    fn 空音轨和损坏文件无法准备音频() {
+        let empty = b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\0\0";
+        assert!(matches!(
+            PreparedAudio::open(Media::new(Cursor::new(empty)), 0),
+            Err(AudioError::NoTrack)
+        ));
+        for bytes in [empty.as_slice(), b"", b"not audio"] {
+            assert!(PreparedAudio::open(Media::new(Cursor::new(bytes)), 5000).is_err());
+        }
+        let mut corrupted = include_bytes!("../../core/tests/fixtures/local-playback.m4a").to_vec();
+        corrupted[7000..].fill(0);
+        for requested in [3000, 3900] {
+            assert!(matches!(
+                PreparedAudio::open(Media::new(Cursor::new(corrupted.clone())), requested),
+                Err(AudioError::NoTrack)
+            ));
+        }
     }
 
     struct StalledMedia {

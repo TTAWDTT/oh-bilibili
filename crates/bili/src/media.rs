@@ -115,7 +115,8 @@ impl RemoteMedia {
         let head = probe
             .header("Range", "bytes=0-0")
             .send()
-            .map_err(|e| e.to_string())?;
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|e| e.without_url().to_string())?;
         let total = content_range(head.headers()).and_then(|(_, _, total)| total);
         Ok(RemoteMedia {
             client,

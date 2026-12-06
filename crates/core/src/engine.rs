@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bilimusic_audio::{probe_audio, AudioError, Media, Player};
+use bilimusic_audio::{probe_audio, AudioError, Media, Player, PreparedAudio};
 use bilimusic_bili::client::SessionCookies;
-use bilimusic_bili::media::RemoteMedia;
-use bilimusic_bili::{PageRef, Source};
+use bilimusic_bili::media::{MediaPrefix, RemoteMedia};
+use bilimusic_bili::{AudioStream, PageRef, Source};
 use bilimusic_model::{Millis, Quality, SearchQuery, Track, TrackKey};
 use bilimusic_store::{Library, Reaction, ReactionKind, ReactionState, StoredDownload, WatchProgress};
 
@@ -27,6 +27,8 @@ use crate::wire::{
 
 pub mod download_space;
 mod next_page;
+#[cfg(test)]
+mod reliability_tests;
 mod output_route;
 pub use next_page::VideoHint;
 pub use output_route::OutputRoute;
@@ -66,30 +68,60 @@ struct WatchGate {
 #[derive(Default)]
 struct WatchGateState {
     generation: u64,
-    key: Option<String>,
+    pending: Option<WatchSession>,
+    active: Option<WatchSession>,
+}
+
+struct WatchSession {
+    generation: u64,
+    key: String,
     backup_line: bool,
 }
 
-impl WatchGate {
-    fn begin(&self, key: &str, backup_line: bool) -> u64 {
-        let mut state = lock(&self.state);
-        state.generation += 1;
-        state.key = Some(key.to_string());
-        state.backup_line = backup_line;
-        state.generation
+struct WatchOpening<'a> {
+    gate: &'a WatchGate,
+    generation: u64,
+}
+
+impl WatchOpening<'_> {
+    fn is_current(&self) -> bool {
+        lock(&self.gate.state).pending.as_ref()
+            .is_some_and(|open| open.generation == self.generation)
     }
 
-    fn is_current(&self, generation: u64) -> bool {
-        lock(&self.state).generation == generation
+    fn commit<T>(&self, apply: impl FnOnce() -> Result<T, WireError>) -> Result<T, WireError> {
+        let mut state = lock(&self.gate.state);
+        let pending = state.pending.take_if(|open| open.generation == self.generation)
+            .ok_or_else(|| WireError::internal("打开已过期，用户已经切走"))?;
+        let value = apply()?;
+        state.active = Some(pending);
+        Ok(value)
+    }
+}
+
+impl Drop for WatchOpening<'_> {
+    fn drop(&mut self) {
+        lock(&self.gate.state).pending.take_if(|open| open.generation == self.generation);
+    }
+}
+
+impl WatchGate {
+    fn begin(&self, key: &str, backup_line: bool) -> WatchOpening<'_> {
+        let mut state = lock(&self.state);
+        state.generation += 1;
+        let generation = state.generation;
+        state.pending = Some(WatchSession { generation, key: key.to_owned(), backup_line });
+        WatchOpening { gate: self, generation }
     }
 
     fn is_key(&self, key: &str) -> bool {
-        lock(&self.state).key.as_deref() == Some(key)
+        lock(&self.state).active.as_ref().is_some_and(|open| open.key == key)
     }
 
     fn backup_line(&self, key: &TrackKey) -> Option<bool> {
-        let state = lock(&self.state);
-        (state.key.as_deref() == Some(key.as_opaque())).then_some(state.backup_line)
+        lock(&self.state).active.as_ref()
+            .filter(|open| open.key == key.as_opaque())
+            .map(|open| open.backup_line)
     }
 
     fn needs_audio_refresh(&self, playback: &PlayerState, now: std::time::Instant) -> bool {
@@ -102,19 +134,10 @@ impl WatchGate {
         self.is_key(track.as_opaque())
     }
 
-    fn cancel_for(&self, key: &str) {
-        let mut state = lock(&self.state);
-        if state.key.as_deref() != Some(key) {
-            return;
-        }
-        state.generation += 1;
-        state.key = None;
-    }
-
     fn cancel(&self) {
         let mut state = lock(&self.state);
-        state.generation += 1;
-        state.key = None;
+        state.pending = None;
+        state.active = None;
     }
 }
 
@@ -126,29 +149,27 @@ mod watch_gate_tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn 旧的打开和旧的关闭都碰不到新的观看页() {
+    fn 旧的打开不能提交且待打开的页面不替换当前页面() {
         let gate = WatchGate::default();
         let first = gate.begin("BV1A", true);
         let a = TrackKey::from_provider("BV1A");
         let b = TrackKey::from_provider("BV1B");
-        assert!(gate.is_current(first));
+        assert!(first.is_current());
+        first.commit(|| Ok(())).unwrap();
         assert!(gate.is_key("BV1A"));
         assert_eq!(gate.backup_line(&a), Some(true));
 
         let second = gate.begin("BV1B", false);
-        assert!(!gate.is_current(first));
-        assert!(gate.is_current(second));
-        assert!(!gate.is_key("BV1A"));
-        assert!(gate.is_key("BV1B"));
-        assert_eq!(gate.backup_line(&a), None);
-        assert_eq!(gate.backup_line(&b), Some(false));
-
-        gate.cancel_for("BV1A");
-        assert!(gate.is_current(second));
-        gate.cancel_for("BV1B");
-        assert!(!gate.is_current(second));
+        assert!(first.commit::<()>(|| panic!("旧请求仍有效")).is_err());
+        assert!(second.is_current());
+        assert!(gate.is_key("BV1A"));
         assert!(!gate.is_key("BV1B"));
         assert_eq!(gate.backup_line(&b), None);
+
+        second.commit(|| Ok(())).unwrap();
+        assert!(!gate.is_key("BV1A"));
+        assert!(gate.is_key("BV1B"));
+        assert_eq!(gate.backup_line(&b), Some(false));
     }
 
     #[test]
@@ -156,7 +177,7 @@ mod watch_gate_tests {
         let gate = WatchGate::default();
         let generation = gate.begin("BV1A", false);
         gate.cancel();
-        assert!(!gate.is_current(generation));
+        assert!(!generation.is_current());
         assert!(!gate.is_key("BV1A"));
     }
 
@@ -164,7 +185,8 @@ mod watch_gate_tests {
     fn 当前观看页暂停满三十分钟才重取媒体() {
         let gate = WatchGate::default();
         let track = TrackKey::from_provider("BV1A");
-        gate.begin(track.as_opaque(), true);
+        let generation = gate.begin(track.as_opaque(), true);
+        generation.commit(|| Ok(())).unwrap();
         let since = Instant::now();
         let paused = PlayerState::Paused {
             token: LoadToken(1),
@@ -176,7 +198,8 @@ mod watch_gate_tests {
         assert!(!gate.needs_audio_refresh(&paused, expiry - Duration::from_millis(1)));
         assert!(gate.needs_audio_refresh(&paused, expiry));
         assert!(!gate.needs_audio_refresh(&paused.clone().play(), expiry));
-        gate.begin("BV1B", false);
+        let generation = gate.begin("BV1B", false);
+        generation.commit(|| Ok(())).unwrap();
         assert!(!gate.needs_audio_refresh(&paused, expiry));
     }
 
@@ -184,13 +207,15 @@ mod watch_gate_tests {
     fn 当前观看音轨失败后按播放会沿原线路重取媒体() {
         let gate = WatchGate::default();
         let track = TrackKey::from_provider("BV1A");
-        gate.begin(track.as_opaque(), true);
+        let generation = gate.begin(track.as_opaque(), true);
+        generation.commit(|| Ok(())).unwrap();
         let faulted = PlayerState::Idle
             .begin_load(LoadToken(1), track.clone())
             .fail(Fault::Network("地址过期".into()));
         assert!(gate.needs_audio_refresh(&faulted, Instant::now()));
         assert_eq!(gate.backup_line(&track), Some(true));
-        gate.begin("BV1B", false);
+        let generation = gate.begin("BV1B", false);
+        generation.commit(|| Ok(())).unwrap();
         assert!(!gate.needs_audio_refresh(&faulted, Instant::now()));
     }
 }
@@ -259,7 +284,10 @@ mod download_restore_tests {
             }));
             let token = engine.begin_load(&video, false);
             *lock(&engine.pending_resume) = Some((video.key.clone(), 18_000));
-            engine.start_paused(token, Prepared { quality: Quality::BEST, duration: Millis(45_000) }, 18_000);
+            engine.start_paused(
+                &mut lock(&engine.state), &video.key, token,
+                Prepared { quality: Quality::BEST, duration: Millis(45_000) }, 18_000,
+            );
             assert_eq!(engine.snapshot().phase, "paused");
             if delete_history {
                 engine.history_delete(key).unwrap();
@@ -1715,7 +1743,7 @@ mod queue_restore_tests {
         assert_eq!(snapshot.page.as_ref(), Some(&p2));
         assert_eq!(snapshot.position_ms, 30_000);
         assert_eq!(snapshot.duration_ms, 192_000);
-        restarted.preserve_queue_bookmark();
+        *lock(&restarted.listen_bookmark) = Some(restarted.listen_queue_bookmark());
         *lock(&restarted.page) = None;
         restarted.persist_queue();
         drop(restarted);
@@ -2266,6 +2294,15 @@ fn next_video_part(track: &Track, page: Option<&PageRef>) -> Option<u32> {
     (no < track.pages.unwrap_or(1)).then(|| no + 1)
 }
 
+#[derive(PartialEq, Eq)]
+struct PlaybackProgress {
+    token: LoadToken,
+    key: TrackKey,
+    cid: Option<u64>,
+    seconds: u64,
+}
+
+#[derive(Clone)]
 struct QueueBookmark {
     current: Option<(TrackKey, u64)>,
     page: Option<(TrackKey, PageRef)>,
@@ -2302,6 +2339,42 @@ struct PlaybackVolume {
     sleep_gain: f32,
 }
 
+type Recording = (TrackKey, Option<u64>);
+
+enum LyricLookup {
+    Pending(Vec<tokio::sync::oneshot::Sender<LyricDoc>>),
+    Cached {
+        doc: LyricDoc,
+        expires_at: Option<std::time::Instant>,
+    },
+}
+
+struct LyricTask {
+    engine: Arc<Engine>,
+    recording: Recording,
+    result: Option<(LyricDoc, bool)>,
+}
+
+impl Drop for LyricTask {
+    fn drop(&mut self) {
+        let mut cache = lock(&self.engine.lyrics_cache);
+        let Some(LyricLookup::Pending(waiters)) = cache.remove(&self.recording) else {
+            return;
+        };
+        let Some((doc, cacheable)) = self.result.take() else { return };
+        if cacheable {
+            let expires_at = doc.lines.is_empty().then(|| {
+                std::time::Instant::now() + std::time::Duration::from_secs(5 * 60)
+            });
+            cache.insert(self.recording.clone(), LyricLookup::Cached { doc: doc.clone(), expires_at });
+        }
+        drop(cache);
+        for waiter in waiters {
+            let _ = waiter.send(doc.clone());
+        }
+    }
+}
+
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
@@ -2313,7 +2386,9 @@ pub struct Engine {
     state: Mutex<PlayerState>,
     local_track: Mutex<Option<TrackKey>>,
     known: Mutex<HashMap<String, Track>>,
-    lyrics_cache: Mutex<HashMap<(TrackKey, Option<u64>), LyricDoc>>,
+    lyrics_cache: Mutex<HashMap<Recording, LyricLookup>>,
+    #[cfg(test)]
+    lyric_search_url: String,
     token: AtomicU64,
     /// 已经取到、但还没等到声卡首批样本的这一次加载。
     /// 音轨就绪前状态保持 loading，看门狗看到 `is_started()` 后才迁到 playing。
@@ -2321,6 +2396,7 @@ pub struct Engine {
     volume: Mutex<PlaybackVolume>,
     audio_profiles: Mutex<SeriesAudio>,
     pending_resume: Mutex<Option<(TrackKey, u64)>>,
+    stopped_resume: Mutex<Option<(TrackKey, u64)>>,
     listen_bookmark: Mutex<Option<QueueBookmark>>,
     /// 看模式下当前 P 的 cid。`detail.cid` 永远是第一 P，多 P 视频取音轨
     /// 必须换成用户正在看的那一 P，否则每一集放的都是 P1 的声音。
@@ -2339,6 +2415,7 @@ pub struct Engine {
     tickets: crate::tickets::Tickets,
     /// 引擎启动时刻，用来给进度事件打时间戳。
     started_at: std::time::Instant,
+    playback_started: Mutex<u64>,
     /// 最近一次 load、seek 或续播动作。看门狗在这之后留出缓冲，避免把
     /// 大跨度 seek 的解码停顿误判成网络卡死，然后重载回 0。
     last_transport_at: Mutex<std::time::Instant>,
@@ -2371,9 +2448,12 @@ impl Engine {
     }
 
     pub fn open(db_path: &Path) -> Result<Arc<Engine>, WireError> {
+        Self::open_with_source(db_path, Source::new()?)
+    }
+
+    fn open_with_source(db_path: &Path, source: Source) -> Result<Arc<Engine>, WireError> {
         let (library, database_backup) = Library::open_recovering(db_path)?;
         let audio_profiles = SeriesAudio::load(&library)?;
-        let source = Source::new()?;
         let cookie_file = db_path.with_file_name("cookies.json");
         load_cookies(&source, &cookie_file);
         let (events, _) = tokio::sync::broadcast::channel(256);
@@ -2388,11 +2468,14 @@ impl Engine {
             local_track: Mutex::new(None),
             known: Mutex::new(HashMap::new()),
             lyrics_cache: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            lyric_search_url: lyrics::LRCLIB_SEARCH_URL.to_owned(),
             token: AtomicU64::new(0),
             pending_prepared: Mutex::new(None),
             volume: Mutex::new(PlaybackVolume { level: 0.7, sleep_gain: 1.0 }),
             audio_profiles: Mutex::new(audio_profiles),
             pending_resume: Mutex::new(None),
+            stopped_resume: Mutex::new(None),
             listen_bookmark: Mutex::new(None),
             page: Mutex::new(None),
             repeat: Mutex::new("off".into()),
@@ -2412,6 +2495,7 @@ impl Engine {
             mode: Mutex::new(crate::wire::PlayMode::Listen),
             tickets: crate::tickets::Tickets::new(),
             started_at: std::time::Instant::now(),
+            playback_started: Mutex::default(),
             last_transport_at: Mutex::new(std::time::Instant::now()),
             preloaded_page: Mutex::new(None),
             watch_gate: WatchGate::default(),
@@ -2656,20 +2740,22 @@ impl Engine {
     fn begin_load(&self, track: &Track, local: bool) -> LoadToken {
         lock(&self.audio_profiles).select(track.key.as_opaque());
         *lock(&self.last_transport_at) = std::time::Instant::now();
-        *lock(&self.pending_prepared) = None;
+        let mut state = lock(&self.state);
         {
             let player = lock(&self.player);
-            // 换曲先停掉旧音轨并清零时钟。新流要等网络，期间 snapshot()
-            // 仍会读这个时钟；不清零就会短暂把上一条的位置挂到新视频上。
             player.stop();
             player.reset_clock();
         }
+        self.begin_playback_state(&mut state, track, local)
+    }
+
+    fn begin_playback_state(&self, state: &mut PlayerState, track: &Track, local: bool) -> LoadToken {
         let token = self.next_token();
-        {
-            let mut st = lock(&self.state);
-            *lock(&self.local_track) = local.then(|| track.key.clone());
-            *st = std::mem::replace(&mut *st, PlayerState::Idle).begin_load(token, track.key.clone());
-        }
+        *lock(&self.pending_prepared) = None;
+        *lock(&self.stopped_resume) = None;
+        *lock(&self.playback_started) = unix_time_ms() as u64 / 1000;
+        *lock(&self.local_track) = local.then(|| track.key.clone());
+        *state = std::mem::replace(state, PlayerState::Idle).begin_load(token, track.key.clone());
         token
     }
 
@@ -2697,7 +2783,7 @@ impl Engine {
             self.persist_queue();
             return Ok(snapshot);
         }
-        self.start_playback(&track, false, None, resume, false).await
+        self.start_playback(&track, None, resume, false).await
     }
 
     pub async fn play_queue_index(
@@ -2716,23 +2802,39 @@ impl Engine {
     async fn start_playback(
         self: &Arc<Self>,
         track: &Track,
-        paused: bool,
         watch_duration: Option<Millis>,
         history_resume: Option<HistoryResume>,
         backup_line: bool,
     ) -> Result<PlayerSnapshot, WireError> {
-        let key = &track.key;
-        self.discard_resume_for_other_track(Some(key));
+        let token = self.begin_online_playback(track);
+        let result = self.fetch_and_load(&track.key, token, history_resume.map(|r| r.page), backup_line).await;
+        self.finish_playback(track, token, watch_duration, history_resume, result)
+    }
+
+    fn begin_online_playback(&self, track: &Track) -> LoadToken {
+        self.discard_resume_for_other_track(Some(&track.key));
         let token = self.begin_load(track, false);
-        if paused {
-            lock(&self.player).pause();
-        }
         self.emit(AppEvent::Buffering {
             track: track.clone(),
-            position_ms: self.pending_resume_for(key).unwrap_or(0),
+            position_ms: self.pending_resume_for(&track.key).unwrap_or(0),
         });
+        token
+    }
 
-        match self.fetch_and_load(key, token, history_resume.map(|r| r.page), backup_line).await {
+    fn finish_playback(
+        self: &Arc<Self>,
+        track: &Track,
+        token: LoadToken,
+        watch_duration: Option<Millis>,
+        history_resume: Option<HistoryResume>,
+        result: Result<Prepared, WireError>,
+    ) -> Result<PlayerSnapshot, WireError> {
+        let key = &track.key;
+        let mut state = lock(&self.state);
+        if state.token() != Some(token) {
+            return Err(WireError::internal("加载已过期，用户点了别的"));
+        }
+        match result {
             Ok(prepared) => {
                 let resume = match history_resume {
                     Some(target) if self.active_page(key).is_some_and(|p| p.no == target.page) => target.position_ms,
@@ -2756,43 +2858,17 @@ impl Engine {
                 // 取流完成不等于声卡已经出声。状态先留在 loading，看门狗看到
                 // `Player::is_started()` 后才迁到 playing；否则首段等待期间
                 // 就会显示「正在播放」而位置一直是 0。
-                if paused {
-                    self.start_paused(token, prepared, bounded);
-                } else {
-                    *lock(&self.pending_prepared) = Some((token, prepared));
-                }
+                *lock(&self.pending_prepared) = Some((token, prepared));
+                drop(state);
 
-                // 开播就在后台把歌词取好：用户打开右栏时通常已经在了，
-                // 不用等 lrclib 那几秒。
-                {
-                    let engine = self.clone();
-                    let k = key.clone();
-                    tokio::spawn(async move {
-                        let _ = engine.lyrics_get(&k).await;
-                    });
-                }
-                self.emit(AppEvent::NowPlaying {
-                    track: track.clone(),
-                    index: {
-                        let queue = lock(&self.queue);
-                        queue.current()
-                            .filter(|entry| &entry.track.key == key)
-                            .and_then(|entry| queue.position_of(entry.id))
-                    },
-                });
+                self.announce_playback(track);
                 self.emit_state();
                 Ok(self.snapshot())
             }
             Err(err) => {
-                // 这一次打开已经被更晚的一次取代，状态归新的一次管。
-                // 这里如果照常置 faulted，会把用户真正在等的那次加载打成失败。
-                if !self.load_is_current(token) {
-                    return Err(err);
-                }
-                let mut st = lock(&self.state);
-                *st = std::mem::replace(&mut *st, PlayerState::Idle)
+                *state = std::mem::replace(&mut *state, PlayerState::Idle)
                     .fail(crate::state::Fault::Network(err.message().to_string()));
-                drop(st);
+                drop(state);
                 self.emit_state();
                 self.emit(AppEvent::Notice {
                     error: err.clone(),
@@ -2801,6 +2877,23 @@ impl Engine {
                 Err(err)
             }
         }
+    }
+
+    fn announce_playback(self: &Arc<Self>, track: &Track) {
+        let engine = self.clone();
+        let key = track.key.clone();
+        tokio::spawn(async move {
+            let _ = engine.lyrics_get(&key).await;
+        });
+        self.emit(AppEvent::NowPlaying {
+            track: track.clone(),
+            index: {
+                let queue = lock(&self.queue);
+                queue.current()
+                    .filter(|entry| entry.track.key == track.key)
+                    .and_then(|entry| queue.position_of(entry.id))
+            },
+        });
     }
 
     pub fn play_local(&self, key: &TrackKey) -> Result<PlayerSnapshot, WireError> {
@@ -2841,6 +2934,7 @@ impl Engine {
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         *lock(&self.page) = None;
+        let stopped_at = if resume { self.stopped_resume_for(key) } else { None };
         let token = self.begin_load(&track, true);
         if let Err(err) = self.load_media(Media::new(file), true) {
             let mut st = lock(&self.state);
@@ -2850,7 +2944,11 @@ impl Engine {
             self.emit_state();
             return Err(err);
         }
-        if resume {
+        if let Some(at) = stopped_at {
+            if at > 0 {
+                lock(&self.player).seek(at);
+            }
+        } else if resume {
             if let Some(saved) = self.library.history_position(key.as_opaque())? {
                 let duration = lock(&self.player).duration_ms();
                 let at = if duration > 0 {
@@ -2881,7 +2979,7 @@ impl Engine {
         let current = lock(&self.queue).current().map(|entry| entry.track.key.clone());
         let state = lock(&self.state).clone();
         if let Some(key) = current.filter(|key| state.track() == Some(key)) {
-            let position = self.position_for(&key, state.track());
+            let position = self.position_for(&key, &state);
             *lock(&self.pending_resume) = Some((key, position));
             self.persist_queue();
         }
@@ -2943,26 +3041,12 @@ impl Engine {
         resume_at_ms: Option<u64>,
         options: WatchOptions,
     ) -> Result<WatchView, WireError> {
-        self.persist_history_progress();
-        let generation = self.watch_gate.begin(key.as_opaque(), options.backup_line);
-        // 打开观看页就是「看」模式：底部音频条按模式隐藏，
-        // 不会出现「没在听却挂着一条音频」。
-        *lock(&self.mode) = crate::wire::PlayMode::Watch;
-        if options.preserve_listen_queue {
-            self.preserve_queue_bookmark();
-        }
+        let opening = self.watch_gate.begin(key.as_opaque(), options.backup_line);
         let detail = self.source.detail(key).await?;
-        // 详情查询可能跨越一次切视频。迟到的旧详情不能再改队列、分P、
-        // 续播点，更不能起播；否则用户已经看到 B，声音却被 A 抢走。
-        if !self.watch_gate.is_current(generation) {
+        if !opening.is_current() {
             return Err(WireError::internal("打开已过期，用户已经切走"));
         }
-        self.select_online_audio(&detail);
-        self.remember(&detail.track);
-        if !options.preserve_listen_queue {
-            self.restore_queue_bookmark();
-            self.select_listen_track(&detail.track);
-        }
+        self.persist_history_progress();
         let saved = self.watch_progress(&[key.as_opaque().to_owned()])?
             .remove(key.as_opaque())
             .unwrap_or_default();
@@ -2973,56 +3057,111 @@ impl Engine {
             self.library.history_resume(key.as_opaque())?,
             &saved,
         );
-        let page_cid = current.map(|p| p.cid);
-        if options.refresh_media {
-            self.discard_preloaded_page(key, page_cid.unwrap_or(detail.cid));
-        }
-        // 多 P 视频的总时长是整条投稿的 14 小时，不是当前这一 P 的时长。
-        // 进度条和 MPD 都必须用当前 P 的时长，否则切到 P2 还显示 14:10:58。
+        let cid = current.map_or(detail.cid, |page| page.cid);
         let duration = current
-            .filter(|p| p.duration_ms > 0)
-            .map(|p| Millis(p.duration_ms))
+            .filter(|page| page.duration_ms > 0)
+            .map(|page| Millis(page.duration_ms))
             .or(detail.track.duration)
-            .unwrap_or(Millis(0));
-        let page_no = current.map(|p| p.no).unwrap_or(1);
-        let continuing = options.continue_audio
-            && self.active_page(key).map(|p| p.cid) == page_cid
-            && {
-                let state = lock(&self.state);
-                state.track() == Some(key) && matches!(state.phase(), "loading" | "playing" | "paused")
-            };
-        *lock(&self.page) = current.map(|p| (key.clone(), p.clone()));
+            .unwrap_or(Millis::ZERO);
+        let page_no = current.map_or(1, |page| page.no);
         let resume_ms = if duration.0 > 0 { at.min(duration.0) } else { at };
-        if !continuing {
-            *lock(&self.pending_resume) = Some((key.clone(), resume_ms));
-            let engine = Arc::clone(self);
-            let track = detail.track.clone();
-            tokio::spawn(async move {
-                if engine.watch_gate.is_current(generation) {
-                    let _ = engine.start_playback(&track, options.paused, Some(duration), None, options.backup_line).await;
-                }
-            });
-        }
-        // 模式切到「看」这一步也要让界面知道：底部播放条、右栏歌词
-        // 都按模式决定是否出现，不给它们新快照就会停在「听」的旧状态。
-        self.emit_state();
         let cached = lock(&self.preloaded_page).as_ref()
-            .filter(|page| page.matches(key, page_cid.unwrap_or(detail.cid)))
-            .map(|page| page.video.clone());
-        let video = match cached {
-            Some(tracks) => tracks,
-            None => self.source.dash_video_at(key, page_cid).await?,
+            .filter(|page| !options.refresh_media && page.matches(key, cid))
+            .map(|page| (page.video.clone(), page.audio.clone(), page.audio_prefix.clone()));
+        let (video, audio, prefix) = match cached {
+            Some(streams) => streams,
+            None => {
+                let (video, audio) = self.source.page_streams(key, cid).await?;
+                (video, audio, None)
+            }
         };
         let backup = bilimusic_bili::dash::backup_tracks(&video);
         let has_backup = !backup.is_empty();
         let on_backup = options.backup_line && has_backup;
         let video = if on_backup { backup } else { video };
-        let origin = proxy_origin.trim_end_matches('/').to_string();
-        let local = |payload| format!("{origin}/m/{}", self.tickets.mint_payload(payload, Some(generation)));
-        let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
-            local(crate::tickets::Payload::Url(url.to_owned()))
-        });
-        let manifest_url = local(crate::tickets::Payload::Doc(mpd));
+        let continuing = if options.continue_audio && self.active_page(key).as_ref().map(|page| page.cid) == current.map(|page| page.cid) {
+            let state = lock(&self.state);
+            match &*state {
+                PlayerState::Loading { token, track }
+                | PlayerState::Playing { token, track, .. }
+                | PlayerState::Paused { token, track, .. } if track == key => Some(*token),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if !opening.is_current() {
+            return Err(WireError::internal("打开已过期，用户已经切走"));
+        }
+        let prepared = if continuing.is_none() {
+            let quality = audio.quality;
+            let media = self.open_online_audio(audio, prefix, options.backup_line).await?;
+            let engine = Arc::clone(self);
+            let audio = tokio::task::spawn_blocking(move || {
+                let audio = PreparedAudio::open(media, resume_ms)?;
+                lock(&engine.player).connect_output()?;
+                Ok::<_, AudioError>(audio)
+            })
+            .await
+            .map_err(|error| WireError::internal(error.to_string()))?
+            .map_err(|error| WireError::internal(error.to_string()))?;
+            Some((audio, Prepared { quality, duration }))
+        } else {
+            None
+        };
+
+        let resume_ms = prepared.as_ref().map_or(resume_ms, |(audio, _)| audio.position_ms());
+        let origin = proxy_origin.trim_end_matches('/');
+        let manifest_url = opening.commit(|| {
+            let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
+            let mut state = lock(&self.state);
+            let audio = if let Some((audio, prepared)) = prepared {
+                lock(&self.player).load_prepared(audio, options.paused)
+                    .map_err(|error| WireError::internal(error.to_string()))?;
+                Some(prepared)
+            } else {
+                if state.token() != continuing
+                    || !matches!(*state, PlayerState::Loading { .. } | PlayerState::Playing { .. } | PlayerState::Paused { .. })
+                {
+                    return Err(WireError::internal("原音轨已停止，请重试"));
+                }
+                None
+            };
+            if options.refresh_media {
+                self.discard_preloaded_page(key, cid);
+            }
+            if let Some(bookmark) = bookmark {
+                lock(&self.listen_bookmark).get_or_insert(bookmark);
+            } else {
+                self.restore_queue_bookmark();
+                self.select_listen_track(&detail.track);
+            }
+            self.select_online_audio(&detail);
+            self.remember(&detail.track);
+            *lock(&self.mode) = crate::wire::PlayMode::Watch;
+            *lock(&self.page) = current.map(|page| (key.clone(), page.clone()));
+            if let Some(prepared) = audio {
+                lock(&self.audio_profiles).current().apply(&lock(&self.player));
+                *lock(&self.last_transport_at) = std::time::Instant::now();
+                *lock(&self.pending_resume) = (!options.paused).then(|| (key.clone(), resume_ms));
+                let token = self.begin_playback_state(&mut state, &detail.track, false);
+                if options.paused {
+                    self.start_paused(&mut state, key, token, prepared, resume_ms);
+                } else {
+                    *lock(&self.pending_prepared) = Some((token, prepared));
+                    self.emit(AppEvent::Buffering { track: detail.track.clone(), position_ms: resume_ms });
+                }
+                self.announce_playback(&detail.track);
+            }
+
+            let local = |payload| format!("{origin}/m/{}", self.tickets.mint_payload(payload, Some(opening.generation)));
+            let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
+                local(crate::tickets::Payload::Url(url.to_owned()))
+            });
+            Ok(local(crate::tickets::Payload::Doc(mpd)))
+        })?;
+
+        self.emit_state();
         let qualities = crate::dash_bridge::quality_list(&video);
         Ok(WatchView {
             key: key.as_opaque().to_string(),
@@ -3080,19 +3219,13 @@ impl Engine {
         }
     }
 
-    fn preserve_queue_bookmark(&self) {
-        let mut session = lock(&self.listen_bookmark);
-        session.get_or_insert_with(|| {
-            let key = lock(&self.queue).current().map(|entry| entry.track.key.clone());
-            let current = key.map(|key| {
-                let at = self.listen_queue_position(&key);
-                (key, at)
-            });
-            QueueBookmark {
-                current,
-                page: lock(&self.page).clone(),
-            }
+    fn listen_queue_bookmark(&self) -> QueueBookmark {
+        let key = lock(&self.queue).current().map(|entry| entry.track.key.clone());
+        let current = key.map(|key| {
+            let at = self.listen_queue_position(&key);
+            (key, at)
         });
+        QueueBookmark { current, page: lock(&self.page).clone() }
     }
 
     fn restore_queue_bookmark(&self) -> bool {
@@ -3115,36 +3248,29 @@ impl Engine {
     /// `key` 是离开时那一页的视频。换片时旧页面先卸载、新页面随后开播，
     /// 两个调用都在异步路上；按 key 比对，旧页面的清理不会把新视频掐掉。
     pub fn close_watch(&self, key: Option<&TrackKey>) -> PlayerSnapshot {
-        if *lock(&self.mode) != crate::wire::PlayMode::Watch {
+        let mut gate = lock(&self.watch_gate.state);
+        gate.pending.take_if(|open| key.is_none_or(|key| open.key == key.as_opaque()));
+        if *lock(&self.mode) != crate::wire::PlayMode::Watch
+            || gate.active.take_if(|open| key.is_none_or(|key| open.key == key.as_opaque())).is_none()
+        {
             return self.snapshot();
         }
-        let closing_current = key.map_or(true, |key| self.watch_gate.is_key(key.as_opaque()));
-        if let Some(key) = key {
-            // 旧页面的 cleanup 可能晚于新页面的打开到达。只取消自己那一代，
-            // 不能把后来页面或用户主动播放的声音停掉。
-            if closing_current {
-                self.watch_gate.cancel_for(key.as_opaque());
-            } else {
-                // 新页面还没真正起播时，旧音轨仍可能是这一条；让它停下，
-                // 但不要动新页面那一代的打开。
-                let current = self.snapshot().track.map(|t| t.key);
-                if current.as_ref() != Some(key) {
-                    return self.snapshot();
-                }
-            }
-        } else {
-            self.watch_gate.cancel();
-        }
+        lock(&self.player).pause();
+        let snapshot = self.snapshot();
         self.persist_history_progress();
+        let restore = self.restore_queue_bookmark();
+        let mut state = lock(&self.state);
         *lock(&self.pending_prepared) = None;
         lock(&self.player).stop();
-        if closing_current && self.restore_queue_bookmark() {
-            *lock(&self.state) = PlayerState::Idle;
+        *state = if restore {
             *lock(&self.mode) = crate::wire::PlayMode::Listen;
+            *lock(&self.stopped_resume) = None;
+            PlayerState::Idle
         } else {
-            let mut st = lock(&self.state);
-            *st = std::mem::replace(&mut *st, PlayerState::Idle).stopped();
-        }
+            self.stopped_state(&mut state, &snapshot)
+        };
+        drop(state);
+        drop(gate);
         self.emit_state();
         self.snapshot()
     }
@@ -3187,6 +3313,7 @@ impl Engine {
                 self.persist_queue();
             }
         }
+        self.watch_gate.cancel();
         *lock(&self.mode) = mode;
 
         // 要听哪一条：调用方给了就用它，否则用队列当前项。
@@ -3200,7 +3327,7 @@ impl Engine {
             (Some(t), Some(l)) => t != l,
             (Some(_), None) => true,
             (None, _) => false,
-        } || matches!(lock(&self.state).phase(), "idle" | "faulted" | "ended");
+        } || matches!(lock(&self.state).phase(), "idle" | "faulted" | "ended" | "stopped");
 
         if needs_load {
             let Some(t) = target else {
@@ -3230,7 +3357,7 @@ impl Engine {
         played_secs: u64,
         start_ts: u64,
     ) -> Result<(), WireError> {
-        Ok(self.source.report_progress(key, played_secs, start_ts).await?)
+        Ok(self.source.report_progress(key, self.active_page(key).map(|page| page.cid), played_secs, start_ts).await?)
     }
 
     /// UP 主投稿。`order`：pubdate 最新、click 最多播放、stow 最多收藏。
@@ -3525,7 +3652,7 @@ impl Engine {
     pub fn redeem_stream(&self, handle: &str) -> Option<crate::tickets::Payload> {
         let watch = if *lock(&self.mode) == crate::wire::PlayMode::Watch {
             let gate = lock(&self.watch_gate.state);
-            gate.key.as_ref().map(|_| gate.generation)
+            gate.active.as_ref().map(|session| session.generation)
         } else {
             None
         };
@@ -3572,41 +3699,55 @@ impl Engine {
                 (best, None)
             }
         };
-        let (url, prefix) = match best.backup.filter(|_| backup_line) {
-            Some(url) => (url, None),
-            None => (best.url, prefix),
-        };
-        let headers = self.source.stream_headers();
-        let media = tokio::task::spawn_blocking(move || RemoteMedia::open_with_prefix(url, headers, prefix))
-            .await
-            .map_err(|e| WireError::internal(e.to_string()))?
-            .map_err(WireError::internal)?;
-        // 加载是会过期的动作。解析 URL、连 CDN 都要几百毫秒，这期间用户可能
-        // 已经点了另一首；不判就 load 的话，扬声器会放 A 而状态说当前是 B。
-        // 实测这个错只影响听感、不影响测试，所以一直没被发现。
-        if !self.load_is_current(token) {
-            return Err(WireError::internal("加载已过期，用户点了别的"));
-        }
-        self.select_online_audio(&detail);
-        self.load_media(Media::new(media), false)?;
-        // load 之后再过一次：spawn_blocking 期间仍可能有新的打开插进来。
-        // 这一拍已经写了写指针，用 stop 把声卡停住，别让旧音轨继续发声。
-        if !self.load_is_current(token) {
-            lock(&self.player).stop();
-            return Err(WireError::internal("加载已过期，用户点了别的"));
-        }
-        let page = detail.pages.into_iter().find(|p| p.cid == detail.cid);
+        let page = detail.pages.iter().find(|page| page.cid == detail.cid).cloned();
         let duration = page.as_ref()
-            .filter(|p| p.duration_ms > 0)
-            .map(|p| Millis(p.duration_ms))
+            .filter(|page| page.duration_ms > 0)
+            .map(|page| Millis(page.duration_ms))
             .or(detail.track.duration)
             .unwrap_or(Millis::ZERO);
-        *lock(&self.page) = page.map(|p| (key.clone(), p));
-        let quality: Quality = best.quality;
-        Ok(Prepared {
-            quality,
-            duration,
+        let prepared = self.load_online_audio((best, prefix), token, backup_line, duration, Some(&detail)).await?;
+        let state = lock(&self.state);
+        if state.token() == Some(token) {
+            *lock(&self.page) = page.map(|page| (key.clone(), page));
+        }
+        Ok(prepared)
+    }
+
+    async fn load_online_audio(
+        &self,
+        (stream, prefix): (AudioStream, Option<MediaPrefix>),
+        token: LoadToken,
+        backup_line: bool,
+        duration: Millis,
+        detail: Option<&bilimusic_bili::TrackDetail>,
+    ) -> Result<Prepared, WireError> {
+        let quality = stream.quality;
+        let media = self.open_online_audio(stream, prefix, backup_line).await?;
+        let state = lock(&self.state);
+        if state.token() != Some(token) {
+            return Err(WireError::internal("加载已过期，用户点了别的"));
+        }
+        if let Some(detail) = detail {
+            self.select_online_audio(detail);
+        }
+        self.load_media(media, false)?;
+        Ok(Prepared { quality, duration })
+    }
+
+    async fn open_online_audio(
+        &self, stream: AudioStream, prefix: Option<MediaPrefix>, backup_line: bool,
+    ) -> Result<Media, WireError> {
+        let (url, prefix) = match stream.backup.filter(|_| backup_line) {
+            Some(url) => (url, None),
+            None => (stream.url, prefix),
+        };
+        let headers = self.source.stream_headers();
+        tokio::task::spawn_blocking(move || {
+            RemoteMedia::open_with_prefix(url, headers, prefix).map(Media::new)
         })
+        .await
+        .map_err(|error| WireError::internal(error.to_string()))?
+        .map_err(WireError::internal)
     }
 
     fn select_online_audio(&self, detail: &bilimusic_bili::TrackDetail) {
@@ -3694,8 +3835,8 @@ impl Engine {
     pub async fn toggle_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
         let watching = *lock(&self.mode) == crate::wire::PlayMode::Watch;
         let (phase, failed, refresh_watch) = {
-            let state = lock(&self.state);
-            let failed = match &*state {
+            let state = lock(&self.state).clone();
+            let failed = match &state {
                 PlayerState::Faulted { track, .. } => Some(track.clone()),
                 _ => None,
             };
@@ -3708,12 +3849,21 @@ impl Engine {
         if phase == "ended" {
             return self.replay().await;
         }
+        if phase == "stopped" {
+            let snapshot = self.snapshot();
+            if let Some(track) = snapshot.track.as_ref() {
+                if snapshot.local {
+                    return self.start_local(&track.key, true);
+                }
+                return self.refresh_online_audio(snapshot).await;
+            }
+        }
         if let Some(key) = failed {
             if self.is_local_track(&key) {
                 return self.start_local(&key, true);
             }
             let track = self.track_of(&key)?;
-            return self.start_playback(&track, false, None, None, false).await;
+            return self.start_playback(&track, None, None, false).await;
         }
         // 先取出 key 再 await：MutexGuard 不能跨 await 存活。
         let idle_key = if phase == "idle" {
@@ -3800,6 +3950,29 @@ impl Engine {
             self.emit_state();
         }
         self.snapshot()
+    }
+
+    pub fn stop(&self) -> PlayerSnapshot {
+        let mut gate = lock(&self.watch_gate.state);
+        gate.pending = None;
+        lock(&self.player).pause();
+        self.persist_history_progress();
+        let snapshot = self.snapshot();
+        {
+            let mut state = lock(&self.state);
+            *lock(&self.pending_prepared) = None;
+            lock(&self.player).stop();
+            *state = self.stopped_state(&mut state, &snapshot);
+        }
+        drop(gate);
+        self.persist_queue();
+        self.emit_state();
+        self.snapshot()
+    }
+
+    fn stopped_state(&self, state: &mut PlayerState, snapshot: &PlayerSnapshot) -> PlayerState {
+        *lock(&self.stopped_resume) = state.track().cloned().map(|key| (key, snapshot.position_ms));
+        std::mem::replace(state, PlayerState::Idle).stopped(snapshot.duration_ms)
     }
 
     fn watch_autoplay_for(&self, key: &TrackKey) -> Option<crate::state::WatchAutoplay> {
@@ -3900,14 +4073,14 @@ impl Engine {
     }
 
     fn request_seek(&self, position_ms: u64) -> Result<Option<DecoderSeek>, WireError> {
-        let state = lock(&self.state).clone();
-        if matches!(state, PlayerState::Stopped { .. } | PlayerState::Faulted { .. }) {
+        let state = lock(&self.state);
+        if matches!(*state, PlayerState::Faulted { .. }) {
             return Err(WireError::internal("音轨没有打开"));
         }
         *lock(&self.last_transport_at) = std::time::Instant::now();
         let track = self.snapshot_track(&state);
         let local = lock(&self.local_track).is_some();
-        let duration = self.playback_duration(track.as_ref(), local);
+        let duration = self.playback_duration(&state, track.as_ref(), local);
         // 分片标记的总时长可能比最后一帧稍晚，右端保留一秒交给解码器自然播完。
         let target = if local && duration > 0 {
             position_ms.min(duration - 1)
@@ -3916,7 +4089,17 @@ impl Engine {
         } else {
             position_ms
         };
-        if !local && matches!(state, PlayerState::Idle | PlayerState::Loading { .. }) {
+        if let PlayerState::Stopped { track, .. } = &*state {
+            let key = track.clone();
+            *lock(&self.stopped_resume) = Some((key.clone(), target));
+            drop(state);
+            let page = self.active_page(&key).map(|page| (page.no, page.duration_ms));
+            let _ = self.library.set_history_position(key.as_opaque(), target, page);
+            self.persist_queue();
+            return Ok(None);
+        }
+        if !local && matches!(*state, PlayerState::Idle | PlayerState::Loading { .. }) {
+            drop(state);
             if let Some(track) = track {
                 *lock(&self.pending_resume) = Some((track.key, target));
                 lock(&self.player).seek(target);
@@ -3928,7 +4111,7 @@ impl Engine {
         Ok(Some(DecoderSeek {
             receipt: lock(&self.player).seek_with_receipt(target),
             token,
-            restart: matches!(state, PlayerState::Ended { .. }),
+            restart: matches!(*state, PlayerState::Ended { .. }),
         }))
     }
 
@@ -3943,7 +4126,7 @@ impl Engine {
         let track = self.snapshot().track;
         let Some(track) = track else { return Ok(self.snapshot()) };
         *lock(&self.pending_resume) = None;
-        let snapshot = self.start_playback(&track, false, None, None, false).await?;
+        let snapshot = self.start_playback(&track, None, None, false).await?;
         let _ = self.library.set_history_position(track.key.as_opaque(), 0, self.active_page(&track.key).map(|p| (p.no, p.duration_ms)));
         Ok(snapshot)
     }
@@ -4065,8 +4248,9 @@ impl Engine {
         let mut track = self.snapshot_track(&state);
         let position_ms = track
             .as_ref()
-            .map_or(0, |track| self.position_for(&track.key, state.track()));
+            .map_or(0, |track| self.position_for(&track.key, &state));
         let local = lock(&self.local_track).is_some();
+        let duration_ms = self.playback_duration(&state, track.as_ref(), local);
         let quality = state.prepared().filter(|_| !local).map(|p| p.quality.kbps());
         if local {
             if let Some(track) = track.as_mut() {
@@ -4076,7 +4260,7 @@ impl Engine {
         PlayerSnapshot {
             page: track.as_ref().and_then(|t| self.active_page(&t.key)),
             phase: state.phase().to_string(),
-            duration_ms: self.playback_duration(track.as_ref(), local),
+            duration_ms,
             track,
             local,
             position_ms,
@@ -4092,7 +4276,12 @@ impl Engine {
         }
     }
 
-    fn playback_duration(&self, track: Option<&Track>, local: bool) -> u64 {
+    fn playback_duration(&self, state: &PlayerState, track: Option<&Track>, local: bool) -> u64 {
+        if let PlayerState::Stopped { duration_ms, .. } = state {
+            if *duration_ms > 0 {
+                return *duration_ms;
+            }
+        }
         if local {
             let decoded_duration = lock(&self.player).duration_ms();
             if decoded_duration > 0 {
@@ -4129,10 +4318,20 @@ impl Engine {
             .map(|(_, at)| *at)
     }
 
-    fn position_for(&self, key: &TrackKey, state_track: Option<&TrackKey>) -> u64 {
+    fn stopped_resume_for(&self, key: &TrackKey) -> Option<u64> {
+        lock(&self.stopped_resume)
+            .as_ref()
+            .filter(|(track, _)| track == key)
+            .map(|(_, at)| *at)
+    }
+
+    fn position_for(&self, key: &TrackKey, state: &PlayerState) -> u64 {
+        if matches!(state, PlayerState::Stopped { track, .. } if track == key) {
+            return self.stopped_resume_for(key).unwrap_or(0);
+        }
         if let Some(at) = self.pending_resume_for(key).filter(|_| !self.is_local_track(key)) {
             at
-        } else if state_track == Some(key) {
+        } else if state.track() == Some(key) {
             lock(&self.player).clock().position_ms()
         } else {
             0
@@ -4171,36 +4370,45 @@ impl Engine {
         std::thread::Builder::new()
             .name("bilimusic-progress-report".into())
             .spawn(move || {
-                let mut last_secs = u64::MAX;
-                let started = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
+                let mut last = None;
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(20));
-                    let snapshot = engine.snapshot();
-                    if snapshot.phase != "playing" {
-                        continue;
-                    }
-                    let secs = snapshot.position_ms / 1000;
-                    if secs == last_secs || secs == 0 {
-                        continue;
-                    }
-                    let Some(track) = snapshot.track else { continue };
-                    if engine.is_local_track(&track.key) {
-                        continue;
-                    }
-                    last_secs = secs;
-                    // 失败只记一条追迹，不重试也不打扰用户
-                    let result = rt.block_on(engine.source.report_progress(&track.key, secs, started));
-                    if result.is_err() {
-                        if std::env::var_os("BILIMUSIC_AUDIO_TRACE").is_some() {
-                            eprintln!("[progress] 上报失败（不影响播放）");
-                        }
+                    if rt.block_on(engine.report_playback_progress(&mut last)).is_err()
+                        && std::env::var_os("BILIMUSIC_AUDIO_TRACE").is_some()
+                    {
+                        eprintln!("[progress] 上报失败（不影响播放）");
                     }
                 }
             })
             .ok();
+    }
+
+    async fn report_playback_progress(
+        &self,
+        last: &mut Option<PlaybackProgress>,
+    ) -> Result<(), WireError> {
+        let (progress, started) = {
+            let state = lock(&self.state);
+            let PlayerState::Playing { track, token, .. } = &*state else {
+                return Ok(());
+            };
+            if self.is_local_track(track) {
+                return Ok(());
+            }
+            let progress = PlaybackProgress {
+                cid: self.active_page(track).map(|page| page.cid),
+                seconds: self.position_for(track, &state) / 1000,
+                key: track.clone(),
+                token: *token,
+            };
+            (progress, *lock(&self.playback_started))
+        };
+        if progress.seconds == 0 || last.as_ref() == Some(&progress) {
+            return Ok(());
+        }
+        self.source.report_progress(&progress.key, progress.cid, progress.seconds, started).await?;
+        *last = Some(progress);
+        Ok(())
     }
 
     /// cookie 变了就写盘。
@@ -4293,7 +4501,6 @@ impl Engine {
         *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
         let next = self.start_playback(
             &track,
-            false,
             line.map(|_| Millis(snapshot.duration_ms)),
             None,
             line.unwrap_or(false),
@@ -4475,15 +4682,11 @@ impl Engine {
         true
     }
 
-    fn start_paused(&self, token: LoadToken, prepared: Prepared, at: u64) {
-        let mut state = lock(&self.state);
-        let key = match &*state {
-            PlayerState::Loading { token: current, track } if *current == token => track.clone(),
-            _ => return,
-        };
-        *state = std::mem::replace(&mut *state, PlayerState::Idle).stream_ready(token, prepared).pause();
-        drop(state);
-        self.record_history_start(&key, at);
+    fn start_paused(
+        &self, state: &mut PlayerState, key: &TrackKey, token: LoadToken, prepared: Prepared, at: u64,
+    ) {
+        *state = std::mem::replace(state, PlayerState::Idle).stream_ready(token, prepared).pause();
+        self.record_history_start(key, at);
     }
 
     fn record_history_start(&self, key: &TrackKey, at: u64) {
@@ -4529,8 +4732,9 @@ impl Engine {
             let current = queue.current().map(|entry| entry.track.key.clone());
             (queue.items(), queue.index(), current, queue.offline_flags())
         };
+        let bookmark = lock(&self.listen_bookmark).clone();
         let (position_ms, page) = current.as_ref().map_or((0, None), |key| {
-            if let Some(bookmark) = lock(&self.listen_bookmark).as_ref() {
+            if let Some(bookmark) = &bookmark {
                 let at = bookmark.current.as_ref()
                     .filter(|(current, _)| current == key)
                     .map_or(0, |(_, at)| *at);
@@ -4557,12 +4761,9 @@ impl Engine {
     }
 
     fn listen_queue_position(&self, key: &TrackKey) -> u64 {
-        if lock(&self.local_track).is_some() {
-            lock(&self.player).clock().position_ms()
-        } else {
-            let state_track = lock(&self.state).track().cloned();
-            self.position_for(key, state_track.as_ref())
-        }
+        let state = lock(&self.state).clone();
+        let local = lock(&self.local_track).clone();
+        self.position_for(local.as_ref().unwrap_or(key), &state)
     }
 
     /// 启动时恢复上次的队列，缺的曲目在后台慢慢补齐。
@@ -5260,54 +5461,75 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn lyrics_get(&self, key: &TrackKey) -> Result<LyricDoc, WireError> {
-        let mut track = self.track_of(key)?;
+    pub async fn lyrics_get(self: &Arc<Self>, key: &TrackKey) -> Result<LyricDoc, WireError> {
+        let track = self.track_of(key)?;
         if self.is_local_track(key) {
             return Ok(lyrics::from_local(&track).unwrap_or_else(LyricDoc::empty));
         }
         let page = self.active_page(key);
-        let cid = page.as_ref().map(|page| page.cid);
-        let recording = (key.clone(), cid);
-        if let Some(doc) = lock(&self.lyrics_cache).get(&recording).cloned() {
-            return Ok(doc);
-        }
-        if let Some(page) = page {
-            if page.duration_ms > 0 {
-                track.duration = Some(Millis(page.duration_ms));
-            }
-            if track.pages.unwrap_or(1) > 1 && !page.title.is_empty() {
-                track.title = page.title;
-            }
-        }
-        // 本地 lrc 优先（用户自己放的更准）；没有就同时打 lrclib 和 B 站字幕。
-        //
-        // 早先是串行三级：lrclib 落空要等满它的超时，再去请求字幕，实测一首歌
-        // 要 9 秒才出词。两路并发之后最坏只等较慢的那一路。
-        let doc = match lyrics::from_local(&track) {
-            Some(doc) => doc,
-            None => {
-                let (lr, sub) = tokio::join!(
-                    lyrics::from_lrclib(&self.http, &track),
-                    self.source.subtitle_cues(key, cid, None)
-                );
-                match lr {
-                    Some(doc) => doc,
-                    None => match sub {
-                        Ok(lines) if !lines.is_empty() => LyricDoc {
-                            synced: true,
-                            source: "bilibili-subtitle".into(),
-                            lines: lines
-                                .into_iter()
-                                .map(|cue| crate::lyrics::LyricLine { at_ms: cue.at_ms, text: cue.text })
-                                .collect(),
-                        },
-                        _ => LyricDoc::empty(),
-                    },
+        let recording = (key.clone(), page.as_ref().map(|page| page.cid));
+        let (send, result) = tokio::sync::oneshot::channel();
+        {
+            let mut cache = lock(&self.lyrics_cache);
+            match cache.get_mut(&recording) {
+                Some(LyricLookup::Cached { doc, expires_at })
+                    if expires_at.is_none_or(|at| std::time::Instant::now() < at) => {
+                        return Ok(doc.clone());
+                    }
+                Some(LyricLookup::Pending(waiters)) => waiters.push(send),
+                _ => {
+                    cache.insert(recording.clone(), LyricLookup::Pending(vec![send]));
+                    self.spawn_lyric_lookup(recording, track, page);
                 }
             }
-        };
-        lock(&self.lyrics_cache).insert(recording, doc.clone());
-        Ok(doc)
+        }
+        result.await.map_err(|error| WireError::internal(error.to_string()))
+    }
+
+    fn spawn_lyric_lookup(
+        self: &Arc<Self>, recording: Recording, mut track: Track, page: Option<PageRef>,
+    ) -> tokio::task::JoinHandle<()> {
+        let task = LyricTask { engine: Arc::clone(self), recording, result: None };
+        tokio::spawn(async move {
+            let mut task = task;
+            if let Some(page) = page {
+                if page.duration_ms > 0 {
+                    track.duration = Some(Millis(page.duration_ms));
+                }
+                if track.pages.unwrap_or(1) > 1 && !page.title.is_empty() {
+                    track.title = page.title;
+                }
+            }
+            task.result = Some(task.engine.find_lyrics(&task.recording, &track).await);
+        })
+    }
+
+    async fn find_lyrics(&self, recording: &Recording, track: &Track) -> (LyricDoc, bool) {
+        match lyrics::from_local(track) {
+            Some(doc) => (doc, true),
+            None => {
+                #[cfg(not(test))]
+                let search_url = lyrics::LRCLIB_SEARCH_URL;
+                #[cfg(test)]
+                let search_url = &self.lyric_search_url;
+                let (lyrics, subtitles) = tokio::join!(
+                    lyrics::from_lrclib(&self.http, search_url, track),
+                    self.source.subtitle_cues(&recording.0, recording.1, None)
+                );
+                match (lyrics, subtitles) {
+                    (Ok(Some(doc)), _) => (doc, true),
+                    (_, Ok(lines)) if !lines.is_empty() => (LyricDoc {
+                        synced: true,
+                        source: "bilibili-subtitle".into(),
+                        lines: lines.into_iter()
+                            .map(|cue| lyrics::LyricLine { at_ms: cue.at_ms, text: cue.text })
+                            .collect(),
+                    }, true),
+                    (Ok(None), Ok(_)) => (LyricDoc::empty(), true),
+                    _ => (LyricDoc::empty(), false),
+                }
+            }
+        }
     }
 
     pub fn auth(&self) -> AuthSnapshot {
@@ -5370,6 +5592,9 @@ impl Engine {
     ) -> Result<Vec<u32>, WireError> {
         if self.is_local_track(key) {
             return Ok(Vec::new());
+        }
+        if let Some(page) = self.active_page(key).filter(|page| page.duration_ms > 0 && cid.is_none_or(|cid| cid == page.cid)) {
+            return Ok(self.source.danmaku_heat_at(page.cid, buckets, page.duration_ms).await?);
         }
         Ok(self.source.danmaku_heat(key, buckets, cid).await?)
     }
@@ -5482,7 +5707,7 @@ impl Engine {
         let mut failed = Vec::new();
         for follow in &mut follows {
             let key = TrackKey::from_provider(follow.anchor_key.clone());
-            match self.source.detail(&key).await {
+            match self.source.refresh_detail(&key).await {
                 Ok(detail) => {
                     if let Some(season) = season_view(detail.season.as_ref(), &key) {
                         if crate::season_follow::refresh(follow, &season, now) {
@@ -5521,7 +5746,7 @@ impl Engine {
             .position(|follow| follow.id == id)
             .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
         let key = TrackKey::from_provider(follows[index].anchor_key.clone());
-        let season = match self.source.detail(&key).await {
+        let season = match self.source.refresh_detail(&key).await {
             Ok(detail) => season_view(detail.season.as_ref(), &key),
             Err(error) => {
                 eprintln!("合集 {id} 目录刷新失败，使用本地快照：{error}");
@@ -5784,6 +6009,12 @@ impl Engine {
         Ok(())
     }
 
+    pub fn download_path(&self, key: &str) -> Option<String> {
+        lock(&self.downloads).iter()
+            .find(|download| download.key == key)
+            .and_then(|download| download.path.clone())
+    }
+
     pub fn downloads(&self) -> Vec<DownloadView> {
         let mut views = lock(&self.downloads).clone();
         for view in &mut views {
@@ -5795,6 +6026,13 @@ impl Engine {
     /// 启动时把上次的下载记录装回来。文件已经不在的完成项标成 missing，
     /// 上次没跑完的任务标成 failed，两者都能从界面重新发起。
     fn restore_downloads(&self) {
+        self.restore_downloads_in(&downloads_dir());
+    }
+
+    fn restore_downloads_in(&self, dir: &Path) {
+        if let Err(error) = self.library.migrate_legacy_downloads(|| legacy_downloads(dir)) {
+            eprintln!("导入旧下载记录失败：{error}");
+        }
         let records = match self.read_downloads() {
             Ok(records) => records,
             Err(e) => {
@@ -5802,11 +6040,6 @@ impl Engine {
                 return;
             }
         };
-        if records.is_empty() {
-            self.rebuild_downloads_from_disk();
-            return;
-        }
-
         let mut views = Vec::with_capacity(records.len());
         for record in &records {
             if record.state != "done" && record.state != "failed" {
@@ -5837,48 +6070,6 @@ impl Engine {
             return self.library.downloads();
         }
         Ok(records)
-    }
-
-    /// 老版本从没写过下载记录。yt-dlp 的落盘文件名带着 `[BVxxx]`，据此把
-    /// 文件认回来；认出来的记录要落库，否则用户删掉的下次启动又会出现。
-    fn rebuild_downloads_from_disk(&self) {
-        let Ok(entries) = std::fs::read_dir(downloads_dir()) else {
-            return;
-        };
-        let mut views: Vec<DownloadView> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some((key, fallback_title)) = download_key_of(&path) else {
-                continue;
-            };
-            if views.iter().any(|view| view.key == key) {
-                continue;
-            }
-            let track_key = TrackKey::from_provider(key.clone());
-            let (title, cover) = self
-                .library
-                .track_by_key(&track_key)
-                .ok()
-                .flatten()
-                .map(|track| (track.title, track.cover))
-                .unwrap_or((fallback_title, None));
-            let path_text = path.to_string_lossy().to_string();
-            let _ = self.library.adopt_download(&track_key, &title, &path_text);
-            views.push(DownloadView {
-                key,
-                title,
-                cover,
-                state: "done".into(),
-                progress: 1.0,
-                path: Some(path_text),
-                error: None,
-            });
-        }
-        views.sort_by(|a, b| a.path.cmp(&b.path));
-        *lock(&self.downloads) = views;
     }
 
     /// 用 yt-dlp 把一首歌落到本地。任务在后台跑，进度靠事件与轮询列表两种方式看。
@@ -6594,6 +6785,26 @@ fn canonical_download_key(key: &str) -> &str {
 
 /// yt-dlp 的 `-o` 模板是「标题 [id].扩展名」。只认这种文件名，
 /// 半截的 .part 与目录里的其它文件不碰。
+fn legacy_downloads(dir: &Path) -> std::io::Result<Vec<(TrackKey, String, String)>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths = entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort();
+    let mut known = HashSet::new();
+    let mut downloads = Vec::new();
+    for path in paths.into_iter().filter(|path| path.is_file()) {
+        if let Some((key, title)) = download_key_of(&path) {
+            if known.insert(key.clone()) {
+                downloads.push((TrackKey::from_provider(key), title, path.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    Ok(downloads)
+}
+
 fn download_key_of(path: &std::path::Path) -> Option<(String, String)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !AUDIO_EXTS.contains(&ext.as_str()) {

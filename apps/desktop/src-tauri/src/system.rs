@@ -73,26 +73,23 @@ mod windows {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
-    let command = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(command)
-        .arg(target)
-        .spawn()
-        .map(|_| ())
+    wait_for_launcher(std::process::Command::new("open").arg(target))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut child = std::process::Command::new("xdg-open").arg(target).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
-    std::process::Command::new("open")
-        .arg("-R")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
+    wait_for_launcher(std::process::Command::new("open").arg("-R").arg(path))
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -101,4 +98,29 @@ pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
         .parent()
         .ok_or_else(|| std::io::Error::other("文件路径没有上级目录"))?;
     open(folder.as_os_str())
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
+    let status = command.status()?;
+    if status.success() {
+        return Ok(());
+    }
+    let program = command.get_program().to_string_lossy();
+    Err(std::io::Error::other(format!("{program} 返回失败状态（{status}）")))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 系统启动器返回子进程失败() {
+        let missing = std::env::current_exe().unwrap().join("不存在.m4a");
+
+        for result in [open(missing.as_os_str()), reveal(&missing)] {
+            let error = result.expect_err("open 应报告找不到文件");
+            assert_eq!(error.to_string(), "open 返回失败状态（exit status: 1）");
+        }
+    }
 }

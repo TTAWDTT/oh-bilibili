@@ -25,7 +25,7 @@ pub(crate) const CONFIRM_REFRESH: &str = "/x/passport-login/web/confirm/refresh"
 /// 密钥缓存的寿命。nav 的 key 每天换一次，取 30 分钟足够稳也不浪费请求。
 const KEY_TTL: Duration = Duration::from_secs(30 * 60);
 const RISK_COOLDOWN: Duration = Duration::from_secs(60);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 const LOCAL_FIXTURE_HEADER: &str = "x-bilimusic-test";
 
 #[derive(Clone, Copy)]
@@ -127,7 +127,7 @@ pub struct Client {
     relation_gate: tokio::sync::Mutex<Option<Instant>>,
     cooldown: tokio::sync::Mutex<Option<Instant>>,
     nav: RwLock<NavState>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     test_origin: Option<String>,
 }
 
@@ -166,7 +166,7 @@ impl Client {
             relation_gate: tokio::sync::Mutex::new(None),
             cooldown: tokio::sync::Mutex::new(None),
             nav: RwLock::new(NavState::default()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-fixtures"))]
             test_origin: None,
         })
     }
@@ -192,7 +192,7 @@ impl Client {
 
     fn session_request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
         let request = self.http.request(method, url);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let request = if self.test_origin.is_some() {
             request.header(LOCAL_FIXTURE_HEADER, "1")
         } else {
@@ -208,7 +208,7 @@ impl Client {
     }
 
     fn accepts_cookies(&self, url: &reqwest::Url) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if self.test_origin.as_deref() == Some(url.origin().ascii_serialization().as_str()) {
             return true;
         }
@@ -308,6 +308,7 @@ impl Client {
                 Duration::ZERO,
                 false,
                 false,
+                true,
             )
             .await?;
         if let Some(b3) = v["data"]["b_3"].as_str() {
@@ -325,6 +326,7 @@ impl Client {
         self.ensure_fingerprint().await?;
         self.gate(Duration::from_millis(200)).await;
         let _refresh = self.nav_refresh.lock().await;
+        self.wait_cooldown().await?;
         self.fetch_nav().await
     }
 
@@ -335,6 +337,7 @@ impl Client {
                 Duration::ZERO,
                 true,
                 false,
+                true,
             )
             .await?;
         let data = &v["data"];
@@ -391,7 +394,7 @@ impl Client {
     }
 
     pub(crate) fn endpoint(&self, origin: &str, path: &str) -> String {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let origin = self.test_origin.as_deref().unwrap_or(origin);
         format!("{origin}{path}")
     }
@@ -472,7 +475,8 @@ impl Client {
             self.wait_cooldown().await?;
         }
         self.ensure_fingerprint().await?;
-        self.send_json(url, min_interval, allow_guest, relation).await
+        self.send_json(url, min_interval, allow_guest, relation, ignore_cooldown)
+            .await
     }
 
     async fn send_json(
@@ -481,11 +485,15 @@ impl Client {
         min_interval: Duration,
         allow_guest: bool,
         relation: bool,
+        ignore_cooldown: bool,
     ) -> Result<Value, BiliError> {
         if relation {
             Client::wait_slot(&self.relation_gate, min_interval).await;
         } else {
             self.gate(min_interval).await;
+        }
+        if !ignore_cooldown {
+            self.wait_cooldown().await?;
         }
 
         let req = self
@@ -592,6 +600,7 @@ impl Client {
         self.wait_cooldown().await?;
         self.ensure_fingerprint().await?;
         self.gate(min_interval).await;
+        self.wait_cooldown().await?;
         let req = self
             .session_request(reqwest::Method::GET, url)
             .header("Referer", REFERER)
@@ -708,6 +717,7 @@ impl Client {
         self.wait_cooldown().await?;
         self.ensure_fingerprint().await?;
         self.gate(Duration::from_millis(400)).await;
+        self.wait_cooldown().await?;
 
         let req = self
             .session_request(reqwest::Method::POST, url)
@@ -767,10 +777,12 @@ impl Client {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) mod http_tests {
     use super::*;
+    #[cfg(test)]
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(test)]
     use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -832,6 +844,33 @@ pub(crate) mod http_tests {
             }
         });
         client
+    }
+
+    #[tokio::test]
+    async fn 排队中的普通请求重新检查风控冷却() {
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+
+        let sent = Arc::new(AtomicUsize::new(0));
+        let calls = sent.clone();
+        let client = local_client(move |_, _, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            (200, vec![], r#"{"code":-352}"#.into())
+        }).await;
+        client.set_cookie("buvid3", "local-fixture");
+        let url = client.endpoint(API, "/risk");
+        let first = client.get_json(&url, Duration::from_millis(250));
+        let queued = client.post_form(&url, vec![("test", "1".into())]);
+        tokio::pin!(first, queued);
+        poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(queued.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        }).await;
+        let (first, queued) = tokio::join!(first, queued);
+        assert!(matches!(first, Err(BiliError::RateLimited { .. })));
+        assert!(matches!(queued, Err(BiliError::RateLimited { .. })));
+        assert_eq!(sent.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

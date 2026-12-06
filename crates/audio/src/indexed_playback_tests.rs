@@ -131,3 +131,31 @@ fn absent_or_incompatible_sidx_uses_the_standard_reader() {
         assert!(session.decoder.decode(&packet).is_ok());
     }
 }
+
+#[test]
+fn missing_fragment_within_duration_fails_instead_of_rewinding_to_zero() {
+    let intact = bilibili_fixture(2);
+    let ok_in_range = super::PreparedAudio::open(Media::new(Cursor::new(intact.clone())), 8_000).unwrap();
+    assert_eq!(ok_in_range.position_ms(), 8_000);
+    let ok_past_end = super::PreparedAudio::open(Media::new(Cursor::new(intact.clone())), 11_000).unwrap();
+    assert_eq!(ok_past_end.position_ms(), 0);
+
+    let mut broken = intact;
+    let first_moof = broken.windows(4).position(|word| word == b"moof").unwrap() - 4;
+    let second_moof = first_moof
+        + 8
+        + broken[first_moof + 8..]
+            .windows(4)
+            .position(|word| word == b"moof")
+            .unwrap()
+        - 4;
+    let tail_len = (broken.len() - second_moof) as u32;
+    broken[second_moof..second_moof + 4].copy_from_slice(&tail_len.to_be_bytes());
+    broken[second_moof + 4..second_moof + 8].copy_from_slice(b"free");
+    broken[second_moof + 8..].fill(0);
+
+    assert!(super::PreparedAudio::open(Media::new(Cursor::new(broken.clone())), 0).is_ok());
+    assert!(super::PreparedAudio::open(Media::new(Cursor::new(broken.clone())), 8_000).is_err());
+    let past = super::PreparedAudio::open(Media::new(Cursor::new(broken)), 11_000).unwrap();
+    assert_eq!(past.position_ms(), 0);
+}

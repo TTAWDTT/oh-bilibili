@@ -1,5 +1,5 @@
-use super::{Library, Result};
-use rusqlite::{params, OptionalExtension};
+use super::{distinct_keys, Library, Result, KEY_BATCH_SIZE};
+use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -20,34 +20,33 @@ pub struct WatchProgress {
 impl Library {
     pub fn watch_progress(&self, keys: &[String]) -> Result<HashMap<String, WatchProgress>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT w.page, w.position_ms, w.duration_ms, w.finished, w.last_page, h.page_no
-                 FROM watch_parts w
-                 LEFT JOIN tracks t ON t.provider_key = w.provider_key
-                 LEFT JOIN history h ON h.track_id = t.id
-                 WHERE w.provider_key = ?1 ORDER BY w.page",
-            )?;
-            let mut result = HashMap::new();
-            for key in keys {
-                let mut rows = stmt.query([key])?;
-                let mut progress = WatchProgress::default();
+            let keys = distinct_keys(keys);
+            let mut result = HashMap::<String, WatchProgress>::new();
+            for batch in keys.chunks(KEY_BATCH_SIZE) {
+                let placeholders = std::iter::repeat("?").take(batch.len()).collect::<Vec<_>>().join(", ");
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT w.provider_key, w.page, w.position_ms, w.duration_ms, w.finished, w.last_page, h.page_no
+                     FROM watch_parts w
+                     LEFT JOIN tracks t ON t.provider_key = w.provider_key
+                     LEFT JOIN history h ON h.track_id = t.id
+                     WHERE w.provider_key IN ({placeholders}) ORDER BY w.provider_key, w.page",
+                ))?;
+                let mut rows = stmt.query(params_from_iter(batch))?;
                 while let Some(row) = rows.next()? {
-                    let page = row.get(0)?;
-                    let last_page = row.get::<_, Option<u32>>(5)?;
+                    let progress = result.entry(row.get(0)?).or_default();
+                    let page = row.get(1)?;
+                    let last_page = row.get::<_, Option<u32>>(6)?;
                     if last_page.is_some() {
                         progress.last_page = last_page;
-                    } else if row.get::<_, bool>(4)? {
+                    } else if row.get::<_, bool>(5)? {
                         progress.last_page = Some(page);
                     }
                     progress.parts.push(WatchPart {
                         page,
-                        position_ms: row.get::<_, i64>(1)?.max(0) as u64,
-                        duration_ms: row.get::<_, Option<i64>>(2)?.map(|ms| ms.max(0) as u64),
-                        finished: row.get(3)?,
+                        position_ms: row.get::<_, i64>(2)?.max(0) as u64,
+                        duration_ms: row.get::<_, Option<i64>>(3)?.map(|ms| ms.max(0) as u64),
+                        finished: row.get(4)?,
                     });
-                }
-                if !progress.parts.is_empty() {
-                    result.insert(key.clone(), progress);
                 }
             }
             Ok(result)

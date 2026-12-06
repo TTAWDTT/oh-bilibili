@@ -433,7 +433,7 @@ impl Client {
             ("play_type", "0".to_string()),
             ("csrf", csrf),
         ];
-        self.post_form(&format!("{API}/x/click-interface/web/heartbeat"), body)
+        self.post_form(&self.endpoint(API, "/x/click-interface/web/heartbeat"), body)
             .await?;
         Ok(())
     }

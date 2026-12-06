@@ -95,7 +95,9 @@ fn parse_stamp(tag: &str) -> Option<u64> {
             padded.parse::<u64>().unwrap_or(0)
         })
         .unwrap_or(0);
-    Some(minutes * 60_000 + seconds * 1000 + millis)
+    minutes.checked_mul(60_000)?
+        .checked_add(seconds.checked_mul(1000)?)?
+        .checked_add(millis)
 }
 
 #[derive(Deserialize)]
@@ -169,7 +171,6 @@ pub fn lyric_queries(raw: &str) -> Vec<String> {
     out
 }
 
-/// 从 lrclib 找歌词。这个接口免鉴权，实测返回逐字时间轴。
 /// 本地 lrc：和下载目录同名放一份 `.lrc` 就能用。
 pub fn from_local(track: &Track) -> Option<LyricDoc> {
     let dir = crate::engine::downloads_dir();
@@ -186,80 +187,69 @@ pub fn from_local(track: &Track) -> Option<LyricDoc> {
     Some(doc)
 }
 
-pub async fn from_lrclib(http: &reqwest::Client, track: &Track) -> Option<LyricDoc> {
-    // 候选词全部并发打出去，但**不**简单地「谁先回来用谁」：
-    // 越靠后的候选越宽泛（会退到歌名单独一个词），先回来的可能是别的歌的歌词。
-    //
-    // 折中：等第一个结果之后再多给 250ms，让优先级更高的候选有机会追上；
-    // 超过这个窗口就用当前最优的那条。实测健康网络下整体仍在 500~800ms。
+pub(crate) const LRCLIB_SEARCH_URL: &str = "https://lrclib.net/api/search";
+
+#[derive(Debug)]
+pub(crate) struct LyricFetchFailed;
+
+pub(crate) async fn from_lrclib(
+    http: &reqwest::Client,
+    search_url: &str,
+    track: &Track,
+) -> Result<Option<LyricDoc>, LyricFetchFailed> {
     let duration = track.duration.filter(|duration| duration.0 > 0);
-    let keywords = lyric_queries(&track.title);
-    if keywords.is_empty() {
-        return None;
-    }
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<(usize, LyricDoc)>(keywords.len().max(1));
-    for (priority, keyword) in keywords.into_iter().enumerate() {
+    let mut queries = tokio::task::JoinSet::new();
+    for (priority, keyword) in lyric_queries(&track.title).into_iter().enumerate() {
         let client = http.clone();
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            if let Some(doc) = query_lrclib(&client, &keyword, duration).await {
-                let _ = tx.send((priority, doc)).await;
-            }
-        });
+        let url = format!("{search_url}?q={}", urlencode(&keyword));
+        queries.spawn(async move { (priority, query_lrclib(&client, &url, duration).await) });
     }
-    drop(tx);
 
-    /// 拿到第一个结果后再等这么久，给高优先级候选一个追上的机会。
     const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
-
     let mut best: Option<(usize, LyricDoc)> = None;
-    let mut deadline: Option<tokio::time::Instant> = None;
+    let mut deadline = None;
+    let mut failed = false;
     loop {
-        let wait_until = deadline.unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(5));
-        let remaining = wait_until.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, rx.recv()).await {
-            Ok(Some((priority, doc))) => {
-                if best.as_ref().map(|(p, _)| priority < *p).unwrap_or(true) {
+        let result = if let Some(until) = deadline {
+            match tokio::time::timeout_at(until, queries.join_next()).await {
+                Ok(result) => result,
+                Err(_) => break,
+            }
+        } else {
+            queries.join_next().await
+        };
+        match result {
+            Some(Ok((0, Ok(Some(doc))))) => return Ok(Some(doc)),
+            Some(Ok((priority, Ok(Some(doc))))) => {
+                if best.as_ref().is_none_or(|(current, _)| priority < *current) {
                     best = Some((priority, doc));
                 }
-                // 第一优先级到手就没必要再等
-                if priority == 0 {
-                    break;
-                }
-                if deadline.is_none() {
-                    deadline = Some(tokio::time::Instant::now() + SETTLE);
-                }
+                deadline.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
             }
-            // channel 关了：所有任务都结束
-            Ok(None) => break,
-            // 等待窗口用尽
-            Err(_) => break,
+            Some(Ok((_, Ok(None)))) => {}
+            Some(_) => failed = true,
+            None => break,
         }
     }
-    best.map(|(_, doc)| doc)
+    match best {
+        Some((_, doc)) => Ok(Some(doc)),
+        None if failed => Err(LyricFetchFailed),
+        None => Ok(None),
+    }
 }
 
-/// 一条查询 + 2 秒超时。健康的 lrclib 200~600ms 就回；
-/// 被限流时要早放手，别把整首歌的等待拖长。
-async fn query_lrclib(http: &reqwest::Client, keyword: &str, duration: Option<Millis>) -> Option<LyricDoc> {
-    let client = http.clone();
-    let url = format!("https://lrclib.net/api/search?q={}", urlencode(keyword));
-    let fut = async move {
-        let resp = client
-            .get(url)
-            .header("User-Agent", "oh-bilibili/0.1 (https://github.com/bilimusic)")
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let list: Vec<LrclibHit> = resp.json().await.ok()?;
-        recording_lyrics(list, duration)
-    };
-    tokio::time::timeout(std::time::Duration::from_millis(2000), fut)
-        .await
-        .ok()
-        .flatten()
+async fn query_lrclib(
+    http: &reqwest::Client,
+    url: &str,
+    duration: Option<Millis>,
+) -> Result<Option<LyricDoc>, reqwest::Error> {
+    let hits = http.get(url)
+        .header("User-Agent", "oh-bilibili/0.1 (https://github.com/bilimusic)")
+        .timeout(std::time::Duration::from_secs(2))
+        .send().await?
+        .error_for_status()?
+        .json().await?;
+    Ok(recording_lyrics(hits, duration))
 }
 
 fn recording_lyrics(mut hits: Vec<LrclibHit>, duration: Option<Millis>) -> Option<LyricDoc> {
@@ -349,6 +339,16 @@ mod tests {
         assert_eq!(doc.lines[0].at_ms, 1100);
         assert_eq!(doc.lines[1].at_ms, 5500);
         assert!(doc.synced);
+    }
+
+    #[test]
+    fn lrc_ignores_overflowing_timestamps() {
+        let doc = parse_lrc(
+            "[18446744073709551615:01.00]bad minute\n\
+             [307445734561825:52.00]bad sum\n\
+             [00:18446744073709551615][00:02.5]kept\n",
+        );
+        assert_eq!(doc.lines, [LyricLine { at_ms: 2_500, text: "kept".into() }]);
     }
 
     #[test]
@@ -458,4 +458,3 @@ mod real_lrc_tests {
         }
     }
 }
-

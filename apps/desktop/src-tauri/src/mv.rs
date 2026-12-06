@@ -157,10 +157,10 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             }
             Payload::Url(url) => url,
         };
-        if FAIL_NEXT
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
+        // try_update requires Rust 1.95.
+        #[allow(deprecated)]
+        let fail = FAIL_NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if fail.is_ok() {
             return self.status(StatusCode::FORBIDDEN).await;
         }
         if let Some(range) = request

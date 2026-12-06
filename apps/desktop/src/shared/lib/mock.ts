@@ -878,9 +878,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         saveMockWatchProgress()
         state.mode = 'listen'
         if (highlightMedia) {
-          state.phase = 'idle'
-          state.position = 0
-          state.watchPage = null
+          state.phase = 'stopped'
           emit({ type: 'state', snapshot: snapshot() })
         } else if (state.phase === 'playing') state.phase = 'paused'
       }

@@ -472,10 +472,13 @@ export function WatchPlayer({
     const applied = await request
     if (pendingSeek.current !== request) return false
     pendingSeek.current = null
-    if (!applied && usePlayerStore.getState().snapshot?.track?.key === track.key) {
+    const snapshot = usePlayerStore.getState().snapshot
+    if (snapshot?.track?.key === track.key && (!applied || snapshot.phase === 'stopped')) {
       const head = readPlayhead()
-      setNow(head)
-      if (videoRef.current) videoRef.current.currentTime = head / 1000
+      if (head !== at) {
+        setNow(head)
+        if (videoRef.current) videoRef.current.currentTime = head / 1000
+      }
     }
     return applied
   }, [track.key])
@@ -669,6 +672,10 @@ export function WatchPlayer({
       setFinished(sameTrack && snap?.phase === 'ended')
       if (!sameTrack || !enginePlaying || pendingSeek.current !== null) {
         if (!v.paused) v.pause()
+        if (sameTrack && snap?.phase === 'stopped' && pendingSeek.current === null && !v.seeking) {
+          const target = Math.min(snap.position_ms / 1000, v.duration)
+          if (Math.abs(v.currentTime - target) > 0.02) v.currentTime = target
+        }
         return
       }
       // 拉流时状态已经是 playing，但声卡可能还没拿到第一个样本。这时先让画面
@@ -1174,10 +1181,11 @@ export function WatchPlayer({
   const recover = (backup: boolean): void => {
     const snap = usePlayerStore.getState().snapshot
     const current = snap?.track?.key === track.key && (!snap.page || snap.page.no === currentPage)
-    const at = current && (snap.phase === 'playing' || snap.phase === 'paused')
+    const startPaused = current && (snap.phase === 'paused' || snap.phase === 'stopped')
+    const at = current && (snap.phase === 'playing' || startPaused)
       ? localPlayhead()
       : (videoRef.current?.currentTime ?? 0) * 1000 || (current ? localPlayhead() : 0) || resumeAt || 0
-    onRecover(backup, Math.round(at), current && snap.phase === 'paused')
+    onRecover(backup, Math.round(at), startPaused)
   }
   const activeHeight = statsOn ? playerRef.current?.getVariantTracks().find((variant) => variant.active)?.height : undefined
   const lowerQuality = statsOn ? [...data.qualities].sort((a, b) => b.height - a.height)

@@ -252,7 +252,7 @@ export function StageView() {
                         track,
                         page: snapshot?.page?.no ?? 1,
                         atMs: snapshot?.phase === 'ended' ? 0 : Math.round(readPlayhead()),
-                        audioPaused: snapshot?.phase === 'paused',
+                        audioPaused: snapshot?.phase === 'paused' || snapshot?.phase === 'stopped',
                       }, undefined, 'player-stage')
                     }}
                     className="t press inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--panel)]/85 px-3 text-[13px] text-[var(--text-1)] hover:text-[var(--accent-strong)]"

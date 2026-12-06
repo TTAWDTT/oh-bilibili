@@ -59,7 +59,7 @@ export function PlaybackProgress() {
     setScrub(value)
     // 拖到最右等于「这首听完了」。解码器不接受落在时长上的 seek
     // （实测原地不动后从头重放），直接按切歌处理。
-    if (!snapshot?.local && value > 0.999) {
+    if (!snapshot?.local && snapshot?.phase !== 'stopped' && value > 0.999) {
       void next().finally(() => setScrub(null))
       return
     }

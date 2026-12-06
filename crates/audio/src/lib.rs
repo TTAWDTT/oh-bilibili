@@ -9,7 +9,7 @@ mod indexed_mp4;
 mod output;
 pub mod player;
 mod stretch;
-pub use player::{probe_audio, Player};
+pub use player::{probe_audio, Player, PreparedAudio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -81,6 +81,8 @@ pub enum AudioError {
     NoTrack,
     #[error("解码失败：{0}")]
     Decode(String),
+    #[error("解码失败：{0}")]
+    SeekOutOfRange(String),
     #[error("声卡错误：{0}")]
     Device(String),
 }

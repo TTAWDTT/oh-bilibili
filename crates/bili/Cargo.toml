@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "B 站接口适配层：签名、指纹、限速、搜索清洗、取流"
 
+[features]
+test-fixtures = ["tokio/io-util", "tokio/net"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

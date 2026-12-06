@@ -582,23 +582,24 @@ impl Library {
             return Ok(Vec::new());
         }
         self.with(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT t.provider_key, h.position_ms FROM history h
-                 JOIN tracks t ON t.id = h.track_id",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64))
-            })?;
-            let wanted: std::collections::HashSet<&str> =
-                provider_keys.iter().map(String::as_str).collect();
-            let mut out = Vec::new();
-            for row in rows {
-                let (key, position) = row?;
-                if wanted.contains(key.as_str()) {
-                    out.push((key, position));
+            let keys = distinct_keys(provider_keys);
+            let mut positions = Vec::new();
+            for batch in keys.chunks(KEY_BATCH_SIZE) {
+                let placeholders = std::iter::repeat("?").take(batch.len()).collect::<Vec<_>>().join(", ");
+                let mut statement = conn.prepare(&format!(
+                    "SELECT h.id, t.provider_key, h.position_ms FROM tracks t
+                     JOIN history h ON h.track_id = t.id
+                     WHERE t.provider_key IN ({placeholders})",
+                ))?;
+                let rows = statement.query_map(rusqlite::params_from_iter(batch), |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?.max(0) as u64))
+                })?;
+                for row in rows {
+                    positions.push(row?);
                 }
             }
-            Ok(out)
+            positions.sort_unstable_by_key(|(id, _, _)| *id);
+            Ok(positions.into_iter().map(|(_, key, position)| (key, position)).collect())
         })
     }
 
@@ -772,24 +773,36 @@ impl Library {
     /// 从磁盘重建时只知道文件名。曲目不在库里就补一条最小记录，
     /// 免得用户删掉的条目下次启动又被扫回来。
     pub fn adopt_download(&self, key: &TrackKey, title: &str, path: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "INSERT INTO tracks (provider_key, title) VALUES (?1, ?2)
-                 ON CONFLICT(provider_key) DO NOTHING",
-                params![key.as_opaque(), title],
-            )?;
-            conn.execute(
-                "INSERT INTO downloads (track_id, path, state)
-                 VALUES ((SELECT id FROM tracks WHERE provider_key = ?1), ?2, 'done')
-                 ON CONFLICT(track_id) DO UPDATE SET
-                   path = excluded.path,
-                   state = excluded.state,
-                   error = NULL,
-                   created_at = unixepoch() * 1000",
-                params![key.as_opaque(), path],
-            )?;
-            Ok(())
-        })
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        adopt_download(&tx, key, title, path)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn migrate_legacy_downloads(
+        &self,
+        scan: impl FnOnce() -> std::io::Result<Vec<(TrackKey, String, String)>>,
+    ) -> Result<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let migrated: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
+            [],
+            |row| row.get(0),
+        )?;
+        if migrated {
+            return Ok(());
+        }
+        let indexed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+        if !indexed {
+            for (key, title, path) in scan()? {
+                adopt_download(&tx, &key, &title, &path)?;
+            }
+        }
+        tx.execute("INSERT INTO settings (key, value) VALUES ('legacy_downloads_migrated', '1')", [])?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn downloads(&self) -> Result<Vec<StoredDownload>> {
@@ -871,6 +884,34 @@ impl Library {
             Ok(())
         })
     }
+}
+
+fn adopt_download(conn: &Connection, key: &TrackKey, title: &str, path: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO tracks (provider_key, title) VALUES (?1, ?2)
+         ON CONFLICT(provider_key) DO NOTHING",
+        params![key.as_opaque(), title],
+    )?;
+    conn.execute(
+        "INSERT INTO downloads (track_id, path, state)
+         VALUES ((SELECT id FROM tracks WHERE provider_key = ?1), ?2, 'done')
+         ON CONFLICT(track_id) DO UPDATE SET
+           path = excluded.path,
+           state = excluded.state,
+           error = NULL,
+           created_at = unixepoch() * 1000",
+        params![key.as_opaque(), path],
+    )?;
+    Ok(())
+}
+
+const KEY_BATCH_SIZE: usize = 500;
+
+fn distinct_keys(keys: &[String]) -> Vec<&str> {
+    let mut keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
 }
 
 fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
@@ -1837,6 +1878,36 @@ mod tests {
         // 重新打开视频时先写一条 0 历史，不能把续播点清掉。
         l.push_history(a, 0, None).unwrap();
         assert_eq!(l.history_position("BVBVresume").unwrap(), Some(42_500));
+    }
+
+    #[test]
+    fn 批量观看进度跨批并维持历史和分集顺序() -> Result<()> {
+        let library = lib();
+        let keys = (0..=500).map(|index| format!("BV{index:04}")).collect::<Vec<_>>();
+        for (index, position) in [(500, 22_000), (5, 11_000), (0, 0)] {
+            let id = library.upsert_track(&track(&format!("{index:04}")))?;
+            library.push_history(id, position, Some((1, 60_000)))?;
+            library.set_history_position(&keys[index], position + 1, Some((3, 60_000)))?;
+        }
+        let mut requested = keys.clone();
+        requested.reverse();
+        requested.push(keys[500].clone());
+        assert_eq!(library.history_positions(&requested)?, vec![
+            (keys[500].clone(), 22_001),
+            (keys[5].clone(), 11_001),
+            (keys[0].clone(), 1),
+        ]);
+        let parts = library.watch_progress(&requested)?;
+        assert_eq!(parts.len(), 3);
+        for (index, position) in [(500, 22_001), (5, 11_001), (0, 1)] {
+            let progress = &parts[&keys[index]];
+            assert_eq!(progress.last_page, Some(3));
+            assert_eq!(progress.parts.iter().map(|part| part.page).collect::<Vec<_>>(), [1, 3]);
+            assert_eq!(progress.parts[1].position_ms, position);
+        }
+        assert!(library.history_positions(&[])?.is_empty());
+        assert!(library.watch_progress(&[])?.is_empty());
+        Ok(())
     }
 
     #[test]
