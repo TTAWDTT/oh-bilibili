@@ -6851,12 +6851,9 @@ async function main() {
     })()`)
     await sleep(2500)
     const openedQueue = await page.evaluate(`(() => {
-      const rail = document.querySelector('[aria-label="播放右栏"]')
-      const tab = rail
-        ? [...rail.querySelectorAll('button')].find((b) => (b.textContent || '').trim().startsWith('队列'))
-        : null
-      if (!tab) return false
-      tab.click()
+      const queue = document.querySelector('button[aria-label="播放队列"]:not([disabled])')
+      if (!queue) return false
+      queue.click()
       return true
     })()`)
     await sleep(500)
