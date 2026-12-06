@@ -3,7 +3,7 @@ import type { WireError } from '../../shared/lib/contract'
 import { PageError } from '../../shared/ui/PageError'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Cover } from '../../shared/ui/Cover'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { useAuthStore } from '../auth/authStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -12,6 +12,7 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
 import { BangumiTimeline } from './BangumiTimeline'
+import './browse-layout.css'
 
 const TABS = [
   { type: 1, label: '番剧', url: 'https://www.bilibili.com/anime/' },
@@ -21,25 +22,45 @@ const TABS = [
   { type: 5, label: '电视剧', url: 'https://www.bilibili.com/tv/' },
 ] as const
 
+type BangumiMode = 'public' | 'mine'
+
 export function BangumiView() {
-  const [mode, setMode] = useState<'public' | 'mine'>('public')
+  const [mode, setMode] = useState<BangumiMode>('public')
   const [openedMine, setOpenedMine] = useState(false)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const publicTab = useRef<HTMLButtonElement>(null)
+  const mineTab = useRef<HTMLButtonElement>(null)
+  const publicTop = useRef(0)
+  const mineTop = useRef(0)
+
+  const selectMode = (next: BangumiMode): void => {
+    if (next !== mode) {
+      const position = mode === 'mine' ? mineTop : publicTop
+      position.current = pageRef.current?.querySelector('#scroll-main')?.scrollTop ?? 0
+      if (next === 'mine') setOpenedMine(true)
+      setMode(next)
+    }
+    const tab = next === 'mine' ? mineTab : publicTab
+    tab.current?.focus({ preventScroll: true })
+  }
 
   return (
-    <>
-      <BangumiPane mode="public" active={mode === 'public'} onSwitch={() => {
-        setOpenedMine(true)
-        setMode('mine')
-      }} />
-      {openedMine && <BangumiPane mode="mine" active={mode === 'mine'} onSwitch={() => setMode('public')} />}
-    </>
+    <div ref={pageRef} className="browse-page flex min-h-0 flex-1 flex-col">
+      <nav aria-label="番剧浏览" className="browse-bar browse-tabs">
+        <button ref={publicTab} type="button" aria-pressed={mode === 'public'} onClick={() => selectMode('public')}>公共番剧</button>
+        <button ref={mineTab} type="button" aria-pressed={mode === 'mine'} onClick={() => selectMode('mine')}>我的追番</button>
+      </nav>
+      <BangumiPane mode="public" active={mode === 'public'} scrollTop={publicTop} onSelectMode={selectMode} />
+      {openedMine && <BangumiPane mode="mine" active={mode === 'mine'} scrollTop={mineTop} onSelectMode={selectMode} />}
+    </div>
   )
 }
 
-function BangumiPane({ mode, active, onSwitch }: {
-  mode: 'public' | 'mine'
+function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
+  mode: BangumiMode
   active: boolean
-  onSwitch: () => void
+  scrollTop: RefObject<number>
+  onSelectMode: (mode: BangumiMode) => void
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [seasonType, setSeasonType] = useState(1)
@@ -50,7 +71,6 @@ function BangumiPane({ mode, active, onSwitch }: {
   const [page, setPage] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const loadMoreRef = useRef<() => void>(() => {})
-  const scrollTop = useRef(0)
   const auth = useAuthStore((state) => mode === 'mine' ? state.auth : null)
   const account = auth?.logged_in ? auth.user?.mid ?? 0 : null
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
@@ -116,19 +136,14 @@ function BangumiPane({ mode, active, onSwitch }: {
     return () => {
       cancelled = true
     }
-  }, [mode, seasonType, nonce, account])
+  }, [mode, seasonType, nonce, account, scrollTop])
 
   const hasMore = mode === 'mine' && page > 0 && items !== null && total !== null && items.length < total
 
   const ready = items !== null
   useLayoutEffect(() => {
     if (active && ready && scrollRef.current) scrollRef.current.scrollTop = scrollTop.current
-  }, [active, ready])
-
-  const switchPane = (): void => {
-    scrollTop.current = scrollRef.current?.scrollTop ?? 0
-    onSwitch()
-  }
+  }, [active, ready, scrollTop])
 
   const onScroll = () => {
     const box = scrollRef.current
@@ -139,35 +154,10 @@ function BangumiPane({ mode, active, onSwitch }: {
 
   return (
     <div ref={scrollRef} id={active ? 'scroll-main' : undefined} hidden={!active} onScroll={onScroll} className="bili-canvas min-h-0 flex-1 overflow-y-auto pb-10">
-      <nav className="mb-4 bg-[var(--panel)] px-4 pt-4 md:px-8">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <PageTitle flush>
-              {mode === 'mine' ? '我的追番' : '番剧'}
-            </PageTitle>
-            {mode === 'public' ? (
-              <button
-                type="button"
-                onClick={switchPane}
-                className="t press flex h-7 shrink-0 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              >
-                <Icon name="user" size={12} />
-                我的追番
-              </button>
-            ) : total !== null ? (
-              <span className="text-[12px] text-[var(--text-3)]">共 {total} 部</span>
-            ) : null}
-          </div>
-          {mode === 'mine' ? (
-            <button
-              type="button"
-              onClick={switchPane}
-              className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
-            >
-              <Icon name="chevronLeft" size={12} />
-              返回公共浏览
-            </button>
-          ) : (
+      {mode === 'public' ? (
+        <div className="mb-4 bg-[var(--panel)] px-4 pt-4 md:px-8">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <PageTitle flush>番剧</PageTitle>
             <button
               type="button"
               onClick={() => void ipc.openExternal(activeTab.url).catch(() => {})}
@@ -176,10 +166,8 @@ function BangumiPane({ mode, active, onSwitch }: {
               <Icon name="info" size={12} />
               在浏览器里看
             </button>
-          )}
-        </div>
-        {mode === 'public' ? (
-          <div className="no-scrollbar flex items-center gap-5 overflow-x-auto">
+          </div>
+          <nav aria-label="番剧分类" className="no-scrollbar flex items-center gap-5 overflow-x-auto">
             {TABS.map((tab) => (
               <button
                 key={tab.type}
@@ -195,9 +183,11 @@ function BangumiPane({ mode, active, onSwitch }: {
                 {tab.label}
               </button>
             ))}
-          </div>
-        ) : null}
-      </nav>
+          </nav>
+        </div>
+      ) : total !== null ? (
+        <p className="px-4 py-4 text-[12px] text-[var(--text-3)] md:px-8">共 {total} 部</p>
+      ) : null}
       {mode === 'mine' && !auth ? (
         <BiliLoader label="正在确认登录状态…" />
       ) : mode === 'mine' && auth?.logged_in !== true ? (
@@ -213,7 +203,7 @@ function BangumiPane({ mode, active, onSwitch }: {
         )
       ) : items.length === 0 ? (
         mode === 'mine' ? (
-          <EmptyState icon="biliTv" mascot="peek" title="还没有追番" action={{ label: '去番剧', onClick: switchPane }} />
+          <EmptyState icon="biliTv" mascot="peek" title="还没有追番" action={{ label: '去番剧', onClick: () => onSelectMode('public') }} />
         ) : (
           <EmptyState icon="biliTv" mascot="peek" title="榜单暂时是空的" action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }} />
         )

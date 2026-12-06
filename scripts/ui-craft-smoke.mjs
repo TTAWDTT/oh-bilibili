@@ -9,6 +9,19 @@ export async function checkUiCraft(page, web, wait, check) {
     if (!await wait(expression)) throw Error('找不到点击目标 ' + expression)
     await page.evaluate(`${expression}.click()`)
   }
+  const clickVisible = async expression => {
+    await wait(expression)
+    const point = await page.evaluate(`(() => {
+      const button = ${expression}
+      const rect = button.getBoundingClientRect()
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      return button.contains(document.elementFromPoint(x, y)) ? { x, y } : null
+    })()`)
+    if (!point) throw Error('点击目标不在可见区域 ' + expression)
+    await page.mouseEvent({ type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 })
+    await page.mouseEvent({ type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 })
+  }
   const route = kind => page.evaluate(`import('/src/app/appStore.ts').then(({useAppStore}) => useAppStore.getState().navigate({kind:${JSON.stringify(kind)}}))`)
   const load = async params => {
     const url = new URL(web)
@@ -139,7 +152,8 @@ export async function checkUiCraft(page, web, wait, check) {
 
   await page.viewport(380, 780)
   await route('messages')
-  await click(one('nav[aria-label="消息分类"] [aria-label="私信"]'))
+  const directTab = one('nav[aria-label="消息分类"] [aria-label="私信"]')
+  await click(directTab)
   const contact = one('[data-direct-peer="5000"]')
   if (!await wait(contact)) throw Error('私信联系人未加载')
   await page.evaluate(`${contact}.focus()`)
@@ -147,6 +161,24 @@ export async function checkUiCraft(page, web, wait, check) {
   check('窄窗私信打开后聚焦返回联系人按钮', await wait("document.activeElement.getAttribute('aria-label') === '返回联系人'"))
   await page.pressSpace()
   check('窄窗退出私信后焦点回到同一联系人', await wait(`document.activeElement === ${contact}`))
+
+  const back = one('button[aria-label="返回联系人"]')
+  await page.viewport(768, 780)
+  await page.evaluate(`${contact}.focus()`)
+  await page.pressSpace()
+  check('768px 打开私信时焦点留在原联系人', await wait(`${back} && document.activeElement === ${contact}`))
+  await page.viewport(767, 780)
+  check('私信缩到 767px 后焦点交给返回联系人按钮', await wait(`document.activeElement === ${back}`))
+  await page.viewport(768, 780)
+  check('私信拉宽到 768px 后焦点回到原联系人', await wait(`document.activeElement === ${contact}`))
+  const composer = one('.dm-compose textarea')
+  await page.evaluate(`${composer}.focus()`)
+  await page.viewport(767, 780)
+  check('私信跨断点时保留仍可见的输入框焦点', await wait(`document.activeElement === ${composer}`))
+  await page.evaluate(`${directTab}.focus()`)
+  await page.viewport(768, 780)
+  check('私信跨断点时保留消息区外的焦点', await wait(`document.activeElement === ${directTab}`))
+  await page.viewport(380, 780)
 
   await page.evaluate(`Promise.all([import('/src/features/player/playerStore.ts'), import('/src/shared/lib/mockCatalog.ts')])
     .then(([{usePlayerStore}, {CATALOG}]) => usePlayerStore.getState().playContext(CATALOG.slice(0, 2).map(track => track.key), 0))`)
@@ -170,28 +202,42 @@ export async function checkUiCraft(page, web, wait, check) {
 
   await page.viewport(380, 420)
   await route('bangumi')
-  const bangumi = one('#scroll-main')
+  const scroller = one('#scroll-main')
   await wait(one('#scroll-main section h3'))
-  const mineLink = named('#scroll-main', '我的追番')
-  const publicLink = named('#scroll-main', '返回公共浏览')
+  const bangumiTabs = 'nav[aria-label="番剧浏览"]'
+  const mineTab = named(bangumiTabs, '我的追番')
+  const publicTab = named(bangumiTabs, '公共番剧')
   const scrollDown = () => page.evaluate(`(() => {
-    const scroller = ${bangumi}
-    scroller.scrollTop = Math.min(260, scroller.scrollHeight - scroller.clientHeight)
-    return scroller.scrollTop
+    const box = ${scroller}
+    box.scrollTop = Math.min(260, box.scrollHeight - box.clientHeight)
+    return box.scrollTop
   })()`)
   const thumb = one('#scroll-main > .grid button[title] .cover-frame')
   const publicCover = await page.evaluate(`${thumb}.parentElement.parentElement.title`)
   const publicTop = await scrollDown()
-  await click(mineLink)
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia([{ name: 'prefers-color-scheme', value: theme }])
+    await wait(`document.documentElement.dataset.theme === ${JSON.stringify(theme)}`)
+    check(theme + ' 番剧切换栏有不透明底色和底边线，列表从栏下开始', await page.evaluate(`(() => {
+      const bar = ${one(bangumiTabs)}
+      const style = getComputedStyle(bar)
+      return style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.borderBottomWidth === '1px' &&
+        style.borderBottomColor !== style.backgroundColor &&
+        bar.getBoundingClientRect().bottom <= ${scroller}.getBoundingClientRect().top
+    })()`))
+  }
+  const tabFocused = tab => `document.activeElement === ${tab} && ${tab}.getAttribute('aria-pressed') === 'true'`
+  await clickVisible(mineTab)
+  check('公共榜单滚动后可以点进我的追番，焦点留在已选标签', publicTop > 100 && await wait(tabFocused(mineTab)))
   await wait(thumb)
-  const mineMore = named('#scroll-main', '加载更多')
-  if (await page.evaluate(mineMore + ' != null')) await click(mineMore)
   const mineTop = await scrollDown()
-  await click(publicLink)
-  check('番剧切回公共榜单恢复原数据和滚动位置', publicTop > 100 && await wait(
-    `${thumb}?.parentElement.parentElement.title === ${JSON.stringify(publicCover)} && Math.abs(${bangumi}.scrollTop - ${publicTop}) < 2`))
-  await click(mineLink)
-  check('再次打开我的追番也恢复滚动位置', mineTop > 30 && await wait(`Math.abs(${bangumi}.scrollTop - ${mineTop}) < 2`))
+  await clickVisible(publicTab)
+  check('从追番列表深处切回公共榜单，保留滚动位置和焦点', await wait(
+    `${tabFocused(publicTab)} && ${thumb}?.parentElement.parentElement.title === ${JSON.stringify(publicCover)} &&
+      Math.abs(${scroller}.scrollTop - ${publicTop}) < 2`))
+  await clickVisible(mineTab)
+  check('再次打开我的追番也恢复滚动位置和焦点', mineTop > 30 && await wait(
+    `${tabFocused(mineTab)} && Math.abs(${scroller}.scrollTop - ${mineTop}) < 2`))
 
   await page.viewport(1320, 900)
   const search = word => page.evaluate(`import('/src/app/appStore.ts').then(({useAppStore}) => useAppStore.getState().setHeroQuery(${JSON.stringify(word)}))`)
@@ -214,6 +260,32 @@ export async function checkUiCraft(page, web, wait, check) {
   if (!await wait(card)) throw Error('视频分类未加载')
   await search('海底')
   check('提交新词后只显示当前关键词的结果', await wait(`${card}?.dataset.trackTitle.includes('海底')`))
+
+  await page.viewport(380, 420)
+  const pagingQuery = '翻页回归'
+  await page.evaluate(`import('/src/shared/lib/mockCatalog.ts').then(({ CATALOG }) => {
+    CATALOG.push(...Array.from({ length: 16 }, (_, index) => ({
+      ...CATALOG[0], key: 'search-paging-' + index, title: ${JSON.stringify(pagingQuery)} + ' ' + (index + 1),
+    })))
+  })`)
+  await search(pagingQuery)
+  const rank = named('.search-sort-row', '综合排序')
+  const filter = one('.search-filter-toggle')
+  await clickVisible(filter)
+  await clickVisible(rank)
+  const resultCount = `${one('.search-video-heading .num')}?.textContent.trim()`
+  await wait(`${resultCount} === '已加载 8 个'`)
+  await page.evaluate(`${scroller}.scrollTop = ${scroller}.scrollHeight`)
+  check('综合排序滚到第 2 页，累计 16 条结果', await wait(`${resultCount} === '已加载 16 个'`))
+  await page.evaluate(`${scroller}.scrollTop = 0`)
+  await clickVisible(sort)
+  check('翻页后切到最多播放，渲染首批 8 条结果', await wait(
+    `${sort}.getAttribute('aria-pressed') === 'true' && ${resultCount} === '已加载 8 个' && !${loading}`))
+  await clickVisible(rank)
+  check('切回综合排序后从第 1 页渲染，退出加载态', await wait(
+    `${rank}.getAttribute('aria-pressed') === 'true' && ${resultCount} === '已加载 8 个' &&
+      ${card}?.dataset.trackTitle === ${JSON.stringify(pagingQuery + ' 1')} && !${loading}`))
+  await page.viewport(1320, 900)
 
   await route('dynamic')
   const tabs = 'nav[aria-label="动态分类"]'
@@ -268,4 +340,12 @@ export async function checkUiCraft(page, web, wait, check) {
     ${one('main [role=status]')}?.textContent.includes('读取历史失败') &&
     ${one('[data-history-row]')} && Math.abs(${one('#scroll-main')}.scrollTop - ${historyOffset}) < 2`))
 
+  await page.evaluate(`${scroller}.scrollTop = 0`)
+  await clickVisible(named('main', '清空历史'))
+  await clickVisible(named('main', '清空'))
+  const emptyHistory = one('[data-history-empty]')
+  check('刷新失败后确认清空历史，旧错误消失并聚焦空态', await wait(
+    `${emptyHistory}?.textContent.includes('还没有播放记录') &&
+      document.activeElement === ${emptyHistory} &&
+      !${one('[data-history-row]')} && !document.querySelector('main').textContent.includes('读取历史失败')`))
 }

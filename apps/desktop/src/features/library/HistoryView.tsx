@@ -212,6 +212,7 @@ export function HistoryView() {
       setEntries([])
       setCursor(null)
       setHasMore(false)
+      setError(null)
       setConfirmingClear(false)
       toastDone('历史已清空')
     } catch (e) {

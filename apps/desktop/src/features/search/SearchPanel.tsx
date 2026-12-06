@@ -73,9 +73,8 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [usersLoading, setUsersLoading] = useState(false)
   const [usersMoreError, setUsersMoreError] = useState(false)
   const [usersError, setUsersError] = useState(false)
-  const [dataKey, setDataKey] = useState(restored?.key ?? '')
   const [requestStatus, setRequestStatus] = useState<Status>(restored ? 'ready' : 'loading')
-  const loaded = useRef({ key: restored?.key ?? '', page: restored?.page ?? 0 })
+  const loadedPage = useRef(restored?.page ?? 0)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState(false)
@@ -92,8 +91,9 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
   const key = searchKey(trimmed, onlineTab, partition, order, duration)
-  const page = paging.key === key ? paging.page : 1
-  const status = dataKey === key ? requestStatus : 'loading'
+  const ownsResults = paging.key === key
+  const page = ownsResults ? paging.page : 1
+  const status = ownsResults ? requestStatus : 'loading'
   const [filtersOpen, setFiltersOpen] = useState(restored?.filtersOpen ?? false)
   const filterToggle = useRef<HTMLButtonElement>(null)
   const activeFilters = [
@@ -171,7 +171,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
         key,
         tracks,
         users: currentUsers,
-        page: loaded.current.page,
+        page: loadedPage.current,
         ended,
         usersPage: currentUsersPage,
         usersEnded: currentUsersEnded,
@@ -183,7 +183,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     } else {
       searchMemory.tracks = tracks
       searchMemory.users = currentUsers
-      searchMemory.page = loaded.current.page
+      searchMemory.page = loadedPage.current
       searchMemory.ended = ended
       searchMemory.usersPage = currentUsersPage
       searchMemory.usersEnded = currentUsersEnded
@@ -235,14 +235,14 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   useEffect(() => {
     if (local) return
     if (!trimmed) return
-    if (loaded.current.key === key && loaded.current.page === page) return
+    if (ownsResults && loadedPage.current === page) return
     const ticket = ++seq.current
     if (page === 1) {
-      setDataKey(key)
+      setPaging({ key, page })
       setRequestStatus('loading')
       setTracks([])
       setError(null)
-      loaded.current = { key: '', page: 0 }
+      loadedPage.current = 0
       setLoadingMore(false)
       setMoreError(false)
       setEnded(false)
@@ -263,7 +263,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
         .then((next) => {
           if (seq.current !== ticket) return
           if (page === 1) pushHistory(trimmed)
-          loaded.current = { key, page: next.page }
+          loadedPage.current = next.page
           setEnded(!next.has_more)
           setTracks((prev) => {
             if (page === 1) return next.tracks

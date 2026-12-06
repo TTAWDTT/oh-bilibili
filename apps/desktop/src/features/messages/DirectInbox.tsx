@@ -21,6 +21,13 @@ const messageKey = (item: ipc.DirectMessage) => item.id
 const clockTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 export type Composer = { image: File | null; text: string; sending: boolean; error: string | null }
 const emptyComposer: Composer = { image: null, text: '', sending: false, error: null }
+const compactQuery = '(max-width: 767px)'
+
+function focusContact(shell: HTMLElement, mid: number): void {
+  const contact = shell.querySelector<HTMLButtonElement>(`[data-direct-peer="${mid}"]`)
+    ?? shell.querySelector<HTMLButtonElement>('.dm-contacts button:not(:disabled)')
+  contact?.focus({ preventScroll: true })
+}
 
 export function DirectInbox({ me, emotes, selected, onSelect }: {
   me: number
@@ -40,21 +47,40 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
   const [composers, setComposers] = useState<Record<number, Composer>>({})
   const sending = useRef(new Set<number>())
   const shellRef = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches)
   const previousPeer = useRef<number | undefined>(undefined)
+  const resizeFocus = useRef<'back' | 'contact' | null>(null)
   const selectedMid = selected?.mid
 
   useLayoutEffect(() => {
     const previous = previousPeer.current
     previousPeer.current = selectedMid
-    if (!window.matchMedia('(max-width: 767px)').matches) return
+    const target = resizeFocus.current
+    resizeFocus.current = null
     const shell = shellRef.current
-    if (selectedMid !== undefined) {
-      shell?.querySelector<HTMLButtonElement>('.dm-back')?.focus({ preventScroll: true })
-    } else if (previous !== undefined) {
-      const contact = shell?.querySelector<HTMLButtonElement>(`[data-direct-peer="${previous}"]`)
-        ?? shell?.querySelector<HTMLButtonElement>('.dm-contacts button:not(:disabled)')
-      contact?.focus({ preventScroll: true })
+    if (!shell) return
+    if (compact && selectedMid !== undefined && (previous !== selectedMid || target === 'back')) {
+      shell.querySelector<HTMLButtonElement>('.dm-back')?.focus({ preventScroll: true })
+    } else if (compact && selectedMid === undefined && previous !== undefined) {
+      focusContact(shell, previous)
+    } else if (!compact && target === 'contact' && selectedMid !== undefined) {
+      focusContact(shell, selectedMid)
     }
+  }, [compact, selectedMid])
+
+  useEffect(() => {
+    const media = window.matchMedia(compactQuery)
+    const resize = ({ matches }: MediaQueryListEvent): void => {
+      const focused = document.activeElement
+      const hiding = matches ? '.dm-contacts' : '.dm-back'
+      const willHide = selectedMid !== undefined && shellRef.current?.contains(focused) && focused?.closest(hiding)
+      const target = matches ? 'back' : 'contact'
+      resizeFocus.current = willHide ? target : null
+      // 先读取焦点，再让 CSS 隐藏当前控件。
+      setCompact(matches)
+    }
+    media.addEventListener('change', resize)
+    return () => media.removeEventListener('change', resize)
   }, [selectedMid])
 
   function update(mid: number, values: Partial<Composer>) {
@@ -89,7 +115,7 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
   }
 
   return (
-    <div ref={shellRef} className="dm-shell" data-thread-open={!!selected}>
+    <div ref={shellRef} className="dm-shell" data-compact={compact} data-thread-open={!!selected}>
       <aside className="dm-contacts" aria-label="最近联系">
         <div className="dm-bar">
           <h3>最近联系</h3>
