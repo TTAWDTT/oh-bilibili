@@ -9,19 +9,19 @@ import {
   type ShortcutAction,
 } from './shortcutSettings'
 
-const ROWS: ReadonlyArray<{ action: ShortcutAction; label: string; detail: string }> = [
-  { action: 'playPause', label: '播放 / 暂停', detail: '输入框里不触发，不会打断打字' },
-  { action: 'seekBack', label: '快退 5 秒', detail: '焦点在进度条上时交给滑块处理' },
-  { action: 'seekForward', label: '快进 5 秒', detail: '焦点在进度条上时交给滑块处理' },
-  { action: 'volumeDown', label: '音量 -5%', detail: '和 B 站播放器同一档步长' },
-  { action: 'volumeUp', label: '音量 +5%', detail: '和 B 站播放器同一档步长' },
-  { action: 'danmaku', label: '开关弹幕', detail: '设置会记住，重开还是这个状态' },
-  { action: 'mute', label: '静音 / 恢复', detail: '再按一次回到静音前的音量' },
+const ROWS: ReadonlyArray<{ action: ShortcutAction; label: string; detail?: string }> = [
+  { action: 'playPause', label: '播放 / 暂停', detail: '输入框里不触发' },
+  { action: 'seekBack', label: '快退 5 秒' },
+  { action: 'seekForward', label: '快进 5 秒' },
+  { action: 'volumeDown', label: '音量 -5%' },
+  { action: 'volumeUp', label: '音量 +5%' },
+  { action: 'danmaku', label: '开关弹幕' },
+  { action: 'mute', label: '静音 / 恢复' },
   { action: 'fullscreen', label: '全屏播放', detail: '窗口进系统全屏' },
   { action: 'webFullscreen', label: '网页全屏', detail: '只铺满窗口，不切系统全屏' },
   { action: 'favorite', label: '收藏', detail: '输入框和弹窗里不触发' },
   { action: 'bookmark', label: '记下当前时间', detail: '输入框和弹窗里不触发' },
-  { action: 'search', label: '聚焦搜索框', detail: '任何页面都直接回到搜索' },
+  { action: 'search', label: '聚焦搜索框' },
 ]
 
 function rowLabel(action: ShortcutAction): string {
@@ -90,11 +90,9 @@ export function ShortcutTable() {
                     <kbd className="kbd">{bindingLabel(bindings[row.action], isMacOS)}</kbd>
                   )}
                 </td>
-                <td className="w-[116px] py-1 pr-3 align-middle text-[14px] text-[var(--text-1)] sm:w-[168px] sm:pr-4">
+                <td className="py-1 pr-3 align-middle text-[14px] text-[var(--text-1)] sm:pr-4">
                   {row.label}
-                </td>
-                <td className="hidden py-1 align-middle text-[12px] text-[var(--text-2)] sm:table-cell">
-                  {row.detail}
+                  {row.detail && <span className="block text-[12px] text-[var(--text-2)]">{row.detail}</span>}
                 </td>
                 <td className="w-[52px] py-1 text-right align-middle">
                   <button

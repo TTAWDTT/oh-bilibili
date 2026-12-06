@@ -1,4 +1,5 @@
 import type { View } from './appStore'
+import { useNavigationSource } from './navigationSource'
 import { useAppStore } from './appStore'
 import { PERSONAL_NAV } from './personalNavigation'
 import { Icon } from '../shared/ui/Icon'
@@ -19,17 +20,19 @@ const TABS: readonly { view: View; label: string; icon: IconName }[] = [
 ]
 
 export function MobileTabBar() {
-  const view = useAppStore((state) => state.view)
+  const viewing = useAppStore((state) => state.view.kind === 'watch')
+  const source = useNavigationSource()
+  const personal = Object.values(PERSONAL_NAV).some(({ view }) => view.kind === source)
+  const activeKind = TABS.some(({ view }) => view.kind === source) ? source : personal ? 'profile' : 'home'
   const navigate = useAppStore((state) => state.navigate)
 
   return (
     <nav
       aria-label="主要导航"
-      className="safe-bottom flex shrink-0 items-stretch border-t border-[var(--line)] bg-[var(--panel)] md:hidden"
+      className={`safe-bottom flex shrink-0 items-stretch border-t border-[var(--line)] bg-[var(--panel)] ${viewing ? 'lg:hidden' : 'md:hidden'}`}
     >
       {TABS.map((tab) => {
-        const active =
-          view.kind === tab.view.kind || (tab.view.kind === 'library' && view.kind === 'playlist')
+        const active = activeKind === tab.view.kind
         return (
           <button
             key={tab.view.kind}

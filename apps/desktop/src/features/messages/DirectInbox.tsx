@@ -21,6 +21,15 @@ const messageKey = (item: ipc.DirectMessage) => item.id
 const clockTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 export type Composer = { image: File | null; text: string; sending: boolean; error: string | null }
 const emptyComposer: Composer = { image: null, text: '', sending: false, error: null }
+const compactQuery = '(max-width: 767px)'
+
+function focusContact(shell: HTMLElement, mid: number): void {
+  const contact = shell.querySelector<HTMLButtonElement>(`[data-direct-peer="${mid}"]`)
+    ?? shell.querySelector<HTMLButtonElement>('.dm-contacts button:not(:disabled)')
+  if (!contact) return
+  contact.scrollIntoView({ block: 'nearest' })
+  contact.focus({ preventScroll: true })
+}
 
 export function DirectInbox({ me, emotes, selected, onSelect }: {
   me: number
@@ -39,6 +48,42 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
   }, [sessions.load, sessions.updateItem, me])
   const [composers, setComposers] = useState<Record<number, Composer>>({})
   const sending = useRef(new Set<number>())
+  const shellRef = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches)
+  const previousPeer = useRef<number | undefined>(undefined)
+  const resizeFocus = useRef<'back' | 'contact' | null>(null)
+  const selectedMid = selected?.mid
+
+  useLayoutEffect(() => {
+    const previous = previousPeer.current
+    previousPeer.current = selectedMid
+    const target = resizeFocus.current
+    resizeFocus.current = null
+    const shell = shellRef.current
+    if (!shell) return
+    if (compact && selectedMid !== undefined && (previous !== selectedMid || target === 'back')) {
+      shell.querySelector<HTMLButtonElement>('.dm-back')?.focus({ preventScroll: true })
+    } else if (compact && selectedMid === undefined && previous !== undefined) {
+      focusContact(shell, previous)
+    } else if (!compact && target === 'contact' && selectedMid !== undefined) {
+      focusContact(shell, selectedMid)
+    }
+  }, [compact, selectedMid])
+
+  useEffect(() => {
+    const media = window.matchMedia(compactQuery)
+    const resize = ({ matches }: MediaQueryListEvent): void => {
+      const focused = document.activeElement
+      const hiding = matches ? '.dm-contacts' : '.dm-back'
+      const willHide = selectedMid !== undefined && shellRef.current?.contains(focused) && focused?.closest(hiding)
+      const target = matches ? 'back' : 'contact'
+      resizeFocus.current = willHide ? target : null
+      // 先读取焦点，再让 CSS 隐藏当前控件。
+      setCompact(matches)
+    }
+    media.addEventListener('change', resize)
+    return () => media.removeEventListener('change', resize)
+  }, [selectedMid])
 
   function update(mid: number, values: Partial<Composer>) {
     setComposers((old) => ({ ...old, [mid]: { ...(old[mid] ?? emptyComposer), ...values } }))
@@ -72,14 +117,14 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
   }
 
   return (
-    <div className="dm-shell" data-thread-open={!!selected}>
+    <div ref={shellRef} className="dm-shell" data-compact={compact} data-thread-open={!!selected}>
       <aside className="dm-contacts" aria-label="最近联系">
         <div className="dm-bar">
           <h3>最近联系</h3>
           <button type="button" className="dm-icon" aria-label="刷新联系人" title="刷新联系人" disabled={sessions.busy}
             onClick={() => void sessions.load(null)}><Icon name="refresh" size={16} /></button>
         </div>
-        <div className="dm-list">
+        <div id={selected ? undefined : 'scroll-main'} className="dm-list">
           {!sessions.loaded && sessions.busy && <BiliLoader compact label="正在取联系人…" />}
           {sessions.items.map((peer) => (
             <button type="button" key={peer.mid} data-direct-peer={peer.mid} aria-label={`与${peer.name}的私信`}
@@ -183,7 +228,7 @@ function DirectThread({ peer, me, emotes, composer, onChange, onSend, onBack, on
       <button type="button" className="dm-icon ml-auto" aria-label="刷新私信" title="刷新私信" disabled={history.busy}
         onClick={() => void history.load(null)}><Icon name="refresh" size={16} /></button>
     </div>
-    <div ref={list} className="dm-messages" role="log" aria-label={`与${peer.name}的消息记录`} aria-live="off"
+    <div ref={list} id="scroll-main" className="dm-messages" role="log" aria-label={`与${peer.name}的消息记录`} aria-live="off"
       onScroll={(e) => { const box = e.currentTarget; setAtEnd(box.scrollHeight - box.clientHeight - box.scrollTop < 24) }}>
       {history.error && <PageError compact title="私信没取到" error={history.error} retry={() => more(history.error!.cursor)} />}
       {!history.error && history.next && <button type="button" className="dm-more" disabled={history.busy}

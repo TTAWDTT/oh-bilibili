@@ -28,15 +28,8 @@ function closeMenu() { useContextMenu.setState({ menu: null }) }
 export function ContextMenu() {
   const menu = useContextMenu(state => state.menu)
   useEffect(() => {
-    const suppress = (event: globalThis.MouseEvent) => {
-      if (event.target instanceof Element && !event.target.closest(editable)) event.preventDefault()
-    }
-    document.addEventListener('contextmenu', suppress)
     window.addEventListener('blur', closeMenu)
-    return () => {
-      document.removeEventListener('contextmenu', suppress)
-      window.removeEventListener('blur', closeMenu)
-    }
+    return () => window.removeEventListener('blur', closeMenu)
   }, [])
   if (!menu) return null
   return createPortal(<AnchoredPanel anchor={menu.anchor} onClose={closeMenu} label="快捷操作" width={width}>

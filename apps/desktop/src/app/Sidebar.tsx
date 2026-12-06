@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { View } from './appStore'
 import { useAppStore } from './appStore'
+import { useNavigationSource } from './navigationSource'
 import { PERSONAL_NAV } from './personalNavigation'
 import { Icon } from '../shared/ui/Icon'
 import type { IconName } from '../shared/ui/Icon'
-import { HOT_CHANNELS } from '../shared/lib/biliChannels'
 import { useSeasonFollowStore } from '../features/seasons/seasonFollowStore'
 
 type Item = { view: View; label: string; icon: IconName }
@@ -48,8 +48,7 @@ export function Sidebar() {
   const watchNav = useAppStore((state) => state.watchNav)
   const unread = useAppStore((state) => state.messageUnread?.total ?? 0)
   const newCount = useSeasonFollowStore((state) => (state.items ?? []).reduce((sum, item) => sum + item.new_count, 0))
-  /** 观看页没有自己的导航项，用进入它的那一页（历史栈顶）保留来源高亮。 */
-  const previousView = useAppStore((state) => state.history.at(-1)?.view.kind ?? null)
+  const source = useNavigationSource()
   const toggleSidebar = useAppStore((state) => state.toggleSidebar)
   const toggleWatchNav = useAppStore((state) => state.toggleWatchNav)
   const onWatch = view.kind === 'watch'
@@ -88,14 +87,7 @@ export function Sidebar() {
   }, [collapsed, mode, toggledIn])
 
   const item = (entry: Item, badge = 0): ReactNode => {
-    // 歌单详情还是曲库的一部分，左栏继续停在「曲库」。
-    // 观看页保留来源那一项：用户能看出自己是从哪里进来的。
-    const source = view.kind === 'watch' ? previousView : view.kind
-    const active =
-      source === entry.view.kind ||
-      (entry.view.kind === 'popular' && HOT_CHANNELS.some((channel) => channel.view === source)) ||
-      (entry.view.kind === 'library' && source === 'playlist') ||
-      (entry.view.kind === 'seasonFollows' && source === 'seasonFollow')
+    const active = source === entry.view.kind
     const badgeLabel = entry.view.kind === 'messages' ? '未读' : '新稿'
     const label = badge > 0 ? `${entry.label}，${badge} 条${badgeLabel}` : entry.label
     return (

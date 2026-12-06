@@ -1,10 +1,12 @@
 import { create } from 'zustand'
-import type { Playlist } from '../../shared/lib/contract'
+import { toWireError } from '../../shared/lib/errors'
+import type { Playlist, WireError } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { toastDone, toastFailure } from '../../app/notice'
 
 type LibraryStore = {
   playlists: Playlist[] | null
+  error: WireError | null
   revision: number
   load: () => Promise<void>
   refresh: () => void
@@ -14,13 +16,13 @@ type LibraryStore = {
 
 export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   playlists: null,
+  error: null,
   revision: 0,
   load: async () => {
     try {
-      set({ playlists: await ipc.libraryPlaylists() })
+      set({ playlists: await ipc.libraryPlaylists(), error: null })
     } catch (cause) {
-      set({ playlists: [] })
-      toastFailure('读取歌单', cause)
+      set({ error: toWireError(cause) })
     }
   },
   refresh: () => {

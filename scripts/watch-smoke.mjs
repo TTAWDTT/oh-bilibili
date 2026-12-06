@@ -4662,7 +4662,7 @@ async function main() {
     if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
     if (process.argv.includes('--desktop-native-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--watch-gestures-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (['--page-flows-only', '--browse-layout-only', '--watch-cover-motion-only'].some(flag => process.argv.includes(flag))) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (['--page-flows-only', '--browse-layout-only', '--watch-cover-motion-only', '--ui-craft-only'].some(flag => process.argv.includes(flag))) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4680,6 +4680,11 @@ async function main() {
     if (process.argv.includes('--visual-consistency-only')) {
       const { checkVisualConsistency } = await import('./visual-consistency-smoke.mjs')
       await checkVisualConsistency(page, WEB, watchUiWait(page), check)
+      return
+    }
+    if (process.argv.includes('--ui-craft-only')) {
+      const { checkUiCraft } = await import('./ui-craft-smoke.mjs')
+      await checkUiCraft(page, WEB, watchUiWait(page), check)
       return
     }
     if (process.argv.includes('--page-flows-only')) {

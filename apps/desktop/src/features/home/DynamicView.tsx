@@ -917,6 +917,7 @@ function DynamicFeed({ account }: { account: number | null }) {
               <button
                 key={entry.key}
                 type="button"
+                aria-pressed={tab === entry.key}
                 onClick={() => {
                   changeFilter(author, entry.key)
                 }}

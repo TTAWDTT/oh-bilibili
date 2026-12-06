@@ -48,14 +48,12 @@
 .dm-send { flex: none; margin-left: auto; min-height: 32px; padding: 3px 16px; border-radius: 6px; background: var(--accent-fill); color: var(--accent-on-fill); font-size: 14px; }
 .dm-send:disabled { background: var(--ga0); color: var(--text-3); }
 .dm-back { display: none; }
-
-@media (max-width: 767px) {
-  .dm-shell { display: flex; padding: 0; }
-  .dm-contacts, .dm-thread { flex: 1; border: 0; border-radius: 0; }
-  .dm-shell[data-thread-open="true"] .dm-contacts, .dm-placeholder { display: none; }
-  .dm-back { display: inline-grid; }
-  .dm-messages { padding-inline: 12px; }
-}
+.dm-shell[data-compact="true"] { display: flex; padding: 0; }
+.dm-shell[data-compact="true"] :is(.dm-contacts, .dm-thread) { flex: 1; border: 0; border-radius: 0; }
+.dm-shell[data-compact="true"][data-thread-open="true"] .dm-contacts,
+.dm-shell[data-compact="true"] .dm-placeholder { display: none; }
+.dm-shell[data-compact="true"] .dm-back { display: inline-grid; }
+.dm-shell[data-compact="true"] .dm-messages { padding-inline: 12px; }
 .dm-compose-actions { position: relative; }
 .dm-attachment { display: flex; gap: 8px; align-items: center; color: var(--text-2); font-size: 13px; }
 .dm-attachment img { max-height: 60px; max-width: 90px; object-fit: contain; }

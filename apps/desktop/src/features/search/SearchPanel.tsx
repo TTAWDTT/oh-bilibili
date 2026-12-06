@@ -25,7 +25,7 @@ const ORDERS = [
 ] as const
 const SUGGESTIONS = ['晴天', '周深', '纯音乐', '夜空中最亮的星', '起风了']
 
-type Status = 'idle' | 'loading' | 'ready' | 'error'
+type Status = 'loading' | 'ready' | 'error'
 
 type SearchTab = 'all' | 'video' | 'user'
 type SearchMemory = {
@@ -45,8 +45,8 @@ type SearchMemory = {
 /** 搜索结果按查询条件缓存：从视频页返回时不该重新搜一遍，也不该跳回顶部。 */
 let searchMemory: SearchMemory | null = null
 
-function searchKey(query: string, partition: string, order: string, duration: number): string {
-  return [query, partition, order, duration].join('\u0000')
+function searchKey(query: string, tab: SearchTab, partition: string, order: string, duration: number): string {
+  return [query, tab, partition, order, duration].join('\u0000')
 }
 
 export function SearchPanel({ query, local = false }: { query: string; local?: boolean }) {
@@ -54,14 +54,15 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const order = useAppStore((state) => state.currentOrder)
   const duration = useAppStore((state) => state.currentDuration)
 
-  const bootKey = searchKey(query.trim(), partition, order, duration)
+  const trimmed = query.trim()
+  const bootKey = searchKey(trimmed, searchMemory?.tab ?? 'all', partition, order, duration)
   const restoreRef = useRef<SearchMemory | null | undefined>(undefined)
   if (restoreRef.current === undefined) {
     restoreRef.current =
       searchMemory?.key === bootKey ? searchMemory : null
   }
   const restored = restoreRef.current
-  const [page, setPage] = useState(restored?.page ?? 1)
+  const [paging, setPaging] = useState({ key: restored?.key ?? '', page: restored?.page ?? 1 })
   const [tracks, setTracks] = useState<Track[]>(restored?.tracks ?? [])
   const [users, setUsers] = useState<ipc.UserHit[]>(restored?.users ?? [])
   const [usersScope, setUsersScope] = useState(
@@ -72,9 +73,8 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [usersLoading, setUsersLoading] = useState(false)
   const [usersMoreError, setUsersMoreError] = useState(false)
   const [usersError, setUsersError] = useState(false)
-  const [dataKey, setDataKey] = useState(restored?.key ?? '')
-  const [status, setStatus] = useState<Status>(restored ? 'ready' : 'idle')
-  const loaded = useRef({ key: restored?.key ?? '', page: restored?.page ?? 0 })
+  const [requestStatus, setRequestStatus] = useState<Status>(restored ? 'ready' : 'loading')
+  const loadedPage = useRef(restored?.page ?? 0)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState(false)
@@ -90,6 +90,10 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   /** B 站搜索页的结果分类。默认综合，视频与 UP 主分开看。 */
   const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
+  const key = searchKey(trimmed, onlineTab, partition, order, duration)
+  const ownsResults = paging.key === key
+  const page = ownsResults ? paging.page : 1
+  const status = ownsResults ? requestStatus : 'loading'
   const [filtersOpen, setFiltersOpen] = useState(restored?.filtersOpen ?? false)
   const filterToggle = useRef<HTMLButtonElement>(null)
   const activeFilters = [
@@ -127,7 +131,6 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const seq = useRef(0)
   const usersSeq = useRef(0)
   const snapshot = usePlayerStore((state) => state.snapshot)
-  const trimmed = query.trim()
   const userScope = [trimmed, partition].join('\u0000')
   const usersReady = usersScope === userScope
   const loadFollowed = useCallback((list: ipc.UserHit[]): void => {
@@ -159,8 +162,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       searchMemory = null
       return
     }
-    const key = searchKey(trimmed, partition, order, duration)
-    if (local || dataKey !== key) return
+    if (local || status !== 'ready') return
     const currentUsers = usersReady ? users : []
     const currentUsersPage = usersReady ? usersPage : 1
     const currentUsersEnded = usersReady ? usersEnded : false
@@ -169,7 +171,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
         key,
         tracks,
         users: currentUsers,
-        page: loaded.current.page,
+        page: loadedPage.current,
         ended,
         usersPage: currentUsersPage,
         usersEnded: currentUsersEnded,
@@ -181,14 +183,14 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     } else {
       searchMemory.tracks = tracks
       searchMemory.users = currentUsers
-      searchMemory.page = loaded.current.page
+      searchMemory.page = loadedPage.current
       searchMemory.ended = ended
       searchMemory.usersPage = currentUsersPage
       searchMemory.usersEnded = currentUsersEnded
       searchMemory.tab = onlineTab
       searchMemory.filtersOpen = filtersOpen
     }
-  }, [trimmed, partition, order, duration, dataKey, tracks, users, usersReady, usersPage, usersEnded, page, ended, tab, filtersOpen])
+  }, [trimmed, key, status, local, onlineTab, tracks, users, usersReady, usersPage, usersEnded, ended, filtersOpen])
 
   // UP 主结果按关键词与分区重置；视频翻页、排序和时长筛选不动它。先排队以免被视频预取挡住。
   useEffect(() => {
@@ -232,27 +234,21 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
 
   useEffect(() => {
     if (local) return
-    if (trimmed.length === 0) {
-      setStatus('idle')
+    if (!trimmed) return
+    if (ownsResults && loadedPage.current === page) return
+    const ticket = ++seq.current
+    if (page === 1) {
+      setPaging({ key, page })
+      setRequestStatus('loading')
       setTracks([])
       setError(null)
-      searchMemory = null
-      return
+      loadedPage.current = 0
+      setLoadingMore(false)
+      setMoreError(false)
+      setEnded(false)
+      scrollerRef.current?.scrollTo({ top: 0 })
     }
-    const key = searchKey(trimmed, partition, order, duration)
-    if (loaded.current.key === key && loaded.current.page === page) return
-    const ticket = ++seq.current
     const handle = window.setTimeout(() => {
-      // 只有第 1 页算「正在搜索」；翻页是补内容，顶部不该一直转。
-      if (page === 1) {
-        setStatus('loading')
-        setTracks([])
-        setDataKey('')
-        loaded.current = { key: '', page: 0 }
-        setMoreError(false)
-        setEnded(false)
-        scrollerRef.current?.scrollTo({ top: 0 })
-      }
       ipc
         .searchPage(
           trimmed,
@@ -267,15 +263,14 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
         .then((next) => {
           if (seq.current !== ticket) return
           if (page === 1) pushHistory(trimmed)
-          loaded.current = { key, page: next.page }
+          loadedPage.current = next.page
           setEnded(!next.has_more)
           setTracks((prev) => {
             if (page === 1) return next.tracks
             const seen = new Set(prev.map((track) => track.key))
             return [...prev, ...next.tracks.filter((track) => !seen.has(track.key))]
           })
-          setDataKey(key)
-          setStatus('ready')
+          setRequestStatus('ready')
           setLoadingMore(false)
           setMoreError(false)
         })
@@ -284,7 +279,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
           setLoadingMore(false)
           if (page === 1) {
             setError(toWireError(cause))
-            setStatus('error')
+            setRequestStatus('error')
           } else {
             // 翻页失败就停在已取到的地方，别把整页结果换成错误页。
             // 但也不能当成「到底」：搜索碰上限流时只是这一分钟没取到，
@@ -299,7 +294,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       window.clearTimeout(handle)
       seq.current += 1
     }
-  }, [trimmed, page, nonce, order, partition, duration, local])
+  }, [trimmed, key, page, nonce, order, partition, duration, local])
 
   useEffect(() => {
     const marker = sentinel.current
@@ -308,11 +303,11 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       if (!entry?.isIntersecting) return
       observer.disconnect()
       setLoadingMore(true)
-      setPage((current) => current + 1)
+      setPaging({ key, page: page + 1 })
     }, { root: scrollerRef.current, rootMargin: '350px 0px' })
     observer.observe(marker)
     return () => observer.disconnect()
-  }, [tab, status, loadingMore, moreError, ended, tracks])
+  }, [tab, key, page, status, loadingMore, moreError, ended, tracks])
 
   const loadMoreUsers = (): void => {
     if (!usersReady || usersLoading || usersEnded) return
@@ -354,7 +349,6 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
 
   const changeVideoFilters = (update: Parameters<typeof setSearchFilters>[0]): void => {
     setSearchFilters(update)
-    setPage(1)
     scrollerRef.current?.scrollTo({ top: 0 })
   }
 
@@ -568,10 +562,10 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                 )}
               </div>
               <div className="search-video-heading">
-                {tracks.length > 0 ? (
+                {status === 'ready' && tracks.length > 0 ? (
                   <span className="num text-[12px] text-[var(--text-3)]">已加载 {formatCount(tracks.length)} 个</span>
                 ) : null}
-                {tab === 'all' && usersReady && users.length > 0 ? (
+                {tab === 'all' && status === 'ready' && usersReady && users.length > 0 ? (
                   <div className="flex min-w-0 max-w-full items-center gap-2">
                     {users.slice(0, 2).map((user) => (
                       <button
@@ -610,7 +604,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
               )}
             </div>
 
-            {status === 'loading' && tracks.length === 0 ? <BiliLoader label="正在 B 站里翻…" /> : null}
+            {status === 'loading' ? <BiliLoader label="正在 B 站里翻…" /> : null}
 
             {status === 'error' && error ? (
               <div className="flex min-h-[320px] items-center justify-center">
@@ -679,13 +673,13 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
               </div>
             ) : null}
 
-            {tracks.length > 0 ? (
+            {status === 'ready' && tracks.length > 0 ? (
               <ContentGrid
                 tracks={tracks}
                 activeKey={snapshot?.track?.key ?? null}
                 playing={snapshot?.phase === 'playing'}
                 highlight={trimmed}
-                initialIndex={restored?.lastRenderedIndex ?? 0}
+                initialIndex={restored?.key === key ? restored.lastRenderedIndex : 0}
               />
             ) : null}
 

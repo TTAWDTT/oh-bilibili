@@ -77,6 +77,7 @@ export function HistoryView() {
     const startRevision = revision.current
     const merged = await mergeFirstPage(remembered, list)
     if (revision.current !== startRevision) return
+    setError(null)
     if (merged === null) {
       setEntries(list)
       const last = list[list.length - 1]
@@ -211,6 +212,7 @@ export function HistoryView() {
       setEntries([])
       setCursor(null)
       setHasMore(false)
+      setError(null)
       setConfirmingClear(false)
       toastDone('历史已清空')
     } catch (e) {
@@ -247,7 +249,7 @@ export function HistoryView() {
     return [...buckets.values()]
   })()
 
-  if (error) {
+  if (error && !entries?.length) {
     return <PageError title="读取历史失败" error={error} retry={() => setAttempt(n => n + 1)} />
   }
   if (entries === null) return <BiliLoader label="正在取历史…" />
@@ -270,7 +272,8 @@ export function HistoryView() {
     )
   }
 
-  return (
+  return (<>
+    {error && <PageError inline title="读取历史失败" error={error} retry={() => setAttempt(n => n + 1)} />}
     <div
       ref={scrollerRef}
       id="scroll-main"
@@ -354,7 +357,7 @@ export function HistoryView() {
                         void ipc
                           .libraryHistoryTimed(HISTORY_PAGE)
                           .then(applyFirstPage)
-                          .catch(() => {})
+                          .catch((cause) => setError(toWireError(cause)))
                       }, 900)
                     })
                 }}
@@ -377,7 +380,7 @@ export function HistoryView() {
         </div>
       ) : null}
     </div>
-  )
+  </>)
 }
 
 function HistoryRow({

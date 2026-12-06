@@ -132,9 +132,9 @@ export function SettingsView() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-12 pt-2 md:px-8">
+      <div id="scroll-main" className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-12 pt-2 md:px-8">
         <div className="flex max-w-[820px] flex-col gap-3 py-4">
-          <PageTitle>设置</PageTitle>
+          <PageTitle as="h1">设置</PageTitle>
 
           <AppearanceSettings />
 
