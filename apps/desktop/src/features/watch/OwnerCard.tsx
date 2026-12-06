@@ -191,7 +191,7 @@ export function OwnerCard({
             {formatCount(Math.max(0, card.fans + (fansDelta ?? 0)))} 粉丝
           </span>
         ) : null}
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className={`flex items-center gap-1.5 ${card?.fans != null ? 'ml-auto' : ''}`}>
           {data.owner_mid ? (
             <button
               type="button"

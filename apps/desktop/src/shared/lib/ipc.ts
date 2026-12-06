@@ -798,8 +798,8 @@ export function setMode(mode: PlayMode, atMs?: number, key?: string, continuatio
   return call<PlayerSnapshot>('set_mode', { mode, at_ms: atMs ?? null, key: key ?? null, continuation })
 }
 
-export function closeWatch(): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('close_watch', { key: null })
+export function closeWatch(key?: string, session?: string): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('close_watch', { key: key ?? null, session: session ?? null })
 }
 
 /** UP 主投稿。返回 (列表, 总数)。`order`：pubdate 最新、click 最多播放、stow 最多收藏。 */
@@ -1058,7 +1058,8 @@ export async function watchOpen(
   key: string,
   page?: number,
   resumeAt?: number,
-  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false, signal }: {
+  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false, signal, session }: {
+    session?: string
     signal?: AbortSignal
     backupLine?: boolean
     paused?: boolean
@@ -1078,6 +1079,7 @@ export async function watchOpen(
     continue_audio: continueAudio,
     backup_line: backupLine,
     refresh_media: refreshMedia,
+    session: session ?? null,
   })
 }
 

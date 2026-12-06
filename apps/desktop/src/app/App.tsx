@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AuthModal } from '../features/auth/AuthModal'
 import { DownloadsView } from '../features/downloads/DownloadsView'
 import { AuthorView } from '../features/library/AuthorView'
@@ -274,7 +274,8 @@ export default function App() {
   const listening = useIsListening()
   const hasSession = useHasSession()
   const hasContent = listening && hasSession && (track !== null || queued > 0)
-  const railOpen = hasContent && rail !== null
+  const railOpen = view.kind !== 'watch' && hasContent && rail !== null
+  const [narrowRail, setNarrowRail] = useState(() => window.matchMedia('(max-width: 1279px)').matches)
   const trackKey = track?.key ?? null
   // 观看页也保留左栏：要跳去别的主页面时从同一侧展开，不必先退出去。
   // 想给视频多留宽度就把它收成窄栏，偏好沿用到下一次。
@@ -305,6 +306,7 @@ export default function App() {
   useEffect(() => {
     const narrow = window.matchMedia('(max-width: 1279px)')
     const onChange = (event: MediaQueryListEvent): void => {
+      setNarrowRail(event.matches)
       if (event.matches) setRail(null)
     }
     narrow.addEventListener('change', onChange)
@@ -346,7 +348,7 @@ export default function App() {
           </main>
         </div>
         <div className="rail-slot hidden xl:block" data-open={railOpen} inert={!railOpen} aria-hidden={!railOpen}>
-          <NowPlayingRail tab={rail ?? 'lyrics'} />
+          {railOpen && !narrowRail ? <NowPlayingRail tab={rail} /> : null}
         </div>
         {musicView && listening ? <DanmakuStrip /> : null}
       </div>
@@ -355,7 +357,7 @@ export default function App() {
       <PlayerBar />
       {/* 影院与系统全屏是沉浸态：底部主导航收起，退出后回到原标签。 */}
       {view.kind === 'watch' && (cinema || osFullscreen) ? null : <MobileTabBar />}
-      {railOpen ? <MobileRailSheet tab={rail ?? 'lyrics'} /> : null}
+      {railOpen && narrowRail ? <MobileRailSheet tab={rail} /> : null}
       <StageView />
       <ToastHost />
       <ImageViewer />

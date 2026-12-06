@@ -4527,8 +4527,6 @@ async function checkWatchPartHistory(page) {
   const input = `document.querySelector('[aria-label="顶栏搜索"]')`
   await waitFor(`location.search.includes('watchHistory') && ${input} && window.shaka?.Player`)
   await page.evaluate(`(() => {
-    // 预览的 MPD 没有媒体流。只代替网络加载，保留实际的播放器与视频定位。
-    window.shaka.Player.prototype.load = async () => {}
     const input = ${input}
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '晴天')
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -4554,7 +4552,10 @@ async function checkWatchPartHistory(page) {
     await page.evaluate('location.reload()')
     await waitFor(`${input} && window.shaka?.Player && localStorage.getItem(${JSON.stringify(keys[0])}) === null`)
     await page.evaluate(`(() => {
-      window.shaka.Player.prototype.load = async () => {}
+      // 预览 MPD 没有媒体流。按 Shaka 的起播参数定位预览画面。
+      window.shaka.Player.prototype.load = async (_source, startTime) => {
+        document.querySelector('[data-watch-player] video').currentTime = startTime
+      }
       const input = ${input}
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '晴天')
       input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -4662,7 +4663,7 @@ async function main() {
     if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
     if (process.argv.includes('--desktop-native-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--watch-gestures-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (['--page-flows-only', '--browse-layout-only', '--watch-cover-motion-only', '--ui-craft-only'].some(flag => process.argv.includes(flag))) throw new Error(`找不到 Chrome：${CHROME}`)
+    if (['--watch-interactions-only', '--page-flows-only', '--browse-layout-only', '--watch-cover-motion-only', '--ui-craft-only'].some(flag => process.argv.includes(flag))) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
     console.log('没装 Chrome，跳过')
@@ -4677,6 +4678,13 @@ async function main() {
 
   const page = await connect()
   try {
+    if (process.argv.includes('--watch-interactions-only')) {
+      const { checkWatchInteractions } = await import('./watch-interactions-smoke.mjs')
+      await checkWatchInteractions(page, WEB, watchUiWait(page), check)
+      await checkWatchPartHistory(page)
+      await checkRailScope(page)
+      return
+    }
     if (process.argv.includes('--visual-consistency-only')) {
       const { checkVisualConsistency } = await import('./visual-consistency-smoke.mjs')
       await checkVisualConsistency(page, WEB, watchUiWait(page), check)

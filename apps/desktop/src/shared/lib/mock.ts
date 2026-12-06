@@ -246,6 +246,10 @@ function documentStem(name: string): string {
 const localSearchCloud = new Map<number, SearchGroup[]>()
 const highlightMedia = import.meta.env.DEV ? new URLSearchParams(location.search).get('highlightMedia') : null
 
+type MockWatchOpen = { key: string; session: unknown }
+let activeWatch: MockWatchOpen | null = null
+let pendingWatch: MockWatchOpen | null = null
+
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   ensureClock()
   // 队列相关命令都在 player 侧实现
@@ -838,6 +842,10 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'set_mode': {
       const previous = snapshot()
       state.mode = str(args, 'mode') === 'watch' ? 'watch' : 'listen'
+      if (state.mode === 'listen') {
+        pendingWatch = null
+        activeWatch = null
+      }
       // 「听视频」切到听模式时会带上当前曲目与位置：真实引擎从这里接着放，
       // 预览也要接上，否则回到列表就变成「还没有在播放」。
       const key = str(args, 'key')
@@ -863,7 +871,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
           }
           state.localKey = null
           state.duration = state.watchPage?.key === key ? state.watchPage.page.duration_ms : track.duration_ms ?? 30_000
-          state.position = Number.isFinite(at) ? at : 0
+          state.position = context && previous.phase === 'ended' && previous.track?.key === key ? 0 : at
           state.phase = previous.track?.key === key && previous.phase === 'paused' ? 'paused' : 'playing'
         }
       }
@@ -873,8 +881,12 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return next
     }
     case 'close_watch': {
-      // 真实应用里离开观看页会停声音；预览也照做，否则退回列表还在响。
-      if (state.mode === 'watch') {
+      const matches = (watch: MockWatchOpen | null): boolean => watch !== null
+        && (args.key == null || args.key === watch.key)
+        && (args.session == null || args.session === watch.session)
+      if (matches(pendingWatch)) pendingWatch = null
+      if (state.mode === 'watch' && matches(activeWatch)) {
+        activeWatch = null
         saveMockWatchProgress()
         state.mode = 'listen'
         if (highlightMedia) {
@@ -1257,6 +1269,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     case 'watch_open': {
       const track = findTrack(str(args, 'key'))
       if (!track) throw fail('input', '预览模式没有这条视频')
+      const opening = { key: track.key, session: args.session }
+      pendingWatch = opening
       const commentJumps = import.meta.env.DEV && new URLSearchParams(window.location.search).has('commentJumps')
       const pages = previewPages(track)
       const rows = await mockInvoke('library_history_timed', { limit: 500 }) as HistoryEntry[]
@@ -1272,6 +1286,9 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const explicitAt = args.page == null || args.page === part.no ? args.resume_at as number | null : null
       const resume = Math.min(explicitAt ?? savedAt ?? partAt ?? legacyAt ?? 0, part.duration_ms)
       if (commentJumps && part.no === 2) await sleep(600)
+      if (pendingWatch !== opening) throw fail('internal', '打开已过期，用户已经切走')
+      pendingWatch = null
+      activeWatch = opening
       if (commentJumps || highlightMedia) performance.mark('comment-page-ready', { detail: {
         page: part.no, paused: args.paused, at: args.resume_at,
         backup: args.backup_line, refresh: args.refresh_media, continueAudio: args.continue_audio,

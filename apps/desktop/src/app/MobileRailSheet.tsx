@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { useAppStore } from './appStore'
 import { NowPlayingRail } from '../features/player/NowPlayingRail'
 import { Icon } from '../shared/ui/Icon'
@@ -13,17 +13,8 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
   const closeRail = useAppStore((state) => state.closeRail)
   const setRail = useAppStore((state) => state.setRail)
   const panel = useRef<HTMLDivElement | null>(null)
-  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 1279px)').matches)
 
   useEffect(() => {
-    const media = window.matchMedia('(max-width: 1279px)')
-    const sync = (): void => setMobile(media.matches)
-    media.addEventListener('change', sync)
-    return () => media.removeEventListener('change', sync)
-  }, [])
-
-  useEffect(() => {
-    if (!mobile) return
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     panel.current?.querySelector<HTMLButtonElement>('button[aria-label="关闭详情"]')?.focus()
     const onKey = (event: KeyboardEvent): void => {
@@ -51,7 +42,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
       document.removeEventListener('keydown', onKey)
       if (previous?.isConnected) previous.focus()
     }
-  }, [closeRail, mobile])
+  }, [closeRail])
 
   return (
     <div className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="播放详情">

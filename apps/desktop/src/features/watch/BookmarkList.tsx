@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { toastDone, toastFailure } from '../../app/notice'
 import { formatTime } from '../../shared/lib/format'
+import { Icon } from '../../shared/ui/Icon'
 import { TimeMark } from '../../shared/ui/TimeMark'
 import { readPlayhead } from '../../shared/lib/playhead'
 import * as ipc from '../../shared/lib/ipc'
@@ -29,6 +30,7 @@ export function BookmarkList({
   const load = useVideoNoteStore((state) => state.load)
   const append = useVideoNoteStore((state) => state.append)
   const bookmarks = parseBookmarks(note, currentPage, pageCount)
+  const hasNote = bookmarks.length > 0 || note.trim().length > 0
 
   useEffect(() => {
     load(track.key)
@@ -61,8 +63,9 @@ export function BookmarkList({
           记下当前时间
         </button>
         <button type="button" onClick={onCapture} className={action}>收藏名场面</button>
-        <button type="button" onClick={exportMarkdown} data-bookmark-export className={action}>
-          导出 Markdown
+        <button type="button" onClick={exportMarkdown} data-bookmark-export aria-label="导出 Markdown"
+          title="导出 Markdown" className={hasNote ? action : `${action} shrink-0`}>
+          {hasNote ? '导出 Markdown' : <Icon name="download" size={13} />}
         </button>
       </div>
       {bookmarks.length === 0 ? (

@@ -313,9 +313,10 @@ async fn set_mode(
 fn close_watch(
     engine: tauri::State<'_, Arc<Engine>>,
     key: Option<String>,
+    session: Option<String>,
 ) -> PlayerSnapshot {
-    let key = key.map(|k| TrackKey::from_provider(k));
-    engine.close_watch(key.as_ref())
+    let key = key.map(TrackKey::from_provider);
+    engine.close_watch_session(key.as_ref(), session.as_deref())
 }
 
 /// UP 主投稿。
@@ -610,6 +611,7 @@ async fn watch_open(
     continue_audio: Option<bool>,
     backup_line: Option<bool>,
     refresh_media: Option<bool>,
+    session: Option<String>,
 ) -> Result<bilimusic_core::wire::WatchView, WireError> {
     let origin = format!("http://127.0.0.1:{}", port.0);
     engine
@@ -624,6 +626,7 @@ async fn watch_open(
                 continue_audio: continue_audio.unwrap_or(false),
                 backup_line: backup_line.unwrap_or(false),
                 refresh_media: refresh_media.unwrap_or(false),
+                session,
             },
         )
         .await

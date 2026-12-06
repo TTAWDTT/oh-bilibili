@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import type { SubtitleCue } from '../../shared/lib/ipc'
 import { formatTime } from '../../shared/lib/format'
 import { Modal } from '../../shared/ui/Modal'
@@ -26,7 +27,13 @@ export function SubtitleSearchModal({
   onSeek: (atMs: number) => void
   onClose: () => void
 }) {
-  const results = cues === null ? [] : filterCues(cues, query)
+  const results = useMemo(
+    () => open && cues !== null
+      ? filterCues(cues, query).map((cue) => ({ ...cue, parts: splitMatches(cue.text, query) }))
+      : [],
+    [open, cues, query],
+  )
+
   // 台词按开始时间升序，正在播的就是最后一句已经开始的。
   const activeAt = results.findLast((cue) => cue.at_ms <= now)?.at_ms ?? null
 
@@ -70,7 +77,7 @@ export function SubtitleSearchModal({
                       {formatTime(cue.at_ms)}
                     </span>
                     <span className={`min-w-0 text-[12px] ${on ? 'text-[var(--accent)]' : 'text-[var(--text-1)]'}`}>
-                      {splitMatches(cue.text, query).map((part, index) =>
+                      {cue.parts.map((part, index) =>
                         part.hit ? (
                           <mark key={index} className="bg-transparent font-medium text-[var(--accent-strong)]">
                             {part.text}

@@ -59,7 +59,7 @@ fn unix_time_ms() -> i64 {
 }
 
 /// 观看页打开的代际门。详情查询可能比后来的打开慢，旧请求不能改队列、
-/// 分P、续播点，也不能起播。key 还用于让旧页面的 close_watch 只取消自己。
+/// 分P、续播点，也不能起播。
 #[derive(Default)]
 struct WatchGate {
     state: Mutex<WatchGateState>,
@@ -75,6 +75,7 @@ struct WatchGateState {
 struct WatchSession {
     generation: u64,
     key: String,
+    session: Option<String>,
     backup_line: bool,
 }
 
@@ -106,11 +107,11 @@ impl Drop for WatchOpening<'_> {
 }
 
 impl WatchGate {
-    fn begin(&self, key: &str, backup_line: bool) -> WatchOpening<'_> {
+    fn begin(&self, key: &str, backup_line: bool, session: Option<String>) -> WatchOpening<'_> {
         let mut state = lock(&self.state);
         state.generation += 1;
         let generation = state.generation;
-        state.pending = Some(WatchSession { generation, key: key.to_owned(), backup_line });
+        state.pending = Some(WatchSession { generation, key: key.to_owned(), session, backup_line });
         WatchOpening { gate: self, generation }
     }
 
@@ -151,7 +152,7 @@ mod watch_gate_tests {
     #[test]
     fn 旧的打开不能提交且待打开的页面不替换当前页面() {
         let gate = WatchGate::default();
-        let first = gate.begin("BV1A", true);
+        let first = gate.begin("BV1A", true, None);
         let a = TrackKey::from_provider("BV1A");
         let b = TrackKey::from_provider("BV1B");
         assert!(first.is_current());
@@ -159,7 +160,7 @@ mod watch_gate_tests {
         assert!(gate.is_key("BV1A"));
         assert_eq!(gate.backup_line(&a), Some(true));
 
-        let second = gate.begin("BV1B", false);
+        let second = gate.begin("BV1B", false, None);
         assert!(first.commit::<()>(|| panic!("旧请求仍有效")).is_err());
         assert!(second.is_current());
         assert!(gate.is_key("BV1A"));
@@ -175,7 +176,7 @@ mod watch_gate_tests {
     #[test]
     fn 关闭全部会取消当前() {
         let gate = WatchGate::default();
-        let generation = gate.begin("BV1A", false);
+        let generation = gate.begin("BV1A", false, None);
         gate.cancel();
         assert!(!generation.is_current());
         assert!(!gate.is_key("BV1A"));
@@ -185,7 +186,7 @@ mod watch_gate_tests {
     fn 当前观看页暂停满三十分钟才重取媒体() {
         let gate = WatchGate::default();
         let track = TrackKey::from_provider("BV1A");
-        let generation = gate.begin(track.as_opaque(), true);
+        let generation = gate.begin(track.as_opaque(), true, None);
         generation.commit(|| Ok(())).unwrap();
         let since = Instant::now();
         let paused = PlayerState::Paused {
@@ -198,7 +199,7 @@ mod watch_gate_tests {
         assert!(!gate.needs_audio_refresh(&paused, expiry - Duration::from_millis(1)));
         assert!(gate.needs_audio_refresh(&paused, expiry));
         assert!(!gate.needs_audio_refresh(&paused.clone().play(), expiry));
-        let generation = gate.begin("BV1B", false);
+        let generation = gate.begin("BV1B", false, None);
         generation.commit(|| Ok(())).unwrap();
         assert!(!gate.needs_audio_refresh(&paused, expiry));
     }
@@ -207,14 +208,14 @@ mod watch_gate_tests {
     fn 当前观看音轨失败后按播放会沿原线路重取媒体() {
         let gate = WatchGate::default();
         let track = TrackKey::from_provider("BV1A");
-        let generation = gate.begin(track.as_opaque(), true);
+        let generation = gate.begin(track.as_opaque(), true, None);
         generation.commit(|| Ok(())).unwrap();
         let faulted = PlayerState::Idle
             .begin_load(LoadToken(1), track.clone())
             .fail(Fault::Network("地址过期".into()));
         assert!(gate.needs_audio_refresh(&faulted, Instant::now()));
         assert_eq!(gate.backup_line(&track), Some(true));
-        let generation = gate.begin("BV1B", false);
+        let generation = gate.begin("BV1B", false, None);
         generation.commit(|| Ok(())).unwrap();
         assert!(!gate.needs_audio_refresh(&faulted, Instant::now()));
     }
@@ -2261,6 +2262,7 @@ pub struct WatchOptions {
     pub preserve_listen_queue: bool,
     pub continue_audio: bool,
     pub refresh_media: bool,
+    pub session: Option<String>,
 }
 
 fn watch_start<'a>(
@@ -3041,7 +3043,7 @@ impl Engine {
         resume_at_ms: Option<u64>,
         options: WatchOptions,
     ) -> Result<WatchView, WireError> {
-        let opening = self.watch_gate.begin(key.as_opaque(), options.backup_line);
+        let opening = self.watch_gate.begin(key.as_opaque(), options.backup_line, options.session);
         let detail = self.source.detail(key).await?;
         if !opening.is_current() {
             return Err(WireError::internal("打开已过期，用户已经切走"));
@@ -3238,21 +3240,20 @@ impl Engine {
         }
     }
 
-    /// 切换渲染目标。
-    ///
-    /// 从「看」切到「听」时，界面把画面当前的位置传进来，音频引擎从那里接着放。
-    /// 位置因此不需要在两处各存一份：画面读它时用同一份时钟。
-    /// 离开观看页。看模式下的声音就是这条视频的，页都退了还出声等于没关掉；
-    /// 听模式必须留着，那是用户主动选的后台播放。
-    ///
-    /// `key` 是离开时那一页的视频。换片时旧页面先卸载、新页面随后开播，
-    /// 两个调用都在异步路上；按 key 比对，旧页面的清理不会把新视频掐掉。
     pub fn close_watch(&self, key: Option<&TrackKey>) -> PlayerSnapshot {
+        self.close_watch_session(key, None)
+    }
+
+    /// 有页面标识时，同一个 BV 的旧页面只会关闭自己的打开请求或播放。
+    pub fn close_watch_session(&self, key: Option<&TrackKey>, session: Option<&str>) -> PlayerSnapshot {
         let mut gate = lock(&self.watch_gate.state);
-        gate.pending.take_if(|open| key.is_none_or(|key| open.key == key.as_opaque()));
-        if *lock(&self.mode) != crate::wire::PlayMode::Watch
-            || gate.active.take_if(|open| key.is_none_or(|key| open.key == key.as_opaque())).is_none()
-        {
+        let matches = |open: &mut WatchSession| {
+            key.is_none_or(|key| open.key == key.as_opaque())
+                && session.is_none_or(|session| open.session.as_deref() == Some(session))
+        };
+        gate.pending.take_if(matches);
+        let closed = gate.active.take_if(matches).is_some();
+        if !closed || *lock(&self.mode) != crate::wire::PlayMode::Watch {
             return self.snapshot();
         }
         lock(&self.player).pause();
@@ -3332,6 +3333,13 @@ impl Engine {
         if needs_load {
             let Some(t) = target else {
                 return Err(WireError::input("queue", "队列是空的"));
+            };
+            let ended = watch_handoff && matches!(&*lock(&self.state), PlayerState::Ended { track, .. } if *track == t);
+            let at_ms = if ended {
+                *lock(&self.pending_resume) = None;
+                Some(0)
+            } else {
+                at_ms
             };
             let snapshot = self.play_key(&t).await?;
             if let Some(at) = at_ms.filter(|v| *v > 0) {

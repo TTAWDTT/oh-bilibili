@@ -107,12 +107,14 @@ export function WatchStats({
   track,
   data,
   currentPage,
+  listenDisabled,
   onListen,
 }: {
   track: Track
   data: WatchData
   currentPage: number
-  onListen: (atMs: number) => void
+  listenDisabled: boolean
+  onListen: () => void
 }) {
   const page = data.pages.find((entry) => entry.no === currentPage)
   const partTitle = page?.title.trim()
@@ -157,8 +159,8 @@ export function WatchStats({
       >
         {track.key}
       </button>
-      <button type="button" className="watch-listen-button t"
-        onClick={() => onListen(Math.round(readPlayhead()))}>
+      <button type="button" className="watch-listen-button t disabled:opacity-50"
+        disabled={listenDisabled} onClick={onListen}>
         <Icon name="headphones" size={14} /> 听视频
       </button>
     </div>

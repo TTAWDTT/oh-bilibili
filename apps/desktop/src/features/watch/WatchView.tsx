@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -46,6 +46,8 @@ import { setBookmarkHandler, setWatchFavHandler, setWatchSeekHandler } from './w
 import { FavPicker } from '../library/FavPicker'
 import { usePlayerStore } from '../player/playerStore'
 import { Modal } from '../../shared/ui/Modal'
+
+const EMPTY_DANMAKU: DanmakuItem[] = []
 
 /** 中窄窗选集入口上的一行字：分 P 用 P 序号，合集用集序。 */
 function directoryTitle(data: WatchData, current: number): string {
@@ -108,8 +110,11 @@ export function WatchView({
   }, [])
   const [data, setData] = useState<WatchData | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const watchSessionId = useRef('')
+  const [listenPending, setListenPending] = useState(false)
+  const listening = useRef(false)
   const highlightRef = useRef<(() => void) | null>(null)
-  const [danmaku, setDanmaku] = useState<DanmakuItem[]>([])
+  const [partDanmaku, setPartDanmaku] = useState<{ part: string; items: DanmakuItem[] } | null>(null)
   const [related, setRelated] = useState<Track[]>([])
   const refresh = useReactionStore((st) => st.refresh)
   // 点赞与收藏的计数偏移放在这里：画面上的三连和下方信息区是同一份状态，
@@ -473,6 +478,14 @@ export function WatchView({
     return () => setBookmarkHandler(null)
   }, [track.key, currentPageNo, data?.pages.length])
   const danmakuCid = data?.pages.find((entry) => entry.no === currentPageNo)?.cid
+  const switchingPart = data !== null && pageLoading.current && page !== data.current_page
+  const watchingPart = useRef<string | null>(null)
+  const part = danmakuCid === undefined ? null : `${track.key}/${danmakuCid}`
+  const danmaku = partDanmaku?.part === part ? partDanmaku.items : EMPTY_DANMAKU
+  useLayoutEffect(() => {
+    watchingPart.current = part
+    return () => { watchingPart.current = null }
+  }, [part])
   const chapters = metaChapters.map((chapter) => ({ at: chapter.at_ms, title: chapter.title }))
   const pageIndex = data?.pages.findIndex((entry) => entry.no === currentPageNo) ?? -1
   const hasDirectory = data !== null
@@ -552,6 +565,25 @@ export function WatchView({
     if (nextRelated) replace({ kind: 'watch', track: nextRelated })
   }
 
+  useEffect(() => {
+    const id = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    watchSessionId.current = id
+    return () => {
+      watchSessionId.current = ''
+      const current = dataRef.current
+      if (current) {
+        recentSaveRef.current(current.current_page, usePlayerStore.getState().progress.position_ms)
+      }
+      if (useAppStore.getState().view.kind !== 'watch') {
+        const snapshot = usePlayerStore.getState().snapshot
+        if (snapshot?.mode === 'watch') {
+          useAppStore.setState({ lastWatchPaused: snapshot.phase === 'paused' || snapshot.phase === 'stopped' })
+        }
+      }
+      void ipc.closeWatch(track.key, id).catch(() => {})
+    }
+  }, [track.key])
+
   // 取清单与档位
   useEffect(() => {
     const controller = new AbortController()
@@ -565,6 +597,7 @@ export function WatchView({
       try {
         const next = await ipc.watchOpen(track.key, page, pendingResume.at, {
           signal: controller.signal,
+          session: watchSessionId.current,
           paused: pendingResume.paused,
           continueAudio: pendingResume.source === 'audio' || pendingResume.source === 'audio-recovery',
           backupLine: pendingResume.backupLine,
@@ -615,26 +648,6 @@ export function WatchView({
     }
   }, [track.key])
 
-  // 离开这一页就停掉声音。切到「听」时引擎已经把模式改成 listen，
-  // 那边的 close_watch 不会误停用户主动选的后台播放。
-  useEffect(() => {
-    return () => {
-      const current = dataRef.current
-      if (current) {
-        recentSaveRef.current(
-          current.current_page,
-          usePlayerStore.getState().progress.position_ms,
-        )
-      }
-      if (useAppStore.getState().view.kind === 'watch') return
-      const snapshot = usePlayerStore.getState().snapshot
-      if (snapshot?.mode === 'watch') {
-        useAppStore.setState({ lastWatchPaused: snapshot.phase === 'paused' || snapshot.phase === 'stopped' })
-      }
-      void ipc.closeWatch().catch(() => {})
-    }
-  }, [])
-
   /**
    * 片单上下文只在本次观看里有效：换到片单外的视频、或离开观看页就收掉。
    * 分 P 重挂载后仍是同一条视频，不会被误清。
@@ -662,19 +675,20 @@ export function WatchView({
   // 取弹幕。时间轴跟引擎时钟走，画面只是它的跟随者。
   // 多 P 视频的弹幕按 P 分开，cid 没到之前先不拉，免得先闪一屏 P1 的弹幕。
   useEffect(() => {
-    setDanmaku([])
-    if (!danmakuCid) return
+    if (!part || !danmakuCid) return
+    setPartDanmaku({ part, items: [] })
     let cancelled = false
     void ipc
       .danmakuColored(track.key, danmakuCid)
       .then((list) => {
-        if (!cancelled) setDanmaku(toDanmakuItems(list))
+        if (cancelled || watchingPart.current !== part) return
+        setPartDanmaku({ part, items: toDanmakuItems(list) })
       })
-      .catch(() => setDanmaku([]))
+      .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [track.key, danmakuCid])
+  }, [track.key, danmakuCid, part])
 
   // 打开就把这条视频的真实点赞/收藏/投币状态拉回来，
   // 否则按钮看起来永远是未点过的。
@@ -701,6 +715,29 @@ export function WatchView({
       cancelled = true
     }
   }, [track.key])
+
+  const listen = async (current: WatchData): Promise<void> => {
+    if (listening.current || pageLoading.current) return
+    const snapshot = usePlayerStore.getState().snapshot
+    const at = snapshot?.phase === 'ended' && snapshot.track?.key === track.key
+      ? 0 : Math.round(readPlayhead())
+    const view = useAppStore.getState().view
+    const id = watchSessionId.current
+    listening.current = true
+    setListenPending(true)
+    saveRecentPosition(current.current_page, at)
+    const following = followingWatchTracks(track.key, seasonEpisodes, current.owner)
+    try {
+      await ipc.setMode('listen', at, track.key, { following, autoplay: useAutoplay.getState().enabled })
+      void usePlayerStore.getState().refreshQueue()
+      if (watchSessionId.current === id && useAppStore.getState().view === view) returnAfterListening()
+    } catch (cause) {
+      reportActionError('听视频', cause)
+    } finally {
+      listening.current = false
+      setListenPending(false)
+    }
+  }
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-[var(--panel)]">
@@ -804,57 +841,63 @@ export function WatchView({
                   track={track}
                   data={data}
                   currentPage={currentPageNo}
-                  onListen={(at) => {
-                    saveRecentPosition(currentPageNo, at)
-                    const following = followingWatchTracks(track.key, seasonEpisodes, data.owner)
-                    void ipc.setMode('listen', at, track.key, {
-                      following, autoplay: useAutoplay.getState().enabled,
-                    }).then(() => {
-                      void usePlayerStore.getState().refreshQueue()
-                      returnAfterListening()
-                    }).catch((cause) => reportActionError('听视频', cause))
-                  }}
+                  listenDisabled={listenPending || pageLoading.current}
+                  onListen={() => void listen(data)}
                 />
               ) : <div className="watch-head-stats" aria-hidden />}
             </header>
           )}
           {data ? (
-            <div className={cinema ? 'h-full' : 'watch-inline-player'}>
-              <WatchPlayer
-                highlightRef={highlightRef}
-                track={track}
-                data={data}
-                online={online}
-                danmaku={danmaku}
-                subtitleTracks={subTracks}
-                onDanmakuSent={(item) => setDanmaku((prev) => [...prev, item])}
-                liked={liked}
-                faved={faved}
-                onLike={like}
-                onFav={openFav}
-                onCoin={() => coin(1, true)}
-                coins={coins}
-                onReplay={() => {
-                  void usePlayerStore.getState().replay()
-                }}
-                nextUp={nextUp}
-                onNext={playNext}
-                seekSignal={seekSignal}
-                currentPage={currentPageNo}
-                onPage={changePage}
-                resumeAt={pageLoading.current || resume?.key !== track.key ? null : resume.at}
-                commentSeek={pendingResume.source !== 'history'}
-                recovering={(pendingResume.source === 'recovery' || pendingResume.source === 'audio-recovery') && pageLoading.current
-                  ? pendingResume.backupLine === data.on_backup ? '正在重新加载' : '正在切换线路'
-                  : null}
-                onRecover={(backupLine, at, paused) => {
-                  if (pageLoading.current) return
-                  pageLoading.current = true
-                  setPage(data.current_page)
-                  setPendingResume({ at, paused, source: 'recovery', backupLine })
-                }}
-                chapters={chapters}
-              />
+            <div className={`relative ${cinema ? 'h-full' : 'watch-inline-player'}`}>
+              <div inert={switchingPart} className={cinema ? 'h-full' : undefined}>
+                <WatchPlayer
+                  highlightRef={highlightRef}
+                  track={track}
+                  data={data}
+                  online={online}
+                  danmaku={danmaku}
+                  subtitleTracks={subTracks}
+                  onDanmakuSent={(item) => {
+                    if (!part || pageLoading.current || watchingPart.current !== part) return
+                    setPartDanmaku((previous) => ({
+                      part,
+                      items: [...(previous?.part === part ? previous.items : EMPTY_DANMAKU), item],
+                    }))
+                  }}
+                  switchingPart={switchingPart}
+                  liked={liked}
+                  faved={faved}
+                  onLike={like}
+                  onFav={openFav}
+                  onCoin={() => coin(1, true)}
+                  coins={coins}
+                  onReplay={() => {
+                    void usePlayerStore.getState().replay()
+                  }}
+                  nextUp={nextUp}
+                  onNext={playNext}
+                  seekSignal={seekSignal}
+                  currentPage={currentPageNo}
+                  onPage={changePage}
+                  resumeAt={pageLoading.current || resume?.key !== track.key ? null : resume.at}
+                  commentSeek={pendingResume.source !== 'history'}
+                  recovering={(pendingResume.source === 'recovery' || pendingResume.source === 'audio-recovery') && pageLoading.current
+                    ? pendingResume.backupLine === data.on_backup ? '正在重新加载' : '正在切换线路'
+                    : null}
+                  onRecover={(backupLine, at, paused) => {
+                    if (pageLoading.current) return
+                    pageLoading.current = true
+                    setPage(data.current_page)
+                    setPendingResume({ at, paused, source: 'recovery', backupLine })
+                  }}
+                  chapters={chapters}
+                />
+              </div>
+              {switchingPart && (
+                <div className="absolute inset-x-0 top-4 z-30 flex justify-center">
+                  <span role="status" className="rounded bg-black/75 px-2 py-1 text-[13px] text-white">正在切换到 P{page}</span>
+                </div>
+              )}
             </div>
           ) : (
             <div data-watch-loading-frame data-watch-cinema={cinema} className={cinema ? 'relative flex h-full items-center justify-center bg-black text-white' : 'relative flex aspect-video w-full shrink-0 items-center justify-center bg-black text-white'}>
@@ -971,20 +1014,19 @@ export function WatchView({
               <RelatedAside items={related} inline />
             </div>
           ) : null}
-          {!cinema ? (
-            <div className="border-t border-hairline">
-              <CommentsPanel
-                trackKey={track.key}
-                ownerMid={data?.owner_mid ?? null}
-                pages={data?.pages ?? []}
-                onSeek={openTimeMark}
-                note={watchNote}
-                onNote={openNote}
-                onBackToComment={backToComment}
-                flow
-              />
-            </div>
-          ) : null}
+          <div hidden={cinema || osFullscreen} className="border-t border-hairline">
+            <CommentsPanel
+              shown={!cinema && !osFullscreen}
+              trackKey={track.key}
+              ownerMid={data?.owner_mid ?? null}
+              pages={data?.pages ?? []}
+              onSeek={openTimeMark}
+              note={watchNote}
+              onNote={openNote}
+              onBackToComment={backToComment}
+              flow
+            />
+          </div>
         </div>
 
         {!cinema ? (
