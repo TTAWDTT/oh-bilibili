@@ -27,7 +27,7 @@ export function WideCard({
         onClick={onOpen}
         data-focus-id={`wide:${track.key}`}
         aria-label={`观看 ${track.title}`}
-        className={`group relative aspect-video shrink-0 overflow-hidden rounded-[8px] ${lead ? 'w-full' : 'w-[36%] max-w-[190px]'}`}
+        className={`group relative aspect-video shrink-0 overflow-hidden rounded-[8px] bg-[var(--ga1)] ${lead ? 'w-full' : 'w-[36%] max-w-[190px]'}`}
       >
         <Cover cover={track.cover} title={track.title} width={lead ? 640 : 190} className="bili-card-cover h-full w-full" />
         <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/65 px-1 text-[11px] leading-[16px] text-white">

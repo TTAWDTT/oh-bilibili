@@ -3,7 +3,7 @@ import type { WireError } from '../../shared/lib/contract'
 import { PageError } from '../../shared/ui/PageError'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Cover } from '../../shared/ui/Cover'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { useAuthStore } from '../auth/authStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -21,12 +21,28 @@ const TABS = [
   { type: 5, label: '电视剧', url: 'https://www.bilibili.com/tv/' },
 ] as const
 
-/** 番剧频道使用高封面，播放交给系统浏览器。 */
 export function BangumiView() {
+  const [mode, setMode] = useState<'public' | 'mine'>('public')
+  const [openedMine, setOpenedMine] = useState(false)
+
+  return (
+    <>
+      <BangumiPane mode="public" active={mode === 'public'} onSwitch={() => {
+        setOpenedMine(true)
+        setMode('mine')
+      }} />
+      {openedMine && <BangumiPane mode="mine" active={mode === 'mine'} onSwitch={() => setMode('public')} />}
+    </>
+  )
+}
+
+function BangumiPane({ mode, active, onSwitch }: {
+  mode: 'public' | 'mine'
+  active: boolean
+  onSwitch: () => void
+}) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [seasonType, setSeasonType] = useState(1)
-  /** 「我的追番」是账号收藏，和公共内容类型是两件事，单独一层。 */
-  const [mode, setMode] = useState<'public' | 'mine'>('public')
   const [nonce, setNonce] = useState(0)
   const [items, setItems] = useState<ipc.Bangumi[] | null>(null)
   const [error, setError] = useState<WireError | null>(null)
@@ -34,10 +50,9 @@ export function BangumiView() {
   const [page, setPage] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const loadMoreRef = useRef<() => void>(() => {})
-  /** 从追番返回公共页时恢复原来的阅读位置。 */
-  const publicScroll = useRef(0)
-  const restoreScroll = useRef(false)
-  const auth = useAuthStore((state) => state.auth)
+  const scrollTop = useRef(0)
+  const auth = useAuthStore((state) => mode === 'mine' ? state.auth : null)
+  const account = auth?.logged_in ? auth.user?.mid ?? 0 : null
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const activeTab = TABS.find((tab) => tab.type === seasonType) ?? TABS[0]
 
@@ -49,10 +64,11 @@ export function BangumiView() {
     setPage(0)
     setLoadingMore(false)
     loadMoreRef.current = () => {}
+    scrollTop.current = 0
     scrollRef.current?.scrollTo({ top: 0 })
 
     if (mode === 'mine') {
-      if (!auth?.logged_in) return
+      if (account === null) return
       let pending = false
       let nextPage = 1
       let followed: ipc.Bangumi[] = []
@@ -100,34 +116,29 @@ export function BangumiView() {
     return () => {
       cancelled = true
     }
-  }, [mode, seasonType, nonce, auth])
+  }, [mode, seasonType, nonce, account])
 
   const hasMore = mode === 'mine' && page > 0 && items !== null && total !== null && items.length < total
 
-  useEffect(() => {
-    if (mode !== 'public' || items === null || !restoreScroll.current) return
-    restoreScroll.current = false
-    scrollRef.current?.scrollTo({ top: publicScroll.current })
-  }, [mode, items])
+  const ready = items !== null
+  useLayoutEffect(() => {
+    if (active && ready && scrollRef.current) scrollRef.current.scrollTop = scrollTop.current
+  }, [active, ready])
 
-  const openMine = (): void => {
-    publicScroll.current = scrollRef.current?.scrollTop ?? 0
-    setMode('mine')
-  }
-  const backToPublic = (): void => {
-    restoreScroll.current = true
-    setMode('public')
+  const switchPane = (): void => {
+    scrollTop.current = scrollRef.current?.scrollTop ?? 0
+    onSwitch()
   }
 
   const onScroll = () => {
     const box = scrollRef.current
-    if (hasMore && !error && box && box.scrollHeight - box.scrollTop - box.clientHeight < 600) {
+    if (active && hasMore && !error && box && box.scrollHeight - box.scrollTop - box.clientHeight < 600) {
       loadMoreRef.current()
     }
   }
 
   return (
-    <div ref={scrollRef} id="scroll-main" onScroll={onScroll} className="bili-canvas min-h-0 flex-1 overflow-y-auto pb-10">
+    <div ref={scrollRef} id={active ? 'scroll-main' : undefined} hidden={!active} onScroll={onScroll} className="bili-canvas min-h-0 flex-1 overflow-y-auto pb-10">
       <nav className="mb-4 bg-[var(--panel)] px-4 pt-4 md:px-8">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -137,7 +148,7 @@ export function BangumiView() {
             {mode === 'public' ? (
               <button
                 type="button"
-                onClick={openMine}
+                onClick={switchPane}
                 className="t press flex h-7 shrink-0 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
               >
                 <Icon name="user" size={12} />
@@ -150,7 +161,7 @@ export function BangumiView() {
           {mode === 'mine' ? (
             <button
               type="button"
-              onClick={backToPublic}
+              onClick={switchPane}
               className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
             >
               <Icon name="chevronLeft" size={12} />
@@ -202,7 +213,7 @@ export function BangumiView() {
         )
       ) : items.length === 0 ? (
         mode === 'mine' ? (
-          <EmptyState icon="biliTv" mascot="peek" title="还没有追番" action={{ label: '去番剧', onClick: backToPublic }} />
+          <EmptyState icon="biliTv" mascot="peek" title="还没有追番" action={{ label: '去番剧', onClick: switchPane }} />
         ) : (
           <EmptyState icon="biliTv" mascot="peek" title="榜单暂时是空的" action={{ label: '重试', onClick: () => setNonce((n) => n + 1) }} />
         )

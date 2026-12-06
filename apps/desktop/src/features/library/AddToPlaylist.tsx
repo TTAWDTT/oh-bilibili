@@ -3,6 +3,7 @@ import type { Track } from '../../shared/lib/contract'
 import { useLibraryStore } from './libraryStore'
 import { Modal } from '../../shared/ui/Modal'
 import { Icon } from '../../shared/ui/Icon'
+import { PageError } from '../../shared/ui/PageError'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 
 type AddToPlaylistModalProps = {
@@ -13,6 +14,8 @@ type AddToPlaylistModalProps = {
 
 export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalProps) {
   const playlists = useLibraryStore((state) => state.playlists)
+  const error = useLibraryStore((state) => state.error)
+  const load = useLibraryStore((state) => state.load)
   const add = useLibraryStore((state) => state.add)
   const create = useLibraryStore((state) => state.create)
   const [name, setName] = useState('')
@@ -50,7 +53,8 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
   return (
     <Modal open={open} title="加入歌单" description={`${track.title} · ${track.artist}`} onClose={onClose}>
       <div className="flex flex-col">
-        {playlists === null ? (
+        {error && <PageError compact inline={!!playlists?.length} error={error} title="歌单列表没取到" retry={load} />}
+        {error && !playlists?.length ? null : playlists === null ? (
           <BiliLoader compact label="正在取歌单…" />
         ) : playlists.length === 0 ? (
           <p className="border-b border-hairline py-4 text-center text-[14px] text-[var(--text-2)]">还没有歌单，在下面直接建一个。</p>

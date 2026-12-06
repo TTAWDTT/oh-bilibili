@@ -47,7 +47,7 @@ export function TrackRow({ track, index, active, playing, onPlay }: TrackRowProp
         aria-label={`播放 ${track.title}`}
         title={`播放 ${track.title}`}
         data-row="cover"
-          className="relative h-9 w-9 shrink-0 overflow-hidden rounded-[4px] border border-[var(--line)]"
+          className="relative h-9 w-9 shrink-0 overflow-hidden rounded-[4px] border border-[var(--line)] bg-[var(--ga1)]"
       >
         <Cover
           cover={track.cover}

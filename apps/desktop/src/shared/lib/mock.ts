@@ -187,7 +187,6 @@ const HISTORY_EPOCH = Date.now()
 
 const inboxRetry = import.meta.env.DEV && new URLSearchParams(window.location.search).has('inboxRetry')
 let inboxRetryPending = inboxRetry
-const listError = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('listError') : null
 const laterKeys = new Set(CATALOG.slice(0, 9).map((track) => track.key))
 const laterOrganizer = import.meta.env.DEV && new URLSearchParams(location.search).has('laterOrganizer')
 let laterRemoveFailed = false
@@ -263,7 +262,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
   }
 
-  if (listError && (command === 'watch_later_list' || command === 'following' || command === 'fav_folders')) {
+  const listError = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('listError') : null
+  if (listError && ['watch_later_list', 'following', 'fav_folders', 'library_playlists', 'downloads_list', 'library_history_timed'].includes(command)) {
     if (listError === 'needs_login' && !state.auth.logged_in) throw fail('needs_login', '需要登录')
     if (listError === 'rate_limited' && !settledListFailures.has(command)) {
       await sleep(50)

@@ -5,6 +5,7 @@ import type { Playlist, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
+import { PageError } from '../../shared/ui/PageError'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { CreatePlaylistModal } from './CreatePlaylistModal'
@@ -15,11 +16,14 @@ import { PlaylistSleeve } from './PlaylistSleeve'
 export function LibraryView() {
   const gridRef = useCardGrid(152)
   const playlists = useLibraryStore((state) => state.playlists)
+  const error = useLibraryStore((state) => state.error)
+  const load = useLibraryStore((state) => state.load)
   const revision = useLibraryStore((state) => state.revision)
   const [creating, setCreating] = useState(false)
 
   return (
     <div className="flex h-full flex-col">
+      {error && !!playlists?.length && <PageError inline error={error} title="歌单列表没取到" retry={load} />}
       <div
         id="scroll-main"
         className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
@@ -40,7 +44,9 @@ export function LibraryView() {
         >
           曲库
         </PageTitle>
-        {playlists === null ? (
+        {error && !playlists?.length ? (
+          <PageError error={error} title="歌单列表没取到" retry={load} />
+        ) : playlists === null ? (
           <div className="mt-8">
             <BiliLoader compact label="正在取歌单…" />
           </div>

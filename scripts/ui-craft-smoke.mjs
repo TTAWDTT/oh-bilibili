@@ -1,0 +1,271 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export async function checkUiCraft(page, web, wait, check) {
+  const output = process.env.UI_CRAFT_CAPTURE_DIR
+  const one = selector => `document.querySelector(${JSON.stringify(selector)})`
+  const named = (scope, text) => `[...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(button => button.textContent.trim() === ${JSON.stringify(text)})`
+  const click = async expression => {
+    if (!await wait(expression)) throw Error('找不到点击目标 ' + expression)
+    await page.evaluate(`${expression}.click()`)
+  }
+  const route = kind => page.evaluate(`import('/src/app/appStore.ts').then(({useAppStore}) => useAppStore.getState().navigate({kind:${JSON.stringify(kind)}}))`)
+  const load = async params => {
+    const url = new URL(web)
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
+    await page.cdp('Page.navigate', { url: url.href })
+    if (!await wait(`location.href === ${JSON.stringify(url.href)} && document.querySelector('[data-home-hero-grid]')`)) {
+      throw Error('预览首页未加载 ' + url.href)
+    }
+  }
+  const capture = async name => {
+    if (!output) return
+    await page.evaluate(`Promise.race([
+      Promise.all([...document.images].filter(image => image.getBoundingClientRect().top < innerHeight).map(image => image.decode().catch(() => {}))),
+      new Promise(resolve => setTimeout(resolve, 1500))
+    ])`)
+    const screenshot = await page.cdp('Page.captureScreenshot', { format: 'png' })
+    await writeFile(join(output, name + '.png'), Buffer.from(screenshot.result.data, 'base64'))
+  }
+
+  await page.viewport(1320, 900)
+  await load({ loggedIn: '1', listError: 'retryable', historyLong: '1' })
+  const hero = '[data-home-hero-grid] button[data-focus-id^="herocard:"]'
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia([{ name: 'prefers-color-scheme', value: theme }])
+    for (const width of [1200, 1320]) {
+      await page.viewport(width, 900)
+      const cards = await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(hero)})].map(button => {
+        const cover = button.querySelector('img').parentElement
+        const overlay = cover.lastElementChild
+        const [counts, duration] = overlay.children
+        const [plays, danmaku] = counts.children
+        const visible = [plays, danmaku, duration].filter(node => node.getClientRects().length)
+        const bounds = overlay.getBoundingClientRect()
+        return {
+          width: bounds.width,
+          danmaku: getComputedStyle(danmaku).display !== 'none',
+          fits: visible.every((node, index) => {
+            const range = document.createRange()
+            range.selectNodeContents(node)
+            const text = range.getBoundingClientRect()
+            const next = visible[index + 1]?.getBoundingClientRect()
+            return node.textContent.trim() && getComputedStyle(node).textOverflow !== 'ellipsis' &&
+              text.width > 0 && text.left >= bounds.left && text.right <= bounds.right && (!next || text.right <= next.left)
+          }),
+        }
+      })`)
+      check(`${theme} ${width}px 首页 6 张小卡的播放量与时长完整可读`,
+        cards?.length === 6 && cards.every(card => card.fits && card.danmaku === (card.width >= 190)))
+      if (width === 1320) await capture('home-1320-' + theme)
+    }
+    await route('popular')
+    const cover = one('[data-wide-card] button > img.cover-frame')
+    await wait(cover)
+    check(theme + ' 热门封面图透明时看得到主题底色', await page.evaluate(`(() => {
+      const image = ${cover}
+      if (!image) return false
+      image.style.opacity = '0'
+      const frame = image.parentElement
+      const probe = document.createElement('span')
+      probe.style.backgroundColor = 'var(--ga1)'
+      frame.append(probe)
+      const color = getComputedStyle(frame).backgroundColor
+      const expected = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      image.style.removeProperty('opacity')
+      return color === expected && color !== 'rgba(0, 0, 0, 0)'
+    })()`))
+    await route('home')
+    await wait(one(hero))
+  }
+
+  await route('library')
+  check('歌单首次读取失败显示错误和重试', await wait(`(() => {
+    const text = document.getElementById('main-content').textContent
+    return text.includes('歌单列表没取到') && !text.includes('还没有歌单') && !!(${named('#main-content', '重试')})
+  })()`))
+  await click(named('#main-content', '重试'))
+  check('重试恢复歌单列表', await wait(one('[data-playlist-name]')))
+
+  await route('settings')
+  check('设置只保留一个页面标题', await page.evaluate(`[...document.querySelectorAll('main h1, main h2')].filter(heading => heading.textContent.trim() === '设置').map(heading => heading.tagName).join() === 'H1'`))
+  await page.viewport(380, 420)
+  await page.evaluate("document.getElementById('scroll-main').scrollTop = 1000")
+  const topButton = one('button[aria-label="回到顶部"]')
+  if (!await wait(topButton)) throw Error('设置页滚动后没有返回顶部按钮')
+  await page.evaluate(`${topButton}.focus()`)
+  await page.pressSpace()
+  check('返回顶部后焦点交回主要内容', await wait(`!${topButton} &&
+    document.getElementById('scroll-main').scrollTop === 0 && document.activeElement.id === 'main-content'`))
+
+  const mobileNav = 'nav[aria-label="主要导航"]'
+  const mobileSelection = one(mobileNav + ' [aria-current="page"]')
+  for (const [kind, label] of [
+    ['popular', '发现'], ['ranking', '发现'], ['weekly', '发现'], ['precious', '发现'],
+    ['history', '我的'], ['favs', '我的'], ['watchLater', '我的'], ['seasonFollows', '我的'],
+    ['following', '我的'], ['downloads', '我的'], ['settings', '我的'], ['liked', '赞过'],
+  ]) {
+    await route(kind)
+    check('窄窗 ' + kind + ' 选中' + label, await wait(`${mobileSelection}?.textContent.trim() === ${JSON.stringify(label)}`))
+  }
+
+  for (const width of [767, 768, 1023, 1024]) {
+    await page.viewport(width, 900)
+    await route('home')
+    await click(one(hero))
+    const controls = one('[data-watch-controls]')
+    const discover = width < 1024 ? named(mobileNav, '发现') : one('nav[aria-label="主导航"] button[aria-label="发现"]')
+    await wait(controls)
+    check(width + 'px 观看页的主导航可用，播放器控件可点', await wait(`(() => {
+      const controls = ${controls}
+      const navButton = ${discover}
+      if (!controls || !navButton || navButton.getAttribute('aria-current') !== 'page') return false
+      const box = controls.getBoundingClientRect()
+      const player = controls.closest('[data-watch-player]').getBoundingClientRect()
+      const buttons = [...controls.querySelectorAll('button')].filter(button => button.getClientRects().length && !button.disabled)
+      const reachable = button => {
+        const rect = button.getBoundingClientRect()
+        return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth &&
+          button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+      }
+      return box.left >= player.left && box.right <= player.right + 1 && reachable(navButton) &&
+        buttons.length >= 5 && buttons.every(reachable)
+    })()`))
+    await page.evaluate(`${discover}.focus()`)
+    await page.pressSpace()
+    check(width + 'px 可以通过键盘导航返回发现', await wait(one(hero)))
+  }
+
+  await page.viewport(380, 780)
+  await route('messages')
+  await click(one('nav[aria-label="消息分类"] [aria-label="私信"]'))
+  const contact = one('[data-direct-peer="5000"]')
+  if (!await wait(contact)) throw Error('私信联系人未加载')
+  await page.evaluate(`${contact}.focus()`)
+  await page.pressSpace()
+  check('窄窗私信打开后聚焦返回联系人按钮', await wait("document.activeElement.getAttribute('aria-label') === '返回联系人'"))
+  await page.pressSpace()
+  check('窄窗退出私信后焦点回到同一联系人', await wait(`document.activeElement === ${contact}`))
+
+  await page.evaluate(`Promise.all([import('/src/features/player/playerStore.ts'), import('/src/shared/lib/mockCatalog.ts')])
+    .then(([{usePlayerStore}, {CATALOG}]) => usePlayerStore.getState().playContext(CATALOG.slice(0, 2).map(track => track.key), 0))`)
+  await click(one('button[aria-label="播放队列"]'))
+  const rail = '[role="dialog"][aria-label="播放详情"]'
+  for (const label of ['队列', '歌词']) {
+    const tab = named(rail, label)
+    await click(tab)
+    await click(tab)
+    check('重复点击 ' + label + ' 标签时播放抽屉保持打开', await wait(`${tab}?.getAttribute('aria-pressed') === 'true'`))
+  }
+  await page.keyEvent({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await page.keyEvent({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  check('Esc 关闭播放抽屉', await wait(`!${one(rail)}`))
+
+  await route('home')
+  const contextMenu = expression => page.evaluate(`${expression}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
+  check('应用没有拦截主内容空白区的系统右键', await contextMenu(one('main')))
+  await wait(one(hero))
+  check('推荐卡片接管右键并显示应用菜单', (await contextMenu(one(hero))) === false && await wait(one('[role="menu"]')))
+
+  await page.viewport(380, 420)
+  await route('bangumi')
+  const bangumi = one('#scroll-main')
+  await wait(one('#scroll-main section h3'))
+  const mineLink = named('#scroll-main', '我的追番')
+  const publicLink = named('#scroll-main', '返回公共浏览')
+  const scrollDown = () => page.evaluate(`(() => {
+    const scroller = ${bangumi}
+    scroller.scrollTop = Math.min(260, scroller.scrollHeight - scroller.clientHeight)
+    return scroller.scrollTop
+  })()`)
+  const thumb = one('#scroll-main > .grid button[title] .cover-frame')
+  const publicCover = await page.evaluate(`${thumb}.parentElement.parentElement.title`)
+  const publicTop = await scrollDown()
+  await click(mineLink)
+  await wait(thumb)
+  const mineMore = named('#scroll-main', '加载更多')
+  if (await page.evaluate(mineMore + ' != null')) await click(mineMore)
+  const mineTop = await scrollDown()
+  await click(publicLink)
+  check('番剧切回公共榜单恢复原数据和滚动位置', publicTop > 100 && await wait(
+    `${thumb}?.parentElement.parentElement.title === ${JSON.stringify(publicCover)} && Math.abs(${bangumi}.scrollTop - ${publicTop}) < 2`))
+  await click(mineLink)
+  check('再次打开我的追番也恢复滚动位置', mineTop > 30 && await wait(`Math.abs(${bangumi}.scrollTop - ${mineTop}) < 2`))
+
+  await page.viewport(1320, 900)
+  const search = word => page.evaluate(`import('/src/app/appStore.ts').then(({useAppStore}) => useAppStore.getState().setHeroQuery(${JSON.stringify(word)}))`)
+  const card = one('[data-search-results] [data-track-card]')
+  const loading = "[...document.querySelectorAll('[data-search-results] [role=status]')].find(status => status.textContent.includes('正在 B 站里翻…'))"
+  await search('晴天')
+  if (!await wait(card)) throw Error('搜索未返回首批结果')
+  const sort = named('.search-sort-row', '最多播放')
+  const filterChanged = await page.evaluate(`new Promise(resolve => {
+    ${sort}.click()
+    requestAnimationFrame(() => resolve(!!${loading} && !${card}))
+  })`)
+  check('切换排序后一帧内隐藏旧结果并显示加载态', filterChanged)
+  if (!await wait(card)) throw Error('筛选后的结果未加载')
+  const video = named('nav[aria-label="搜索结果分类"]', '视频')
+  check('切换结果分类后一帧内进入加载态', await page.evaluate(`new Promise(resolve => {
+    ${video}.click()
+    requestAnimationFrame(() => resolve(!!${loading} && !${card}))
+  })`))
+  if (!await wait(card)) throw Error('视频分类未加载')
+  await search('海底')
+  check('提交新词后只显示当前关键词的结果', await wait(`${card}?.dataset.trackTitle.includes('海底')`))
+
+  await route('dynamic')
+  const tabs = 'nav[aria-label="动态分类"]'
+  const videos = named(tabs, '视频投稿')
+  await click(videos)
+  check('动态切签后的高亮与 aria-pressed 一致', await wait(`(() => {
+    const pressed = [...document.querySelectorAll('${tabs} [aria-pressed="true"]')]
+    return pressed.length === 1 && pressed[0] === ${videos} && Number(getComputedStyle(pressed[0]).fontWeight) >= 500
+  })()`))
+
+  await page.viewport(380, 360)
+  await load({ loggedIn: '1', historyLong: '1' })
+  await route('library')
+  await wait(one('[data-playlist-name]'))
+  await page.evaluate(`(() => {
+    const url = new URL(location.href)
+    url.searchParams.set('listError', 'retryable')
+    history.replaceState(null, '', url)
+  })()`)
+  const emit = type => page.evaluate(`import('/src/shared/lib/mockEngine.ts').then(({emit}) => emit({type:${JSON.stringify(type)}}))`)
+  await emit('library_changed')
+  check('歌单刷新失败保留已有列表', await wait(`${one('[data-playlist-name]')} && ${one('main [role=status]')}?.textContent.includes('歌单列表没取到')`))
+
+  await page.evaluate(`history.replaceState(null, '', '?loggedIn=1&historyLong=1')`)
+  await route('downloads')
+  const localPlay = one('button[aria-label^="播放本地音频"]')
+  await wait(localPlay)
+  const downloadOffset = await scrollDown()
+  await page.evaluate(`history.replaceState(null, '', '?loggedIn=1&historyLong=1&listError=retryable')`)
+  await emit('downloads_changed')
+  check('下载刷新失败保留原列表和滚动位置', downloadOffset > 0 && await wait(`
+    ${localPlay} && ${one('main [role=status]')}?.textContent.includes('下载列表没取到') &&
+    Math.abs(${one('#scroll-main')}.scrollTop - ${downloadOffset}) < 2`))
+  await click(named('main', '重试'))
+  await wait(`!${named('main', '重试')}`)
+  check('本地播放和文件操作在窄窗常驻，按钮至少 28px', await page.evaluate(`
+    ['播放本地音频','文件改名','在文件夹中显示','删除本地音频'].every(label => {
+      const button = document.querySelector('button[aria-label^="' + label + '"]')
+      const rect = button?.getBoundingClientRect()
+      return rect?.width >= 28 && rect.height >= 28 && getComputedStyle(button).opacity === '1'
+    })`))
+
+  await page.evaluate(`history.replaceState(null, '', '?loggedIn=1&historyLong=1')`)
+  await route('history')
+  await wait(one('[data-history-row]'))
+  const historyOffset = await scrollDown()
+  await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+  await route('settings')
+  await page.evaluate(`history.replaceState(null, '', '?loggedIn=1&historyLong=1&listError=retryable')`)
+  await route('history')
+  check('历史刷新失败保留已有记录和滚动位置', historyOffset > 100 && await wait(`
+    ${one('main [role=status]')}?.textContent.includes('读取历史失败') &&
+    ${one('[data-history-row]')} && Math.abs(${one('#scroll-main')}.scrollTop - ${historyOffset}) < 2`))
+
+}

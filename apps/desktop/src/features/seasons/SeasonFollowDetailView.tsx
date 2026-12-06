@@ -6,7 +6,7 @@ import { reportActionError } from '../../shared/lib/actionError'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
-import { EmptyState } from '../../shared/ui/EmptyState'
+import { PageError } from '../../shared/ui/PageError'
 import { Icon } from '../../shared/ui/Icon'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { useDownloadsStore } from '../downloads/downloadsStore'
@@ -126,17 +126,13 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
 
   if (error) {
     return (
-      <EmptyState
-        icon="bookmark"
+      <PageError
         title="这个合集没打开"
-        detail={error.message}
-        action={{
-          label: '重试',
-          onClick: () => {
-            opened.current = null
-            setError(null)
-            setAttempt((n) => n + 1)
-          },
+        error={error}
+        retry={() => {
+          opened.current = null
+          setError(null)
+          setAttempt((n) => n + 1)
         }}
       />
     )

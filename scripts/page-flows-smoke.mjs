@@ -120,11 +120,10 @@ export async function checkPageFlows(page, web, wait, check) {
     setTimeout(() => { window.requestAnimationFrame = original; resolve(frames) }, 350)
   })`)
   const playingFrames = await countLyricFrames()
-  const toggle = "import('/src/features/player/playerStore.ts').then(m => m.usePlayerStore.getState().toggle())"
-  await page.evaluate(toggle)
+  await click('.listening-bar button[aria-label="暂停"]')
   await wait("document.querySelector('.listening-bar button[aria-label=播放]')")
   check('播放时歌词逐帧更新，暂停后停止请求动画帧', playingFrames > 2 && await countLyricFrames() === 0)
-  await page.evaluate(toggle)
+  await click('.listening-bar button[aria-label="播放"]')
   await page.viewport(1320,780)
   await click('button[aria-label="打开播放舞台"]')
   const current = one('[data-stage-lyrics] [data-current]')

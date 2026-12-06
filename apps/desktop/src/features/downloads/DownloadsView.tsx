@@ -34,6 +34,7 @@ async function copyPath(path: string): Promise<void> {
 export function DownloadsView() {
   const items = useDownloadsStore((state) => state.items)
   const error = useDownloadsStore((state) => state.error)
+  const load = useDownloadsStore((state) => state.load)
   const retry = useDownloadsStore((state) => state.retry)
   const focusSearch = useAppStore((state) => state.focusSearch)
   const [deleting, setDeleting] = useState<DownloadView | null>(null)
@@ -119,8 +120,7 @@ export function DownloadsView() {
 
   return (
     <div className="flex h-full flex-col">
-      
-
+      {error && !!items?.length && <PageError inline error={error} title="下载列表没取到" retry={load} />}
       <div
         id="scroll-main"
         className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
@@ -144,8 +144,8 @@ export function DownloadsView() {
           已下载
         </PageTitle>
         {space && <DownloadSpaceTools space={space} sort={sort} onSort={setSort} onRefresh={useDownloadsStore.getState().load} />}
-        {error ? (
-          <PageError error={error} title="下载列表没取到" retry={useDownloadsStore.getState().load} />
+        {error && !items?.length ? (
+          <PageError error={error} title="下载列表没取到" retry={load} />
         ) : items === null ? (
           <BiliLoader compact label="正在取下载…" />
         ) : items.length === 0 ? (
@@ -161,7 +161,7 @@ export function DownloadsView() {
           <>
             <div className="flex items-center gap-2 border-b border-hairline px-4 pb-2 text-[12px] uppercase tracking-[0.2em] text-[var(--text-2)]">
               <span className="flex-1">曲目</span>
-              <span className="w-16 text-right">进度</span>
+              <span className="w-10 text-right sm:w-16">进度</span>
             </div>
             {ordered?.map((item) => {
               const meta = STATE[item.state]
@@ -212,20 +212,14 @@ export function DownloadsView() {
                       </div>
                     ) : null}
                   </div>
-                  <span
-                    className={`flex shrink-0 items-center gap-1 transition-opacity ${
-                      item.state === 'failed' || item.state === 'missing'
-                        ? 'opacity-100'
-                        : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                    }`}
-                  >
+                  <span className="flex shrink-0 items-center gap-1">
                     {item.state === 'failed' || item.state === 'missing' ? (
                       <button
                         type="button"
                         aria-label={`重试下载 ${item.title}`}
                         title="重试"
                         onClick={() => void retry(item.key)}
-                        className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+                        className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
                       >
                         <Icon name="refresh" size={13} />
                       </button>
@@ -236,14 +230,15 @@ export function DownloadsView() {
                         aria-label={`播放本地音频 ${item.title}`}
                         title="播放本地音频"
                         onClick={() => void playLocal(item.key)}
-                        className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+                        className="flex h-7 min-w-7 items-center justify-center gap-1 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--hover)] sm:px-2"
                       >
                         <Icon name="play" size={13} />
+                        <span className="hidden text-[12px] sm:inline">本地播放</span>
                       </button>
                     ) : null}
                     {item.state === 'done' && item.path && <button type="button" aria-label={`文件改名 ${item.title}`} title="文件改名"
                       onClick={() => { setRenaming(item); setFilename(item.path!.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '')) }}
-                      className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]">
+                      className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]">
                       <Icon name="pencil" size={13} /></button>}
                     {item.state === 'done' ? (
                       <button
@@ -251,7 +246,7 @@ export function DownloadsView() {
                         aria-label={`在文件夹中显示 ${item.title}`}
                         title="在文件夹中显示"
                         onClick={() => void reveal(item.key)}
-                        className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
+                        className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
                       >
                         <Icon name="folder" size={13} />
                       </button>
@@ -265,12 +260,12 @@ export function DownloadsView() {
                       }
                       title={item.state === 'done' && item.path ? '删除本地音频' : '移除下载记录'}
                       onClick={() => askRemove(item)}
-                      className="flex h-5 w-5 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+                      className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
                     >
                       <Icon name="close" size={12} />
                     </button>
                   </span>
-                  <span className="flex w-16 shrink-0 justify-end">
+                  <span className="flex w-10 shrink-0 justify-end sm:w-16">
                     {item.state === 'done' ? (
                       <span className="text-[var(--ok)]">
                         <Icon name="check" size={16} />

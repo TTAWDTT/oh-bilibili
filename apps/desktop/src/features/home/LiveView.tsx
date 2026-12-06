@@ -1,6 +1,7 @@
 import { CoverSkeleton } from '../../shared/ui/CoverSkeleton'
 import type { WireError } from '../../shared/lib/contract'
 import { PageError } from '../../shared/ui/PageError'
+import { toastFailure } from '../../app/notice'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { Cover } from '../../shared/ui/Cover'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -18,7 +19,7 @@ function LiveFeature({ room, hero }: { room: ipc.LiveRoom; hero: boolean }) {
       type="button"
       data-live-hero={hero ? room.room_id : undefined}
       data-live-room={hero ? undefined : room.room_id}
-      onClick={() => void ipc.openExternal(room.url).catch(() => {})}
+      onClick={() => void ipc.openExternal(room.url).catch((cause) => toastFailure('打开直播间', cause))}
       title={room.title}
       className="t group flex min-w-0 flex-col text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
     >
@@ -131,16 +132,10 @@ export function LiveView() {
     >
       <nav className="mb-4 bg-[var(--panel)] px-4 py-4 md:px-8">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <PageTitle flush>直播</PageTitle>
-            <span className="flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1.5 text-[11px] leading-[17px] text-[var(--accent-on-fill)]">
-              <span className="bili-live-dot" aria-hidden />
-              LIVE
-            </span>
-          </div>
+          <PageTitle flush>直播</PageTitle>
           <button
             type="button"
-            onClick={() => void ipc.openExternal('https://live.bilibili.com/').catch(() => {})}
+            onClick={() => void ipc.openExternal('https://live.bilibili.com/').catch((cause) => toastFailure('打开直播网站', cause))}
             className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
           >
             全部直播
@@ -180,7 +175,7 @@ export function LiveView() {
             key={`${room.room_id}`}
             type="button"
             data-live-room={room.room_id}
-            onClick={() => void ipc.openExternal(room.url).catch(() => {})}
+            onClick={() => void ipc.openExternal(room.url).catch((cause) => toastFailure('打开直播间', cause))}
             title={room.title}
             className="group min-w-0 text-left"
           >

@@ -437,7 +437,7 @@ function WatchLaterRow({
           title="从稍后再看移除"
           onClick={onRemove}
           disabled={disabled}
-          className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] opacity-0 hover:bg-[var(--panel)] hover:text-[var(--accent)] focus-visible:opacity-100 group-hover:opacity-100"
+          className="t press flex h-8 w-8 items-center justify-center rounded-[4px] text-[var(--text-2)] hover:bg-[var(--panel)] hover:text-[var(--danger)]"
         >
           <Icon name="close" size={12} />
         </button>

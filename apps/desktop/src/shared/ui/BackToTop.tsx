@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { Icon } from './Icon'
 
@@ -9,11 +9,18 @@ import { Icon } from './Icon'
  */
 export function BackToTop({ targetId }: { targetId: string }) {
   const [show, setShow] = useState(false)
+  const buttonRef = useRef<HTMLButtonElement>(null)
   const view = useAppStore((state) => state.view)
 
   useEffect(() => {
     let el: HTMLElement | null = null
-    const onScroll = (): void => setShow(el !== null && el.scrollTop > el.clientHeight)
+    const onScroll = (): void => {
+      const visible = el !== null && el.scrollTop > el.clientHeight
+      if (!visible && buttonRef.current && document.activeElement === buttonRef.current) {
+        document.getElementById('main-content')?.focus({ preventScroll: true })
+      }
+      setShow(visible)
+    }
     const bind = (): void => {
       const next = document.getElementById(targetId)
       if (el === next) return
@@ -27,7 +34,7 @@ export function BackToTop({ targetId }: { targetId: string }) {
     bind()
     const main = document.getElementById('main-content')
     const observer = new MutationObserver(bind)
-    if (main) observer.observe(main, { childList: true, subtree: true })
+    if (main) observer.observe(main, { childList: true, subtree: true, attributeFilter: ['id'] })
     return () => {
       observer.disconnect()
       el?.removeEventListener('scroll', onScroll)
@@ -38,10 +45,12 @@ export function BackToTop({ targetId }: { targetId: string }) {
 
   return (
     <button
+      ref={buttonRef}
       type="button"
       aria-label="回到顶部"
       title="回到顶部"
       onClick={() => {
+        document.getElementById('main-content')?.focus({ preventScroll: true })
         document.getElementById(targetId)?.scrollTo({ top: 0, behavior: 'smooth' })
       }}
       className="t press group fixed bottom-24 right-6 z-30 flex h-10 w-10 items-center overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)] text-[var(--text-2)] shadow-md transition-[width,color,border-color]! duration-200! hover:w-[96px] hover:border-[var(--accent)] hover:text-[var(--accent)] focus-visible:w-[96px] focus-visible:border-[var(--accent)] focus-visible:text-[var(--accent)] motion-reduce:transition-none!"

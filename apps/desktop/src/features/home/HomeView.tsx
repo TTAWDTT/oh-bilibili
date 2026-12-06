@@ -322,7 +322,7 @@ export function HomeView() {
             /* key 绑首条：换一换之后 key 变，整块重挂载，淡入从第一帧开始。 */
             <div key={heroCards[0]?.key} data-home-hero-grid className="discovery-picks bili-hero-swap">
               {heroCards.map((track) => (
-                <div key={track.key} className="min-w-0">
+                <div key={track.key} className="@container min-w-0">
                 <button
                   type="button"
                   onClick={() => navigate({ kind: 'watch', track }, undefined, `herocard:${track.key}`)}
@@ -331,25 +331,24 @@ export function HomeView() {
                   data-focus-id={`herocard:${track.key}`}
                   className="bili-card group block w-full min-w-0 text-left"
                 >
-                  <span className="relative block aspect-video overflow-hidden rounded-[8px]">
+                  <span className="relative block aspect-video overflow-hidden rounded-[8px] bg-[var(--ga1)]">
                     <Cover cover={track.cover} title={track.title} width={360} className="h-full w-full" />
-                    {/* 左下角播放/弹幕两枚计数、右下角时长：跟下面推荐流同一套压角规则。 */}
-                    <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/65 to-transparent px-1.5 pb-1 pt-3 text-[12px] leading-[15px] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
-                      <span className="num flex min-w-0 items-center gap-1">
+                    <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-1.5 pb-1 pt-3 text-[12px] leading-[15px] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
+                      <span className="num flex shrink-0 items-center gap-2 whitespace-nowrap">
                         {track.views ? (
-                          <>
-                            <Icon name="play" size={10} className="shrink-0" />
-                            <span className="truncate">{formatCount(track.views)}</span>
-                          </>
+                          <span className="flex items-center gap-1">
+                            <Icon name="play" size={10} />
+                            {formatCount(track.views)}
+                          </span>
                         ) : null}
                         {(track.danmaku ?? 0) > 0 ? (
-                          <>
-                            <Icon name="danmaku" size={11} className="ml-0.5 shrink-0" />
-                            <span className="truncate">{formatCount(track.danmaku!)}</span>
-                          </>
+                          <span className="hidden items-center gap-1 @[190px]:flex">
+                            <Icon name="danmaku" size={11} />
+                            {formatCount(track.danmaku!)}
+                          </span>
                         ) : null}
                       </span>
-                      <span className="num shrink-0 rounded-[2px] bg-black/60 px-1 [text-shadow:none]">
+                      <span className="num ml-auto shrink-0 whitespace-nowrap rounded-[2px] bg-black/60 px-1 [text-shadow:none]">
                         {formatDuration(track.duration_ms)}
                       </span>
                     </span>

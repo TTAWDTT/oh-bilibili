@@ -11,7 +11,7 @@ import { Icon } from '../shared/ui/Icon'
  */
 export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
   const closeRail = useAppStore((state) => state.closeRail)
-  const toggleRail = useAppStore((state) => state.toggleRail)
+  const setRail = useAppStore((state) => state.setRail)
   const panel = useRef<HTMLDivElement | null>(null)
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 1279px)').matches)
 
@@ -71,7 +71,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => toggleRail('lyrics')}
+              onClick={() => setRail('lyrics')}
               aria-pressed={tab === 'lyrics'}
               className={[
                 't rounded-[4px] px-2 py-1 text-[13px]',
@@ -82,7 +82,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
             </button>
             <button
               type="button"
-              onClick={() => toggleRail('queue')}
+              onClick={() => setRail('queue')}
               aria-pressed={tab === 'queue'}
               className={[
                 't rounded-[4px] px-2 py-1 text-[13px]',
