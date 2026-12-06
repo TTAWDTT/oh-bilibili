@@ -73,14 +73,18 @@ mod windows {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
-    let command = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    wait_for_launcher(std::process::Command::new(command).arg(target))
+    wait_for_launcher(std::process::Command::new("open").arg(target))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut child = std::process::Command::new("xdg-open").arg(target).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -96,7 +100,7 @@ pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
     open(folder.as_os_str())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn wait_for_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
     let status = command.status()?;
     if status.success() {

@@ -71,7 +71,7 @@ function HighlightsView() {
         {items.map((card) => <article key={card.id} className="min-w-0">
           <button type="button" data-focus-id={card.id} className="group block w-full text-left" onClick={() => {
             const phase = usePlayerStore.getState().snapshot?.phase
-            const startPaused = phase === 'idle' || phase === 'ended'
+            const startPaused = phase === 'idle' || phase === 'ended' || phase === 'stopped'
               ? useAppStore.getState().lastWatchPaused
               : phase === 'paused'
             navigate({ kind: 'watch', track: card.track, page: card.page, atMs: card.atMs, startPaused }, undefined, card.id)

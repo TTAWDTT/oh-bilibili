@@ -798,9 +798,8 @@ export function setMode(mode: PlayMode, atMs?: number, key?: string, continuatio
   return call<PlayerSnapshot>('set_mode', { mode, at_ms: atMs ?? null, key: key ?? null, continuation })
 }
 
-/** 离开观看页，停掉这条视频的声音。带上 key，换片时旧页面的清理不会掐掉新视频。 */
-export function closeWatch(key: string): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('close_watch', { key })
+export function closeWatch(): Promise<PlayerSnapshot> {
+  return call<PlayerSnapshot>('close_watch', { key: null })
 }
 
 /** UP 主投稿。返回 (列表, 总数)。`order`：pubdate 最新、click 最多播放、stow 最多收藏。 */
@@ -1059,7 +1058,8 @@ export async function watchOpen(
   key: string,
   page?: number,
   resumeAt?: number,
-  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false }: {
+  { paused = false, preserveListenQueue = false, continueAudio = false, backupLine = false, refreshMedia = false, signal }: {
+    signal?: AbortSignal
     backupLine?: boolean
     paused?: boolean
     preserveListenQueue?: boolean
@@ -1068,6 +1068,7 @@ export async function watchOpen(
   } = {},
 ): Promise<WatchView> {
   await prepareWatchProgress()
+  signal?.throwIfAborted()
   return call<WatchView>('watch_open', {
     key,
     page: page ?? null,

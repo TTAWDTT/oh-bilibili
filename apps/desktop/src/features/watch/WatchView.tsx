@@ -204,7 +204,9 @@ export function WatchView({
     if (target !== current || pageLoading.current) {
       const phase = usePlayerStore.getState().snapshot?.phase
       // 清单可以早于音轨就绪。此时 loading 仍沿用本次换 P 的播放意图。
-      const paused = pageLoading.current || phase === 'loading' ? pendingResume.paused : phase === 'paused'
+      const paused = pageLoading.current || phase === 'loading'
+        ? pendingResume.paused
+        : phase === 'paused' || phase === 'stopped'
       changePage(target, ms, paused)
       return
     }
@@ -552,7 +554,7 @@ export function WatchView({
 
   // 取清单与档位
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     // 同一条视频换 P 时保留旧清单：播放器先停在旧画面上，
     // 新清单到了再换流，避免中间闪一块黑骨架。换视频仍然清空。
     const sameTrack = lastTrackRef.current === track.key
@@ -562,6 +564,7 @@ export function WatchView({
     void (async () => {
       try {
         const next = await ipc.watchOpen(track.key, page, pendingResume.at, {
+          signal: controller.signal,
           paused: pendingResume.paused,
           continueAudio: pendingResume.source === 'audio' || pendingResume.source === 'audio-recovery',
           backupLine: pendingResume.backupLine,
@@ -569,7 +572,7 @@ export function WatchView({
           preserveListenQueue: currentWatchSession(track.key) !== null
             || useAppStore.getState().history.at(-1)?.view.kind === 'watchLater',
         })
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setResume({ key: track.key, at: next.resume_ms })
           // 详情里带完整合集目录时记到本地：列表页的书脊靠它，
           // 不必为每个卡片额外请求一次详情。
@@ -579,15 +582,13 @@ export function WatchView({
           setData(next)
         }
       } catch (e) {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           pageLoading.current = false
           setError(toWireError(e).message)
         }
       }
     })()
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [track.key, page, pendingResume, nonce])
 
   useEffect(() => {
@@ -625,13 +626,13 @@ export function WatchView({
           usePlayerStore.getState().progress.position_ms,
         )
       }
+      if (useAppStore.getState().view.kind === 'watch') return
       const snapshot = usePlayerStore.getState().snapshot
-      if (snapshot?.mode === 'watch' && snapshot.track?.key === track.key) {
-        useAppStore.setState({ lastWatchPaused: snapshot.phase === 'paused' })
+      if (snapshot?.mode === 'watch') {
+        useAppStore.setState({ lastWatchPaused: snapshot.phase === 'paused' || snapshot.phase === 'stopped' })
       }
-      void ipc.closeWatch(track.key).catch(() => {})
+      void ipc.closeWatch().catch(() => {})
     }
-    // 只在真正离开观看页时清理；换片由 key 比对保证不会误停新视频。
   }, [])
 
   /**

@@ -46,7 +46,7 @@ export async function checkHighlightPlayback(page, web, wait, check) {
     })()`)
     if (!seeded) throw new Error('没有写入名场面测试数据')
 
-    const openAndObserve = async (paused, label) => {
+    const openAndObserve = async (paused, label, expectedPhase = 'stopped') => {
       const beforeLabel = paused ? '播放' : '暂停'
       await page.evaluate(`${favorites}.click()`)
       const tab = "document.querySelector('nav[aria-label=收藏分类] button:last-child')"
@@ -61,7 +61,7 @@ export async function checkHighlightPlayback(page, web, wait, check) {
       await new Promise(resolve => setTimeout(resolve, 1250))
       const later = await page.evaluate(clock)
       const motion = later.time - first.time
-      const ok = phase === 'idle' && first.request?.page === 1 && first.request?.at === 15000 &&
+      const ok = phase === expectedPhase && first.request?.page === 1 && first.request?.at === 15000 &&
         first.request?.paused === paused && later.paused === paused && later.button === beforeLabel &&
         (paused ? Math.abs(first.time - 15) < 0.1 && Math.abs(motion) < 0.05 : motion > 0.4)
       console.log(JSON.stringify({ phase, first, later, expectedPaused: paused }))
@@ -85,7 +85,7 @@ export async function checkHighlightPlayback(page, web, wait, check) {
     const oldSession = await page.evaluate('performance.timeOrigin')
     await page.cdp('Page.navigate', { url: url.href })
     await wait(`performance.timeOrigin !== ${oldSession} && ${favorites}`)
-    await openAndObserve(false, '新会话直接打开已保存名场面，保持默认播放')
+    await openAndObserve(false, '新会话直接打开已保存名场面，保持默认播放', 'idle')
     await page.evaluate("import('/src/features/watch/highlightStore.ts').then(api => api.removeHighlight('highlight-clock'))")
   } finally {
     server.closeAllConnections()

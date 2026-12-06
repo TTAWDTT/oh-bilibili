@@ -1489,13 +1489,10 @@ async fn download_reveal(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<(), WireError> {
-    let path = engine
-        .downloads()
-        .into_iter()
-        .find(|d| d.key == key)
-        .and_then(|d| d.path)
-        .ok_or_else(|| WireError::input("key", "这条记录还没有落盘路径"))?;
+    let engine = Arc::clone(engine.inner());
     run_system_action(move || {
+        let path = engine.download_path(&key)
+            .ok_or_else(|| WireError::input("key", "这条记录还没有落盘路径"))?;
         system::reveal(std::path::Path::new(&path))
             .map_err(|e| WireError::internal(format!("无法定位下载文件：{e}")))
     })

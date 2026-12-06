@@ -1310,14 +1310,17 @@ impl Source {
         buckets: usize,
         cid: Option<u64>,
     ) -> Result<Vec<u32>, BiliError> {
-        if let Some(cid) = cid {
-            return self.danmaku_heat_at(cid, buckets, 0).await;
-        }
         let detail = self.detail(key).await?;
+        let cid = cid.unwrap_or(detail.cid);
         let duration_ms = detail.pages.iter()
-            .find(|page| page.cid == detail.cid)
-            .map_or_else(|| detail.track.duration.map_or(0, |duration| duration.0), |page| page.duration_ms);
-        self.danmaku_heat_at(detail.cid, buckets, duration_ms).await
+            .find(|page| page.cid == cid)
+            .map(|page| page.duration_ms)
+            .filter(|&duration| duration > 0)
+            .or_else(|| detail.track.duration
+                .filter(|_| cid == detail.cid && detail.pages.len() <= 1)
+                .map(|duration| duration.0))
+            .unwrap_or(0);
+        self.danmaku_heat_at(cid, buckets, duration_ms).await
     }
 
     pub async fn danmaku_heat_at(

@@ -44,6 +44,11 @@ enum Cmd {
         media: Media,
         measure_duration: bool,
     },
+    Replace {
+        audio: PreparedAudio,
+        paused: bool,
+        done: Sender<Result<(), AudioError>>,
+    },
     Play,
     Seek(u64, Option<SeekReceipt>),
     /// 播放倍速，0.5..=2.0。
@@ -324,6 +329,15 @@ impl Player {
         })
         .map_err(|_| AudioError::Device("音频线程已退出".into()))
     }
+    pub fn load_prepared(&self, audio: PreparedAudio, paused: bool) -> Result<(), AudioError> {
+        let tx = self.output.lock().unwrap().as_ref().cloned()
+            .ok_or_else(|| AudioError::Device("声卡输出未连接".into()))?;
+        let (done, ready) = channel();
+        tx.send(Cmd::Replace { audio, paused, done })
+            .map_err(|_| AudioError::Device("音频线程已退出".into()))?;
+        ready.recv().map_err(|error| AudioError::Device(error.to_string()))?
+    }
+
     pub fn play(&self) {
         self.lifecycle.set_paused(false);
         self.send(Cmd::Play);
@@ -582,6 +596,32 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
     })
 }
 
+pub struct PreparedAudio {
+    session: Session,
+    first: PcmChunk,
+    position_ms: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl PreparedAudio {
+    pub fn open(media: Media, position_ms: u64) -> Result<Self, AudioError> {
+        let (source, cancelled) = DecodeSource::wrap(media);
+        let mut session = open_decoder(source, false)?;
+        if position_ms > 0 {
+            session.seek(position_ms)?;
+        }
+        let first = loop {
+            let chunk = session.read_pcm()
+                .map_err(|error| AudioError::Decode(error.to_string()))?
+                .ok_or(AudioError::NoTrack)?;
+            if !chunk.samples.samples().is_empty() {
+                break chunk;
+            }
+        };
+        Ok(Self { session, first, position_ms, cancelled })
+    }
+}
+
 struct PcmChunk {
     samples: SampleBuffer<f32>,
     channels: usize,
@@ -606,6 +646,12 @@ struct DecodeSource {
 }
 
 impl DecodeSource {
+    fn wrap(media: Media) -> (Media, Arc<AtomicBool>) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let source = Media(Box::new(Self { source: media.into_inner(), cancelled: cancelled.clone() }));
+        (source, cancelled)
+    }
+
     fn check_cancelled(&self) -> io::Result<()> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(io::Error::other("音频解码已取消"));
@@ -638,9 +684,13 @@ impl MediaSource for DecodeSource {
     }
 }
 
+enum DecoderInput {
+    Media { source: Media, measure_duration: bool },
+    Ready(Session),
+}
+
 fn run_decoder(
-    media: Media,
-    measure_duration: bool,
+    input: DecoderInput,
     commands: Receiver<DecodeCommand>,
     events: SyncSender<Result<DecodeEvent, AudioError>>,
     engine: thread::Thread,
@@ -650,19 +700,25 @@ fn run_decoder(
         engine.unpark();
         sent
     };
-    let mut session = match open_decoder(media, measure_duration) {
-        Ok(session) => session,
-        Err(error) => {
-            send(Err(error));
-            return;
+    let mut session = match input {
+        DecoderInput::Ready(session) => session,
+        DecoderInput::Media { source, measure_duration } => {
+            let session = match open_decoder(source, measure_duration) {
+                Ok(session) => session,
+                Err(error) => {
+                    send(Err(error));
+                    return;
+                }
+            };
+            if !send(Ok(DecodeEvent::Opened {
+                sample_rate: session.sample_rate,
+                duration_ms: session.duration_ms,
+            })) {
+                return;
+            }
+            session
         }
     };
-    if !send(Ok(DecodeEvent::Opened {
-        sample_rate: session.sample_rate,
-        duration_ms: session.duration_ms,
-    })) {
-        return;
-    }
     for command in commands {
         let event = match command {
             DecodeCommand::Read => session
@@ -690,17 +746,17 @@ struct Track {
 
 impl Track {
     fn open(media: Media, measure_duration: bool) -> Result<Self, AudioError> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let source = Media(Box::new(DecodeSource {
-            source: media.into_inner(),
-            cancelled: cancelled.clone(),
-        }));
+        let (source, cancelled) = DecodeSource::wrap(media);
+        Self::spawn(DecoderInput::Media { source, measure_duration }, cancelled)
+    }
+
+    fn spawn(input: DecoderInput, cancelled: Arc<AtomicBool>) -> Result<Self, AudioError> {
         let (commands, requests) = channel();
         let (events, received) = sync_channel(1);
         let engine = thread::current();
         thread::Builder::new()
             .name("bilimusic-decode".into())
-            .spawn(move || run_decoder(source, measure_duration, requests, events, engine))
+            .spawn(move || run_decoder(input, requests, events, engine))
             .map_err(|error| AudioError::Decode(error.to_string()))?;
         Ok(Self {
             commands,
@@ -876,6 +932,35 @@ fn run_engine(
                             None
                         }
                     };
+                }
+                Cmd::Replace { audio, paused, done } => {
+                    let result = output.as_mut().filter(|output| !output.failed())
+                        .ok_or_else(|| AudioError::Device("声卡输出不可用".into()))
+                        .and_then(|output| {
+                            let PreparedAudio { session, first, position_ms, cancelled } = audio;
+                            let sample_rate = session.sample_rate;
+                            let duration_ms = session.duration_ms;
+                            let mut replacement = Track::spawn(DecoderInput::Ready(session), cancelled)?;
+                            output.flush();
+                            if output.failed() {
+                                return Err(AudioError::Device("声卡输出不可用".into()));
+                            }
+                            lifecycle.reset_load();
+                            lifecycle.set_paused(paused);
+                            lifecycle.duration_ms.store(duration_ms, Ordering::Release);
+                            clock.seek_to_ms(position_ms);
+                            output.resampler.set_source_rate(sample_rate as f64);
+                            let mut playback = Playback::new(sample_rate, speed);
+                            playback.reset(clock.position_ns(), speed);
+                            playback.append(first, clock.position_ns());
+                            replacement.playback = Some(playback);
+                            track = Some(replacement);
+                            lifecycle.arm();
+                            clock.set_playing(!paused);
+                            output.release();
+                            Ok(())
+                        });
+                    let _ = done.send(result);
                 }
                 Cmd::SetSpeed(next) if next != speed => {
                     speed = next;

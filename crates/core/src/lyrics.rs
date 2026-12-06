@@ -95,7 +95,9 @@ fn parse_stamp(tag: &str) -> Option<u64> {
             padded.parse::<u64>().unwrap_or(0)
         })
         .unwrap_or(0);
-    Some(minutes * 60_000 + seconds * 1000 + millis)
+    minutes.checked_mul(60_000)?
+        .checked_add(seconds.checked_mul(1000)?)?
+        .checked_add(millis)
 }
 
 #[derive(Deserialize)]
@@ -340,6 +342,16 @@ mod tests {
     }
 
     #[test]
+    fn lrc_ignores_overflowing_timestamps() {
+        let doc = parse_lrc(
+            "[18446744073709551615:01.00]bad minute\n\
+             [307445734561825:52.00]bad sum\n\
+             [00:18446744073709551615][00:02.5]kept\n",
+        );
+        assert_eq!(doc.lines, [LyricLine { at_ms: 2_500, text: "kept".into() }]);
+    }
+
+    #[test]
     fn 一行多个时间戳会展开() {
         let doc = parse_lrc("[00:01.00][00:09.00]副歌");
         assert_eq!(doc.lines.len(), 2);
@@ -446,4 +458,3 @@ mod real_lrc_tests {
         }
     }
 }
-

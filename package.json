@@ -16,7 +16,7 @@
     "fetch:yt-dlp:windows": "node scripts/fetch-yt-dlp-windows.mjs",
     "verify": "cargo test --workspace --locked --quiet && npm run typecheck && npm run ui:audit && node scripts/ipc-audit.mjs && npm run test:watch-session && node scripts/playhead-test.mjs && npm run test:bookmarks && npm run test:recent-positions && npm run test:subtitle-tools && npm run test:shortcuts && npm run test:local-search && npm run test:following-inbox",
     "test:sources": "node scripts/sources-test.mjs",
-    "test:watch-session": "node scripts/watch-session-test.mjs && node scripts/watch-listen-order-test.mjs && node scripts/watch-listen-return-test.mjs",
+    "test:watch-session": "node --test scripts/watch-open-cancellation-test.mjs && node scripts/watch-session-test.mjs && node scripts/watch-listen-order-test.mjs && node scripts/watch-listen-return-test.mjs",
     "test:local-search": "node scripts/local-search-test.mjs",
     "test:bookmarks": "node scripts/bookmark-notes-test.mjs",
     "test:recent-positions": "node scripts/recent-positions-test.mjs",

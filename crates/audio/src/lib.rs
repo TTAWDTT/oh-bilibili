@@ -9,7 +9,7 @@ mod indexed_mp4;
 mod output;
 pub mod player;
 mod stretch;
-pub use player::{probe_audio, Player};
+pub use player::{probe_audio, Player, PreparedAudio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
