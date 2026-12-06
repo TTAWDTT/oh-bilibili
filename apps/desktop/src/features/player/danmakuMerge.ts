@@ -26,7 +26,10 @@ export function scheduleDanmaku(items: DanmakuItem[], merge: boolean, lanes: num
     const available = (flight: Flight | undefined) => !flight || flight.until <= item.at
     let lane = item.mode === 4 ? occupants.findLastIndex(available) : occupants.findIndex(available)
     if (lane < 0 && item.own) {
-      lane = item.mode === 4 ? lanes - 1 : 0
+      const target = item.mode === 4
+        ? occupants.findLastIndex((flight) => !flight?.own)
+        : occupants.findIndex((flight) => !flight?.own)
+      lane = target >= 0 ? target : item.mode === 4 ? lanes - 1 : 0
       occupants[lane]!.until = item.at
     }
     const flight: Flight = { ...item, id, lane, until: item.at + (pinned ? PINNED_MS : life), repeats: [] }
@@ -65,16 +68,17 @@ export function visibleDanmaku(entries: Flight[], now: number, life: number): { 
 export function withLocalEchoes(items: DanmakuItem[], sent: DanmakuItem[]): DanmakuItem[] {
   if (!sent.length) return items
   const key = (item: DanmakuItem) => JSON.stringify([item.at, item.mode, item.color, item.text])
-  const unmatched = new Map<string, number>()
-  for (const item of items) {
+  const pending = new Map<string, DanmakuItem[]>()
+  for (const item of sent) {
     const k = key(item)
-    unmatched.set(k, (unmatched.get(k) ?? 0) + 1)
+    const bucket = pending.get(k)
+    if (bucket) bucket.push(item)
+    else pending.set(k, [item])
   }
-  return [...items, ...sent.filter((item) => {
-    const k = key(item)
-    const count = unmatched.get(k) ?? 0
-    if (!count) return true
-    unmatched.set(k, count - 1)
-    return false
-  })]
+  const merged = items.map((item) => {
+    const local = pending.get(key(item))?.shift()
+    return local?.own ? { ...item, own: true } : item
+  })
+  const extra = [...pending.values()].flat()
+  return extra.length === 0 ? merged : [...merged, ...extra]
 }

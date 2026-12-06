@@ -44,14 +44,11 @@ import { WatchPoster } from './WatchPoster'
 import { WatchPlayer, type NextUp } from './WatchPlayer'
 import { setBookmarkHandler, setWatchFavHandler, setWatchPartSwitching, setWatchSeekHandler } from './watchActions'
 import { FavPicker } from '../library/FavPicker'
+import { withLocalEchoes } from '../player/danmakuMerge'
 import { usePlayerStore } from '../player/playerStore'
 import { Modal } from '../../shared/ui/Modal'
 
 const EMPTY_DANMAKU: DanmakuItem[] = []
-
-function danmakuKey({ at, text, color, mode }: DanmakuItem): string {
-  return JSON.stringify([at, text, color, mode])
-}
 
 /** 中窄窗选集入口上的一行字：分 P 用 P 序号，合集用集序。 */
 function directoryTitle(data: WatchData, current: number): string {
@@ -696,20 +693,7 @@ export function WatchView({
         const server = toDanmakuItems(list)
         setPartDanmaku((previous) => {
           if (previous?.part !== part || previous.items.length === 0) return { part, items: server }
-          const matched = new Map<string, number>()
-          for (const item of server) {
-            const key = danmakuKey(item)
-            matched.set(key, (matched.get(key) ?? 0) + 1)
-          }
-          const extra: DanmakuItem[] = []
-          for (const item of previous.items) {
-            const key = danmakuKey(item)
-            const left = matched.get(key) ?? 0
-            if (left > 0) matched.set(key, left - 1)
-            else extra.push(item)
-          }
-          if (extra.length === 0) return { part, items: server }
-          return { part, items: [...server, ...extra].sort((a, b) => a.at - b.at) }
+          return { part, items: withLocalEchoes(server, previous.items).sort((a, b) => a.at - b.at) }
         })
       })
       .catch(() => {})
@@ -801,7 +785,7 @@ export function WatchView({
               currentPage={currentPageNo}
               pageCount={data.pages.length}
               onAdd={addBookmark}
-              addDisabled={switchingPart}
+              addDisabled={pageLoading.current}
               onSeek={(at) => {
                 setPickingPage(false)
                 openTimeMark(at)
@@ -982,7 +966,10 @@ export function WatchView({
               <span className="min-w-0 flex-1">这条视频没打开：{error}</span>
               <button
                 type="button"
-                onClick={() => setNonce((n) => n + 1)}
+                onClick={() => {
+                  if (data) pageLoading.current = true
+                  setNonce((n) => n + 1)
+                }}
                 className="t shrink-0 text-[var(--accent)]"
               >
                 重试
@@ -1111,7 +1098,7 @@ export function WatchView({
                 currentPage={currentPageNo}
                 pageCount={data.pages.length}
                 onAdd={addBookmark}
-                addDisabled={switchingPart}
+                addDisabled={pageLoading.current}
                 onSeek={openTimeMark}
               />
             ) : null}

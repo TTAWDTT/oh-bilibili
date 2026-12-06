@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { formatDuration } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
@@ -20,20 +20,27 @@ function formatCount(n: number): string {
  */
 export function RelatedList({ trackKey, active }: { trackKey: string; active: boolean }) {
   const [tracks, setTracks] = useState<Track[] | null>(null)
+  const loadedKey = useRef<string | null>(null)
   // 相关推荐是「另一条视频」，点它应该打开那条的观看页，而不是接着播声音。
   const navigate = useAppStore((state) => state.navigate)
 
   useEffect(() => {
-    if (!active) return
+    if (!active || loadedKey.current === trackKey) return
     let cancelled = false
     setTracks(null)
     void ipc
       .related(trackKey)
       .then((list) => {
-        if (!cancelled) setTracks(list.slice(0, 8))
+        if (!cancelled) {
+          loadedKey.current = trackKey
+          setTracks(list.slice(0, 8))
+        }
       })
       .catch(() => {
-        if (!cancelled) setTracks([])
+        if (!cancelled) {
+          loadedKey.current = null
+          setTracks([])
+        }
       })
     return () => {
       cancelled = true

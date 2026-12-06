@@ -63,6 +63,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
   const lineRefs = useRef<Array<HTMLDivElement | null>>([])
   const [following, setFollowing] = useState(true)
   const resumeTimer = useRef(0)
+  const loadedTarget = useRef<string | null>(null)
   const snapshotPausedAt = usePlayerStore(state => state.snapshot?.phase === 'playing' ? null : state.snapshot?.position_ms ?? 0)
   const frozenAt = useMemo(() => (visible ? null : readPlayhead()), [visible])
   const pausedAt = visible ? snapshotPausedAt : frozenAt
@@ -72,10 +73,14 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
   useEffect(() => {
     if (!visible) return
     if (!key) {
+      loadedTarget.current = null
       setDoc(null)
       setLoading(false)
+      setFailed(null)
       return
     }
+    const target = `${key}:${cid ?? ''}:${nonce}`
+    if (loadedTarget.current === target) return
     let cancelled = false
     setLoading(true)
     setDoc(null)
@@ -93,14 +98,17 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
         if (cancelled) return
         setLoading(false)
         if (state === 'ok' && next) {
+          loadedTarget.current = target
           setDoc(next)
           return
         }
+        loadedTarget.current = state === 'timeout' ? null : target
         setDoc(null)
         if (state === 'timeout') setFailed('歌词加载超时')
       })
       .catch((cause: unknown) => {
         if (cancelled) return
+        loadedTarget.current = null
         setLoading(false)
         setDoc(null)
         setFailed(toWireError(cause).message)
