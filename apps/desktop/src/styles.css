@@ -52,7 +52,6 @@
   --accent-soft: rgb(0 122 159 / 0.1);
   --accent-strong: #006e91;
   --accent-strong-hover: #005e7c;
-  --accent-ink: var(--accent-strong);
   --accent-fill: #007a9f;
   --accent-fill-hover: #006e91;
   --accent-on-fill: #ffffff;
@@ -87,7 +86,7 @@
   --dur: 200ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --rail-w: 320px;
-  --focus-ring: var(--accent-ink);
+  --focus-ring: var(--accent-strong);
 }
 
 :root[data-theme="dark"] {

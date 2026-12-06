@@ -10,6 +10,7 @@ mod preload_network;
 mod system;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use bilimusic_core::engine::download_space::{DownloadPolicy, DownloadSpace};
 
 use bilimusic_core::engine::Engine;
@@ -104,10 +105,23 @@ fn theme_preference(
 ) -> Result<String, WireError> {
     let preference = engine.theme_preference(mode.as_deref())?;
     if mode.is_some() {
-        apply_window_theme(&window, &preference)
-            .map_err(|error| WireError::internal(format!("切换窗口主题失败：{error}")))?;
+        if let Err(error) = apply_window_theme(&window, &preference) {
+            eprintln!("切换窗口主题失败：{error}");
+        }
     }
     Ok(preference)
+}
+
+fn show_window_once(window: &WebviewWindow, shown: &AtomicBool) -> tauri::Result<()> {
+    if shown.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    window.show().inspect_err(|_| shown.store(false, Ordering::Relaxed))
+}
+
+#[tauri::command]
+fn show_main_window(window: WebviewWindow, shown: tauri::State<'_, Arc<AtomicBool>>) -> Result<(), String> {
+    show_window_once(&window, &shown).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1659,7 +1673,13 @@ pub fn run() {
             window.set_decorations(false)?;
 
             let engine = Engine::new(&db_path)?;
-            apply_window_theme(&window, &engine.theme_preference(None)?)?;
+            let preference = engine.theme_preference(None).unwrap_or_else(|error| {
+                eprintln!("读取启动主题失败：{error}");
+                "system".into()
+            });
+            if let Err(error) = apply_window_theme(&window, &preference) {
+                eprintln!("设置启动主题失败：{error}");
+            }
             let themed_window = window.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::ThemeChanged(theme) = event {
@@ -1726,13 +1746,21 @@ pub fn run() {
                 ticker.heartbeat();
             });
 
-            window.show()?;
+            let shown = Arc::new(AtomicBool::new(false));
+            app.manage(shown.clone());
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                if let Err(error) = show_window_once(&window, &shown) {
+                    eprintln!("超时后显示主窗口失败：{error}");
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             health,
             listen_awake,
             theme_preference,
+            show_main_window,
             double_click_interval_ms,
             mv_port,
             danmaku,

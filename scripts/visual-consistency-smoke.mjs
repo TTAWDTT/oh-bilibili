@@ -20,7 +20,7 @@ async function measureContrast(samples, screenshot) {
     })
     return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
   }
-  return samples.map(([selector]) => {
+  return samples.map(([selector, , pseudo]) => {
     const element = document.querySelector(selector)
     if (!element?.getClientRects().length) return 0
     if (frame) {
@@ -35,7 +35,7 @@ async function measureContrast(samples, screenshot) {
       for (const layer of layers.reverse()) paint(layer)
     }
     const backdrop = luminance(rgb())
-    paint(getComputedStyle(element).color)
+    paint(pseudo ? getComputedStyle(element, pseudo).backgroundColor : getComputedStyle(element).color)
     const text = luminance(rgb())
     return (Math.max(backdrop, text) + 0.05) / (Math.min(backdrop, text) + 0.05)
   })
@@ -116,6 +116,39 @@ async function checkThemes(page, web, wait, check) {
   check('系统主题在当前页面实时生效',
     await wait(theme('dark') + ' && ' + checked('system') + ' && performance.timeOrigin === ' + time))
 
+  const blockThemeStorage = async (method, error) => {
+    const { result } = await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: '(' + function (method, error) {
+      const original = Storage.prototype[method]
+      Storage.prototype[method] = function (key, ...args) {
+        if (key === 'oh-bilibili:theme') throw new DOMException('测试主题缓存受限', error)
+        return original.call(this, key, ...args)
+      }
+    } + ')(' + JSON.stringify(method) + ', ' + JSON.stringify(error) + ')' })
+    return () => page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: result.identifier })
+  }
+  await page.evaluate("localStorage.setItem('oh-bilibili:theme', 'light')")
+  const unblockRead = await blockThemeStorage('getItem', 'SecurityError')
+  await reload()
+  await verifyBoot('dark')
+  await settings()
+  check('主题缓存读取抛 SecurityError 时仍挂载并跟随系统', await wait(checked('system') + ' && ' + theme('dark')))
+  await unblockRead()
+  await page.evaluate("localStorage.removeItem('oh-bilibili:theme')")
+
+  const unblockWrite = await blockThemeStorage('setItem', 'QuotaExceededError')
+  await reload()
+  await settings()
+  await choose('light')
+  await wait(one('[role=radiogroup][aria-label="主题"][aria-busy=false]'))
+  check('主题缓存写入抛 QuotaExceededError 时仍切换且不提示保存失败', await page.evaluate(`
+    localStorage.getItem('oh-bilibili:theme') === null &&
+    getComputedStyle(document.documentElement).colorScheme === 'light' &&
+    !document.body.textContent.includes('保存主题')
+  `))
+  await unblockWrite()
+  await reload()
+  await settings()
+
   for (const scheme of ['light', 'dark']) {
     const opposite = scheme === 'light' ? 'dark' : 'light'
     const contrast = async (name, samples, frame) => {
@@ -178,6 +211,16 @@ async function checkThemes(page, web, wait, check) {
     await click('[data-home-feed] button[aria-label^="观看"]')
     await contrast('观看页', [['.watch-head h1', 3], ['.watch-head-stats'], ['[data-watch-danmaku-toolbar] [aria-label="发弹幕"]']])
     await screenshot('watch-' + scheme)
+    if (scheme === 'light') {
+      const quality = '[data-watch-controls] button[title="画质"]'
+      await click(quality)
+      const selected = quality + '[aria-expanded=true] + div > button[aria-pressed=true]'
+      await wait(one(selected) + '?.textContent.trim() === "自动"')
+      await contrast('画质菜单选中项', [[selected]], await capture())
+      await click(quality)
+    } else {
+      await contrast('弹幕开关圆点与轨道', [['.watch-dm-toggle[aria-pressed=true] .watch-dm-indicator', 3, '::after']])
+    }
     await click('[data-watch-danmaku-toolbar] [aria-label="弹幕设置"]')
     await contrast('弹幕设置', [['.danmaku-settings-title'], ['.danmaku-setting-choice[aria-pressed=true]']])
     await click('[aria-label="关闭弹幕设置"]')

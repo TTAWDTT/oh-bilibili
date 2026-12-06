@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 export type ThemePreference = 'light' | 'dark' | 'system'
-export type ResolvedTheme = Exclude<ThemePreference, 'system'>
+type ResolvedTheme = Exclude<ThemePreference, 'system'>
 
 const storageKey = 'oh-bilibili:theme'
 const darkSchemeQuery = '(prefers-color-scheme: dark)'
@@ -16,8 +16,13 @@ export function isThemePreference(value: unknown): value is ThemePreference {
   return themeOptions.some((option) => option.value === value)
 }
 
-export function readThemePreference(): ThemePreference {
-  const saved = localStorage.getItem(storageKey)
+function readThemePreference(): ThemePreference {
+  let saved
+  try {
+    saved = localStorage.getItem(storageKey)
+  } catch {
+    return 'system'
+  }
   return isThemePreference(saved) ? saved : 'system'
 }
 
@@ -41,7 +46,9 @@ export function startTheme() {
 }
 
 export function saveThemePreference(preference: ThemePreference) {
-  localStorage.setItem(storageKey, preference)
   useThemePreference.setState({ preference })
   applyTheme(preference, matchMedia(darkSchemeQuery).matches)
+  try {
+    localStorage.setItem(storageKey, preference)
+  } catch {}
 }

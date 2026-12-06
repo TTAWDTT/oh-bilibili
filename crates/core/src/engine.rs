@@ -3757,10 +3757,13 @@ impl Engine {
     }
 
     pub fn theme_preference(&self, mode: Option<&str>) -> Result<String, WireError> {
+        const MODES: [&str; 3] = ["light", "dark", "system"];
         let Some(mode) = mode else {
-            return Ok(self.library.get_setting("ui_theme")?.unwrap_or_else(|| "system".into()));
+            return Ok(self.library.get_setting("ui_theme")?
+                .filter(|saved| MODES.contains(&saved.as_str()))
+                .unwrap_or_else(|| "system".into()));
         };
-        if !matches!(mode, "light" | "dark" | "system") {
+        if !MODES.contains(&mode) {
             return Err(WireError::input("mode", "主题只能是 light、dark 或 system"));
         }
         self.library.set_setting("ui_theme", mode)?;
@@ -6678,6 +6681,8 @@ mod offline_boot_tests {
 
         let reopened = Engine::new(&db).unwrap();
         assert_eq!(reopened.theme_preference(None).unwrap(), "dark");
+        reopened.library.set_setting("ui_theme", "auto").unwrap();
+        assert_eq!(reopened.theme_preference(None).unwrap(), "system");
         drop(reopened);
         std::fs::remove_file(db).unwrap();
     }

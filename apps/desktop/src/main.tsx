@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './app/App'
 import { CrashNote } from './app/CrashNote'
 import { toastFailure } from './app/notice'
-import { themePreference } from './shared/lib/ipc'
+import { showMainWindow, themePreference } from './shared/lib/ipc'
 import { isTauri } from './shared/lib/runtime'
 import { saveThemePreference, startTheme } from './shared/lib/theme'
 import './styles.css'
@@ -20,6 +20,7 @@ if (isTauri) {
   } catch (cause) {
     toastFailure('读取主题', cause)
   }
+  void showMainWindow().catch((cause) => console.error('显示主窗口失败', cause))
 }
 
 createRoot(host).render(

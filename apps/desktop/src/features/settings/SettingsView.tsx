@@ -71,8 +71,7 @@ function AppearanceSettings() {
   async function chooseTheme(mode: ThemePreference) {
     setSaving(true)
     try {
-      const next = await ipc.themePreference(mode)
-      if (isTauri) saveThemePreference(next)
+      saveThemePreference(await ipc.themePreference(mode))
     } catch (cause) {
       toastFailure('保存主题', cause)
     } finally {

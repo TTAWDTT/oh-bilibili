@@ -44,6 +44,10 @@ export function themePreference(mode: ThemePreference | null): Promise<ThemePref
   return call<ThemePreference>('theme_preference', { mode })
 }
 
+export function showMainWindow(): Promise<void> {
+  return call<void>('show_main_window', {})
+}
+
 export function listenAwake(enabled: boolean | null): Promise<boolean> {
   return call<boolean>('listen_awake', { enabled })
 }

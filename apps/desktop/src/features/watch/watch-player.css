@@ -27,6 +27,7 @@
 [data-controls-visible="false"] .watch-cinema-exit { pointer-events: none; }
 [data-controls-visible="false"] video { cursor: none; }
 
+[data-watch-controls] { --accent: #49c4f5; }
 [data-watch-controls] > button,
 [data-watch-controls] > [data-watch-menu] > button,
 [data-watch-controls] button[title="静音"],
@@ -148,8 +149,11 @@
   background: white;
   transition: transform 120ms ease-out;
 }
-.watch-dm-toggle[aria-pressed="true"] .watch-dm-indicator { background: var(--accent-strong); }
-.watch-dm-toggle[aria-pressed="true"] .watch-dm-indicator::after { transform: translateX(10px); }
+.watch-dm-toggle[aria-pressed="true"] .watch-dm-indicator { background: var(--accent-fill); }
+.watch-dm-toggle[aria-pressed="true"] .watch-dm-indicator::after {
+  background: var(--accent-on-fill);
+  transform: translateX(10px);
+}
 .watch-composer {
   border: 1px solid var(--line);
   border-radius: 6px;

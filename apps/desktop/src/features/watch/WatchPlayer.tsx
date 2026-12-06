@@ -2164,6 +2164,7 @@ export function WatchPlayer({
                 <div className="absolute bottom-8 right-0 z-30 flex max-h-[220px] w-[104px] flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur">
                   <button
                     type="button"
+                    aria-pressed={qualityAuto}
                     onClick={() => {
                       pickAutoQuality()
                       finishMenuSelection()
@@ -2178,6 +2179,7 @@ export function WatchPlayer({
                     <button
                       key={`${q.id}-${q.height}`}
                       type="button"
+                      aria-pressed={!qualityAuto && activeId === q.id}
                       onClick={() => {
                         pickQuality(q)
                         finishMenuSelection()
