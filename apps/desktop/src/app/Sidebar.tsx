@@ -116,7 +116,7 @@ export function Sidebar() {
         <span className="relative flex h-6 w-6 items-center justify-center justify-self-center">
           <Icon name={entry.icon} size={20} className={active ? 'bili-icon-pop' : ''} />
           {badge > 0 ? (
-            <span className={`num absolute -right-1 -top-0.5 min-w-4 rounded-full px-1 text-[10px] leading-4 text-white ${entry.view.kind === 'messages' ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'}`}>
+            <span className={`num absolute -right-1 -top-0.5 min-w-4 rounded-full px-1 text-[10px] leading-4 ${entry.view.kind === 'messages' ? 'bg-[var(--danger)] text-[var(--status-on-fill)]' : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)]'}`}>
               {badge > 99 ? '99+' : badge}
             </span>
           ) : null}

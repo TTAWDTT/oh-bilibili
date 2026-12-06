@@ -89,7 +89,7 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
         <button
           type="submit"
           disabled={busy || name.trim().length === 0}
-          className="t press h-8 shrink-0 rounded-[4px] bg-[var(--accent)] px-4 text-[14px] font-medium text-white hover:opacity-90 disabled:cursor-default disabled:opacity-30"
+          className="t press h-8 shrink-0 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:cursor-default disabled:opacity-30"
         >
           新建
         </button>

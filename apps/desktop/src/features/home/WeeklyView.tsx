@@ -200,7 +200,7 @@ export function WeeklyView() {
                     options[target]?.focus()
                     options[target]?.scrollIntoView({ block: 'nearest' })
                   }}
-                  className="absolute left-0 top-9 z-30 max-h-[60vh] w-[260px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-1 shadow-[0_8px_24px_rgba(0,0,0,0.12)]"
+                  className="absolute left-0 top-9 z-30 max-h-[60vh] w-[260px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-1 shadow-[var(--shadow-popover)]"
                 >
                   {issues.map((issue) => (
                     <button

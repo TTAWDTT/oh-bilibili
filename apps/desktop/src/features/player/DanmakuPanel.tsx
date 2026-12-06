@@ -192,12 +192,12 @@ export function DanmakuSettingsPanel({
                 {item.label}
                 <span
                   className={`relative flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-                    item.checked ? 'bg-[var(--accent)]' : 'bg-[var(--dm-hover)]'
+                    item.checked ? 'bg-[var(--accent-fill)]' : 'bg-[var(--dm-toggle-track)]'
                   }`}
                 >
                   <span
-                    className={`h-3 w-3 rounded-full bg-white transition-transform ${
-                      item.checked ? 'translate-x-3' : 'translate-x-0'
+                    className={`h-3 w-3 rounded-full transition-transform ${
+                      item.checked ? 'translate-x-3 bg-[var(--accent-on-fill)]' : 'translate-x-0 bg-[var(--dm-toggle-thumb)]'
                     }`}
                   />
                 </span>

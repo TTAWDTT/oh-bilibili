@@ -6,6 +6,7 @@ import { REAL_COVERS } from './realCovers'
 import { bool, num, sleep, str } from './mockArgs'
 import { emit, ensureClock, fail, playlistOf, previewPages, saveMockWatchProgress, setDuration, snapshot, state, trackOf } from './mockEngine'
 import { playerCommand } from './mockPlayer'
+import { isThemePreference, useThemePreference } from './theme'
 import { mockDirectAck, mockDirectHistory, mockDirectSessions, mockDirectUnread, mockSendDirect } from './mockDirect'
 import {
   mockSeasonDownloadKeys,
@@ -1632,6 +1633,12 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
     case 'double_click_interval_ms':
       return 500
+    case 'theme_preference':
+      if (args.mode == null) return useThemePreference.getState().preference
+      if (!isThemePreference(args.mode)) throw fail('input', '主题只能是 light、dark 或 system')
+      return args.mode
+    case 'show_main_window':
+      return
     case 'listen_awake':
       if (typeof args.enabled === 'boolean') localStorage.setItem('preview.listenAwake', String(args.enabled))
       return localStorage.getItem('preview.listenAwake') === 'true'

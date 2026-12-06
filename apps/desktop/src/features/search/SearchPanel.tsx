@@ -438,8 +438,8 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                           {user.official != null ? (
                             <span
                               title={user.verify || (user.official === 1 ? '机构认证' : '个人认证')}
-                              className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-white"
-                              style={{ background: user.official === 1 ? 'var(--accent)' : '#ffb027' }}
+                              className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+                              style={{ background: user.official === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
                             >
                               <Icon name="check" size={9} />
                             </span>
@@ -447,7 +447,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                         </span>
                         <span className="num mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
                           {user.live ? (
-                            <span className="shrink-0 rounded-[2px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+                            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
                               直播中
                             </span>
                           ) : null}
@@ -482,7 +482,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                           't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px]',
                           followedMids.has(user.mid)
                             ? 'border border-[var(--line)] text-[var(--text-3)]'
-                            : 'bg-[var(--accent)] text-white hover:opacity-90',
+                            : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
                         ].join(' ')}
                       >
                         {followedMids.has(user.mid) ? '已关注' : '关注'}

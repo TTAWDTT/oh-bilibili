@@ -92,8 +92,8 @@ export function OwnerCard({
             {card?.official_type != null ? (
               <span
                 title={card.official ?? (card.official_type === 1 ? '机构认证' : '个人认证')}
-                className="flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full text-white"
-                style={{ background: card.official_type === 1 ? 'var(--accent)' : '#ffb027' }}
+                className="flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+                style={{ background: card.official_type === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
               >
                 <Icon name="check" size={10} />
               </span>
@@ -165,15 +165,15 @@ export function OwnerCard({
             </button>
             {card ? <LevelBadge level={card.level} /> : null}
             {card?.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
                 大会员
               </span>
             ) : null}
             {card?.official_type != null ? (
               <span
                 title={card.official ?? (card.official_type === 1 ? '机构认证' : '个人认证')}
-                className="flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full text-white"
-                style={{ background: card.official_type === 1 ? 'var(--accent)' : '#ffb027' }}
+                className="flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+                style={{ background: card.official_type === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
               >
                 <Icon name="check" size={10} />
               </span>

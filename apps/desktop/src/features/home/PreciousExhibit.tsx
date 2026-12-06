@@ -70,7 +70,7 @@ export function PreciousExhibit({
     <div className={hero ? 'mt-3' : 'mt-1.5'}>
       <p
         className={[
-          'flex items-start gap-1 text-[#ff7a45]',
+          'flex items-start gap-1 text-[var(--warn)]',
           hero ? 'text-[14px] leading-[22px]' : 'text-[12px] leading-[18px]',
           expanded ? '' : 'line-clamp-2',
         ].join(' ')}

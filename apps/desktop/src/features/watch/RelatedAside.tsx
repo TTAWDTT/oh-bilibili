@@ -50,12 +50,12 @@ export function RelatedAside({ items, inline = false }: { items: Track[]; inline
           自动连播
           <span
             className={`relative flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-              autoplay ? 'bg-[var(--accent)]' : 'bg-[var(--ga3)]'
+              autoplay ? 'bg-[var(--accent-fill)]' : 'bg-[var(--ga6)]'
             }`}
           >
             <span
-              className={`h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${
-                autoplay ? 'translate-x-3' : 'translate-x-0'
+              className={`h-3 w-3 rounded-full shadow-sm transition-transform ${
+                autoplay ? 'translate-x-3 bg-[var(--accent-on-fill)]' : 'translate-x-0 bg-[var(--panel)]'
               }`}
             />
           </span>

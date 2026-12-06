@@ -20,8 +20,7 @@
         "minWidth": 380,
         "minHeight": 560,
         "center": true,
-        "theme": "Light",
-        "backgroundColor": "#f6f7f8",
+        "visible": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "dragDropEnabled": false

@@ -42,7 +42,7 @@ export function WideCard({
           </span>
         </button>
         {note && variant === 'popular' ? (
-          <span className="mt-1 inline-flex w-fit items-center rounded-[3px] border border-[#ffb07c] px-1.5 text-[11px] leading-[17px] text-[#ff7a45]">
+          <span className="mt-1 inline-flex w-fit items-center rounded-[3px] border border-[var(--line)] px-1.5 text-[11px] leading-[17px] text-[var(--warn)]">
             {note}
           </span>
         ) : null}

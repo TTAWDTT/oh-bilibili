@@ -21,11 +21,11 @@
 .media-button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-strong); }
 .media-primary {
   --media-hit: 36px;
-  background: var(--accent);
-  color: #fff;
-  box-shadow: 0 1px 2px rgb(0 70 105 / 18%), inset 0 0 0 1px rgb(0 70 105 / 10%);
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  box-shadow: var(--shadow-panel);
 }
-.media-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #005c88); }
+.media-primary:hover { background: var(--accent-fill-hover); }
 .media-primary svg { width: 22px; height: 22px; }
 .media-transport, .media-transport-core { display: flex; flex: none; align-items: center; }
 .media-transport { gap: 6px; }

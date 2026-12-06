@@ -131,7 +131,7 @@ export function AuthModal() {
           <button
             type="button"
             onClick={() => setOpen(false)}
-            className="t press h-8 shrink-0 rounded-[4px] bg-[var(--accent)] px-4 text-[14px] font-medium text-white hover:opacity-90"
+            className="t press h-8 shrink-0 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
           >
             完成
           </button>

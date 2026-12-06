@@ -59,10 +59,10 @@ export function PlaylistSleeve({ name, tracks, className = '' }: PlaylistSleeveP
   return (
     <span
       data-cover-count={covers.length}
-      className={`relative block aspect-square overflow-hidden rounded-[7px] border border-[var(--line)] bg-[var(--ga1)] shadow-[0_3px_14px_-8px_rgba(24,25,28,0.28)] ${className}`}
+      className={`relative block aspect-square overflow-hidden rounded-[7px] border border-[var(--line)] bg-[var(--ga1)] shadow-[var(--shadow-panel)] ${className}`}
     >
       {covers.length === 0 ? (
-        <span data-playlist-fallback className="flex h-full w-full items-center justify-center bg-[color-mix(in_srgb,var(--accent)_12%,white)] px-3 text-center text-[22px] font-medium leading-tight text-[var(--accent-strong)]">
+        <span data-playlist-fallback className="flex h-full w-full items-center justify-center bg-[var(--accent-soft)] px-3 text-center text-[22px] font-medium leading-tight text-[var(--accent-strong)]">
           {name.trim().slice(0, 2) || '歌单'}
         </span>
       ) : covers.length === 1 ? (

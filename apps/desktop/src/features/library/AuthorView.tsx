@@ -250,14 +250,14 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
               onError={(event) => { event.currentTarget.hidden = true }} />}
             {profile.value?.official_icon ? <img src={profile.value.official_icon} alt={card?.official || 'B 站认证'}
               referrerPolicy="no-referrer" className="absolute bottom-0 right-0 h-5 w-5" /> : card?.official_type != null && <span title={card.official_type === 1 ? '机构认证' : '个人认证'}
-              className="absolute bottom-0 right-0 grid h-5 w-5 place-items-center rounded-full border-2 border-[var(--panel)] text-white"
-              style={{ backgroundColor: card.official_type === 1 ? 'var(--accent)' : '#e99718' }}>
+              className="absolute bottom-0 right-0 grid h-5 w-5 place-items-center rounded-full border-2 border-[var(--panel)] text-[var(--status-on-fill)]"
+              style={{ backgroundColor: card.official_type === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}>
               <Icon name="check" size={12} />
             </span>}
           </div>
           <div className="space-bio min-w-0">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <h2 className="max-w-full break-words text-[22px] leading-tight font-semibold text-[var(--text-1)]" style={{ color: member?.nickname_color ?? undefined }} title={card?.name || name}>
+              <h2 className="max-w-full break-words text-[22px] leading-tight font-semibold text-[var(--text-1)]" style={{ color: member?.nickname_color ? 'var(--vip)' : undefined }} title={card?.name || name}>
                 {card?.name || name}
               </h2>
               {card ? <LevelBadge level={card.level} /> : null}
@@ -292,10 +292,10 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
                 className={[
                   't press flex h-8 shrink-0 items-center justify-center gap-1 rounded-[6px] px-4 text-[14px]',
                   followFailed
-                    ? 'border border-[var(--danger)] text-[var(--danger)] hover:bg-[color-mix(in_oklab,var(--danger)_8%,white)]'
+                    ? 'border border-[var(--danger)] text-[var(--danger)] hover:bg-[color-mix(in_oklab,var(--danger)_8%,var(--panel))]'
                     : followed === true
                       ? 'border border-[var(--line)] text-[var(--text-2)] hover:text-[var(--text-1)]'
-                      : 'bg-[var(--accent-strong)] text-white hover:opacity-90',
+                      : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
                   followBusy ? 'opacity-70' : '',
                 ].join(' ')}
               >

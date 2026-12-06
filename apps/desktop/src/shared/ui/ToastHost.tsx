@@ -21,7 +21,7 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
   const tone = TONE[toast.tone]
   return (
     <div
-      className={`toast-in pointer-events-auto flex items-start gap-2 rounded-[8px] border ${tone.edge} bg-[var(--panel)] px-4 py-3 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.28)]`}
+      className={`toast-in pointer-events-auto flex items-start gap-2 rounded-[8px] border ${tone.edge} bg-[var(--panel)] px-4 py-3 shadow-[var(--shadow-popover)]`}
       role="status"
     >
       <span className={`mt-[1px] shrink-0 ${tone.tint}`}>

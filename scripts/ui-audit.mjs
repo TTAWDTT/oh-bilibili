@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 /**
- * 浅色主题一致性检查。
- *
- * 从深色主题切浅色时，CSS 变量跟着变了，但组件里写死的值不会。
- * 典型症状：悬停时文字消失、弹窗是黑的、深色遮罩上写深色字。
+ * 主题颜色静态检查。
  *
  * 只报「确定是错」的组合，不报「可能有问题」的写法，这样退出码 0/1 就可信。
  * 覆盖在图片或视频上的深色遮罩（时长角标、播放遮罩、视频浮层）是合法的，
@@ -38,6 +35,12 @@ const RULES = [
     hint: '深色遮罩上用了深色文字，改用 text-white',
   },
   {
+    name: '主题色实心背景 + 固定白字',
+    re: /bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\][^"'`]*text-white\b/,
+    skipDarkContext: false,
+    hint: '强调色使用 --accent-fill 和 --accent-on-fill，语义色使用 --status-on-fill',
+  },
+  {
     name: 'hover:text-white（浅色底上悬停即消失）',
     re: /hover:text-white\b/,
     skipDarkContext: true,
@@ -67,7 +70,7 @@ const RULES = [
     name: '深色主题的霓虹色（浅色底上看不清）',
     re: /#(7bf0a0|ff6b8a|5ce1e6|00ffcc|ff5c8a)\b/i,
     skipDarkContext: true,
-    hint: '改用语义色（成功 #1a9e57 / 失败 #e23a5e）或 var(--accent)',
+    hint: '改用语义色 var(--ok)、var(--danger) 或 var(--accent-strong)',
   },
   {
     // 浅色主题上从 #fff 起头的文字渐变，等于把字画没了。
@@ -110,7 +113,7 @@ for (const file of walk(ROOT)) {
 }
 
 if (findings.length === 0) {
-  console.log('✓ 没有发现深色主题遗留')
+  console.log('✓ 没有发现已知的主题配色错误')
   process.exit(0)
 }
 

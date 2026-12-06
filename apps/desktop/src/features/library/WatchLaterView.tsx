@@ -231,7 +231,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
             disabled={visible.length === 0}
             data-focus-id="later-start"
             onClick={() => startAt(0, 'later-start')}
-            className="t press flex h-8 items-center gap-2 rounded-[4px] bg-[var(--accent)] px-4 text-[14px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+            className="t press flex h-8 items-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
           >
             <Icon name="play" size={13} />
             连续观看

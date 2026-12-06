@@ -3756,6 +3756,20 @@ impl Engine {
         let _ = ready.recv();
     }
 
+    pub fn theme_preference(&self, mode: Option<&str>) -> Result<String, WireError> {
+        const MODES: [&str; 3] = ["light", "dark", "system"];
+        let Some(mode) = mode else {
+            return Ok(self.library.get_setting("ui_theme")?
+                .filter(|saved| MODES.contains(&saved.as_str()))
+                .unwrap_or_else(|| "system".into()));
+        };
+        if !MODES.contains(&mode) {
+            return Err(WireError::input("mode", "主题只能是 light、dark 或 system"));
+        }
+        self.library.set_setting("ui_theme", mode)?;
+        Ok(mode.into())
+    }
+
     pub fn listen_awake_preference(&self, enabled: Option<bool>) -> Result<bool, WireError> {
         if let Some(enabled) = enabled {
             self.library.set_setting("listen_awake", if enabled { "1" } else { "0" })?;
@@ -6651,6 +6665,26 @@ mod offline_boot_tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("bilimusic-offline-{}-{nanos}.sqlite", std::process::id()))
+    }
+
+    #[test]
+    fn 主题默认跟随系统并随数据库持久化() {
+        let db = temp_db();
+        let engine = Engine::new(&db).unwrap();
+        assert_eq!(engine.theme_preference(None).unwrap(), "system");
+        for mode in ["light", "dark", "system", "dark"] {
+            assert_eq!(engine.theme_preference(Some(mode)).unwrap(), mode);
+            assert_eq!(engine.theme_preference(None).unwrap(), mode);
+        }
+        assert!(engine.theme_preference(Some("auto")).is_err());
+        drop(engine);
+
+        let reopened = Engine::new(&db).unwrap();
+        assert_eq!(reopened.theme_preference(None).unwrap(), "dark");
+        reopened.library.set_setting("ui_theme", "auto").unwrap();
+        assert_eq!(reopened.theme_preference(None).unwrap(), "system");
+        drop(reopened);
+        std::fs::remove_file(db).unwrap();
     }
 
     #[test]

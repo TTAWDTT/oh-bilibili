@@ -102,7 +102,7 @@ export function AnchoredPanel({
         role="dialog"
         aria-label={label}
         style={{ left: anchor.left, top: top ?? anchor.top, width }}
-        className="floating-panel fixed z-50 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] shadow-[0_12px_32px_-12px_rgba(0,0,0,0.3)]"
+        className="floating-panel fixed z-50 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)]"
       >
         {children}
       </div>

@@ -161,7 +161,7 @@ export function AuthorHoverCard({
       onPointerLeave={() => { if (!panelRef.current?.contains(document.activeElement)) onHide() }}
       onFocus={onKeep}
       onBlur={onHide}
-      className="floating-panel fixed z-[60] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-3 shadow-[0_8px_28px_rgba(0,0,0,0.18)]"
+      className="floating-panel fixed z-[60] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-3 shadow-[var(--shadow-popover)]"
       style={popoverStyle(hover.trigger.getBoundingClientRect(), height)}
     >
       <div className="flex items-start gap-2.5">
@@ -179,8 +179,8 @@ export function AuthorHoverCard({
             {hover.user.official != null ? (
               <span
                 title={hover.user.official === 1 ? '机构认证' : '个人认证'}
-                className="mt-[3px] flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-white"
-                style={{ background: hover.user.official === 1 ? 'var(--accent)' : '#ffb027' }}
+                className="mt-[3px] flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+                style={{ background: hover.user.official === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
               >
                 <Icon name="check" size={9} />
               </span>
@@ -189,7 +189,7 @@ export function AuthorHoverCard({
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5">
             {card ? <LevelBadge level={card.level} /> : null}
             {hover.user.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
                 大会员
               </span>
             ) : null}

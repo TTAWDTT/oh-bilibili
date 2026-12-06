@@ -5008,22 +5008,20 @@ async function main() {
       hit?.click()
     })()`)
     await sleep(700)
-    const playbackDividerColors = await page.evaluate(`(() => {
+    const playbackDividersMatch = await page.evaluate(`(() => {
       const section = [...document.querySelectorAll('section')]
         .find((node) => node.querySelector('h2')?.textContent === '播放')
       const rows = [...(section?.querySelector('div.divide-y')?.children ?? [])]
-      return rows.flatMap((row) => {
+      const dividers = rows.flatMap((row) => {
         const style = getComputedStyle(row)
         return [
           [style.borderTopColor, style.borderTopWidth],
           [style.borderBottomColor, style.borderBottomWidth],
         ]
       }).filter(([, width]) => width !== '0px').map(([color]) => color)
+      return dividers.length > 0 && dividers.every(color => color === getComputedStyle(section).borderTopColor)
     })()`)
-    check(
-      '设置页播放项使用同级浅色分隔线',
-      playbackDividerColors.length > 0 && playbackDividerColors.every((color) => color === 'rgb(227, 229, 231)'),
-    )
+    check('设置页播放项使用主题分隔线', playbackDividersMatch)
     await page.evaluate(`(() => {
       const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '发现')
       hit?.click()

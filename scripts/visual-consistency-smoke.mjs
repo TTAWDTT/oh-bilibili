@@ -1,4 +1,268 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+async function measureContrast(samples, screenshot) {
+  const frame = screenshot && new Image()
+  if (frame) {
+    frame.src = 'data:image/png;base64,' + screenshot
+    await frame.decode()
+  }
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d')
+  const rgb = () => ctx.getImageData(0, 0, 1, 1).data
+  const paint = (color) => {
+    ctx.fillStyle = color
+    ctx.fillRect(0, 0, 1, 1)
+  }
+  const luminance = (rgb) => {
+    const linear = Array.from(rgb.slice(0, 3), (channel) => {
+      const value = channel / 255
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+    })
+    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+  }
+  return samples.map(([selector, , pseudo]) => {
+    const element = document.querySelector(selector)
+    if (!element?.getClientRects().length) return 0
+    if (frame) {
+      const box = element.getBoundingClientRect()
+      ctx.drawImage(frame, Math.round(box.right - 8), Math.round(box.top + box.height / 2), 1, 1, 0, 0, 1, 1)
+    } else {
+      const layers = []
+      for (let node = element; node; node = node.parentElement) {
+        layers.push(getComputedStyle(node).backgroundColor)
+      }
+      paint('white')
+      for (const layer of layers.reverse()) paint(layer)
+    }
+    const backdrop = luminance(rgb())
+    paint(pseudo ? getComputedStyle(element, pseudo).backgroundColor : getComputedStyle(element).color)
+    const text = luminance(rgb())
+    return (Math.max(backdrop, text) + 0.05) / (Math.min(backdrop, text) + 0.05)
+  })
+}
+
+async function checkThemes(page, web, wait, check) {
+  const output = process.env.SMOKE_SCREENSHOT_DIR
+  if (output) await mkdir(output, { recursive: true })
+  const capture = async () => {
+    await wait("!document.getElementById('boot-splash')")
+    await page.evaluate(`Promise.all([
+      document.fonts.ready,
+      ...document.getAnimations().filter(animation =>
+        animation.playState === 'running' && animation.effect.getTiming().iterations !== Infinity
+      ).map(animation => animation.finished.catch(() => undefined)),
+    ]).then(() => true)`)
+    const { result } = await page.cdp('Page.captureScreenshot', { format: 'png' })
+    return result.data
+  }
+  const screenshot = async (name, frame) => {
+    if (output) await writeFile(join(output, name + '.png'), Buffer.from(frame ?? await capture(), 'base64'))
+  }
+  const one = selector => 'document.querySelector(' + JSON.stringify(selector) + ')'
+  const click = async selector => {
+    await wait(one(selector))
+    await page.evaluate(one(selector) + '.click()')
+  }
+  const visit = view => page.evaluate("import('/src/app/appStore.ts').then(m => m.useAppStore.getState().navigate(" + JSON.stringify(view) + "))")
+  const settings = () => visit({ kind: 'settings' })
+  const media = scheme => page.emulateMedia([{ name: 'prefers-color-scheme', value: scheme }])
+  const radio = mode => '[role=radiogroup][aria-label="主题"] input[value="' + mode + '"]'
+  const checked = mode => one(radio(mode)) + '?.checked'
+  const theme = scheme => 'document.documentElement.dataset.theme === ' + JSON.stringify(scheme)
+  const choose = async (mode, scheme = mode) => {
+    await click(radio(mode))
+    await wait(checked(mode) + ' && ' + theme(scheme))
+  }
+  const ready = '[data-home-recommend]'
+  await page.cdp('Page.enable')
+  const boot = await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: '(' + function () {
+    const observer = new MutationObserver(() => {
+      const splash = document.getElementById('boot-splash')
+      const root = document.getElementById('root')
+      if (!splash || !root) return
+      observer.disconnect()
+      window.themeBoot = {
+        scheme: document.documentElement.dataset.theme,
+        background: getComputedStyle(splash).backgroundColor,
+        beforeReact: root.childElementCount === 0,
+      }
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  } + ')()' })
+  const reload = async () => {
+    const time = await page.evaluate('performance.timeOrigin')
+    await page.cdp('Page.reload')
+    await wait('performance.timeOrigin !== ' + time + ' && ' + one(ready))
+  }
+  const verifyBoot = async (scheme) => {
+    const actual = await page.evaluate('window.themeBoot')
+    const background = scheme === 'dark' ? 'rgb(20, 22, 25)' : 'rgb(246, 247, 248)'
+    check(scheme + ' React 挂载前的遮罩 ' + JSON.stringify(actual), actual?.beforeReact && actual.scheme === scheme && actual.background === background)
+  }
+
+  await page.viewport(1320, 900)
+  await media('dark')
+  await page.cdp('Page.navigate', { url: web + '?loggedIn=1&liveRooms=1&directMedia=1' })
+  await wait(one(ready))
+  await page.evaluate("localStorage.removeItem('oh-bilibili:theme')")
+  await reload()
+  await verifyBoot('dark')
+  await settings()
+  check('无本地偏好时默认跟随系统', await wait(checked('system') + ' && ' + theme('dark')))
+  const time = await page.evaluate('performance.timeOrigin')
+  await media('light')
+  await wait(theme('light'))
+  await media('dark')
+  check('系统主题在当前页面实时生效',
+    await wait(theme('dark') + ' && ' + checked('system') + ' && performance.timeOrigin === ' + time))
+
+  const blockThemeStorage = async (method, error) => {
+    const { result } = await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: '(' + function (method, error) {
+      const original = Storage.prototype[method]
+      Storage.prototype[method] = function (key, ...args) {
+        if (key === 'oh-bilibili:theme') throw new DOMException('测试主题缓存受限', error)
+        return original.call(this, key, ...args)
+      }
+    } + ')(' + JSON.stringify(method) + ', ' + JSON.stringify(error) + ')' })
+    return () => page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: result.identifier })
+  }
+  await page.evaluate("localStorage.setItem('oh-bilibili:theme', 'light')")
+  const unblockRead = await blockThemeStorage('getItem', 'SecurityError')
+  await reload()
+  await verifyBoot('dark')
+  await settings()
+  check('主题缓存读取抛 SecurityError 时仍挂载并跟随系统', await wait(checked('system') + ' && ' + theme('dark')))
+  await unblockRead()
+  await page.evaluate("localStorage.removeItem('oh-bilibili:theme')")
+
+  const unblockWrite = await blockThemeStorage('setItem', 'QuotaExceededError')
+  await reload()
+  await settings()
+  await choose('light')
+  await wait(one('[role=radiogroup][aria-label="主题"][aria-busy=false]'))
+  check('主题缓存写入抛 QuotaExceededError 时仍切换且不提示保存失败', await page.evaluate(`
+    localStorage.getItem('oh-bilibili:theme') === null &&
+    getComputedStyle(document.documentElement).colorScheme === 'light' &&
+    !document.body.textContent.includes('保存主题')
+  `))
+  await unblockWrite()
+  await reload()
+  await settings()
+
+  for (const scheme of ['light', 'dark']) {
+    const opposite = scheme === 'light' ? 'dark' : 'light'
+    const contrast = async (name, samples, frame) => {
+      await wait(samples.map(([selector]) => one(selector)).join(' && '))
+      const ratios = await page.evaluate('(' + measureContrast + ')(...'+ JSON.stringify([samples, frame]) + ')')
+      check(scheme + ' ' + name + ' 对比度 ' + ratios.map(ratio => ratio.toFixed(2)).join(' / '),
+        ratios.every((ratio, index) => ratio >= (samples[index][1] ?? 4.5)))
+    }
+    await media(opposite)
+    await choose(scheme)
+    await reload()
+    await verifyBoot(scheme)
+    check(scheme + ' 显式选择刷新后仍覆盖系统',
+      await page.evaluate(theme(scheme) + ' && getComputedStyle(document.documentElement).colorScheme === ' + JSON.stringify(scheme)))
+    await wait(one('[data-home-feed] [data-track-card]'))
+    await contrast('发现', [
+      ['nav[aria-label="主导航"] [aria-current]'],
+      ['[data-home-hero-grid] button > span:nth-child(2)'],
+    ])
+    await screenshot('home-' + scheme)
+
+    await page.evaluate(one('[data-home-feed] [data-track-card]') +
+      ".dispatchEvent(new MouseEvent('contextmenu', { bubbles:true, cancelable:true, clientX:320, clientY:410 }))")
+    await contrast('右键菜单', [['[role=menuitem]']])
+    await click('[role=menuitem]:last-child')
+    await contrast('Toast', [['.toast-in [class*="text-1"]'], ['.toast-in > span', 3]])
+    await click('.toast-in button[aria-label="关闭提示"]')
+
+    await page.evaluate("import('/src/app/appStore.ts').then(m => m.useAppStore.getState().setHeroQuery('晴天'))")
+    await wait(one('.search-results-tabs'))
+    await contrast('搜索', [['.search-results-tabs [aria-current]'], ['main [data-track-card] mark']])
+    await wait(one('main [data-track-card]'))
+    await screenshot('search-' + scheme)
+
+    await visit({ kind: 'popular' })
+    await contrast('热门', [['[data-hot-page] .text-page-title', 3], ['main [data-wide-card] .text-work-name']])
+
+    await settings()
+    await contrast('设置', [[radio(scheme) + ' + span'], ['[role=combobox][aria-label="下一 P 预加载"]']])
+    await screenshot('settings-' + scheme)
+    await click('[role=combobox][aria-label="下一 P 预加载"]')
+    await contrast('Select', [['.choice-menu [aria-selected=true]'], ['.choice-menu [role=option]']])
+    await click('[role=combobox][aria-label="下一 P 预加载"]')
+
+    await visit({ kind: 'profile' })
+    await contrast('个人中心', [['[data-profile-account] button'], ['[data-profile-account] .num']])
+    await screenshot('profile-' + scheme)
+
+    await visit({ kind: 'downloads' })
+    await contrast('已下载', [['main .text-page-title', 3], ['main span[title=晴天]']])
+
+    await visit({ kind: 'library' })
+    await contrast('曲库', [['main .text-page-title', 3], ['[data-track-count]']])
+    await wait(one('[data-playlist-name]'))
+    check(scheme + ' 曲库可打开新建歌单', await page.clickExactText('新建歌单'))
+    await contrast('Modal', [['[role=dialog][aria-label="新建歌单"] h2'], ['[aria-label="歌单名"]']])
+    await click('[role=dialog][aria-label="新建歌单"] button[aria-label=关闭]')
+
+    await visit({ kind: 'home' })
+    await click('[data-home-feed] button[aria-label^="观看"]')
+    await contrast('观看页', [['.watch-head h1', 3], ['.watch-head-stats'], ['[data-watch-danmaku-toolbar] [aria-label="发弹幕"]']])
+    await screenshot('watch-' + scheme)
+    if (scheme === 'light') {
+      const quality = '[data-watch-controls] button[title="画质"]'
+      await click(quality)
+      const selected = quality + '[aria-expanded=true] + div > button[aria-pressed=true]'
+      await wait(one(selected) + '?.textContent.trim() === "自动"')
+      await contrast('画质菜单选中项', [[selected]], await capture())
+      await click(quality)
+    } else {
+      await contrast('弹幕开关圆点与轨道', [['.watch-dm-toggle[aria-pressed=true] .watch-dm-indicator', 3, '::after']])
+    }
+    await click('[data-watch-danmaku-toolbar] [aria-label="弹幕设置"]')
+    await contrast('弹幕设置', [['.danmaku-settings-title'], ['.danmaku-setting-choice[aria-pressed=true]']])
+    await click('[aria-label="关闭弹幕设置"]')
+
+    await page.evaluate(`(async () => {
+      const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
+      const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
+      await usePlayerStore.getState().playContext(CATALOG.slice(0, 2).map(track => track.key), 0)
+    })()`)
+    await click('button[aria-label="打开播放舞台"]')
+    const stageFrame = await capture()
+    await contrast('听歌舞台', [
+      ['.stage button[aria-label="退出舞台"]'],
+      ['[data-stage-lyrics] button:not([data-current])'],
+    ], stageFrame)
+    await contrast('听歌舞台播放键', [['.stage .media-primary', 3]])
+    await screenshot('stage-' + scheme, stageFrame)
+    await click('.stage button[aria-label="退出舞台"]')
+    await wait('!document.querySelector(".stage")')
+
+    await visit({ kind: 'precious' })
+    await wait(one('.precious-editing-desk'))
+    await screenshot('precious-' + scheme)
+    await visit({ kind: 'messages', tab: 'direct' })
+    await wait(one('.messages-header-content'))
+    await screenshot('messages-' + scheme)
+
+    await settings()
+    check(scheme + ' 刷新后外观保留同一选项', await wait(checked(scheme)))
+  }
+  await choose('system', 'light')
+  await page.evaluate(one(radio('system')) + '.focus()')
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.keyEvent({ type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 })
+  }
+  check('外观分段支持方向键选择', await wait(checked('dark') + ' && ' + theme('dark')))
+  await choose('system', 'light')
+  await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: boot.result.identifier })
+}
+
 export async function checkVisualConsistency(page, web, wait, check) {
+  await checkThemes(page, web, wait, check)
   const visit = view => page.evaluate(`import('/src/app/appStore.ts').then(m => m.useAppStore.getState().navigate(${JSON.stringify(view)}))`)
   const open = async query => {
     const url = web + '?' + query
@@ -93,7 +357,9 @@ export async function checkVisualConsistency(page, web, wait, check) {
   }
   await page.viewport(1440, 900)
   await open('loggedIn=1&seasonFollow=1&multiP=1')
-  await page.evaluate("document.querySelector('[data-track-card] button[aria-label^=观看]').click()")
+  const fromFeed = "document.querySelector('[data-home-feed] [data-track-card] button[aria-label^=观看]')"
+  await wait(fromFeed)
+  await page.evaluate(fromFeed + '.click()')
   await wait("document.querySelector('[data-season-episode] button[aria-current]')")
   check('正在观看的合集封面完整显示，并与侧栏和分 P 使用同一选中标记', await page.evaluate(`(() => {
     const selected = [

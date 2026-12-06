@@ -96,7 +96,7 @@ export function SeasonFollowsView() {
                 {item.new_count > 0 ? (
                   <span
                     data-season-new
-                    className="num absolute right-1.5 top-1.5 rounded-full bg-[var(--accent)] px-1.5 text-[11px] leading-[18px] text-white"
+                    className="num absolute right-1.5 top-1.5 rounded-full bg-[var(--accent-fill)] px-1.5 text-[11px] leading-[18px] text-[var(--accent-on-fill)]"
                   >
                     新 {item.new_count}
                   </span>

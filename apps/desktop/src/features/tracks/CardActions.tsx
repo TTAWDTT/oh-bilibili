@@ -94,7 +94,7 @@ export function CardActions({
         aria-label={`听 ${track.title}`}
         title="只听声音"
         onClick={onListen}
-        className="bili-icon-btn flex h-6 items-center gap-1 rounded-[4px] bg-[var(--accent)] px-2 text-[11px] font-medium text-white shadow-[0_1px_4px_rgba(0,0,0,0.35)] hover:brightness-110"
+        className="bili-icon-btn flex h-6 items-center gap-1 rounded-[4px] bg-[var(--accent-fill)] px-2 text-[11px] font-medium text-[var(--accent-on-fill)] shadow-[0_1px_4px_rgba(0,0,0,0.35)] hover:bg-[var(--accent-fill-hover)]"
       >
         <Icon name="headphones" size={12} />听
       </button>

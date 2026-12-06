@@ -103,20 +103,20 @@ export function ProfileView() {
 
           <section
             data-profile-account
-            className="overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)] shadow-[0_2px_8px_rgba(0,0,0,0.04)]"
+            className="overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-panel)]"
           >
             {user ? (
               <>
                 <div
                   className="relative h-[88px] overflow-hidden"
                   style={{
-                    background: 'linear-gradient(115deg, color-mix(in srgb, var(--accent) 23%, white), color-mix(in srgb, var(--accent) 8%, white) 48%, color-mix(in srgb, var(--accent) 20%, white))',
+                    background: 'linear-gradient(115deg, color-mix(in srgb, var(--accent) 23%, var(--panel)), color-mix(in srgb, var(--accent) 8%, var(--panel)) 48%, color-mix(in srgb, var(--accent) 20%, var(--panel)))',
                   }}
                 >
                   <Mascot2233 height={192} className="pointer-events-none absolute -bottom-[68px] right-5 opacity-20" />
                 </div>
                 <div className="flex flex-wrap items-start gap-x-5 gap-y-3 px-4 pb-5 sm:px-5">
-                  <div className="relative -mt-10 shrink-0 rounded-full bg-white p-[5px] shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_25%,white),0_3px_12px_color-mix(in oklab, var(--accent) 18%, transparent)]">
+                  <div className="relative -mt-10 shrink-0 rounded-full bg-[var(--panel)] p-[5px] ring-1 ring-[var(--line)] shadow-[var(--shadow-panel)]">
                     <Avatar src={user.avatar} alt={user.uname} size={96} bordered={false} />
                   </div>
                   <div className="min-w-0 flex-[1_1_240px] pt-3">
@@ -149,7 +149,7 @@ export function ProfileView() {
                       <button
                         type="button"
                         onClick={() => navigate({ kind: 'author', name: user.uname, mid: user.mid })}
-                        className="t press flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] bg-[var(--accent)] px-1.5 text-[12px] font-medium text-white hover:opacity-90 md:gap-2 md:px-4 md:text-[14px]"
+                        className="t press flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] bg-[var(--accent-fill)] px-1.5 text-[12px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] md:gap-2 md:px-4 md:text-[14px]"
                       >
                         <Icon name={PERSONAL_NAV.profile.icon} size={17} className="shrink-0" />
                         个人空间
@@ -185,7 +185,7 @@ export function ProfileView() {
                   <button
                     type="button"
                     onClick={() => setAuthOpen(true)}
-                    className="t press h-8 rounded-[6px] bg-[var(--accent)] px-4 text-[14px] font-medium text-white hover:opacity-90"
+                    className="t press h-8 rounded-[6px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
                   >
                     扫码登录
                   </button>
@@ -203,7 +203,7 @@ export function ProfileView() {
             )}
           </section>
 
-          <section className="rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-5 py-4 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+          <section className="rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-5 py-4 shadow-[var(--shadow-panel)]">
             <h2 className="text-[14px] font-medium text-[var(--text-1)]">我的内容</h2>
             <div className="mt-3 grid grid-cols-3 gap-1 md:grid-cols-6">
               {SERVICES.map((service) => (

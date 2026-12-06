@@ -87,7 +87,7 @@ export function FavPicker({
         <button
           type="button"
           onClick={() => onPick(null)}
-          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent)] px-3 py-2 text-[14px] text-white"
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[6px] bg-[var(--accent-fill)] px-3 py-2 text-[14px] text-[var(--accent-on-fill)]"
         >
           收进默认收藏夹
         </button>

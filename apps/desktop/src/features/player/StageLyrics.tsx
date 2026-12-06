@@ -80,7 +80,7 @@ export function StageLyrics({
 
   return (
     <div data-stage-lyrics className="flex h-full min-h-0 flex-col">
-      <div className="mb-2 flex h-8 shrink-0 items-center justify-between gap-3 px-2 text-[12px] text-[var(--text-3)]">
+      <div className="mb-2 flex h-8 shrink-0 items-center justify-between gap-3 px-2 text-[12px] text-[var(--text-2)]">
         <span>{source === 'bilibili-subtitle' ? '视频字幕' : synced ? '同步歌词' : '歌词'}</span>
         {!following && synced ? (
           <button
@@ -141,7 +141,7 @@ export function StageLyrics({
                 't block min-h-9 w-full rounded-[6px] px-3 py-1.5 text-left text-[20px] leading-[1.55]',
                 current
                   ? 'text-[var(--text-1)]'
-                  : 'text-[var(--text-3)] hover:bg-[var(--panel)]/55 hover:text-[var(--text-2)]',
+                  : 'text-[var(--text-2)] hover:bg-[var(--panel)]/55 hover:text-[var(--text-1)]',
               ].join(' ')}
             >
               <span className={`block origin-left transition-transform duration-200 motion-reduce:transition-none ${current ? 'scale-100' : 'scale-[.84]'}`}>{line.text}</span>

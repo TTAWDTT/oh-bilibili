@@ -56,7 +56,7 @@ export function ContextMenu() {
       buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
     }}>
       {menu.actions.map(action => <button type="button" role="menuitem" key={action.label}
-        className="block w-full rounded px-3 py-2 text-left text-[13px] hover:bg-[var(--panel-raised)] focus-visible:bg-[var(--panel-raised)]"
+        className="block w-full rounded px-3 py-2 text-left text-[13px] text-[var(--text-1)] hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)]"
         onClick={() => { closeMenu(); menu.anchor.trigger?.focus({ preventScroll: true }); action.run() }}>
         {action.label}
       </button>)}

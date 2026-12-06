@@ -95,7 +95,7 @@ function HighlightsView() {
     <Modal open={!!removing} onClose={() => setRemoving(null)} title="移除名场面？" description={removing?.title ?? null}>
       <div className="flex justify-end gap-3 text-[13px]">
         <button type="button" onClick={() => setRemoving(null)}>取消</button>
-        <button type="button" className="rounded bg-[var(--accent)] px-3 py-1.5 text-white" onClick={() => removing && void remove(removing)}>移除</button>
+        <button type="button" className="rounded bg-[var(--accent-fill)] px-3 py-1.5 text-[var(--accent-on-fill)]" onClick={() => removing && void remove(removing)}>移除</button>
       </div>
     </Modal>
   </section>
