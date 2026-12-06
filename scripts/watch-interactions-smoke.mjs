@@ -419,23 +419,44 @@ export async function checkWatchInteractions(page, web, wait, check) {
     check('收起动画中途重新打开同一首歌时保留歌词且不重发请求', await page.evaluate(
       `${readRailRequests} === ${railRequests} && !${railContent}?.textContent.includes('正在取歌词')`,
     ))
-    await click(find('button[aria-label="收起右栏"]'))
-    await wait(`${railSlot}.dataset.open === 'false' && ${railSlot}.inert && ${railSlot}.getBoundingClientRect().width > 0 && ${railContent}`)
     const changeTrack = (index) => run(async (index) => {
       const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
       const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
       const player = usePlayerStore.getState()
       await player.applySnapshot({ ...player.snapshot, track: CATALOG[index] })
     }, index)
+    await run(async () => {
+      const fixture = window.watchFixture
+      const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
+      const targetKey = CATALOG[1].key
+      fixture.pendingTrackB = Promise.withResolvers()
+      const prev = fixture.intercept
+      fixture.intercept = async (command, args, next) => {
+        if ((command === 'lyrics_get' || command === 'related') && args.key === targetKey && fixture.pendingTrackB) {
+          await fixture.pendingTrackB.promise
+        }
+        return prev(command, args, next)
+      }
+    })
+    await changeTrack(1)
+    await wait(`${railContent}?.textContent.includes('正在取歌词') && ${railContent}?.textContent.includes('正在取相关推荐')`)
+    await changeTrack(0)
+    await page.evaluate('watchFixture.pendingTrackB.resolve(); watchFixture.pendingTrackB = null')
+    check('切歌未回包即切回原曲时歌词与相关推荐正常恢复', await wait(
+      `!${railContent}?.textContent.includes('正在取歌词') && !${railContent}?.textContent.includes('正在取相关推荐') && ${railContent}?.textContent.includes('相关推荐')`,
+    ))
+    const railRequestsBeforeClose = await page.evaluate(readRailRequests)
+    await click(find('button[aria-label="收起右栏"]'))
+    await wait(`${railSlot}.dataset.open === 'false' && ${railSlot}.inert && ${railSlot}.getBoundingClientRect().width > 0 && ${railContent}`)
     await changeTrack(1)
     await wait(`!${railContent} && ${railSlot}.getBoundingClientRect().width === 0`)
     await pause(120)
     const lyricsRafAfterClose = await page.evaluate('(() => { const n = window.__lyricsClosedRaf; window.requestAnimationFrame = window.__origRaf; return n })()')
     check('歌词栏收起动画期间不再逐帧跟随播放', lyricsRafAfterClose === 0)
-    check('收起动画内换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequests}`))
+    check('收起动画内换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequestsBeforeClose}`))
     await changeTrack(2)
     await pause(100)
-    check('歌词栏收起后换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequests}`))
+    check('歌词栏收起后换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequestsBeforeClose}`))
     await page.emulateMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }])
     await click(lyricsButton)
     await wait(railContent)

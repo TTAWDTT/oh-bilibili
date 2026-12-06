@@ -82,6 +82,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
     const target = `${key}:${cid ?? ''}:${nonce}`
     if (loadedTarget.current === target) return
     let cancelled = false
+    loadedTarget.current = null
     setLoading(true)
     setDoc(null)
     setFailed(null)

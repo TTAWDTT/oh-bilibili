@@ -27,6 +27,7 @@ export function RelatedList({ trackKey, active }: { trackKey: string; active: bo
   useEffect(() => {
     if (!active || loadedKey.current === trackKey) return
     let cancelled = false
+    loadedKey.current = null
     setTracks(null)
     void ipc
       .related(trackKey)
