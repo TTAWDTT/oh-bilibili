@@ -166,7 +166,8 @@ export function WatchView({
     backupLine: false,
   })
   const pageLoading = useRef(false)
-  const switchingPart = data !== null && pageLoading.current && page !== data.current_page
+  const switchingPart = data !== null && pageLoading.current
+    && pendingResume.source !== 'recovery' && pendingResume.source !== 'audio-recovery'
   useLayoutEffect(() => {
     setWatchPartSwitching(switchingPart)
     return () => setWatchPartSwitching(false)
@@ -695,9 +696,20 @@ export function WatchView({
         const server = toDanmakuItems(list)
         setPartDanmaku((previous) => {
           if (previous?.part !== part || previous.items.length === 0) return { part, items: server }
-          const sent = new Map(previous.items.map((item) => [danmakuKey(item), item]))
-          const items = [...server.filter((item) => !sent.has(danmakuKey(item))), ...sent.values()]
-          return { part, items: items.sort((a, b) => a.at - b.at) }
+          const matched = new Map<string, number>()
+          for (const item of server) {
+            const key = danmakuKey(item)
+            matched.set(key, (matched.get(key) ?? 0) + 1)
+          }
+          const extra: DanmakuItem[] = []
+          for (const item of previous.items) {
+            const key = danmakuKey(item)
+            const left = matched.get(key) ?? 0
+            if (left > 0) matched.set(key, left - 1)
+            else extra.push(item)
+          }
+          if (extra.length === 0) return { part, items: server }
+          return { part, items: [...server, ...extra].sort((a, b) => a.at - b.at) }
         })
       })
       .catch(() => {})

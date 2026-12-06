@@ -129,8 +129,10 @@ export async function checkWatchInteractions(page, web, wait, check) {
           if (fixture.currentDanmaku) {
             fixture.currentDanmakuStarted = true
             await fixture.currentDanmaku.promise
-            const sent = fixture.timeline.findLast(entry => entry.command === 'danmaku_send' && entry.args.cid === 1).args
-            return [...await next(), { secs: sent.progress_ms / 1000, text: sent.text, color: sent.color, mode: sent.mode }]
+            const sent = fixture.timeline
+              .filter(entry => entry.command === 'danmaku_send' && entry.args.cid === 1)
+              .map(({ args: item }) => ({ secs: item.progress_ms / 1000, text: item.text, color: item.color, mode: item.mode }))
+            return [...await next(), ...sent]
           }
         }
         if (command === 'video_shots') {
@@ -235,11 +237,17 @@ export async function checkWatchInteractions(page, web, wait, check) {
     await wait('watchFixture.currentDanmakuStarted')
     await fillDanmaku('本 P 弹幕回显')
     await enterDanmaku(false)
+    await wait(`${timeline('danmaku_send')}.length === 2 && !${dmInput}.value`)
+    await fillDanmaku('本 P 弹幕回显')
+    await enterDanmaku(false)
+    await wait(`${timeline('danmaku_send')}.length === 3 && !${dmInput}.value`)
     await click(list)
-    check('本 P 的列表请求挂起时已显示发送回显', await wait(`${comments}?.textContent.includes('本 P 弹幕回显')`))
+    check('本 P 的列表请求挂起时已显示两次发送回显', await wait(
+      `${comments}?.querySelectorAll('[title="本 P 弹幕回显"]').length === 2`,
+    ))
     await page.evaluate('watchFixture.currentDanmaku.resolve(); watchFixture.currentDanmaku = null')
-    check('本 P 的列表到达后同时保留服务器弹幕与发送回显', await wait(
-      `${comments}?.textContent.includes('爷青回') && ${comments}?.querySelectorAll('[title="本 P 弹幕回显"]').length === 1`,
+    check('本 P 的列表到达后同时保留服务器弹幕与两次发送回显', await wait(
+      `${comments}?.textContent.includes('爷青回') && ${comments}?.querySelectorAll('[title="本 P 弹幕回显"]').length === 2`,
     ))
     await page.evaluate(`watchFixture.oldDanmaku.reject({ class: 'retryable', message: '旧 P 的弹幕取失败' });
       watchFixture.oldShots.resolve(); watchFixture.oldSend.resolve()`)
@@ -369,6 +377,18 @@ export async function checkWatchInteractions(page, web, wait, check) {
     const railSlot = find('.rail-slot')
     const railContent = find('[aria-label="播放右栏"]')
     await wait(`${timeline('lyrics_get')}.length > 0 && ${railSlot}.getBoundingClientRect().width === 320`)
+    await run(async () => {
+      const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
+      const player = usePlayerStore.getState()
+      await player.applySnapshot({ ...player.snapshot, phase: 'playing', position_ms: 1000 })
+      window.__lyricsRafCount = 0
+      window.__origRaf = window.requestAnimationFrame
+      window.requestAnimationFrame = (cb) => {
+        const stack = new Error().stack ?? ''
+        if (stack.includes('LyricsView') || stack.includes('useSmoothIndex')) window.__lyricsRafCount += 1
+        return window.__origRaf(cb)
+      }
+    })
     await click(find('button[aria-label="收起右栏"]'))
     check('关闭歌词栏时立即禁止交互，收起动画中仍保留内容', await wait(
       `${railSlot}.dataset.open === 'false' && ${railSlot}.inert && ${railSlot}.getBoundingClientRect().width > 0 && ${railContent}`,
@@ -383,6 +403,9 @@ export async function checkWatchInteractions(page, web, wait, check) {
     }, index)
     await changeTrack(1)
     await wait(`!${railContent} && ${railSlot}.getBoundingClientRect().width === 0`)
+    await pause(120)
+    const lyricsRafAfterClose = await page.evaluate('(() => { const n = window.__lyricsRafCount; window.requestAnimationFrame = window.__origRaf; return n })()')
+    check('歌词栏收起动画期间不再逐帧跟随播放', lyricsRafAfterClose === 0)
     check('收起动画内换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequests}`))
     await changeTrack(2)
     await pause(100)
@@ -410,9 +433,33 @@ export async function checkWatchInteractions(page, web, wait, check) {
     const beforeSwitchSeek = await page.evaluate(seekCount)
     const toggleCount = `${timeline('player_toggle')}.length`
     const beforeSwitchToggle = await page.evaluate(toggleCount)
+    await run(() => {
+      const fixture = window.watchFixture
+      fixture.intercept = async (command, args, next) => {
+        if (command === 'watch_open' && fixture.switchPart && args.page === fixture.switchPart.page) {
+          await fixture.switchPart.promise
+        }
+        return next()
+      }
+    })
     await page.evaluate('watchFixture.switchPart = { page: 2, ...Promise.withResolvers() }')
     await click(locatePart(2))
     await wait(`${timeline('watch_open')}.at(-1)?.args.page === 2 && ${find('[data-watch-player]')}.closest('[inert]')`)
+    await page.evaluate('watchFixture.staleSwitch = watchFixture.switchPart; watchFixture.switchPart = { page: 1, ...Promise.withResolvers() }')
+    await click(locatePart(1))
+    await wait(`${timeline('watch_open')}.at(-1)?.args.page === 1`)
+    await page.evaluate('watchFixture.staleSwitch?.resolve(); watchFixture.staleSwitch = null')
+    await page.evaluate('document.activeElement?.blur()')
+    await press(' ', 'Space', 32)
+    await press('ArrowLeft', 'ArrowLeft', 37)
+    await pause(120)
+    check('切回原 P 清单未返回时仍保持禁用且拦截空格和方向键', await page.evaluate(
+      `!!${find('[data-watch-player]')}?.closest('[inert]') && ${bookmark}.disabled && ${toggleCount} === ${beforeSwitchToggle} && ${seekCount} === ${beforeSwitchSeek}`,
+    ))
+    await page.evaluate('watchFixture.staleSwitch = watchFixture.switchPart; watchFixture.switchPart = { page: 2, ...Promise.withResolvers() }')
+    await click(locatePart(2))
+    await wait(`${timeline('watch_open')}.at(-1)?.args.page === 2 && ${find('[data-watch-player]')}.closest('[inert]')`)
+    await page.evaluate('watchFixture.staleSwitch?.resolve(); watchFixture.staleSwitch = null')
     await page.evaluate('document.activeElement.blur()')
     await press(' ', 'Space', 32)
     await press('ArrowLeft', 'ArrowLeft', 37)

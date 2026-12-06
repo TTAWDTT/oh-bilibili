@@ -63,7 +63,9 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
   const lineRefs = useRef<Array<HTMLDivElement | null>>([])
   const [following, setFollowing] = useState(true)
   const resumeTimer = useRef(0)
-  const pausedAt = usePlayerStore(state => state.snapshot?.phase === 'playing' ? null : state.snapshot?.position_ms ?? 0)
+  const snapshotPausedAt = usePlayerStore(state => state.snapshot?.phase === 'playing' ? null : state.snapshot?.position_ms ?? 0)
+  const frozenAt = useMemo(() => (visible ? null : readPlayhead()), [visible])
+  const pausedAt = visible ? snapshotPausedAt : frozenAt
   const key = track?.key ?? null
   const cid = usePlayerStore((state) => state.snapshot?.page?.cid)
 
@@ -119,7 +121,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
 
   useEffect(() => {
     const scroller = scrollerRef.current
-    if (!scroller || !following) return
+    if (!visible || !scroller || !following) return
     let frame = 0
     // 量在帧回调里做：既不与 React 提交同帧布局，也能合并 ResizeObserver 的连续触发。
     const recalc = (): void => {
@@ -137,7 +139,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [active, doc, following])
+  }, [active, doc, following, visible])
 
   if (loading) return <BiliLoader compact label="正在取歌词…" />
 
