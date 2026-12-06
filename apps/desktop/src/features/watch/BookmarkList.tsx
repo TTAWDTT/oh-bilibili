@@ -1,10 +1,8 @@
 import { useEffect } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { toastDone, toastFailure } from '../../app/notice'
-import { formatTime } from '../../shared/lib/format'
 import { Icon } from '../../shared/ui/Icon'
 import { TimeMark } from '../../shared/ui/TimeMark'
-import { readPlayhead } from '../../shared/lib/playhead'
 import * as ipc from '../../shared/lib/ipc'
 import { noteMarkdown, parseBookmarks } from './bookmarkNotes'
 import { useVideoNoteStore } from './videoNoteStore'
@@ -13,6 +11,8 @@ export function BookmarkList({
   track,
   currentPage,
   pageCount,
+  onAdd,
+  addDisabled,
   onSeek,
   onCapture,
   bare = false,
@@ -21,6 +21,8 @@ export function BookmarkList({
   track: Track
   currentPage: number
   pageCount: number
+  onAdd: () => void
+  addDisabled: boolean
   onCapture: () => void
   onSeek: (at: number) => void
   bare?: boolean
@@ -28,22 +30,12 @@ export function BookmarkList({
 }) {
   const note = useVideoNoteStore((state) => state.notes[track.key] ?? '')
   const load = useVideoNoteStore((state) => state.load)
-  const append = useVideoNoteStore((state) => state.append)
   const bookmarks = parseBookmarks(note, currentPage, pageCount)
-  const hasNote = bookmarks.length > 0 || note.trim().length > 0
+  const hasNote = note.trim().length > 0
 
   useEffect(() => {
     load(track.key)
   }, [load, track.key])
-
-  const add = (): void => {
-    const at = Math.round(readPlayhead())
-    if (append(track.key, at, currentPage, pageCount)) {
-      toastDone('已记下当前时间', formatTime(at))
-    } else {
-      toastFailure('记下书签', new Error('本地存储不可用'))
-    }
-  }
 
   const exportMarkdown = (): void => {
     void ipc
@@ -59,7 +51,7 @@ export function BookmarkList({
       <div className="flex flex-wrap items-center gap-2 px-2 py-2">
         {hideTitle ? null : <h3 className="min-w-0 truncate text-[13px] font-medium text-[var(--text-1)]">书签</h3>}
         <span className="num shrink-0 text-[11px] text-[var(--text-3)]">{bookmarks.length}</span>
-        <button type="button" onClick={add} data-bookmark-add className={`${action} ml-auto`}>
+        <button type="button" onClick={onAdd} disabled={addDisabled} data-bookmark-add className={`${action} ml-auto`}>
           记下当前时间
         </button>
         <button type="button" onClick={onCapture} className={action}>收藏名场面</button>

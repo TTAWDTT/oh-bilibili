@@ -59,3 +59,13 @@ export function handleWatchSeekKey(delta: number, allowHold: boolean): boolean {
   seekKeyHandler(delta, allowHold)
   return true
 }
+
+let partSwitching = false
+
+export function setWatchPartSwitching(switching: boolean): void {
+  partSwitching = switching
+}
+
+export function isWatchPartSwitching(): boolean {
+  return partSwitching
+}

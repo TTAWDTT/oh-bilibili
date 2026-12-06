@@ -302,6 +302,7 @@ export function WatchPlayer({
   const refreshAttemptedPage = useRef('')
   const [retry, setRetry] = useState(0)
   const seekStartedAt = useRef<number | null>(null)
+  const waitingForFrame = useRef<{ target: number; explicit: boolean; loaded: boolean } | null>(null)
   const [firstFrameMs, setFirstFrameMs] = useState<number | null>(null)
   const [seekMs, setSeekMs] = useState<number | null>(null)
 
@@ -441,6 +442,16 @@ export function WatchPlayer({
     if (hideTimer.current) window.clearTimeout(hideTimer.current)
     hideTimer.current = window.setTimeout(() => setControls(false), 2500)
   }
+  const seekVideo = useCallback((at: number): void => {
+    const target = at / 1000
+    const waiting = waitingForFrame.current
+    if (waiting) {
+      waiting.target = target
+      waiting.explicit = true
+      if (!waiting.loaded) return
+    }
+    if (videoRef.current) videoRef.current.currentTime = target
+  }, [])
   const seekAudio = useCallback(async (at: number): Promise<boolean> => {
     seekStartedAt.current = performance.now()
     const request = usePlayerStore.getState().seek(at)
@@ -454,25 +465,11 @@ export function WatchPlayer({
       const head = readPlayhead()
       if (head !== at) {
         setNow(head)
-        if (videoRef.current) videoRef.current.currentTime = head / 1000
+        seekVideo(head)
       }
     }
     return applied
-  }, [track.key])
-
-  useEffect(() => {
-    if (seekSignal) void seekAudio(seekSignal.at)
-  }, [seekAudio, seekSignal])
-
-  const appliedVideoSeek = useRef<typeof seekSignal>(null)
-  useEffect(() => {
-    if (!ready || !seekSignal || appliedVideoSeek.current === seekSignal) return
-    const video = videoRef.current
-    if (video) {
-      video.currentTime = seekSignal.at / 1000
-      appliedVideoSeek.current = seekSignal
-    }
-  }, [ready, seekSignal])
+  }, [seekVideo, track.key])
   useEffect(() => {
     return () => {
       if (hideTimer.current) window.clearTimeout(hideTimer.current)
@@ -561,11 +558,10 @@ export function WatchPlayer({
 
   const seekTo = async (ratio: number): Promise<boolean> => {
     const duration = data.duration_ms || track.duration_ms || 0
-    if (!duration) return false
+    if (switchingPart || !duration) return false
     const at = Math.round(Math.min(Math.max(ratio, 0), 1) * duration)
     lastSeek.current = at
-    const v = videoRef.current
-    if (v) v.currentTime = at / 1000
+    seekVideo(at)
     poke()
     return seekAudio(at)
   }
@@ -730,10 +726,15 @@ export function WatchPlayer({
     seekStartedAt.current = null
     const startedAt = performance.now()
     const startTime = (wantHeight.current ? localPlayhead() : data.resume_ms) / 1000
-    let loadedTarget = false
+    const waiting = { target: startTime, explicit: false, loaded: false }
+    waitingForFrame.current = waiting
     const showFrame = (): void => {
-      if (!loadedTarget || video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
-        video.currentTime + 0.05 < startTime) return
+      if (waitingForFrame.current !== waiting || !waiting.loaded || video.seeking ||
+        video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
+      const target = Number.isFinite(video.duration) ? Math.min(waiting.target, video.duration) : waiting.target
+      const offset = video.currentTime - target
+      if (offset < -0.05 || (waiting.explicit && offset > 0.05)) return
+      waitingForFrame.current = null
       video.removeEventListener('loadeddata', showFrame)
       video.removeEventListener('seeked', showFrame)
       if (previousFrame.current) previousFrame.current.hidden = true
@@ -796,7 +797,9 @@ export function WatchPlayer({
         video.volume = 0
         await player.load(data.manifest_url, startTime)
         if (cancelled) return
-        loadedTarget = true
+        waiting.loaded = true
+        // Shaka applies startTime during load, so apply any later user seek after it finishes.
+        if (waiting.explicit) video.currentTime = waiting.target
         showFrame()
         const duration = data.duration_ms || track.duration_ms || 0
         if (!commentSeek && resumeAt !== null && resumeAt >= 5000 && resumeAt <= duration - 10_000) {
@@ -841,6 +844,7 @@ export function WatchPlayer({
     })()
     return () => {
       cancelled = true
+      waitingForFrame.current = null
       video.removeEventListener('playing', onPlaying)
       video.removeEventListener('loadeddata', showFrame)
       video.removeEventListener('seeked', showFrame)
@@ -861,6 +865,12 @@ export function WatchPlayer({
       }
     }
   }, [data, retry])
+
+  useEffect(() => {
+    if (!seekSignal || switchingPart) return
+    seekVideo(seekSignal.at)
+    void seekAudio(seekSignal.at)
+  }, [seekAudio, seekSignal, seekVideo, switchingPart])
 
   // 换档。shaka 按变体轨道的高度匹配，B 站的画质 id 不直接出现在变体上。
   // 1080P 与 1080P+ 同高，只能再按码率找最近的一条；只按高度会永远选到高码率那档。
@@ -1112,7 +1122,7 @@ export function WatchPlayer({
     }
   }
 
-  const matchedCues = subCues && subQuery ? filterCues(subCues, subQuery) : null
+  const matchedCues = useMemo(() => subCues && subQuery ? filterCues(subCues, subQuery) : null, [subCues, subQuery])
   const exportSubtitles = async (extension: 'srt' | 'txt'): Promise<void> => {
     finishMenuSelection()
     try {

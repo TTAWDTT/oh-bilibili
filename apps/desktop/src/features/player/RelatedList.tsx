@@ -18,12 +18,13 @@ function formatCount(n: number): string {
  * B 站的视频页右栏就是「视频信息 + 相关推荐」这个结构，推荐列表能一直往下看。
  * 数据来自 related 接口，是真实的关联视频。
  */
-export function RelatedList({ trackKey }: { trackKey: string }) {
+export function RelatedList({ trackKey, active }: { trackKey: string; active: boolean }) {
   const [tracks, setTracks] = useState<Track[] | null>(null)
   // 相关推荐是「另一条视频」，点它应该打开那条的观看页，而不是接着播声音。
   const navigate = useAppStore((state) => state.navigate)
 
   useEffect(() => {
+    if (!active) return
     let cancelled = false
     setTracks(null)
     void ipc
@@ -37,7 +38,7 @@ export function RelatedList({ trackKey }: { trackKey: string }) {
     return () => {
       cancelled = true
     }
-  }, [trackKey])
+  }, [trackKey, active])
 
   if (tracks === null) return <BiliLoader compact label="正在取相关推荐…" />
   if (tracks.length === 0) return null

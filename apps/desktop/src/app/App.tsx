@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AuthModal } from '../features/auth/AuthModal'
 import { DownloadsView } from '../features/downloads/DownloadsView'
 import { AuthorView } from '../features/library/AuthorView'
@@ -17,7 +17,7 @@ import { ProfileView } from '../features/profile/ProfileView'
 import { ToastHost } from '../shared/ui/ToastHost'
 import { ImageViewer } from '../shared/ui/ImageViewer'
 import { ContextMenu } from '../shared/ui/ContextMenu'
-import type { View } from './appStore'
+import type { RailTab, View } from './appStore'
 import { authorIdentity, useAppStore } from './appStore'
 import { Sidebar } from './Sidebar'
 import { MobileTabBar } from './MobileTabBar'
@@ -276,6 +276,24 @@ export default function App() {
   const hasContent = listening && hasSession && (track !== null || queued > 0)
   const railOpen = view.kind !== 'watch' && hasContent && rail !== null
   const [narrowRail, setNarrowRail] = useState(() => window.matchMedia('(max-width: 1279px)').matches)
+  const desktopRailAllowed = !narrowRail && view.kind !== 'watch'
+  const desktopRail = desktopRailAllowed && railOpen ? rail : null
+  const [retainedRail, setRetainedRail] = useState<RailTab | null>(null)
+  const desktopTab = desktopRailAllowed ? desktopRail ?? retainedRail : null
+
+  useLayoutEffect(() => {
+    if (desktopRail) {
+      setRetainedRail(desktopRail)
+      return
+    }
+    if (!retainedRail) return
+    if (!desktopRailAllowed || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setRetainedRail(null)
+      return
+    }
+    const timer = window.setTimeout(() => setRetainedRail(null), 250)
+    return () => window.clearTimeout(timer)
+  }, [desktopRail, desktopRailAllowed, retainedRail])
   const trackKey = track?.key ?? null
   // 观看页也保留左栏：要跳去别的主页面时从同一侧展开，不必先退出去。
   // 想给视频多留宽度就把它收成窄栏，偏好沿用到下一次。
@@ -347,8 +365,18 @@ export default function App() {
             </div>
           </main>
         </div>
-        <div className="rail-slot hidden xl:block" data-open={railOpen} inert={!railOpen} aria-hidden={!railOpen}>
-          {railOpen && !narrowRail ? <NowPlayingRail tab={rail} /> : null}
+        <div
+          className="rail-slot hidden xl:block"
+          data-open={desktopRail !== null}
+          inert={!desktopRail}
+          aria-hidden={!desktopRail}
+          onTransitionEnd={(event) => {
+            if (!desktopRail && event.target === event.currentTarget && event.propertyName === 'width') {
+              setRetainedRail(null)
+            }
+          }}
+        >
+          {desktopTab ? <NowPlayingRail tab={desktopTab} active={desktopRail !== null} /> : null}
         </div>
         {musicView && listening ? <DanmakuStrip /> : null}
       </div>

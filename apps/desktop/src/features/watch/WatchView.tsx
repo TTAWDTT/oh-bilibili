@@ -42,12 +42,16 @@ import { rememberSeason } from '../tracks/seasonMark'
 import { WatchStats, WatchInfo } from './WatchInfo'
 import { WatchPoster } from './WatchPoster'
 import { WatchPlayer, type NextUp } from './WatchPlayer'
-import { setBookmarkHandler, setWatchFavHandler, setWatchSeekHandler } from './watchActions'
+import { setBookmarkHandler, setWatchFavHandler, setWatchPartSwitching, setWatchSeekHandler } from './watchActions'
 import { FavPicker } from '../library/FavPicker'
 import { usePlayerStore } from '../player/playerStore'
 import { Modal } from '../../shared/ui/Modal'
 
 const EMPTY_DANMAKU: DanmakuItem[] = []
+
+function danmakuKey({ at, text, color, mode }: DanmakuItem): string {
+  return JSON.stringify([at, text, color, mode])
+}
 
 /** 中窄窗选集入口上的一行字：分 P 用 P 序号，合集用集序。 */
 function directoryTitle(data: WatchData, current: number): string {
@@ -162,6 +166,11 @@ export function WatchView({
     backupLine: false,
   })
   const pageLoading = useRef(false)
+  const switchingPart = data !== null && pageLoading.current && page !== data.current_page
+  useLayoutEffect(() => {
+    setWatchPartSwitching(switchingPart)
+    return () => setWatchPartSwitching(false)
+  }, [switchingPart])
   // 换 P 后播放器在页面顶部，显式回顶，别依赖数据重载把滚动容器撑矮这种副作用。
   useEffect(() => {
     if (page === undefined) return
@@ -203,22 +212,21 @@ export function WatchView({
       row?.focus({ preventScroll: true })
     })
   }
-  const seekToPart = (ms: number, pageNo?: number): void => {
+  const seekToPart = (ms: number, pageNo?: number): boolean => {
     const current = data?.current_page ?? 1
-    const target = pageNo ?? current
-    if (target !== current || pageLoading.current) {
+    if (pageNo !== undefined && (pageNo !== current || pageLoading.current)) {
       const phase = usePlayerStore.getState().snapshot?.phase
       // 清单可以早于音轨就绪。此时 loading 仍沿用本次换 P 的播放意图。
       const paused = pageLoading.current || phase === 'loading'
         ? pendingResume.paused
         : phase === 'paused' || phase === 'stopped'
-      changePage(target, ms, paused)
-      return
+      changePage(pageNo, ms, paused)
+      return true
     }
-    seekTo(ms)
+    return seekTo(ms)
   }
   const openTimeMark = (ms: number, pageNo?: number): void => {
-    seekToPart(ms, pageNo)
+    if (!seekToPart(ms, pageNo)) return
     const part = (data?.pages.length ?? 0) > 1 ? pageNo ?? data?.current_page : undefined
     toastDone(`前往 ${timeMarkLabel(ms, part)}`)
   }
@@ -233,9 +241,11 @@ export function WatchView({
   const [metaChapters, setMetaChapters] = useState<{ at_ms: number; title: string }[]>([])
   /** 外部（章节/总结/简介）点时间戳时发一次定位请求，由播放器统一改声音与画面。 */
   const [seekSignal, setSeekSignal] = useState<{ at: number; nonce: number } | null>(null)
-  const seekTo = (ms: number): void => {
+  const seekTo = (ms: number): boolean => {
+    if (pageLoading.current) return false
     setResume(null)
     setSeekSignal((previous) => ({ at: ms, nonce: (previous?.nonce ?? 0) + 1 }))
+    return true
   }
   const seekRecent = (at: number, pageNo: number): void => {
     setPickingRecent(false)
@@ -465,20 +475,20 @@ export function WatchView({
   }
 
   const currentPageNo = data?.current_page ?? page ?? 1
-  useEffect(() => {
-    setBookmarkHandler(() => {
-      if (!data) return
-      const at = Math.round(readPlayhead())
-      if (useVideoNoteStore.getState().append(track.key, at, currentPageNo, data?.pages.length ?? 1)) {
-        toastDone('已记下当前时间', formatTime(at))
-      } else {
-        toastWarn('记下书签失败', '本地存储不可用')
-      }
-    })
+  const addBookmark = (): void => {
+    if (!data || pageLoading.current) return
+    const at = Math.round(readPlayhead())
+    if (useVideoNoteStore.getState().append(track.key, at, currentPageNo, data.pages.length)) {
+      toastDone('已记下当前时间', formatTime(at))
+    } else {
+      toastWarn('记下书签失败', '本地存储不可用')
+    }
+  }
+  useLayoutEffect(() => {
+    setBookmarkHandler(addBookmark)
     return () => setBookmarkHandler(null)
-  }, [track.key, currentPageNo, data?.pages.length])
+  })
   const danmakuCid = data?.pages.find((entry) => entry.no === currentPageNo)?.cid
-  const switchingPart = data !== null && pageLoading.current && page !== data.current_page
   const watchingPart = useRef<string | null>(null)
   const part = danmakuCid === undefined ? null : `${track.key}/${danmakuCid}`
   const danmaku = partDanmaku?.part === part ? partDanmaku.items : EMPTY_DANMAKU
@@ -682,7 +692,13 @@ export function WatchView({
       .danmakuColored(track.key, danmakuCid)
       .then((list) => {
         if (cancelled || watchingPart.current !== part) return
-        setPartDanmaku({ part, items: toDanmakuItems(list) })
+        const server = toDanmakuItems(list)
+        setPartDanmaku((previous) => {
+          if (previous?.part !== part || previous.items.length === 0) return { part, items: server }
+          const sent = new Map(previous.items.map((item) => [danmakuKey(item), item]))
+          const items = [...server.filter((item) => !sent.has(danmakuKey(item))), ...sent.values()]
+          return { part, items: items.sort((a, b) => a.at - b.at) }
+        })
       })
       .catch(() => {})
     return () => {
@@ -772,6 +788,8 @@ export function WatchView({
               track={track}
               currentPage={currentPageNo}
               pageCount={data.pages.length}
+              onAdd={addBookmark}
+              addDisabled={switchingPart}
               onSeek={(at) => {
                 setPickingPage(false)
                 openTimeMark(at)
@@ -1080,6 +1098,8 @@ export function WatchView({
                 track={track}
                 currentPage={currentPageNo}
                 pageCount={data.pages.length}
+                onAdd={addBookmark}
+                addDisabled={switchingPart}
                 onSeek={openTimeMark}
               />
             ) : null}

@@ -76,6 +76,9 @@ export async function checkWatchInteractions(page, web, wait, check) {
   }
   const timeline = (command) => `watchFixture.timeline.filter(entry => entry.command === ${JSON.stringify(command)})`
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const press = async (key, code, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) await page.keyEvent({ type, key, code, windowsVirtualKeyCode })
+  }
   const scrollComments = () => page.evaluate(`document.getElementById('scroll-main').scrollTo(0, 100000)`)
   const locatePart = (no) => `[...document.querySelectorAll('[data-watch-rail] [data-watch-pages] ol button')]
     .find(button => button.firstElementChild.textContent.trim() === 'P${no}')`
@@ -94,10 +97,15 @@ export async function checkWatchInteractions(page, web, wait, check) {
     await wait(`window.watchFixture && ${find('[data-home-recommend]')}`)
     await wait('window.shaka?.Player')
     await run(installShakaProbe)
+    const slider = find('[data-watch-player] [role="slider"][aria-label="播放进度"]')
+    const seekCount = `${timeline('player_seek')}.length`
+    const list = find('[data-watch-rail] .watch-dm-directory button')
+    const comments = find('[data-watch-rail] [aria-label="按时间排列的弹幕"]')
 
     await run(() => {
       const fixture = window.watchFixture
       fixture.close = Promise.withResolvers()
+      fixture.initialDanmaku = Promise.withResolvers()
       fixture.oldDanmaku = Promise.withResolvers()
       fixture.oldShots = Promise.withResolvers()
       fixture.oldSend = Promise.withResolvers()
@@ -110,8 +118,21 @@ export async function checkWatchInteractions(page, web, wait, check) {
           return snapshot
         }
         if (command === 'author_card') await fixture.author.promise
-        if (command === 'watch_open' && args.page === 1 && fixture.switchPart) await fixture.switchPart.promise
+        if (command === 'watch_open' && fixture.switchPart && args.page === fixture.switchPart.page) await fixture.switchPart.promise
         if (command === 'danmaku_colored' && args.cid === 2) return fixture.oldDanmaku.promise
+        if (command === 'danmaku_colored' && args.cid === 1) {
+          if (fixture.initialDanmaku) {
+            fixture.initialDanmakuStarted = true
+            await fixture.initialDanmaku.promise
+            return [{ secs: 1, text: '已切走的 P1 弹幕', color: 0xffffff, mode: 1 }]
+          }
+          if (fixture.currentDanmaku) {
+            fixture.currentDanmakuStarted = true
+            await fixture.currentDanmaku.promise
+            const sent = fixture.timeline.findLast(entry => entry.command === 'danmaku_send' && entry.args.cid === 1).args
+            return [...await next(), { secs: sent.progress_ms / 1000, text: sent.text, color: sent.color, mode: sent.mode }]
+          }
+        }
         if (command === 'video_shots') {
           if (args.cid === 2) await fixture.oldShots.promise
           const shots = await next()
@@ -123,7 +144,7 @@ export async function checkWatchInteractions(page, web, wait, check) {
     })
 
     await route(1, 0)
-    await wait('watchFixture.loads.length === 1')
+    await wait('watchFixture.loads.length === 1 && watchFixture.initialDanmakuStarted')
     const charge = find('.watch-owner-rail button[title="去 B 站给 UP 主充电"]')
     await wait(charge)
     check('粉丝数待加载时充电和关注在同一行并从左侧排起', await page.evaluate(`(() => {
@@ -147,6 +168,9 @@ export async function checkWatchInteractions(page, web, wait, check) {
     await page.evaluate(`watchFixture.oldSession = ${timeline('watch_open')}.at(-1).args.session`)
     await route(2, 27_000)
     await wait('watchFixture.loads.length === 2')
+    await page.evaluate('watchFixture.initialDanmaku.resolve(); watchFixture.initialDanmaku = null')
+    await pause(100)
+    check('旧 P 的弹幕列表成功回执不会出现在当前 P', await page.evaluate(`!${list}`))
     check('同 BV 重挂载时两个页面使用不同会话标识', await page.evaluate(`(() => {
       const [first, second] = ${timeline('watch_open')}.slice(-2)
       return first.args.key === second.args.key && first.args.session && second.args.session &&
@@ -163,19 +187,25 @@ export async function checkWatchInteractions(page, web, wait, check) {
     check('Shaka 从目标秒数加载，旧帧就绪时仍保留封面', await page.evaluate(
       `watchFixture.loads.at(-1).startTime === 27 && Boolean(${find('.watch-poster')})`,
     ))
+    await page.evaluate(`${slider}.focus()`)
+    await press('ArrowLeft', 'ArrowLeft', 37)
+    await wait(`${timeline('player_seek')}.at(-1)?.args.position_ms === 26000`)
     await page.evaluate('watchFixture.player.showFrame(27)')
-    check('目标帧就绪后撤掉封面', await wait(`!${find('.watch-poster')}`))
+    check('回退后旧目标帧仍不会撤掉封面', await page.evaluate(`Boolean(${find('.watch-poster')})`))
+    await page.evaluate('watchFixture.player.showFrame(26)')
+    check('暂停续播回退到 26 秒后，新帧就绪即撤掉封面', await wait(`!${find('.watch-poster')}`))
 
     const dmInput = find('input[aria-label="发弹幕"]')
     await wait(dmInput)
     const enterDanmaku = (composing) => page.evaluate(`${dmInput}.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Enter', isComposing: ${composing}, bubbles: true
     }))`)
-    await run(() => {
+    const fillDanmaku = (text) => run((text) => {
       const input = document.querySelector('input[aria-label="发弹幕"]')
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '旧 P 弹幕回执')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, text)
       input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    }, text)
+    await fillDanmaku('旧 P 弹幕回执')
     await enterDanmaku(true)
     await pause(100)
     check('输入法确认候选词未发送弹幕', await page.evaluate(`${timeline('danmaku_send')}.length === 0`))
@@ -191,7 +221,8 @@ export async function checkWatchInteractions(page, web, wait, check) {
     await hoverTimeline()
     await wait(`${timeline('video_shots')}.some(entry => entry.args.cid === 2)`)
 
-    await page.evaluate('watchFixture.switchPart = Promise.withResolvers()')
+    await page.evaluate(`watchFixture.switchPart = { page: 1, ...Promise.withResolvers() };
+      watchFixture.currentDanmaku = Promise.withResolvers()`)
     await click(locatePart(1))
     check('切 P 等待期间旧播放器控件失效', await wait(
       `${find('[data-watch-player]')}?.closest('[inert]') && document.body.textContent.includes('正在切换到 P1')`,
@@ -201,10 +232,15 @@ export async function checkWatchInteractions(page, web, wait, check) {
     await hoverTimeline()
     const previewSrc = `${find('[data-watch-seek-image] img')}?.src`
     await wait(`${previewSrc}?.endsWith('#p1')`)
-    const list = find('.watch-dm-directory button')
+    await wait('watchFixture.currentDanmakuStarted')
+    await fillDanmaku('本 P 弹幕回显')
+    await enterDanmaku(false)
     await click(list)
-    const comments = find('[aria-label="按时间排列的弹幕"]')
-    await wait(comments)
+    check('本 P 的列表请求挂起时已显示发送回显', await wait(`${comments}?.textContent.includes('本 P 弹幕回显')`))
+    await page.evaluate('watchFixture.currentDanmaku.resolve(); watchFixture.currentDanmaku = null')
+    check('本 P 的列表到达后同时保留服务器弹幕与发送回显', await wait(
+      `${comments}?.textContent.includes('爷青回') && ${comments}?.querySelectorAll('[title="本 P 弹幕回显"]').length === 1`,
+    ))
     await page.evaluate(`watchFixture.oldDanmaku.reject({ class: 'retryable', message: '旧 P 的弹幕取失败' });
       watchFixture.oldShots.resolve(); watchFixture.oldSend.resolve()`)
     await pause(200)
@@ -218,7 +254,6 @@ export async function checkWatchInteractions(page, web, wait, check) {
       useMouseShortcuts.getState().setAction('back', 'seekBack')
     })
     const side = () => page.evaluate(`window.dispatchEvent(new PointerEvent('pointerup', { button: 3, bubbles: true, cancelable: true }))`)
-    const seekCount = `${timeline('player_seek')}.length`
     const beforeSeek = await page.evaluate(seekCount)
     await page.evaluate(`${dmInput}.focus()`)
     await side()
@@ -331,23 +366,74 @@ export async function checkWatchInteractions(page, web, wait, check) {
     await wait(lyricsButton)
     check('歌词栏收起时没有歌词请求', await page.evaluate(`${timeline('lyrics_get')}.length === 0`))
     await click(lyricsButton)
-    await wait(`${timeline('lyrics_get')}.length > 0 && ${find('.rail-slot')}?.dataset.open === 'true'`)
+    const railSlot = find('.rail-slot')
+    const railContent = find('[aria-label="播放右栏"]')
+    await wait(`${timeline('lyrics_get')}.length > 0 && ${railSlot}.getBoundingClientRect().width === 320`)
     await click(find('button[aria-label="收起右栏"]'))
-    await wait(`${find('.rail-slot')}?.dataset.open === 'false'`)
-    const railRequests = await page.evaluate(`${timeline('lyrics_get')}.length`)
-    await run(async () => {
+    check('关闭歌词栏时立即禁止交互，收起动画中仍保留内容', await wait(
+      `${railSlot}.dataset.open === 'false' && ${railSlot}.inert && ${railSlot}.getBoundingClientRect().width > 0 && ${railContent}`,
+    ))
+    const readRailRequests = `(${timeline('lyrics_get')}.length + ${timeline('related')}.length)`
+    const railRequests = await page.evaluate(readRailRequests)
+    const changeTrack = (index) => run(async (index) => {
       const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
       const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
       const player = usePlayerStore.getState()
-      await player.applySnapshot({ ...player.snapshot, track: CATALOG[1] })
-    })
-    await pause(150)
-    check('收起歌词栏后换曲没有新的歌词请求', await page.evaluate(
-      `${timeline('lyrics_get')}.length === ${railRequests} && !${find('[aria-label="播放右栏"]')}`,
+      await player.applySnapshot({ ...player.snapshot, track: CATALOG[index] })
+    }, index)
+    await changeTrack(1)
+    await wait(`!${railContent} && ${railSlot}.getBoundingClientRect().width === 0`)
+    check('收起动画内换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequests}`))
+    await changeTrack(2)
+    await pause(100)
+    check('歌词栏收起后换曲没有新的歌词或推荐请求', await page.evaluate(`${readRailRequests} === ${railRequests}`))
+    await page.emulateMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }])
+    await click(lyricsButton)
+    await wait(railContent)
+    await click(find('button[aria-label="收起右栏"]'))
+    check('开启减少动态效果时歌词栏直接收起', await wait(
+      `!${railContent} && ${railSlot}.getBoundingClientRect().width === 0 && getComputedStyle(${railSlot}).transitionDuration === '0s'`,
     ))
+    await page.emulateMedia([])
 
     await route(1, 19_000)
     await wait('watchFixture.loads.at(-1)?.startTime === 19')
+    await click(list)
+    const row = find('[data-watch-rail] .watch-dm-row')
+    await wait(row)
+    const bookmark = find('[data-watch-rail] [data-bookmark-add]')
+    const bookmarkStore = async () => {
+      const { useVideoNoteStore } = await import('/src/features/watch/videoNoteStore.ts')
+      return useVideoNoteStore.getState().notes
+    }
+    const beforeSwitchNote = await run(bookmarkStore)
+    const beforeSwitchSeek = await page.evaluate(seekCount)
+    const toggleCount = `${timeline('player_toggle')}.length`
+    const beforeSwitchToggle = await page.evaluate(toggleCount)
+    await page.evaluate('watchFixture.switchPart = { page: 2, ...Promise.withResolvers() }')
+    await click(locatePart(2))
+    await wait(`${timeline('watch_open')}.at(-1)?.args.page === 2 && ${find('[data-watch-player]')}.closest('[inert]')`)
+    await page.evaluate('document.activeElement.blur()')
+    await press(' ', 'Space', 32)
+    await press('ArrowLeft', 'ArrowLeft', 37)
+    await click(row)
+    await press('b', 'KeyB', 66)
+    await click(bookmark)
+    await pause(100)
+    check('等待 P2 清单时，空格、方向键和旧 P 弹幕都不会发送播放或定位命令', await page.evaluate(
+      `${toggleCount} === ${beforeSwitchToggle} && ${seekCount} === ${beforeSwitchSeek}`,
+    ))
+    check('等待 P2 清单时，B 键和书签按钮均不写入旧 P 书签', await page.evaluate(`${bookmark}.disabled`) &&
+      JSON.stringify(await run(bookmarkStore)) === JSON.stringify(beforeSwitchNote))
+    await click(button('P2 03:20', '#watch-comments [data-comment-id="1"]'))
+    await wait(`${timeline('watch_open')}.at(-1)?.args.resume_at === 200000`)
+    await page.evaluate('watchFixture.switchPart.resolve(); watchFixture.switchPart = null')
+    check('等待切 P 时，带 P 号的时间码仍能定位到目标分 P', await wait(
+      `${locatePart(2)}?.getAttribute('aria-pressed') === 'true' && watchFixture.loads.at(-1)?.startTime === 200`,
+    ))
+
+    await route(1, 20_000)
+    await wait('watchFixture.loads.at(-1)?.startTime === 20')
     const loaded = await page.evaluate('watchFixture.loads.length')
     await run(() => {
       const player = window.watchFixture.player

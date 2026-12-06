@@ -51,7 +51,7 @@ function ActiveLine({ line, nextAt, pausedAt }: { line: LyricLine; nextAt: numbe
 
 const EMPTY_TIMES: number[] = []
 
-export function LyricsView({ track }: { track: Track | null }) {
+export function LyricsView({ track, active: visible }: { track: Track | null; active: boolean }) {
   const seek = usePlayerStore((state) => state.seek)
   const focusSearch = useAppStore((state) => state.focusSearch)
   const toggleRail = useAppStore((state) => state.toggleRail)
@@ -68,6 +68,7 @@ export function LyricsView({ track }: { track: Track | null }) {
   const cid = usePlayerStore((state) => state.snapshot?.page?.cid)
 
   useEffect(() => {
+    if (!visible) return
     if (!key) {
       setDoc(null)
       setLoading(false)
@@ -106,7 +107,7 @@ export function LyricsView({ track }: { track: Track | null }) {
     return () => {
       cancelled = true
     }
-  }, [key, cid, nonce])
+  }, [key, cid, nonce, visible])
 
   const lineTimes = useMemo(() => doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc])
   const active = useSmoothIndex(lineTimes, pausedAt)
