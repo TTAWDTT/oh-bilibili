@@ -1485,7 +1485,7 @@ fn download_delete_audio(
 
 /// 在系统文件管理器里定位这个文件。路径来自下载记录，不接受前端传任意路径。
 #[tauri::command(rename_all = "snake_case")]
-fn download_reveal(
+async fn download_reveal(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<(), WireError> {
@@ -1495,30 +1495,47 @@ fn download_reveal(
         .find(|d| d.key == key)
         .and_then(|d| d.path)
         .ok_or_else(|| WireError::input("key", "这条记录还没有落盘路径"))?;
-    system::reveal(std::path::Path::new(&path))
-        .map_err(|e| WireError::internal(format!("无法定位下载文件：{e}")))
+    run_system_action(move || {
+        system::reveal(std::path::Path::new(&path))
+            .map_err(|e| WireError::internal(format!("无法定位下载文件：{e}")))
+    })
+    .await
 }
 
 /// 在文件管理器里打开下载目录（没有就建一个再打开）。
 #[tauri::command(rename_all = "snake_case")]
-fn download_open_dir() -> Result<(), WireError> {
-    let dir = bilimusic_core::engine::downloads_dir();
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| WireError::internal(format!("建不了下载目录：{e}")))?;
-    system::open(dir.as_os_str())
-        .map_err(|e| WireError::internal(format!("打不开下载目录：{e}")))
+async fn download_open_dir() -> Result<(), WireError> {
+    run_system_action(|| {
+        let dir = bilimusic_core::engine::downloads_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| WireError::internal(format!("建不了下载目录：{e}")))?;
+        system::open(dir.as_os_str())
+            .map_err(|e| WireError::internal(format!("打不开下载目录：{e}")))
+    })
+    .await
 }
 
 /// 用系统默认浏览器打开外部链接。只收 http/https：
 /// 简介里的文字来自 B 站，不能让它拉起 file:// 之类任意 scheme。
 #[tauri::command(rename_all = "snake_case")]
-fn open_external(url: String) -> Result<(), WireError> {
+async fn open_external(url: String) -> Result<(), WireError> {
     let url = reqwest::Url::parse(&url)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or_else(|| WireError::input("url", "只允许 http/https 链接"))?;
-    system::open(url.as_str().as_ref())
-        .map_err(|e| WireError::internal(format!("打不开浏览器：{e}")))
+    run_system_action(move || {
+        system::open(url.as_str().as_ref())
+            .map_err(|e| WireError::internal(format!("打不开浏览器：{e}")))
+    })
+    .await
+}
+
+async fn run_system_action(
+    action: impl FnOnce() -> Result<(), WireError> + Send + 'static,
+) -> Result<(), WireError> {
+    tauri::async_runtime::spawn_blocking(action)
+        .await
+        .map_err(|e| WireError::internal(format!("系统启动任务失败：{e}")))?
 }
 
 /// 把截图写到系统图片目录的 `oh-bilibili` 文件夹。文件名只接受安全字符，

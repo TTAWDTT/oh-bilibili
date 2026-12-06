@@ -432,7 +432,8 @@ impl PlayerState {
             PlayerState::Ready { .. } => "ready",
             PlayerState::Playing { .. } => "playing",
             PlayerState::Paused { .. } => "paused",
-            PlayerState::Ended { .. } | PlayerState::Stopped { .. } => "ended",
+            PlayerState::Ended { .. } => "ended",
+            PlayerState::Stopped { .. } => "stopped",
             PlayerState::Faulted { .. } => "faulted",
         }
     }

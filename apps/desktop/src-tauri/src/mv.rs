@@ -158,7 +158,7 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             Payload::Url(url) => url,
         };
         if FAIL_NEXT
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
         {
             return self.status(StatusCode::FORBIDDEN).await;

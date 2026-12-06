@@ -16,7 +16,7 @@ export type Track = {
   pages?: number | null
 }
 
-export type PlayerPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'faulted'
+export type PlayerPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'stopped' | 'faulted'
 export type RepeatMode = 'off' | 'all' | 'one'
 /** 睡眠定时。截止时间是墙钟毫秒。 */
 export type SleepTimer = { kind: 'minutes'; ends_at_ms: number } | { kind: 'end_of_track' }

@@ -21,4 +21,5 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde_json.workspace = true
 
 [dev-dependencies]
+bilimusic-bili = { path = "../bili", features = ["test-fixtures"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

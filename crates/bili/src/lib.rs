@@ -161,15 +161,49 @@ fn xml_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn danmaku_heat_buckets(items: &[DanmakuLine], buckets: usize, duration_ms: u64) -> Vec<u32> {
+    let duration = if duration_ms > 0 {
+        duration_ms as f64 / 1000.0
+    } else {
+        items.iter().map(|line| line.secs).fold(1.0_f64, f64::max)
+    };
+    let mut heat = vec![0; buckets];
+    for line in items {
+        let index = ((line.secs / duration) * (buckets as f64 - 1.0)).round() as usize;
+        heat[index.min(buckets - 1)] += 1;
+    }
+    heat
+}
+
+#[cfg(test)]
+#[test]
+fn 弹幕热度使用完整分集时长() {
+    let items = [DanmakuLine { secs: 120.0, text: "弹幕".into(), color: 0, mode: 1 }];
+    assert_eq!(danmaku_heat_buckets(&items, 11, 600_000), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(danmaku_heat_buckets(&items, 11, 0), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+}
+
 impl Source {
     /// 只建立本地状态，不碰网络。指纹与登录态由 [`Source::refresh_session`]
     /// 或第一次业务请求按需补上。
     pub fn new() -> Result<Source, BiliError> {
-        let client = Client::new()?;
-        Ok(Source {
+        Ok(Self::with_client(Client::new()?))
+    }
+
+    fn with_client(client: Client) -> Self {
+        Self {
             client,
-            detail_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
-        })
+            detail_cache: Default::default(),
+        }
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub async fn local_fixture(
+        respond: impl FnMut(&str, &str, &str) -> (u16, Vec<&'static str>, String) + Send + 'static,
+    ) -> (Self, String) {
+        let client = client::http_tests::local_client(respond).await;
+        let origin = client.endpoint(client::API, "");
+        (Self::with_client(client), origin)
     }
 
     pub fn is_logged_in(&self) -> bool {
@@ -292,16 +326,21 @@ impl Source {
 
     /// 用 TrackKey 换回 cid 与 aid。TrackKey 只在这个 crate 里被解释。
     pub async fn detail(&self, key: &TrackKey) -> Result<TrackDetail, BiliError> {
-        let bvid = key.as_opaque().to_string();
+        let bvid = key.as_opaque();
         if let Ok(cache) = self.detail_cache.lock() {
-            if let Some(hit) = cache.get(&bvid) {
+            if let Some(hit) = cache.get(bvid) {
                 return Ok(hit.clone());
             }
         }
+        self.refresh_detail(key).await
+    }
+
+    pub async fn refresh_detail(&self, key: &TrackKey) -> Result<TrackDetail, BiliError> {
+        let bvid = key.as_opaque().to_owned();
         let value = self
             .client
             .signed_get_play(
-                &format!("{}/x/web-interface/wbi/view", client::API),
+                &self.client.endpoint(client::API, "/x/web-interface/wbi/view"),
                 vec![("bvid", bvid.clone())],
                 PLAY_INTERVAL,
             )
@@ -325,7 +364,7 @@ impl Source {
         let value = self
             .client
             .signed_get_play(
-                &format!("{}/x/player/wbi/playurl", client::API),
+                &self.client.endpoint(client::API, "/x/player/wbi/playurl"),
                 vec![
                     ("bvid", detail.track.key.as_opaque().to_string()),
                     ("cid", detail.cid.to_string()),
@@ -433,12 +472,13 @@ impl Source {
     pub async fn report_progress(
         &self,
         key: &TrackKey,
+        cid: Option<u64>,
         played_secs: u64,
         start_ts: u64,
     ) -> Result<(), BiliError> {
         let detail = self.detail(key).await?;
         self.client
-            .report_progress(detail.aid, detail.cid, played_secs, start_ts)
+            .report_progress(detail.aid, cid.unwrap_or(detail.cid), played_secs, start_ts)
             .await
     }
 
@@ -585,7 +625,7 @@ impl Source {
         let value = self
             .client
             .signed_get_play(
-                &format!("{}/x/player/wbi/v2", client::API),
+                &self.client.endpoint(client::API, "/x/player/wbi/v2"),
                 vec![
                     ("bvid", key.as_opaque().to_string()),
                     ("cid", cid.to_string()),
@@ -748,7 +788,7 @@ impl Source {
         let value = self
             .client
             .signed_get_play(
-                &format!("{}/x/player/wbi/v2", client::API),
+                &self.client.endpoint(client::API, "/x/player/wbi/v2"),
                 vec![
                     ("bvid", key.as_opaque().to_string()),
                     ("cid", detail.cid.to_string()),
@@ -1097,7 +1137,7 @@ impl Source {
         self
             .client
             .signed_get_play(
-                &format!("{}/x/player/wbi/playurl", client::API),
+                &self.client.endpoint(client::API, "/x/player/wbi/playurl"),
                 vec![
                     ("bvid", key.as_opaque().to_string()),
                     ("cid", cid.to_string()),
@@ -1114,14 +1154,15 @@ impl Source {
     fn video_tracks(value: &serde_json::Value) -> Result<Vec<crate::dash::VideoStream>, BiliError> {
         let video = value["data"]["dash"]["video"]
             .as_array()
-            .ok_or_else(|| BiliError::Api {
-                code: -1,
-                message: "这条内容没有 DASH 视频轨".into(),
-            })?;
-        serde_json::from_value(serde_json::Value::Array(video.clone())).map_err(|e| BiliError::Api {
-            code: -1,
-            message: format!("视频轨解析失败：{e}"),
-        })
+            .ok_or_else(|| BiliError::Parse("这条内容没有 DASH 视频轨".into()))?;
+        let mut tracks: Vec<crate::dash::VideoStream> =
+            serde_json::from_value(serde_json::Value::Array(video.clone()))
+                .map_err(|error| BiliError::Parse(format!("视频轨解析失败：{error}")))?;
+        tracks.retain(|track| !track.url.is_empty());
+        if tracks.is_empty() {
+            return Err(BiliError::Parse("这条内容没有 DASH 视频轨".into()));
+        }
+        Ok(tracks)
     }
 
     /// 取一条音视频合一的 MP4 地址，给界面里的 `<video>` 用。
@@ -1134,7 +1175,7 @@ impl Source {
         let value = self
             .client
             .signed_get(
-                &format!("{}/x/player/wbi/playurl", client::API),
+                &self.client.endpoint(client::API, "/x/player/wbi/playurl"),
                 vec![
                     ("bvid", bvid),
                     ("cid", detail.cid.to_string()),
@@ -1207,7 +1248,7 @@ impl Source {
     async fn danmaku_by_cid(&self, cid: u64) -> Result<Vec<DanmakuLine>, BiliError> {
         // x/v1/dm/list.so 现在返回一张 HTML 页，拿不到弹幕了（实测 3.4KB 的登录页）。
         // comment.bilibili.com 的 XML 还在，且一次给全量。
-        let url = format!("https://comment.bilibili.com/{cid}.xml");
+        let url = self.client.endpoint("https://comment.bilibili.com", &format!("/{cid}.xml"));
         let raw = self
             .client
             .get_bytes(&url, std::time::Duration::from_millis(300))
@@ -1269,24 +1310,24 @@ impl Source {
         buckets: usize,
         cid: Option<u64>,
     ) -> Result<Vec<u32>, BiliError> {
-        let items = self.danmaku_colored(key, cid).await?;
-        let buckets = buckets.clamp(8, 200);
-        let mut heat = vec![0u32; buckets];
-        if items.is_empty() {
-            return Ok(heat);
+        if let Some(cid) = cid {
+            return self.danmaku_heat_at(cid, buckets, 0).await;
         }
-        let max_t = items
-            .iter()
-            .map(|line| line.secs)
-            .fold(0.0_f64, f64::max)
-            .max(1.0);
-        for line in &items {
-            let idx = ((line.secs / max_t) * (buckets as f64 - 1.0)).round() as usize;
-            if let Some(slot) = heat.get_mut(idx.min(buckets - 1)) {
-                *slot += 1;
-            }
-        }
-        Ok(heat)
+        let detail = self.detail(key).await?;
+        let duration_ms = detail.pages.iter()
+            .find(|page| page.cid == detail.cid)
+            .map_or_else(|| detail.track.duration.map_or(0, |duration| duration.0), |page| page.duration_ms);
+        self.danmaku_heat_at(detail.cid, buckets, duration_ms).await
+    }
+
+    pub async fn danmaku_heat_at(
+        &self,
+        cid: u64,
+        buckets: usize,
+        duration_ms: u64,
+    ) -> Result<Vec<u32>, BiliError> {
+        let items = self.danmaku_by_cid(cid).await?;
+        Ok(danmaku_heat_buckets(&items, buckets.clamp(8, 200), duration_ms))
     }
 
     /// 相关推荐。B 站播放页底部那排，用的是同一条推荐接口。

@@ -145,6 +145,24 @@ mod tests {
     use tokio::time::timeout;
 
     #[test]
+    fn 系统停止更新播放快照() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let mut events = engine.subscribe();
+
+            handle_event(MediaControlEvent::Stop, engine.clone());
+
+            let snapshot = timeout(Duration::from_secs(2), events.recv())
+                .await
+                .expect("系统停止事件未更新播放器")
+                .unwrap();
+            assert!(matches!(snapshot, AppEvent::State { snapshot } if snapshot.phase == "idle"));
+            drop(engine);
+            std::fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
     fn 系统定位写回绝对和相对进度() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
@@ -277,6 +295,9 @@ fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
         MediaControlEvent::Play if engine.snapshot().phase == "playing" => {}
         MediaControlEvent::Pause => {
             engine.pause();
+        }
+        MediaControlEvent::Stop => {
+            engine.stop();
         }
         MediaControlEvent::Play | MediaControlEvent::Toggle => {
             tauri::async_runtime::spawn(async move {
