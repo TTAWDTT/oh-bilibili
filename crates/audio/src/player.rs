@@ -621,21 +621,19 @@ impl PreparedAudio {
     pub fn open(media: Media, position_ms: u64) -> Result<Self, AudioError> {
         let (source, cancelled) = DecodeSource::wrap(media);
         let mut session = open_decoder(source, false)?;
-        let (first, out_of_range) = if position_ms == 0 {
-            (session.first_pcm()?, false)
+        let past_end = session.duration_ms > 0 && position_ms >= session.duration_ms;
+        let first = if position_ms == 0 {
+            session.first_pcm()?
         } else {
             match session.seek(position_ms) {
-                Ok(_) => (
-                    session.first_pcm()?,
-                    session.duration_ms > 0 && position_ms >= session.duration_ms,
-                ),
-                Err(AudioError::SeekOutOfRange(_)) => (None, true),
+                Ok(_) => session.first_pcm()?,
+                Err(AudioError::SeekOutOfRange(_)) if past_end || session.duration_ms == 0 => None,
                 Err(error) => return Err(error),
             }
         };
         let (first, position_ms) = match first {
             Some(first) => (first, position_ms),
-            None if out_of_range => {
+            None if past_end || (position_ms > 0 && session.duration_ms == 0) => {
                 session.seek(0)?;
                 (session.first_pcm()?.ok_or(AudioError::NoTrack)?, 0)
             }
