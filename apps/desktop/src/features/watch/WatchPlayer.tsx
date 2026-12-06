@@ -41,7 +41,7 @@ import { useWatchGestures } from './useWatchGestures'
 import './watch-player.css'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import { isMacOS } from '../../shared/lib/runtime'
-import type { ShakaGlobal, ShakaPlayer } from './shaka'
+import { describePlaybackError, isExpiredMedia, type PlaybackError, type ShakaGlobal, type ShakaPlayer } from './shaka'
 
 /**
  * 音画偏差的三段处理。
@@ -130,30 +130,6 @@ function saveQualityHeight(height: number): void {
 }
 
 /**
- * 把 shaka 的错误对象翻成一句人话。
- *
- * 直接 `String(e)` 会把整个对象、内部地址与压缩后的堆栈糊在画面上，
- * 用户看到的是 `shaka.util.Error { "severity": 2, ... }`。这既看不懂，
- * 也不该出现在产品里。
- */
-type PlaybackError = { data?: unknown[]; code?: number; handled?: boolean }
-
-function isExpiredMedia(detail: PlaybackError | null): boolean {
-  const status = detail?.code === 1001 ? detail.data?.[1] : null
-  return status === 403 || status === 404
-}
-
-function describePlaybackError(detail: PlaybackError | null): string {
-  if (isExpiredMedia(detail)) return '画面地址已失效。'
-  if (detail?.code === 1001 || detail?.code === 1002) return '连不上 B 站的视频服务器，检查一下网络。'
-  if (detail?.code === 1006) return '这条视频的编码本机不支持。'
-  // 其余错误带上 shaka 的码：用户报「放不出来」时能直接对上原因。
-  return typeof detail?.code === 'number'
-    ? `这条视频没播起来（${detail.code}），换一条或稍后再试。`
-    : '这条视频没播起来，换一条或稍后再试。'
-}
-
-/**
  * 观看页的播放器：画面、弹幕层、悬浮控制条。
  *
  * 声音只有一个发声者，就是音频引擎。视频元素始终静音，只负责画面，
@@ -199,7 +175,7 @@ function DanmakuComposer({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') onSend()
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) onSend()
         }}
         placeholder="发弹幕"
         aria-label="发弹幕"
@@ -254,6 +230,7 @@ export function WatchPlayer({
   danmaku,
   subtitleTracks,
   onDanmakuSent,
+  switchingPart,
   onLike,
   onFav,
   onCoin,
@@ -280,6 +257,7 @@ export function WatchPlayer({
   /** 这条视频的可用字幕轨。空表示没有字幕，控制条上就不出现「字幕」按钮。 */
   subtitleTracks: ipc.SubtitleTrack[]
   onDanmakuSent: (item: DanmakuItem) => void
+  switchingPart: boolean
   /** 播完之后的收尾。B 站也是在这时候把三连与重播摆到画面上。 */
   onLike: () => void
   onFav: () => void
@@ -323,8 +301,8 @@ export function WatchPlayer({
   const wantHeight = useRef<number>(0)
   const refreshAttemptedPage = useRef('')
   const [retry, setRetry] = useState(0)
-  const manifestStartedAt = useRef<number | null>(null)
   const seekStartedAt = useRef<number | null>(null)
+  const waitingForFrame = useRef<{ target: number; explicit: boolean; loaded: boolean } | null>(null)
   const [firstFrameMs, setFirstFrameMs] = useState<number | null>(null)
   const [seekMs, setSeekMs] = useState<number | null>(null)
 
@@ -369,7 +347,7 @@ export function WatchPlayer({
   /** 仅开发页：`?forceEnded=1` 直接把结束卡拉起来，用来验自动连播与取消。 */
   const forceEnded =
     import.meta.env.DEV && new URLSearchParams(window.location.search).has('forceEnded')
-  const ended = finished || forceEnded
+  const ended = !switchingPart && (finished || forceEnded)
   /** 「已为你定位」提示里显示的位置；null 表示这条不该续播或用户已经撤销。 */
   const [resumeNotice, setResumeNotice] = useState<number | null>(null)
   /** 自动连播的倒计时；关掉开关或没有下一个时为空。 */
@@ -464,6 +442,16 @@ export function WatchPlayer({
     if (hideTimer.current) window.clearTimeout(hideTimer.current)
     hideTimer.current = window.setTimeout(() => setControls(false), 2500)
   }
+  const seekVideo = useCallback((at: number): void => {
+    const target = at / 1000
+    const waiting = waitingForFrame.current
+    if (waiting) {
+      waiting.target = target
+      waiting.explicit = true
+      if (!waiting.loaded) return
+    }
+    if (videoRef.current) videoRef.current.currentTime = target
+  }, [])
   const seekAudio = useCallback(async (at: number): Promise<boolean> => {
     seekStartedAt.current = performance.now()
     const request = usePlayerStore.getState().seek(at)
@@ -477,25 +465,11 @@ export function WatchPlayer({
       const head = readPlayhead()
       if (head !== at) {
         setNow(head)
-        if (videoRef.current) videoRef.current.currentTime = head / 1000
+        seekVideo(head)
       }
     }
     return applied
-  }, [track.key])
-
-  useEffect(() => {
-    if (seekSignal) void seekAudio(seekSignal.at)
-  }, [seekAudio, seekSignal])
-
-  const appliedVideoSeek = useRef<typeof seekSignal>(null)
-  useEffect(() => {
-    if (!ready || !seekSignal || appliedVideoSeek.current === seekSignal) return
-    const video = videoRef.current
-    if (video) {
-      video.currentTime = seekSignal.at / 1000
-      appliedVideoSeek.current = seekSignal
-    }
-  }, [ready, seekSignal])
+  }, [seekVideo, track.key])
   useEffect(() => {
     return () => {
       if (hideTimer.current) window.clearTimeout(hideTimer.current)
@@ -551,6 +525,7 @@ export function WatchPlayer({
   }, [playing])
 
   const togglePlay = (): void => {
+    if (switchingPart) return
     void usePlayerStore.getState().toggle()
     poke()
   }
@@ -583,39 +558,17 @@ export function WatchPlayer({
 
   const seekTo = async (ratio: number): Promise<boolean> => {
     const duration = data.duration_ms || track.duration_ms || 0
-    if (!duration) return false
+    if (switchingPart || !duration) return false
     const at = Math.round(Math.min(Math.max(ratio, 0), 1) * duration)
     lastSeek.current = at
-    const v = videoRef.current
-    if (v) v.currentTime = at / 1000
+    seekVideo(at)
     poke()
     return seekAudio(at)
   }
 
-  const resumedFor = useRef<string | null>(null)
   /** 声音真的开始走之前的进度锚点；画面要等它越过锚点才起播。 */
   const audioAnchor = useRef<number | null>(null)
   const audioLive = useRef(false)
-  useEffect(() => {
-    if (!ready || resumeAt === null) return
-    if (resumedFor.current === data.manifest_url) return
-    const duration = data.duration_ms || track.duration_ms || 0
-    // 太靠前说明只是瞄过一眼，太靠后又基本等于看完了，两种情况都从头放。
-    if (!duration || (!commentSeek && (resumeAt < 5000 || resumeAt > duration - 10_000))) {
-      resumedFor.current = data.manifest_url
-      return
-    }
-    resumedFor.current = data.manifest_url
-    // 声音已经在 resume_at_ms 起播，这里再把音频 seek 回去会倒带已播的部分。
-    // 只把画面对齐到声音的当前进度；声音若还没加载好，就落在续播点上等它。
-    const head = localPlayhead()
-    const at = commentSeek ? resumeAt : Math.max(head, resumeAt)
-    const v = videoRef.current
-    if (v) v.currentTime = at / 1000
-    setNow(at)
-    setResumeNotice(commentSeek ? null : resumeAt)
-  }, [ready, resumeAt, commentSeek, data.manifest_url, data.duration_ms, track.duration_ms])
-
   useEffect(() => {
     if (resumeNotice === null) return
     const timer = window.setTimeout(() => setResumeNotice(null), 6000)
@@ -635,24 +588,31 @@ export function WatchPlayer({
   }
 
   /** 当前这一 P 的 cid：弹幕、字幕、预览图都按它取。 */
-  const cid = data.pages.find((p) => p.no === data.current_page)?.cid ?? data.pages[0]?.cid ?? 0
+  const cid = data.pages.find((p) => p.no === data.current_page)?.cid
+  const partRequest = useRef(0)
+  useLayoutEffect(() => {
+    return () => {
+      partRequest.current += 1
+      pendingSeek.current = null
+    }
+  }, [track.key, cid])
 
   const sendDanmaku = async (): Promise<void> => {
     const text = draft.trim()
-    if (!text || sending) return
+    if (!text || sending || switchingPart) return
+    const part = partRequest.current
     setSending(true)
     const at = Math.round(localPlayhead())
     try {
-      const cid = data.pages.find((page) => page.no === currentPage)?.cid
       await ipc.danmakuSend(track.key, text, at, draftMode, sendColor, cid)
+      if (part !== partRequest.current) return
       setDraft('')
       onDanmakuSent({ at, text, color: cssColor(sendColor), mode: draftMode, own: true })
       poke()
     } catch (cause) {
-      // 草稿留着，但失败原因要说出来：B 站限流时静默不动，看起来就是「点了没反应」。
-      reportActionError('发弹幕', cause)
+      if (part === partRequest.current) reportActionError('发弹幕', cause)
     } finally {
-      setSending(false)
+      if (part === partRequest.current) setSending(false)
     }
   }
 
@@ -688,7 +648,7 @@ export function WatchPlayer({
           return
         }
         audioLive.current = true
-        v.currentTime = reported / 1000
+        if (Math.abs(v.currentTime * 1000 - reported) > DRIFT_LAG_SEEK_MS) v.currentTime = reported / 1000
       }
       const head = readPlayhead()
       const drift = v.currentTime * 1000 - head
@@ -723,6 +683,8 @@ export function WatchPlayer({
   useEffect(() => {
     currentHeight.current = 0
     wantHeight.current = 0
+    setActiveId(null)
+    setFinished(false)
     audioAnchor.current = null
     audioLive.current = false
     // 字幕属于上一条：换片就该关掉，别把上一部的台词挂在新画面上。
@@ -762,7 +724,24 @@ export function WatchPlayer({
     setFirstFrameMs(null)
     setSeekMs(null)
     seekStartedAt.current = null
-    manifestStartedAt.current = performance.now()
+    const startedAt = performance.now()
+    const startTime = (wantHeight.current ? localPlayhead() : data.resume_ms) / 1000
+    const waiting = { target: startTime, explicit: false, loaded: false }
+    waitingForFrame.current = waiting
+    const showFrame = (): void => {
+      if (waitingForFrame.current !== waiting || !waiting.loaded || video.seeking ||
+        video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
+      const target = Number.isFinite(video.duration) ? Math.min(waiting.target, video.duration) : waiting.target
+      const offset = video.currentTime - target
+      if (offset < -0.05 || (waiting.explicit && offset > 0.05)) return
+      waitingForFrame.current = null
+      video.removeEventListener('loadeddata', showFrame)
+      video.removeEventListener('seeked', showFrame)
+      if (previousFrame.current) previousFrame.current.hidden = true
+      setFirstFrameMs(Math.round(performance.now() - startedAt))
+    }
+    video.addEventListener('loadeddata', showFrame)
+    video.addEventListener('seeked', showFrame)
     const failed = (detail: PlaybackError | null, canLower: boolean): void => {
       if (cancelled || handledFailure) return
       handledFailure = true
@@ -770,9 +749,11 @@ export function WatchPlayer({
       if (expired && refreshExpiredMedia()) return
       if (canLower || expired) {
         const heights = [...new Set(data.qualities.map((q) => q.height))].sort((a, b) => b - a)
-        const lower = heights.find((h) => h < (currentHeight.current || heights[0]!))
+        const active = playerRef.current?.getVariantTracks().find((track) => track.active)
+        const height = active?.height || currentHeight.current || wantHeight.current || heights[0] || 0
+        const lower = heights.find((candidate) => candidate < height)
         if (lower !== undefined) {
-          currentHeight.current = lower
+          currentHeight.current = 0
           wantHeight.current = lower
           setRetry((n) => n + 1)
           return
@@ -790,6 +771,18 @@ export function WatchPlayer({
         player.addEventListener('buffering', (event) => {
           if (!cancelled) setBuffering(Boolean(event.buffering))
         })
+        const syncActiveVariant = (): void => {
+          if (cancelled) return
+          const active = player.getVariantTracks().find((variant) => variant.active)
+          if (!active) return
+          currentHeight.current = active.height
+          const bandwidth = active.bandwidth ?? 0
+          const match = data.qualities.filter((q) => q.height === active.height)
+            .sort((a, b) => Math.abs(a.bandwidth - bandwidth) - Math.abs(b.bandwidth - bandwidth))[0]
+          setActiveId(match?.id ?? null)
+        }
+        player.addEventListener('adaptation', syncActiveVariant)
+        player.addEventListener('variantchanged', syncActiveVariant)
         player.addEventListener('error', (event: { detail?: unknown }) => {
           const detail = event.detail as PlaybackError | undefined
           if (!detail?.handled) failed(detail ?? null, true)
@@ -802,9 +795,16 @@ export function WatchPlayer({
         })
         video.muted = true
         video.volume = 0
-        const startTime = wantHeight.current ? localPlayhead() / 1000 : undefined
         await player.load(data.manifest_url, startTime)
         if (cancelled) return
+        waiting.loaded = true
+        // Shaka applies startTime during load, so apply any later user seek after it finishes.
+        if (waiting.explicit) video.currentTime = waiting.target
+        showFrame()
+        const duration = data.duration_ms || track.duration_ms || 0
+        if (!commentSeek && resumeAt !== null && resumeAt >= 5000 && resumeAt <= duration - 10_000) {
+          setResumeNotice(resumeAt)
+        }
         // shaka 会自动选一档。把当前档位映射回 B 站的画质 id，
         // 否则按钮上只能显示兜底文案，用户不知道现在是多少。
         // 降档重试优先；没有降档就按上次选的档位来。
@@ -836,18 +836,7 @@ export function WatchPlayer({
           // 没有匹配到就没有「退档成功」可言，别再把它当成当前档。
           else wantHeight.current = 0
         }
-        const activeVariant = player.getVariantTracks().find((t) => t.active)
-        if (activeVariant) {
-          currentHeight.current = activeVariant.height
-          const match = data.qualities
-            .filter((q) => q.height === activeVariant.height)
-            .sort(
-              (a, b) =>
-                Math.abs(a.bandwidth - (activeVariant.bandwidth ?? 0)) -
-                Math.abs(b.bandwidth - (activeVariant.bandwidth ?? 0)),
-            )[0]
-          if (match) setActiveId(match.id)
-        }
+        syncActiveVariant()
         setLoaded({ data, retry })
       } catch (e) {
         failed(e as PlaybackError | null, false)
@@ -855,7 +844,10 @@ export function WatchPlayer({
     })()
     return () => {
       cancelled = true
+      waitingForFrame.current = null
       video.removeEventListener('playing', onPlaying)
+      video.removeEventListener('loadeddata', showFrame)
+      video.removeEventListener('seeked', showFrame)
       const player = playerRef.current
       playerRef.current = null
       if (player) {
@@ -873,6 +865,12 @@ export function WatchPlayer({
       }
     }
   }, [data, retry])
+
+  useEffect(() => {
+    if (!seekSignal || switchingPart) return
+    seekVideo(seekSignal.at)
+    void seekAudio(seekSignal.at)
+  }, [seekAudio, seekSignal, seekVideo, switchingPart])
 
   // 换档。shaka 按变体轨道的高度匹配，B 站的画质 id 不直接出现在变体上。
   // 1080P 与 1080P+ 同高，只能再按码率找最近的一条；只按高度会永远选到高码率那档。
@@ -892,8 +890,6 @@ export function WatchPlayer({
     if (!best) return
     player.configure?.({ abr: { enabled: false } })
     player.selectVariantTrack(best, true)
-    currentHeight.current = q.height
-    setActiveId(q.id)
     setQualityAuto(false)
     saveQualityAuto(false)
     saveQualityId(q.id)
@@ -970,12 +966,13 @@ export function WatchPlayer({
     announce({ icon: delta > 0 ? 'next' : 'prev', text: `${delta > 0 ? '+' : '−'}${Math.abs(delta) / 1000} 秒` })
   }
   const skipBy = (delta: number) => {
-    if (!duration || usePlayerStore.getState().snapshot?.track?.key !== track.key) return
+    if (switchingPart || !duration || usePlayerStore.getState().snapshot?.track?.key !== track.key) return
     announceStep(delta)
     void seekTo((localPlayhead() + delta) / duration)
   }
   useWatchGestures(videoRef, `${track.key}/${currentPage}`, togglePlay, () => setStageMode(!cinema, false), skipBy)
   useWatchMouseShortcuts((action) => {
+    if (switchingPart) return
     if (action === 'subtitles') {
       const selected = subtitleTracks.find((track) => track.lan === lastSubtitleLanguage.current) ?? subtitleTracks[0]
       if (selected) setSubTrack((current) => current === null ? selected.lan : null)
@@ -1096,6 +1093,7 @@ export function WatchPlayer({
 
   /** 搜索要看台词：没开字幕就按后端默认（中文优先）取一份，没有字幕轨的视频取回来就是空的。 */
   const openSubtitleSearch = (): void => {
+    if (switchingPart) return
     setMenu(null)
     setSubSearchOpen(true)
     if (subCues === null) void loadSubCues(subTrack).catch(() => {})
@@ -1124,7 +1122,7 @@ export function WatchPlayer({
     }
   }
 
-  const matchedCues = subCues && subQuery ? filterCues(subCues, subQuery) : null
+  const matchedCues = useMemo(() => subCues && subQuery ? filterCues(subCues, subQuery) : null, [subCues, subQuery])
   const exportSubtitles = async (extension: 'srt' | 'txt'): Promise<void> => {
     finishMenuSelection()
     try {
@@ -1152,11 +1150,12 @@ export function WatchPlayer({
   const shotsAsked = useRef(false)
   const [hoverAt, setHoverAt] = useState<number | null>(null)
   // 预览图按 P 分，换 P 要重新要；否则悬停显示的是上一集的时间轴。
-  useEffect(() => {
+  useLayoutEffect(() => {
     shotsAsked.current = false
     setShots(null)
     setHoverAt(null)
     setScrub(null)
+    setSending(false)
   }, [cid, track.key])
   /** 右键菜单的位置；null 表示没开。 */
   const [shotMenu, setShotMenu] = useState<{ x: number; y: number } | null>(null)
@@ -1254,14 +1253,16 @@ export function WatchPlayer({
   }
 
   const askShots = (): void => {
-    if (shotsAsked.current || !cid) return
+    if (shotsAsked.current || !cid || switchingPart) return
+    const part = partRequest.current
     shotsAsked.current = true
     void ipc
       .videoShots(track.key, cid)
-      .then(setShots)
-      // 取失败就放开锁，下一次悬停还能再试；否则一次失败整个视频都没有预览。
+      .then((shots) => {
+        if (part === partRequest.current) setShots(shots)
+      })
       .catch(() => {
-        shotsAsked.current = false
+        if (part === partRequest.current) shotsAsked.current = false
       })
   }
 
@@ -1345,12 +1346,6 @@ export function WatchPlayer({
     >
       <video
         ref={videoRef}
-        onLoadedData={() => {
-          if (previousFrame.current) previousFrame.current.hidden = true
-          if (manifestStartedAt.current === null) return
-          setFirstFrameMs(Math.round(performance.now() - manifestStartedAt.current))
-          manifestStartedAt.current = null
-        }}
         onSeeked={() => {
           if (seekStartedAt.current === null) return
           setSeekMs(Math.round(performance.now() - seekStartedAt.current))

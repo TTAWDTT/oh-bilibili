@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useMemo, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useMemo, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { openPhoto } from '../../shared/ui/ImageViewer'
 import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { copyText } from '../../shared/lib/clipboard'
@@ -938,6 +938,7 @@ export function CommentsPanel({
   trackKey,
   ownerMid = null,
   flow = false,
+  shown = true,
   pages = [],
   onSeek,
   note = null,
@@ -947,6 +948,7 @@ export function CommentsPanel({
   trackKey: string
   ownerMid?: number | null
   flow?: boolean
+  shown?: boolean
   /** 本稿分 P 目录；多 P 评论里没写分 P 时用它给用户选一页。 */
   pages?: { no: number; duration_ms: number }[]
   /** 播放器给的就地定位；带分 P 时会先切 P。 */
@@ -988,7 +990,7 @@ export function CommentsPanel({
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const boxRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
-  const loadingRef = useRef(false)
+  const requestState = useRef<'idle' | 'loading' | 'failed'>('idle')
   /** 下一批的游标；null 表示还没开始或已经到底。 */
   const cursorRef = useRef<string | null>(null)
   const seqRef = useRef(0)
@@ -1082,50 +1084,24 @@ export function CommentsPanel({
     setBrokenEmotes(new Set())
   }, [me?.mid])
 
-  // 评论区跟着整页一起滚时不能再自己滚一屏，否则是「滚动里套滚动」。
-  // 到底没有交给 IntersectionObserver：哨兵进入整页滚动容器的可视区就取下一页。
-  useEffect(() => {
-    if (!flow || onlyUp) return
-    const sentinel = sentinelRef.current
-    if (!sentinel) return
-    const root = sentinel.closest('[data-scroll-root]')
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting) && hasMore && !loading) void load()
-      },
-      // 评论一页 20 条，提前几屏取下一页，滚起来才不会一顿一顿
-      { root: root instanceof Element ? root : null, rootMargin: `${COMMENT_PREFETCH_PX}px` },
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flow, hasMore, loading, trackKey, onlyUp])
-
-  // 只看 UP 主时热门区前几页可能一条 UP 的都没有。自动补两页就够常见情况，
-  // 再多就变成替用户刷接口了，剩下的交给「加载更多评论」。
-  useEffect(() => {
-    if (!onlyUp || loading || !hasMore || error || retry) return
-    if (visible.length > 0 || scannedRef.current >= 2) return
-    scannedRef.current += 1
-    void load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onlyUp, loading, hasMore, visible.length, error, retry])
-
-  const load = async (byHot = hot): Promise<void> => {
-    if (loadingRef.current) return
-    const seq = seqRef.current
-    loadingRef.current = true
+  const load = async (): Promise<void> => {
+    if (requestState.current === 'loading') return
+    const seq = ++seqRef.current
+    requestState.current = 'loading'
     setLoading(true)
     setError(null)
     setRetry(null)
     try {
-      const res: CommentPage = await ipc.watchComments(trackKey, cursorRef.current, byHot)
+      const res: CommentPage = await ipc.watchComments(trackKey, cursorRef.current, hot)
       if (seq !== seqRef.current) return
       setItems((prev) => [...prev, ...res.items])
       setTotal(res.total)
       cursorRef.current = res.next
       setHasMore(res.next !== null)
+      requestState.current = 'idle'
     } catch (e) {
+      if (seq !== seqRef.current) return
+      requestState.current = 'failed'
       const wire = toWireError(e)
       if (wire.class === 'rate_limited') {
         setRetry({ at: Date.now() + (wire.retry_after_ms ?? 60_000) })
@@ -1133,29 +1109,14 @@ export function CommentsPanel({
         setError(wire.message)
       }
     } finally {
-      if (seq === seqRef.current) {
-        loadingRef.current = false
-        setLoading(false)
-      }
+      if (seq === seqRef.current) setLoading(false)
     }
   }
 
-  // 限流不是故障：到点自己重试一次，用户不用盯着倒计时去点按钮。
-  useEffect(() => {
-    if (!retry) return
-    const timer = window.setInterval(() => {
-      setTick((n) => n + 1)
-      if (Date.now() < retry.at) return
-      window.clearInterval(timer)
-      void load(hot)
-    }, 1000)
-    return () => window.clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [retry, hot])
+  const loadPage = useEffectEvent(load)
 
   useEffect(() => {
-    seqRef.current += 1
-    loadingRef.current = false
+    requestState.current = 'idle'
     scannedRef.current = 0
     setItems([])
     setReplyChanges(new Map())
@@ -1163,33 +1124,48 @@ export function CommentsPanel({
     setTotal(0)
     cursorRef.current = null
     setHasMore(false)
-    void load(hot)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void loadPage()
+    return () => { seqRef.current += 1 }
   }, [trackKey, hot])
 
-  // 取回一页后缓冲还不够深就继续取；评论每页 20 条，一屏就能划完。
-  // 跟着整页滚时量哨兵到窗口的距离，否则量面板自己的滚动位置。
   useEffect(() => {
-    if (loading || !hasMore || onlyUp) return
-    if (flow) {
-      const mark = sentinelRef.current
-      if (mark && mark.getBoundingClientRect().top < window.innerHeight + COMMENT_PREFETCH_PX) {
-        void load()
-      }
+    if (!retry || !shown) return
+    const timer = window.setInterval(() => {
+      setTick((n) => n + 1)
+      if (Date.now() < retry.at) return
+      window.clearInterval(timer)
+      void loadPage()
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [retry, shown, trackKey, hot])
+
+  const autoLoad = useEffectEvent(() => {
+    if (!shown || requestState.current !== 'idle' || cursorRef.current === null) return
+    if (onlyUp) {
+      if (visible.length > 0 || scannedRef.current >= 2) return
+      scannedRef.current += 1
+    }
+    void load()
+  })
+
+  useEffect(() => {
+    if (!shown || !hasMore || loading || error || retry) return
+    if (onlyUp) {
+      autoLoad()
       return
     }
-    const box = boxRef.current
-    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < COMMENT_PREFETCH_PX) {
-      void load()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, hasMore, loading, flow, onlyUp])
-
-  const onScroll = (): void => {
-    const box = boxRef.current
-    if (!box || loading || !hasMore) return
-    if (box.scrollHeight - box.scrollTop - box.clientHeight < COMMENT_PREFETCH_PX) void load()
-  }
+    const sentinel = sentinelRef.current
+    if (!sentinel) return
+    const root = flow ? sentinel.closest('[data-scroll-root]') : boxRef.current
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) autoLoad()
+      },
+      { root, rootMargin: `0px 0px ${COMMENT_PREFETCH_PX}px` },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [shown, hasMore, loading, error, retry, onlyUp, flow, items])
 
   const changeReply = (root: string, id: string, reply: Comment | null): void => {
     setReplyChanges((previous) => {
@@ -1476,10 +1452,9 @@ export function CommentsPanel({
       )}
       <div
         ref={boxRef}
-        onScroll={flow ? undefined : onScroll}
         className={flow ? 'pb-6' : 'min-h-0 flex-1 overflow-y-auto px-3 pb-4'}
       >
-        {items.length === 0 && !loading && !error ? (
+        {items.length === 0 && !loading && !error && !retry ? (
           <p className="py-6 text-center text-[12px] text-[var(--text-3)]">
             这条视频还没有评论。
           </p>
@@ -1492,10 +1467,7 @@ export function CommentsPanel({
             </p>
             <button
               type="button"
-              onClick={() => {
-                setRetry(null)
-                void load()
-              }}
+              onClick={() => void load()}
               className="t press mt-2 rounded-[6px] border border-[var(--line)] px-3 py-1 hover:bg-[var(--panel-alt)]"
             >
               立即重试
@@ -1564,10 +1536,10 @@ export function CommentsPanel({
         {!loading && !hasMore && visible.length > 0 ? (
           <p className="py-3 text-center text-[11px] text-[var(--text-3)]">到底了</p>
         ) : null}
-        {flow ? <div ref={sentinelRef} className="h-1" /> : null}
+        <div ref={sentinelRef} className="h-1" />
       </div>
       <DialogModal
-        open={dialog !== null}
+        open={shown && dialog !== null}
         trackKey={trackKey}
         ownerMid={ownerMid}
         root={dialog?.root ?? ''}
@@ -1579,7 +1551,7 @@ export function CommentsPanel({
         onAuthorHide={hideAuthor}
       />
       <AuthorHoverCard
-        hover={authorHover.hover}
+        hover={shown ? authorHover.hover : null}
         card={authorHover.card}
         onHide={authorHover.hide}
         onKeep={authorHover.keep}

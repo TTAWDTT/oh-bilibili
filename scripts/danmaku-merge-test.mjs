@@ -45,4 +45,19 @@ assert.deepEqual(counts(scheduleDanmaku(records, false, 5, life), 11900), [1, 1,
 assert.deepEqual(counts(scheduleDanmaku([line(12000)], true, 2, life), 11900), [])
 assert.deepEqual(withLocalEchoes([line(0), line(0)], [line(0), line(25)]), [line(0), line(0), line(25)])
 assert.deepEqual(withLocalEchoes([line(0)], [line(0), line(0)]), [line(0), line(0)])
+const ownEcho = { ...line(1000, '自发'), own: true }
+assert.deepEqual(
+  withLocalEchoes([line(1000, '自发'), line(1000, '自发'), line(1000, '自发')], [ownEcho, ownEcho]),
+  [ownEcho, ownEcho, line(1000, '自发')],
+)
+const crowdedOwn = scheduleDanmaku(
+  [line(900, '占满1'), line(900, '占满2'), line(900, '占满3'), ownEcho, ownEcho],
+  false,
+  3,
+  life,
+)
+assert.deepEqual(
+  visibleDanmaku(crowdedOwn, 1000, life).filter(({ flight }) => flight.own).map(({ flight }) => [flight.text, flight.lane]),
+  [['自发', 0], ['自发', 1]],
+)
 console.log('danmaku merge ok')

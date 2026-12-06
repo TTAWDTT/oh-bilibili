@@ -96,6 +96,10 @@
   opacity: 1;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .rail-slot { transition: none; }
+}
+
 .kbd {
   display: inline-flex;
   align-items: center;

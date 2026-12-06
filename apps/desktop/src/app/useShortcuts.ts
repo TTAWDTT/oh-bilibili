@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { usePlayerStore } from '../features/player/playerStore'
 import { useDanmakuSettings } from '../features/player/danmakuSettings'
 import { readPlayhead } from '../shared/lib/playhead'
-import { addCurrentBookmark, handleWatchSeekKey, openSubtitleSearch, watchFav } from '../features/watch/watchActions'
+import { addCurrentBookmark, handleWatchSeekKey, isWatchPartSwitching, openSubtitleSearch, watchFav } from '../features/watch/watchActions'
 import {
   SHORTCUT_ACTIONS,
   isSearchShortcut,
@@ -125,12 +125,13 @@ export function useShortcuts(): void {
       switch (action) {
         case 'playPause': {
           event.preventDefault()
-          if (player.snapshot?.track) void player.toggle()
+          if (!isWatchPartSwitching() && player.snapshot?.track) void player.toggle()
           return
         }
         case 'seekBack':
         case 'seekForward': {
           event.preventDefault()
+          if (isWatchPartSwitching()) return
           const step = action === 'seekBack' ? -5000 : 5000
           const hold = action === 'seekForward' && plainKey && !binding.shift && event.code === 'ArrowRight'
           if (!handleWatchSeekKey(step, hold)) seekBy(step)

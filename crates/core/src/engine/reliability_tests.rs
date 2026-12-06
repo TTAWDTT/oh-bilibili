@@ -334,6 +334,26 @@ async fn 较新的观看打开在旧音轨仍准备时接管() {
     assert!(engine.redeem_stream(watch.manifest_url.rsplit('/').next().unwrap()).is_some());
 }
 
+#[test]
+fn 同一视频旧页面的关闭不能取消新页面() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Engine::open(&folder.path().join("library.sqlite")).unwrap();
+    let key = TrackKey::from_provider("BVSame");
+    let old = engine.watch_gate.begin(key.as_opaque(), false, Some("old".into()));
+    old.commit(|| Ok(())).unwrap();
+    *lock(&engine.mode) = crate::wire::PlayMode::Watch;
+
+    let new = engine.watch_gate.begin(key.as_opaque(), true, Some("new".into()));
+    engine.close_watch_session(Some(&key), Some("old"));
+    assert!(new.is_current());
+    new.commit(|| Ok(())).unwrap();
+
+    engine.close_watch_session(Some(&key), Some("old"));
+    assert_eq!(engine.watch_gate.backup_line(&key), Some(true));
+    engine.close_watch_session(Some(&key), Some("new"));
+    assert_eq!(engine.watch_gate.backup_line(&key), None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn 关闭时尚未收到取流响应则丢弃播放提交() {
     let requested = Arc::new(tokio::sync::Notify::new());

@@ -63,7 +63,11 @@ function TrackHeader({ track, quality, loading }: { track: Track; quality: numbe
   )
 }
 
-export function NowPlayingRail({ tab, hideHeader = false }: { tab: RailTab; hideHeader?: boolean }) {
+export function NowPlayingRail({ tab, hideHeader = false, active = true }: {
+  tab: RailTab
+  hideHeader?: boolean
+  active?: boolean
+}) {
   const snapshot = usePlayerStore((state) => state.snapshot)
   const queue = usePlayerStore((state) => state.queue)
   const focusSearch = useAppStore((state) => state.focusSearch)
@@ -102,11 +106,11 @@ export function NowPlayingRail({ tab, hideHeader = false }: { tab: RailTab; hide
         ) : track ? (
           <>
             <div className="min-h-0 flex-1">
-              <LyricsView track={track} />
+              <LyricsView track={track} active={active} />
             </div>
             {snapshot?.local ? null : (
               <div className="shrink-0 overflow-y-auto" style={{ maxHeight: '46%' }}>
-                <RelatedList trackKey={track.key} />
+                <RelatedList trackKey={track.key} active={active} />
               </div>
             )}
           </>

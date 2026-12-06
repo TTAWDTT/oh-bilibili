@@ -51,7 +51,7 @@ function ActiveLine({ line, nextAt, pausedAt }: { line: LyricLine; nextAt: numbe
 
 const EMPTY_TIMES: number[] = []
 
-export function LyricsView({ track }: { track: Track | null }) {
+export function LyricsView({ track, active: visible }: { track: Track | null; active: boolean }) {
   const seek = usePlayerStore((state) => state.seek)
   const focusSearch = useAppStore((state) => state.focusSearch)
   const toggleRail = useAppStore((state) => state.toggleRail)
@@ -63,17 +63,26 @@ export function LyricsView({ track }: { track: Track | null }) {
   const lineRefs = useRef<Array<HTMLDivElement | null>>([])
   const [following, setFollowing] = useState(true)
   const resumeTimer = useRef(0)
-  const pausedAt = usePlayerStore(state => state.snapshot?.phase === 'playing' ? null : state.snapshot?.position_ms ?? 0)
+  const loadedTarget = useRef<string | null>(null)
+  const snapshotPausedAt = usePlayerStore(state => state.snapshot?.phase === 'playing' ? null : state.snapshot?.position_ms ?? 0)
+  const frozenAt = useMemo(() => (visible ? null : readPlayhead()), [visible])
+  const pausedAt = visible ? snapshotPausedAt : frozenAt
   const key = track?.key ?? null
   const cid = usePlayerStore((state) => state.snapshot?.page?.cid)
 
   useEffect(() => {
+    if (!visible) return
     if (!key) {
+      loadedTarget.current = null
       setDoc(null)
       setLoading(false)
+      setFailed(null)
       return
     }
+    const target = `${key}:${cid ?? ''}:${nonce}`
+    if (loadedTarget.current === target) return
     let cancelled = false
+    loadedTarget.current = null
     setLoading(true)
     setDoc(null)
     setFailed(null)
@@ -90,14 +99,17 @@ export function LyricsView({ track }: { track: Track | null }) {
         if (cancelled) return
         setLoading(false)
         if (state === 'ok' && next) {
+          loadedTarget.current = target
           setDoc(next)
           return
         }
+        loadedTarget.current = state === 'timeout' ? null : target
         setDoc(null)
         if (state === 'timeout') setFailed('歌词加载超时')
       })
       .catch((cause: unknown) => {
         if (cancelled) return
+        loadedTarget.current = null
         setLoading(false)
         setDoc(null)
         setFailed(toWireError(cause).message)
@@ -106,7 +118,7 @@ export function LyricsView({ track }: { track: Track | null }) {
     return () => {
       cancelled = true
     }
-  }, [key, cid, nonce])
+  }, [key, cid, nonce, visible])
 
   const lineTimes = useMemo(() => doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc])
   const active = useSmoothIndex(lineTimes, pausedAt)
@@ -118,7 +130,7 @@ export function LyricsView({ track }: { track: Track | null }) {
 
   useEffect(() => {
     const scroller = scrollerRef.current
-    if (!scroller || !following) return
+    if (!visible || !scroller || !following) return
     let frame = 0
     // 量在帧回调里做：既不与 React 提交同帧布局，也能合并 ResizeObserver 的连续触发。
     const recalc = (): void => {
@@ -136,7 +148,7 @@ export function LyricsView({ track }: { track: Track | null }) {
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [active, doc, following])
+  }, [active, doc, following, visible])
 
   if (loading) return <BiliLoader compact label="正在取歌词…" />
 

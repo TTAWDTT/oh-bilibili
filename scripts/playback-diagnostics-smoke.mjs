@@ -135,7 +135,12 @@ export async function checkDiagnostics(page, web, wait, check) {
     const detail = ${opens}.at(-1).detail
     return detail.page === 2 && detail.at === 45000 && !detail.paused && detail.backup && detail.refresh && detail.continueAudio
   })()`))
-  await page.evaluate("document.querySelector('[data-watch-player] video').dispatchEvent(new Event('loadeddata'))")
+  await page.evaluate(`(() => {
+    const video = document.querySelector('[data-watch-player] video')
+    Object.defineProperty(video, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA })
+    video.currentTime = window.loadStartTime
+    video.dispatchEvent(new Event('loadeddata'))
+  })()`)
   await wait(`${panel}.textContent.includes('画面首帧')`)
   const beforeSeek = await page.evaluate('window.__ohBilibiliWatch.state().lastSeek')
   await page.evaluate(`document.querySelector('[data-watch-player] [aria-label="播放进度"]')
