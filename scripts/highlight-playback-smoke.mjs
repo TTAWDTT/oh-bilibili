@@ -106,6 +106,22 @@ export async function checkHighlightPlayback(page, web, wait, check) {
     console.log(JSON.stringify({ stoppedAt, sought }))
     check('收到系统定位快照后，停止态画面和进度条同步到 0:06', stoppedAt > 14.9 && sought.paused && sought.button === '播放')
 
+    await page.evaluate(`(async () => {
+      const { emit } = await import('/src/shared/lib/mockEngine.ts')
+      const { playerSeek } = await import('/src/shared/lib/ipc.ts')
+      emit({ type: 'state', snapshot: await playerSeek(6600) })
+    })()`)
+    await wait(`${ready} && Math.abs(${video}.currentTime - 6.6) < 0.05`)
+    await page.evaluate(`(async () => {
+      const { emit } = await import('/src/shared/lib/mockEngine.ts')
+      const { playerSeek } = await import('/src/shared/lib/ipc.ts')
+      emit({ type: 'state', snapshot: await playerSeek(6400) })
+    })()`)
+    await wait(`${timeline}?.getAttribute('aria-valuetext')?.startsWith('0:06 /')`)
+    await wait(`${ready} && Math.abs(${video}.currentTime - 6.4) < 0.05`)
+    const fineSought = await page.evaluate(clock)
+    check('停止态收到 200 毫秒系统定位后画面同步到 6.4 秒', fineSought.paused && Math.abs(fineSought.time - 6.4) < 0.05)
+
     await page.evaluate("import('/src/features/watch/highlightStore.ts').then(api => api.removeHighlight('highlight-clock'))")
   } finally {
     server.closeAllConnections()

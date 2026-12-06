@@ -674,7 +674,7 @@ export function WatchPlayer({
         if (!v.paused) v.pause()
         if (sameTrack && snap?.phase === 'stopped' && pendingSeek.current === null && !v.seeking) {
           const target = Math.min(snap.position_ms / 1000, v.duration)
-          if (Math.abs(v.currentTime - target) > 0.25) v.currentTime = target
+          if (Math.abs(v.currentTime - target) > 0.02) v.currentTime = target
         }
         return
       }

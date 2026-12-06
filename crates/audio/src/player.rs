@@ -621,18 +621,21 @@ impl PreparedAudio {
     pub fn open(media: Media, position_ms: u64) -> Result<Self, AudioError> {
         let (source, cancelled) = DecodeSource::wrap(media);
         let mut session = open_decoder(source, false)?;
-        let first = if position_ms == 0 {
-            session.first_pcm()?
+        let (first, out_of_range) = if position_ms == 0 {
+            (session.first_pcm()?, false)
         } else {
             match session.seek(position_ms) {
-                Ok(_) => session.first_pcm()?,
-                Err(AudioError::SeekOutOfRange(_)) => None,
+                Ok(_) => (
+                    session.first_pcm()?,
+                    session.duration_ms > 0 && position_ms >= session.duration_ms,
+                ),
+                Err(AudioError::SeekOutOfRange(_)) => (None, true),
                 Err(error) => return Err(error),
             }
         };
         let (first, position_ms) = match first {
             Some(first) => (first, position_ms),
-            None if position_ms > 0 => {
+            None if out_of_range => {
                 session.seek(0)?;
                 (session.first_pcm()?.ok_or(AudioError::NoTrack)?, 0)
             }
@@ -1434,6 +1437,14 @@ mod output_tests {
         ));
         for bytes in [empty.as_slice(), b"", b"not audio"] {
             assert!(PreparedAudio::open(Media::new(Cursor::new(bytes)), 5000).is_err());
+        }
+        let mut corrupted = include_bytes!("../../core/tests/fixtures/local-playback.m4a").to_vec();
+        corrupted[7000..].fill(0);
+        for requested in [3000, 3900] {
+            assert!(matches!(
+                PreparedAudio::open(Media::new(Cursor::new(corrupted.clone())), requested),
+                Err(AudioError::NoTrack)
+            ));
         }
     }
 
