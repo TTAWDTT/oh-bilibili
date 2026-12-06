@@ -24,10 +24,10 @@
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
-  --color-ink: #f6f7f8;
-  --color-ink-raised: #ffffff;
-  --color-hairline: #e3e5e7;
-  --color-muted: #9499a0;
+  --color-ink: var(--canvas);
+  --color-ink-raised: var(--panel);
+  --color-hairline: var(--line);
+  --color-muted: var(--text-3);
   --font-sans: "LXGW WenKai", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-display: var(--font-sans);
   --font-mono: var(--font-sans);
@@ -36,45 +36,50 @@
 :root {
   color-scheme: light;
 
-  /* 面板与分隔 */
+  --canvas: #f6f7f8;
   --panel: #ffffff;
-  --panel-alt: #ffffff;
+  --panel-alt: var(--panel);
   --panel-raised: #f1f2f3;
-  --panel-hover: #f1f2f3;
-  --hover: #f1f2f3;
+  --panel-hover: #eceef0;
+  --hover: var(--panel-hover);
   --line: #e3e5e7;
 
-  /* 文本三级 */
   --text-1: #18191c;
-  --text-2: #61666d;
-  --text-3: #697079;
+  --text-2: #555b63;
+  --text-3: #626871;
 
-  /* 唯一的强调色：只用于焦点、进度、激活态 */
-  --accent: #00aeec;
-  --accent-soft: rgb(0 174 236 / 0.14);
-  --accent-strong: #007a9f;
-  --accent-strong-hover: #006e92;
+  --accent: var(--accent-strong);
+  --accent-soft: rgb(0 122 159 / 0.1);
+  --accent-strong: #006e91;
+  --accent-strong-hover: #005e7c;
+  --accent-ink: var(--accent-strong);
+  --accent-fill: #007a9f;
+  --accent-fill-hover: #006e91;
+  --accent-on-fill: #ffffff;
+  --status-on-fill: var(--accent-on-fill);
 
-  /* 语义色：成功、失败、警告、金币。三处状态色原本各写各的 hex，
-     深色主题留下过一版霓虹绿，现在统一在这里。 */
-  --ok: #1a9e57;
-  --danger: #e23a5e;
-  --warn: #c97a17;
-  --coin: #ffc46b;
+  --ok: #176e44;
+  --danger: #ae2b51;
+  --warn: #875316;
+  --coin: #875300;
+  --vip: #a73b67;
 
-  /* B 站网页端 CSS 里的真实中性色阶（--Ga0..--Ga10）。
-     之前这些是我按感觉调的，现在直接用它线上的值。 */
-  --ga0: #f6f7f8;
-  --ga1: #f1f2f3;
-  --ga2: #e3e5e7;
+  --ga0: var(--canvas);
+  --ga1: var(--panel-raised);
+  --ga2: var(--line);
   --ga3: #c9ccd0;
   --ga4: #aeb3b9;
   --ga5: #9499a0;
   --ga6: #797f87;
-  --ga7: #61666d;
+  --ga7: var(--text-2);
   --ga8: #484c53;
   --ga9: #2f3238;
-  --ga10: #18191c;
+  --ga10: var(--text-1);
+
+  --shadow-panel: 0 2px 8px rgb(24 25 28 / 0.08);
+  --shadow-popover: 0 8px 24px rgb(24 25 28 / 0.16);
+  --backdrop: rgb(19 23 28 / 0.38);
+  --scrollbar-thumb: #aeb3b9;
 
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -82,7 +87,47 @@
   --dur: 200ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --rail-w: 320px;
-  --focus-ring: var(--accent-strong);
+  --focus-ring: var(--accent-ink);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --canvas: #141619;
+  --panel: #1b1e23;
+  --panel-alt: #20242a;
+  --panel-raised: #242830;
+  --panel-hover: #2c313b;
+  --line: #2f3540;
+
+  --text-1: #eef1f4;
+  --text-2: #a6aeb8;
+  --text-3: #929caa;
+
+  --accent-soft: rgb(73 196 245 / 0.13);
+  --accent-strong: #49c4f5;
+  --accent-strong-hover: #87d9fa;
+  --accent-fill: #26b7ee;
+  --accent-fill-hover: #63ccf5;
+  --accent-on-fill: #0d1419;
+
+  --ok: #76d7a2;
+  --danger: #ff91ac;
+  --warn: #ebba78;
+  --coin: #efbe6d;
+  --vip: #f1a3c7;
+
+  --ga3: #424a57;
+  --ga4: #56606e;
+  --ga5: #6a7482;
+  --ga6: #818c9a;
+  --ga8: #bac2ce;
+  --ga9: #d7dde4;
+
+  --shadow-panel: 0 2px 8px rgb(0 0 0 / 0.23);
+  --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.5);
+  --backdrop: rgb(0 0 0 / 0.62);
+  --scrollbar-thumb: #56606e;
 }
 
 html,

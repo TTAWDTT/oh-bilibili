@@ -214,7 +214,7 @@ function DanmakuComposer({
         onClick={onSend}
         disabled={!value.trim() || sending}
         aria-label="发送"
-        className="t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-[var(--accent)] text-white disabled:opacity-40"
+        className="t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-[var(--accent-fill)] text-[var(--accent-on-fill)] disabled:opacity-40"
       >
         发送
       </button>
@@ -1602,7 +1602,7 @@ export function WatchPlayer({
             <button
               type="button"
               onClick={onReplay}
-              className="t press flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-[13px] text-white hover:opacity-90"
+              className="t press flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-fill)] px-4 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
             >
               <Icon name="refresh" size={15} />
               重播

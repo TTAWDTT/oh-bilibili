@@ -217,7 +217,7 @@ function DynamicVideo({
           onClick={later}
           aria-label="稍后再看"
           title="稍后再看"
-          className="t pointer-events-auto absolute bottom-1.5 right-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-[3px] bg-black/65 text-white opacity-0 transition-opacity duration-150 hover:bg-[var(--accent)] focus-visible:opacity-100 group-hover/video:opacity-100"
+          className="t pointer-events-auto absolute bottom-1.5 right-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-[3px] bg-black/75 text-white opacity-0 transition-opacity duration-150 hover:bg-[var(--accent-fill)] hover:text-[var(--accent-on-fill)] focus-visible:opacity-100 group-hover/video:opacity-100"
         >
           <Icon name="watchLater" size={12} />
         </button>
@@ -286,7 +286,7 @@ function DynamicLive({ item, onOpen }: { item: ipc.DynamicItem; onOpen: OpenDyna
         style={{ aspectRatio: '16 / 10' }}
       >
         <Cover cover={item.cover} title={item.title} width={168} className="h-full w-full" />
-        <span className="absolute left-1 top-1 rounded-[2px] bg-[var(--accent)] px-1 text-[10px] font-medium leading-[15px] text-white">
+        <span className="absolute left-1 top-1 rounded-[2px] bg-[var(--accent-fill)] px-1 text-[10px] font-medium leading-[15px] text-[var(--accent-on-fill)]">
           LIVE <Icon name="external" size={10} className="inline" />
         </span>
       </span>
@@ -554,7 +554,7 @@ function DynamicCard({
             {item.official != null ? (
               <span
                 title={item.official === 1 ? '机构认证' : '个人认证'}
-                className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white"
+                className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full bg-[var(--accent-fill)] text-[var(--accent-on-fill)]"
               >
                 <Icon name="check" size={9} />
               </span>
@@ -821,7 +821,7 @@ function DynamicFeed({ account }: { account: number | null }) {
         {user.special ? (
           <span
             title="特别关注"
-            className="absolute -right-0.5 -top-0.5 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-[var(--panel)] text-[#ffb027]"
+            className="absolute -right-0.5 -top-0.5 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-[var(--panel)] text-[var(--warn)]"
           >
             <Icon name="star" size={11} />
           </span>

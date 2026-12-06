@@ -47,7 +47,7 @@ export function EmptyState({ icon, mascot, title, detail, action, compact = fals
             alt=""
             aria-hidden
             draggable={false}
-            className="h-[26px] w-[26px] shrink-0 select-none object-contain mix-blend-multiply"
+            className="h-[26px] w-[26px] shrink-0 select-none object-contain"
           />
         ) : null}
         {title}
@@ -59,7 +59,7 @@ export function EmptyState({ icon, mascot, title, detail, action, compact = fals
         <button
           type="button"
           onClick={action.onClick}
-          className="t press mt-5 h-8 rounded-[4px] bg-[var(--accent)] px-4 text-[14px] text-white hover:opacity-90"
+          className="t press mt-5 h-8 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
         >
           {action.label}
         </button>

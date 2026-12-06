@@ -27,7 +27,7 @@ function LiveFeature({ room, hero }: { room: ipc.LiveRoom; hero: boolean }) {
         style={{ aspectRatio: '16 / 9' }}
       >
         <Cover cover={room.cover} title={room.title} className="h-full w-full" />
-        <span className="absolute left-2 top-2 flex items-center gap-1 rounded-[3px] bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-medium leading-[16px] text-white">
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1.5 py-0.5 text-[11px] font-medium leading-[16px] text-[var(--accent-on-fill)]">
           <span className="bili-live-dot" aria-hidden />
           LIVE
         </span>
@@ -133,7 +133,7 @@ export function LiveView() {
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <PageTitle flush>直播</PageTitle>
-            <span className="flex items-center gap-1 rounded-[3px] bg-[var(--accent)] px-1.5 text-[11px] leading-[17px] text-white">
+            <span className="flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1.5 text-[11px] leading-[17px] text-[var(--accent-on-fill)]">
               <span className="bili-live-dot" aria-hidden />
               LIVE
             </span>
@@ -187,7 +187,7 @@ export function LiveView() {
             <span className="relative block overflow-hidden rounded-[6px] bg-[var(--ga1)]" style={{ aspectRatio: '16 / 10' }}>
               <Cover cover={room.cover} title={room.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
               <span className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-[linear-gradient(180deg,transparent,rgba(0,0,0,0.62))]" />
-              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-[var(--accent)] px-1 text-[10px] leading-[16px] text-white">
+              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1 text-[10px] leading-[16px] text-[var(--accent-on-fill)]">
                 <span className="bili-live-dot" aria-hidden />
                 LIVE
               </span>

@@ -32,8 +32,7 @@
 
 * {
   scrollbar-width: thin;
-  /* 滚动条也吃主题色：白色滑块在浅色底上等于没有滚动条。 */
-  scrollbar-color: var(--line) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 ::-webkit-scrollbar {
@@ -42,7 +41,7 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background: var(--scrollbar-thumb);
   background-clip: content-box;
   border: 2px solid transparent;
   border-radius: 999px;
@@ -373,7 +372,7 @@
   width: 5px;
   height: 5px;
   border-radius: 9999px;
-  background: #fff;
+  background: currentColor;
   animation: bili-live-pulse 1.6s ease-in-out infinite;
 }
 
@@ -395,6 +394,11 @@
     height: 52px;
     margin-block: -9px;
     background-image: url('/assets/illustrations/precious-editing-desk.webp');
+  }
+
+  [data-theme="dark"] .precious-editing-desk,
+  [data-theme="dark"] .messages-header-content::after {
+    opacity: 0.78;
   }
 
   .messages-header-content {
@@ -433,11 +437,6 @@
   /* 走完播放器宽度 + 自身宽度就完全出画面。用 100vw 的话，播放器比窗口窄时
      后半段在画面外空跑，同一速度下露脸时间被砍掉一截。 */
   to { transform: translateX(calc(-1 * var(--dm-travel, 100vw) - 100%)); }
-}
-
-/* 主题色只有一种：B 站蓝。旧的双主色（22 娘蓝 + 33 娘粉）已退役，全站强调一律蓝色。 */
-:root {
-  --bili-blue: #00aeec;
 }
 
 /* ── 灵动感 ─────────────────────────────────────────
@@ -625,7 +624,9 @@
   --dm-surface: var(--panel);
   --dm-fill: var(--panel-raised);
   --dm-line: var(--line);
-  --dm-hover: var(--ga2);
+  --dm-hover: var(--hover);
+  --dm-toggle-track: var(--ga6);
+  --dm-toggle-thumb: var(--panel);
   position: fixed;
   inset: 0;
   z-index: 70;
@@ -638,6 +639,8 @@
   --dm-fill: rgb(255 255 255 / 10%);
   --dm-line: rgb(255 255 255 / 16%);
   --dm-hover: rgb(255 255 255 / 26%);
+  --dm-toggle-track: #777e8a;
+  --dm-toggle-thumb: #fff;
   --range-track: #fff;
   --range-thumb: #fff;
 }
@@ -647,6 +650,7 @@
   color: var(--dm-text);
   background: var(--dm-surface);
   border-color: var(--dm-line);
+  box-shadow: var(--shadow-popover);
   overscroll-behavior: contain;
 }
 .danmaku-settings-panel {
@@ -678,7 +682,7 @@
   line-height: 1;
 }
 .danmaku-setting-choice:hover { background: var(--dm-hover); }
-.danmaku-setting-choice[aria-pressed="true"] { background: var(--accent); color: white; }
+.danmaku-setting-choice[aria-pressed="true"] { background: var(--accent-fill); color: var(--accent-on-fill); }
 
 .bili-tri-btn {
   user-select: none;
@@ -867,11 +871,11 @@
 }
 .highlight-preview .time-mark {
   color: white;
-  background: var(--text-1);
+  background: #24272d;
 }
 .time-mark[aria-current="time"], button:active .time-mark {
-  color: var(--panel);
-  background: var(--accent-strong);
+  color: var(--accent-on-fill);
+  background: var(--accent-fill);
 }
 
 .bili-marquee {
@@ -1247,7 +1251,7 @@ select:focus-visible {
   border-radius: 6px;
   background: var(--panel);
   color: var(--text-1);
-  box-shadow: 0 4px 16px rgb(0 0 0 / .14);
+  box-shadow: var(--shadow-popover);
   font-size: 13px;
 }
 .choice-menu [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }

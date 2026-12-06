@@ -26,7 +26,7 @@ export function WatchLaterGroupPicker({ groups, onMove, onClose }: {
           onChange={(event) => setName(event.target.value)}
           className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-3 py-2 text-[14px]" />
         <button type="submit" disabled={!name.trim()}
-          className="rounded bg-[var(--accent)] px-3 py-1 text-[13px] text-white disabled:opacity-40">保存</button>
+          className="rounded bg-[var(--accent-fill)] px-3 py-1 text-[13px] text-[var(--accent-on-fill)] disabled:opacity-40">保存</button>
       </form>
     </Modal>
   )

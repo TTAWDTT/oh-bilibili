@@ -66,7 +66,7 @@ function SourceRow({
         ) : null}
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="shrink-0 rounded-[3px] bg-[color-mix(in_oklab,var(--accent)_10%,white)] px-1.5 text-[11px] leading-[18px] text-[var(--accent)]">
+            <span className="shrink-0 rounded-[3px] bg-[var(--accent-soft)] px-1.5 text-[11px] leading-[18px] text-[var(--accent-strong)]">
               {entry.relations.join('、')}
             </span>
             <button

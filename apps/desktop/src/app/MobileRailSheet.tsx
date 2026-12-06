@@ -60,11 +60,11 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
         aria-label="关闭"
         tabIndex={-1}
         onClick={closeRail}
-        className="absolute inset-0 cursor-default bg-black/35 backdrop-blur-[2px]"
+        className="absolute inset-0 cursor-default bg-[var(--backdrop)] backdrop-blur-[2px]"
       />
       <div
         ref={panel}
-        className="absolute inset-x-0 bottom-0 top-[10%] flex flex-col overflow-hidden rounded-t-[14px] border-t border-[var(--line)] bg-[var(--panel)] shadow-[0_-12px_40px_-20px_rgba(0,0,0,0.4)]"
+        className="absolute inset-x-0 bottom-0 top-[10%] flex flex-col overflow-hidden rounded-t-[14px] border-t border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)]"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-hairline px-3 py-2">
           <span aria-hidden className="h-1 w-9 rounded-full bg-[var(--line)]" />

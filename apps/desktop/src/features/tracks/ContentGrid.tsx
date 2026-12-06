@@ -37,7 +37,7 @@ function rankTone(rank: number): string {
   if (rank === 1) return '#f25d8e'
   if (rank === 2) return '#ff8f3f'
   if (rank === 3) return '#f6c34a'
-  return 'rgba(0,0,0,0.6)'
+  return 'rgb(0 0 0 / 0.78)'
 }
 
 /** 搜索结果标题高亮：按字面切段，命中片段用 B 站搜索页那个粉，默认的 mark 黄底去掉。 */
@@ -179,8 +179,8 @@ const TrackCard = memo(function TrackCard({
           <Cover cover={track.cover} title={track.title} width={260} className="bili-card-cover h-full w-full" />
           {ranked ? (
             <span
-              className="absolute left-1 top-1 flex h-6 min-w-6 items-center justify-center rounded-[4px] px-1 text-[13px] font-semibold text-white"
-              style={{ background: rankTone(index + 1) }}
+              className="absolute left-1 top-1 flex h-6 min-w-6 items-center justify-center rounded-[4px] px-1 text-[13px] font-semibold"
+              style={{ background: rankTone(index + 1), color: index < 3 ? '#0d1419' : 'white' }}
             >
               {index + 1}
             </span>
@@ -192,7 +192,7 @@ const TrackCard = memo(function TrackCard({
             /* B 站分区角标：左上角的粉色小贴纸，右下角带一道折角。
                用一个伪元素画折角，不额外塞 DOM，长列表上也只剩一层。 */
             <span
-              className="bili-part-tag absolute left-0 top-0 max-w-[calc(100%-1.5rem)] truncate rounded-tl-[8px] rounded-br-[6px] px-1.5 text-[10px] leading-[17px] text-white"
+              className="bili-part-tag absolute left-0 top-0 max-w-[calc(100%-1.5rem)] truncate rounded-tl-[8px] rounded-br-[6px] px-1.5 text-[10px] leading-[17px] text-[#0d1419]"
               style={{ background: partColor(track.tname) }}
             >
               {track.tname}
@@ -238,7 +238,7 @@ const TrackCard = memo(function TrackCard({
             </span>
           </span>
           <span className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition-opacity duration-150 group-hover:bg-black/20 group-hover:opacity-100">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent)] text-white">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-fill)] text-[var(--accent-on-fill)]">
               <Icon name="play" size={18} />
             </span>
           </span>
@@ -281,7 +281,7 @@ const TrackCard = memo(function TrackCard({
           <button
             type="button"
             onClick={() => onConfirmCoin(track)}
-            className="rounded-[3px] bg-[var(--accent)] px-2 text-white"
+            className="rounded-[3px] bg-[var(--accent-fill)] px-2 text-[var(--accent-on-fill)]"
           >
             投
           </button>

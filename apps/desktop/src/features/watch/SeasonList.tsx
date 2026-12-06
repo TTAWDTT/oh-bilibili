@@ -205,7 +205,7 @@ function SeasonFollowButton({ season, followKey }: { season: SeasonView; followK
       <Icon name={following ? 'bookmarkFilled' : 'bookmark'} size={11} />
       {following ? '已追更' : '追更'}
       {summary && summary.new_count > 0 ? (
-        <span className="num rounded-full bg-[var(--accent)] px-1 text-[10px] leading-4 text-white">
+        <span className="num rounded-full bg-[var(--accent-fill)] px-1 text-[10px] leading-4 text-[var(--accent-on-fill)]">
           {summary.new_count}
         </span>
       ) : null}

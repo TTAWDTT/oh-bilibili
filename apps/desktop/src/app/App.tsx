@@ -318,7 +318,7 @@ export default function App() {
       {/* 键盘用户跳过导航直达内容；不聚焦时不可见 */}
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[4px] focus:bg-[var(--accent)] focus:px-3 focus:py-1.5 focus:text-[13px] focus:text-white"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[4px] focus:bg-[var(--accent-fill)] focus:px-3 focus:py-1.5 focus:text-[13px] focus:text-[var(--accent-on-fill)]"
       >
         跳到主要内容
       </a>

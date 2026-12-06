@@ -139,7 +139,7 @@ function PlaylistCard({ playlist, revision }: { playlist: Playlist; revision: nu
         title={tracks && tracks.length > 0 ? '播放全部' : '歌单里还没有可播放的曲目'}
         disabled={!tracks || tracks.length === 0}
         onClick={() => void playPlaylist()}
-        className="bili-playlist-play bili-press absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-[0_2px_10px_rgba(0,0,0,0.25)] disabled:cursor-default disabled:opacity-35"
+        className="bili-playlist-play bili-press absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-fill)] text-[var(--accent-on-fill)] shadow-[0_2px_10px_rgba(0,0,0,0.25)] disabled:cursor-default disabled:opacity-35"
       >
         <Icon name="play" size={16} />
       </button>

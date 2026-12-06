@@ -92,7 +92,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
         aria-label="关闭遮罩"
         tabIndex={-1}
         onClick={onClose}
-        className="t absolute inset-0 cursor-default bg-black/35 backdrop-blur-[3px]"
+        className="t absolute inset-0 cursor-default bg-[var(--backdrop)] backdrop-blur-[3px]"
       />
       <div
         ref={panelRef}
@@ -101,7 +101,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
         aria-modal="true"
         aria-label={title}
         /* 窗口矮的时候整块要能压缩：内容在 body 里滚，标题与关闭键始终留在视口内。 */
-        className={`modal-panel relative flex max-h-[calc(100vh-3rem)] w-full flex-col ${width} rounded-[10px] border border-[var(--line)] bg-[var(--panel)] shadow-[0_18px_50px_-16px_rgba(0,0,0,0.35)]`}
+        className={`modal-panel relative flex max-h-[calc(100vh-3rem)] w-full flex-col ${width} rounded-[10px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)]`}
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-hairline px-3 py-5">
           <div>

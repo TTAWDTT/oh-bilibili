@@ -77,7 +77,7 @@ export function DanmakuComposer({
         disabled={!trackKey || text.trim().length === 0 || busy}
         aria-label="发送"
         title="发送"
-        className="t press flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-[var(--accent)] text-white disabled:opacity-40"
+        className="t press flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-[var(--accent-fill)] text-[var(--accent-on-fill)] disabled:opacity-40"
       >
         <Icon name="send" size={13} />
       </button>

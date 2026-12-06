@@ -13,6 +13,7 @@ import { preloadOptions, usePreloadSettings, isPreloadPolicy } from '../watch/ne
 import { MouseShortcutSettings } from './MouseShortcutSettings'
 import { useAutoplay } from '../watch/autoplay'
 import { useDanmakuSettings } from '../player/danmakuSettings'
+import { saveThemePreference, themeOptions, useThemePreference, type ThemePreference } from '../../shared/lib/theme'
 
 /**
  * 设置分组卡片。
@@ -22,7 +23,7 @@ import { useDanmakuSettings } from '../player/danmakuSettings'
  */
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-5 py-4 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+    <section className="rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-5 py-4 shadow-[var(--shadow-panel)]">
       <h2 className="text-[14px] font-medium text-[var(--text-1)]">{title}</h2>
       <div className="mt-3">{children}</div>
     </section>
@@ -50,16 +51,51 @@ function SwitchRow({
       <span className="text-[13.5px] text-[var(--text-1)]">{label}</span>
       <span
         className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
-          on ? 'bg-[var(--accent)]' : 'bg-[var(--ga2)]'
+          on ? 'bg-[var(--accent-fill)]' : 'bg-[var(--ga6)]'
         }`}
       >
         <span
-          className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${
-            on ? 'translate-x-3.5' : 'translate-x-0.5'
+          className={`absolute top-0.5 h-3 w-3 rounded-full shadow-sm transition-transform ${
+            on ? 'translate-x-3.5 bg-[var(--accent-on-fill)]' : 'translate-x-0.5 bg-[var(--panel)]'
           }`}
         />
       </span>
     </button>
+  )
+}
+
+function AppearanceSettings() {
+  const preference = useThemePreference((state) => state.preference)
+  const [saving, setSaving] = useState(false)
+
+  async function chooseTheme(mode: ThemePreference) {
+    setSaving(true)
+    try {
+      const next = await ipc.themePreference(mode)
+      if (isTauri) saveThemePreference(next)
+    } catch (cause) {
+      toastFailure('保存主题', cause)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Section title="外观">
+      <fieldset aria-label="主题" role="radiogroup" aria-busy={saving}
+        className="inline-flex max-w-full gap-1 rounded-[6px] border border-[var(--line)] bg-[var(--panel-raised)] p-1">
+        {themeOptions.map(({ value, label }) => (
+          <label key={value} className="relative">
+            <input className="peer sr-only" type="radio" name="theme" value={value}
+              checked={preference === value} aria-disabled={saving}
+              onChange={() => { if (!saving) void chooseTheme(value) }} />
+            <span className="t block cursor-pointer whitespace-nowrap rounded-[4px] px-3 py-1 text-[13px] text-[var(--text-2)] hover:bg-[var(--hover)] peer-checked:bg-[var(--accent-fill)] peer-checked:text-[var(--accent-on-fill)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-ring)]">
+              {label}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+    </Section>
   )
 }
 
@@ -100,6 +136,8 @@ export function SettingsView() {
       <div className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-12 pt-2 md:px-8">
         <div className="flex max-w-[820px] flex-col gap-3 py-4">
           <PageTitle>设置</PageTitle>
+
+          <AppearanceSettings />
 
           <Section title="播放">
             <div className="divide-y divide-[var(--color-hairline)]">

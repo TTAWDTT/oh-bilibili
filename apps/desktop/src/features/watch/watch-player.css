@@ -44,6 +44,8 @@
   --volume-edge: rgb(255 255 255 / 16%);
   --volume-rail: #73767c;
   --volume-label: #f6f7f8;
+  --volume-thumb: #fff;
+  --accent: #8bddff;
 }
 .watch-chapter-space { container-type: inline-size; }
 .watch-chapter-space > span { display: none; }

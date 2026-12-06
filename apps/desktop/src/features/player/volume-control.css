@@ -13,7 +13,7 @@
   border-radius: 8px;
   background: var(--volume-surface, var(--panel));
   color: var(--volume-label, var(--text-1));
-  box-shadow: 0 3px 12px rgb(0 0 0 / 16%);
+  box-shadow: var(--shadow-panel);
   opacity: 0;
   visibility: hidden;
   /* 给鼠标留一点斜向移入滑杆的时间。 */
@@ -41,7 +41,7 @@
 
 .volume-compact [data-slider-thumb] {
   opacity: 1;
-  border: 1px solid rgb(0 0 0 / 18%);
+  border: 1px solid var(--text-3);
   box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
 }
 
@@ -62,7 +62,7 @@
   height: 12px;
   opacity: 1;
   border: 1px solid color-mix(in srgb, var(--accent) 48%, var(--line));
-  background: #fff;
+  background: var(--volume-thumb, var(--panel));
   box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
 }
 .media-volume [role="slider"]:focus-visible { outline: 2px solid var(--media-focus, var(--focus-ring)); outline-offset: 1px; }

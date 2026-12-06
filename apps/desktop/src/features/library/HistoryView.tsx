@@ -293,7 +293,7 @@ export function HistoryView() {
             <button
               type="button"
               onClick={() => void clearAll()}
-              className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1 text-[13px] text-white hover:opacity-90"
+              className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
             >
               清空
             </button>

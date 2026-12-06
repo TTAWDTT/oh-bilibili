@@ -96,7 +96,7 @@ function SearchSuggest({ query, local, onScope, onPick }: { query: string; local
       <div
         data-search-suggest-panel
         onKeyDown={moveInPanel}
-        className="bili-suggest absolute left-0 right-0 top-[calc(100%+6px)] z-30 max-h-[min(360px,calc(100vh-80px))] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-2 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.25)]"
+        className="bili-suggest absolute left-0 right-0 top-[calc(100%+6px)] z-30 max-h-[min(360px,calc(100vh-80px))] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-2 shadow-[var(--shadow-popover)]"
       >
         <button
           type="button"
@@ -134,7 +134,7 @@ function SearchSuggest({ query, local, onScope, onPick }: { query: string; local
     <div
       data-search-suggest-panel
       onKeyDown={moveInPanel}
-      className="bili-suggest absolute left-0 right-0 top-[calc(100%+6px)] z-30 max-h-[min(360px,calc(100vh-80px))] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-2 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.25)]"
+      className="bili-suggest absolute left-0 right-0 top-[calc(100%+6px)] z-30 max-h-[min(360px,calc(100vh-80px))] overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--panel)] py-2 shadow-[var(--shadow-popover)]"
     >
       {scopeButton}
       {!local && history.length > 0 ? (
@@ -454,7 +454,7 @@ export function TitleBar() {
             className={[
               'bili-press flex h-7 shrink-0 items-center rounded-[6px] px-3 text-[13px]',
               focused || text.trim()
-                ? 'bg-[var(--accent-strong)] font-medium text-white hover:bg-[var(--accent-strong-hover)]'
+                ? 'bg-[var(--accent-fill)] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]'
                 : 'text-[var(--text-2)] hover:bg-[var(--ga2)] hover:text-[var(--text-1)]',
             ].join(' ')}
           >
@@ -480,7 +480,7 @@ export function TitleBar() {
         >
           <Icon name="msgEnvelope" size={20} />
           {unread && unread.total > 0 ? (
-            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--danger)] px-1 text-[10px] leading-4 text-white">
+            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--danger)] px-1 text-[10px] leading-4 text-[var(--status-on-fill)]">
               {unread.total > 99 ? '99+' : unread.total}
             </span>
           ) : null}
@@ -513,7 +513,7 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => setAuthOpen(true)}
-            className="bili-press flex h-7 items-center rounded-[6px] bg-[var(--accent-strong)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-strong-hover)]"
+            className="bili-press flex h-7 items-center rounded-[6px] bg-[var(--accent-fill)] px-3 text-[13px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
           >
             登录
           </button>

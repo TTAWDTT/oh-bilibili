@@ -583,7 +583,7 @@ export function WatchInfo({
                   setCoinAt(null)
                   onCoin(coinPick, alsoLike)
                 }}
-                className="t press h-8 flex-1 rounded-[4px] bg-[var(--accent)] text-[13px] text-white hover:opacity-90"
+                className="t press h-8 flex-1 rounded-[4px] bg-[var(--accent-fill)] text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
               >
                 投 {coinPick} 枚
               </button>
@@ -652,7 +652,7 @@ export function WatchInfo({
             <button
               type="button"
               onClick={saveNote}
-              className="t press rounded-[6px] bg-[var(--accent)] px-3 py-1.5 text-[13px] text-white hover:opacity-90"
+              className="t press rounded-[6px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
             >
               保存
             </button>

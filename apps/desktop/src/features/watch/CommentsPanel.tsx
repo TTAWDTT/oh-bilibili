@@ -495,7 +495,7 @@ const CommentRow = memo(function CommentRow({
             {c.medal ? <CommentMedalBadge medal={c.medal} /> : null}
             {c.level > 0 ? <LevelBadge level={c.level} /> : null}
             {c.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
                 大会员
               </span>
             ) : null}
@@ -666,7 +666,7 @@ const CommentRow = memo(function CommentRow({
                       <button
                         type="button"
                         onClick={() => void loadReplies(repliesCursor)}
-                        className="t press text-[var(--accent)] hover:opacity-80"
+                        className="t press text-[var(--accent-strong)] hover:text-[var(--accent-strong-hover)]"
                       >
                         回复没取到，重试
                       </button>
@@ -674,7 +674,7 @@ const CommentRow = memo(function CommentRow({
                       <button
                         type="button"
                         onClick={() => void loadReplies(repliesCursor)}
-                        className="t press inline-flex items-center gap-1 text-[var(--accent)] hover:opacity-80"
+                        className="t press inline-flex items-center gap-1 text-[var(--accent-strong)] hover:text-[var(--accent-strong-hover)]"
                       >
                         展开更多回复
                         <Icon name="chevronLeft" size={11} className="rotate-90" />
@@ -687,7 +687,7 @@ const CommentRow = memo(function CommentRow({
                     type="button"
                     aria-expanded
                     onClick={toggleReplies}
-                    className="t press inline-flex items-center gap-1 text-[var(--accent)] hover:opacity-80"
+                    className="t press inline-flex items-center gap-1 text-[var(--accent-strong)] hover:text-[var(--accent-strong-hover)]"
                   >
                     收起
                     <Icon name="chevronLeft" size={11} className="-rotate-90" />
@@ -699,7 +699,7 @@ const CommentRow = memo(function CommentRow({
                 <button
                   type="button"
                   onClick={toggleReplies}
-                  className="t press text-[var(--accent)] hover:opacity-80"
+                  className="t press text-[var(--accent-strong)] hover:text-[var(--accent-strong-hover)]"
                 >
                   回复没取到，重试
                 </button>
@@ -708,7 +708,7 @@ const CommentRow = memo(function CommentRow({
                   type="button"
                   aria-expanded={false}
                   onClick={toggleReplies}
-                  className="t press inline-flex items-center gap-1 text-[var(--accent)] hover:opacity-80"
+                  className="t press inline-flex items-center gap-1 text-[var(--accent-strong)] hover:text-[var(--accent-strong-hover)]"
                 >
                   共 {formatCount(c.reply_count)} 条回复
                   <Icon name="chevronLeft" size={11} className="rotate-90" />
@@ -771,7 +771,7 @@ function DialogRow({
           )}
           {c.level > 0 ? <LevelBadge level={c.level} /> : null}
           {c.vip ? (
-            <span className="shrink-0 rounded-[2px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
               大会员
             </span>
           ) : null}
@@ -1365,7 +1365,7 @@ export function CommentsPanel({
             )}
           </button>
           {emojiOpen ? (
-            <div className="absolute bottom-10 right-0 z-30 w-[304px] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[0_10px_30px_-12px_rgba(0,0,0,0.3)]">
+            <div className="absolute bottom-10 right-0 z-30 w-[304px] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]">
               {emotes === null ? (
                 <BiliLoader compact label="正在读表情…" />
               ) : emotes.length === 0 ? (
@@ -1415,7 +1415,7 @@ export function CommentsPanel({
           disabled={!draft.trim() || sending}
           aria-label="发送"
           title="发送"
-          className="t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent)] text-white disabled:opacity-40"
+          className="t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent-fill)] text-[var(--accent-on-fill)] disabled:opacity-40"
         >
           <Icon name="send" size={15} />
         </button>

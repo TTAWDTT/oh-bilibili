@@ -190,14 +190,13 @@ export function StageView() {
           className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-45 blur-[80px] saturate-150"
         />
       ) : null}
-      {/* 白纱必须渐变：整层纯色会把模糊封面完全盖掉，舞台就退化成一张白纸 */}
-      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.52),rgba(255,255,255,0.78)_58%,rgba(255,255,255,0.94))]" />
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,color-mix(in_srgb,var(--color-ink)_62%,transparent),color-mix(in_srgb,var(--panel)_82%,transparent)_58%,color-mix(in_srgb,var(--panel)_94%,transparent))]" />
       <div className="absolute left-24 right-4 top-2 z-20 flex h-8 items-center gap-3">
         <button
           type="button"
           onClick={requestClose}
           aria-label="退出舞台"
-          className="t press flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--panel)]/85 pl-2 pr-3.5 text-[13px] text-[var(--text-2)] shadow-[0_2px_10px_rgba(0,0,0,0.08)] backdrop-blur hover:text-[var(--text-1)]"
+          className="t press flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--panel)]/85 pl-2 pr-3.5 text-[13px] text-[var(--text-2)] shadow-[var(--shadow-panel)] backdrop-blur hover:text-[var(--text-1)]"
         >
           <Icon name="chevronLeft" size={16} />
           退出

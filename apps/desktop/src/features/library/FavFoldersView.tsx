@@ -380,7 +380,7 @@ export function FavFoldersView() {
               type="button"
               disabled={loadingMore}
               onClick={() => void playAll()}
-              className="t press flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] bg-[var(--accent-strong)] px-3 text-[12.5px] text-white"
+              className="t press flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] bg-[var(--accent-fill)] px-3 text-[12.5px] text-[var(--accent-on-fill)]"
             >
               <Icon name="play" size={12} />
               播放全部

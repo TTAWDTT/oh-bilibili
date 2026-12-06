@@ -23,6 +23,7 @@ import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchProgress,
 } from './contract'
 import { mockInvoke } from './mock'
 import { isTauri } from './runtime'
+import type { ThemePreference } from './theme'
 import { clearLegacyHistory, readLegacyWatchProgress } from './legacyWatchProgress'
 
 export type Health = {
@@ -37,6 +38,10 @@ type Args = Record<string, unknown>
 
 async function call<T>(command: string, args: Args): Promise<T> {
   return isTauri ? invoke<T>(command, args) : (mockInvoke(command, args) as Promise<T>)
+}
+
+export function themePreference(mode: ThemePreference | null): Promise<ThemePreference> {
+  return call<ThemePreference>('theme_preference', { mode })
 }
 
 export function listenAwake(enabled: boolean | null): Promise<boolean> {

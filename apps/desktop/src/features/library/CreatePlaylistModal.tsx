@@ -65,7 +65,7 @@ export function CreatePlaylistModal({ open, onClose }: CreatePlaylistModalProps)
           <button
             type="submit"
             disabled={busy || name.trim().length === 0}
-            className="t press h-8 rounded-[4px] bg-[var(--accent)] px-4 text-[14px] font-medium text-white hover:opacity-90 disabled:cursor-default disabled:opacity-35"
+            className="t press h-8 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:cursor-default disabled:opacity-35"
           >
             {busy ? '创建中…' : '创建'}
           </button>

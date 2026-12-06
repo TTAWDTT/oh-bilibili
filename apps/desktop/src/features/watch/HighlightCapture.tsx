@@ -48,7 +48,7 @@ export function HighlightCapture({ draft, onClose }: { draft: HighlightDraft; on
         <label className="grid gap-1">标题<input className={field} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} /></label>
         {draft.quotes.length > 0 && <label className="grid gap-1">弹幕<Select label="弹幕" value={quote} onChange={setQuote}
           options={[{ value: '', label: '不附弹幕' }, ...draft.quotes.map(line => ({ value: line, label: line }))]} /></label>}
-        <button type="submit" disabled={saving || !title.trim()} className="t press justify-self-end rounded bg-[var(--accent)] px-4 py-1.5 text-white disabled:opacity-50">{saving ? '保存中…' : '保存'}</button>
+        <button type="submit" disabled={saving || !title.trim()} className="t press justify-self-end rounded bg-[var(--accent-fill)] px-4 py-1.5 text-[var(--accent-on-fill)] disabled:opacity-50">{saving ? '保存中…' : '保存'}</button>
       </form>
     </Modal>
   )

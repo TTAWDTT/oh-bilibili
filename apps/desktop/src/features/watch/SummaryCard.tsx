@@ -37,7 +37,7 @@ export function SummaryCard({
   return (
     <div className="mt-3 max-w-[820px] overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)]">
       <div className="flex items-center gap-2 px-3 pt-2">
-        <span className="rounded-[3px] bg-[color-mix(in_oklab,var(--accent)_12%,white)] px-1.5 text-[11px] font-medium leading-[18px] text-[var(--accent)]">
+        <span className="rounded-[3px] bg-[var(--accent-soft)] px-1.5 text-[11px] font-medium leading-[18px] text-[var(--accent-strong)]">
           AI
         </span>
         <h3 className="text-[13px] font-medium text-[var(--text-1)]">视频总结</h3>

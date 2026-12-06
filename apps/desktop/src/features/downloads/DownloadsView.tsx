@@ -321,7 +321,7 @@ export function DownloadsView() {
           <button
             type="button"
             onClick={() => void confirmRemove()}
-            className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-white hover:opacity-90"
+            className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
           >
             删除音频
           </button>

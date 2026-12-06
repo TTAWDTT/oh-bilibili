@@ -59,7 +59,7 @@ function AuthorMarks({ user }: { user: Followed }) {
       {user.special ? (
         <span
           title="特别关注"
-          className="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full text-[#ffb027]"
+          className="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full text-[var(--warn)]"
         >
           <Icon name="star" size={12} />
         </span>
@@ -403,7 +403,7 @@ export function FollowingView() {
                 onClick={() => changeRelation(item.key)}
                 className={`t press rounded-[4px] px-3 py-1 text-[13px] ${
                   active
-                    ? 'bg-[var(--accent)] text-white'
+                    ? 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)]'
                     : 'text-[var(--text-3)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)]'
                 }`}
               >

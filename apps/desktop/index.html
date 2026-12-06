@@ -4,21 +4,39 @@
     <meta charset="UTF-8" />
     <!-- viewport-fit=cover：真机上让页面铺到刘海与圆角之下，再由 CSS 的 safe-area 内边距躲开它们 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="/theme-boot.js"></script>
     <link rel="preload" href="/fonts/LXGWWenKai-Regular.woff2" as="font" type="font/woff2" crossorigin />
     <title>oh-bilibili</title>
     <style>
-      html, body { margin: 0; height: 100%; background: #f6f7f8; }
+      html {
+        --boot-canvas: #f6f7f8;
+        --boot-text: #007a9f;
+        background: var(--boot-canvas);
+        color-scheme: light;
+        height: 100%;
+      }
+      html[data-theme="dark"] {
+        --boot-canvas: #141619;
+        --boot-text: #49c4f5;
+        color-scheme: dark;
+      }
+      body { margin: 0; height: 100%; }
       #boot-splash {
         position: fixed;
         inset: 0;
         z-index: 9999;
         display: grid;
         place-items: center;
-        background: #f6f7f8;
+        background: var(--boot-canvas);
+        color: var(--boot-text);
         pointer-events: none;
       }
       .boot-splash__tv {
+        width: 56px;
+        height: 56px;
+        background: currentColor;
+        mask: url(/assets/bili-tv-logo.svg) center / contain no-repeat;
         animation: boot-splash-bounce 900ms cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
       }
       @keyframes boot-splash-bounce {
@@ -33,7 +51,7 @@
   </head>
   <body>
     <div id="boot-splash" role="status" aria-label="正在加载">
-      <img src="/assets/bili-tv-logo.svg" alt="" width="56" height="56" class="boot-splash__tv" />
+      <span aria-hidden="true" class="boot-splash__tv"></span>
     </div>
     <div id="root"></div>
     <!-- 本地打包，不走 CDN：桌面端要能离线播放 -->

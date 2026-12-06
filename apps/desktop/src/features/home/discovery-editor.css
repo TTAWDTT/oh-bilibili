@@ -71,4 +71,4 @@
 }
 .discovery-editor-footer button { min-width: 60px; min-height: 32px; border-radius: 6px; }
 .discovery-editor-footer .discovery-editor-save,
-.discovery-editor-footer .discovery-editor-save:hover { color: white; background: var(--accent-strong); }
+.discovery-editor-footer .discovery-editor-save:hover { color: var(--accent-on-fill); background: var(--accent-fill); }
