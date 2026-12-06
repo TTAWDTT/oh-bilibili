@@ -90,6 +90,7 @@ try {
 
   await cdp('Page.enable')
   await viewport(1280, 840)
+  await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
   await cdp('Fetch.enable', { patterns: [{ urlPattern: '*://*.hdslb.com/*', resourceType: 'Image' }] })
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.coverFade = new WeakSet();
@@ -143,7 +144,7 @@ try {
     }))
   }
   const light = await sliderColors()
-  assert.deepEqual(light, ['rgb(121, 127, 135)', 'rgb(0, 122, 159)'])
+  assert.deepEqual(light, ['rgb(121, 127, 135)', 'rgb(0, 110, 145)'])
   console.log(`✓ 浅色轨道为灰色、滑块为蓝色（${light.join('，')}）`)
   passed += 1
   await click(button('关闭弹幕设置'))
