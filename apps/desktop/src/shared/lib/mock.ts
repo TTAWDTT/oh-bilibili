@@ -250,6 +250,80 @@ type MockWatchOpen = { key: string; session: unknown }
 let activeWatch: MockWatchOpen | null = null
 let pendingWatch: MockWatchOpen | null = null
 
+function mockTimedHistory(args: Record<string, unknown>): HistoryEntry[] {
+  // 预览模式造三个不同日期的记录，用来验证「今天 / 昨天 / 更早」分组。
+  if (state.historyCleared) return []
+  const now = HISTORY_EPOCH
+  const limit = Math.max(1, Math.min(500, Number(args.limit ?? 60) || 60))
+  const beforePlayed =
+    args.before_played_at == null ? null : Number(args.before_played_at)
+  const beforeId = args.before_id == null ? null : Number(args.before_id)
+  const seed = CATALOG[0]
+  if (!seed) return []
+  const long = import.meta.env.DEV && new URLSearchParams(window.location.search).has('historyLong')
+  const manyPages = new URLSearchParams(window.location.search).has('manyPages')
+  const watchHistory = new URLSearchParams(window.location.search).has('watchHistory')
+  const all: HistoryEntry[] = long
+    ? [
+        ...Array.from({ length: 98 }, (_, i) => {
+          const track = { ...seed, key: `history-${i}`, title: `历史记录 ${i + 1} · ${seed.title}` }
+          const page = manyPages && (i === 1 || i === 2) ? previewPages(track)[1] : undefined
+          const position = i % 5 === 0 ? seed.duration_ms ?? 0 : i % 5 === 4 ? 0 : 12_000
+          return {
+            id: i + 1,
+            track,
+            played_at: now - Math.floor(i / 3) * 86_400_000 - (i % 3) * 3_600_000,
+            page_no: page?.no ?? null,
+            page_duration_ms: page?.duration_ms ?? null,
+            position_ms: page && i === 2 ? page.duration_ms - 500 : position,
+          }
+        }),
+        {
+          id: 99,
+          track: {
+            ...seed,
+            key: `${seed.key}-cross-2025`,
+            title: '跨年同日 · 2025 一段很长的标题用来确认窄窗里也不挤掉播放时间',
+            duration_ms: 1_500_000,
+          },
+          played_at: new Date(2025, 3, 10, 12).getTime(),
+          position_ms: 1_122_000,
+        },
+        {
+          id: 100,
+          track: { ...seed, key: `${seed.key}-cross-2024`, title: '跨年同日 · 2024', duration_ms: null },
+          played_at: new Date(2024, 3, 10, 12).getTime(),
+          position_ms: 90_000,
+        },
+      ]
+    : CATALOG.slice(0, 7).map((track, i) => ({
+        id: i + 1,
+        track,
+        played_at: now - i * 9.5 * 3600_000,
+        page_no: watchHistory && i === 0 ? 2 : null,
+        page_duration_ms: watchHistory && i === 0 ? previewPages(track)[1]?.duration_ms ?? null : null,
+        position_ms: watchHistory && i === 0 ? 77_000 : [12_000, 0, 20_000, 0, 0, 26_000, 0][i] ?? 0,
+      }))
+  for (const entry of all) registerTrack(entry.track)
+  return all
+    .filter((entry) => !state.historyHidden.has(entry.track.key))
+    .filter(
+      (entry) =>
+        beforePlayed === null ||
+        entry.played_at < beforePlayed ||
+        (entry.played_at === beforePlayed && entry.id < (beforeId ?? 0)),
+    )
+    .sort((a, b) => b.played_at - a.played_at)
+    .slice(0, limit)
+    .map((entry) => {
+      const progress = state.watchProgress.get(entry.track.key)
+      const part = progress?.parts.find((part) => part.page === progress.last_page)
+      return entry.page_no == null && part && part.position_ms > 0
+        ? { ...entry, page_no: part.page, page_duration_ms: part.duration_ms, position_ms: part.position_ms }
+        : entry
+    })
+}
+
 export async function mockInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   ensureClock()
   // 队列相关命令都在 player 侧实现
@@ -763,79 +837,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       localSearchCloud.set(num(args, 'mid'), args.groups as SearchGroup[])
       return null
     }
-    case 'library_history_timed': {
-      // 预览模式造三个不同日期的记录，用来验证「今天 / 昨天 / 更早」分组。
-      if (state.historyCleared) return []
-      const now = HISTORY_EPOCH
-      const limit = Math.max(1, Math.min(500, Number(args.limit ?? 60) || 60))
-      const beforePlayed =
-        args.before_played_at == null ? null : Number(args.before_played_at)
-      const beforeId = args.before_id == null ? null : Number(args.before_id)
-      const seed = CATALOG[0]
-      if (!seed) return []
-      const long = import.meta.env.DEV && new URLSearchParams(window.location.search).has('historyLong')
-      const manyPages = new URLSearchParams(window.location.search).has('manyPages')
-      const watchHistory = new URLSearchParams(window.location.search).has('watchHistory')
-      const all: HistoryEntry[] = long
-        ? [
-            ...Array.from({ length: 98 }, (_, i) => {
-              const track = { ...seed, key: `history-${i}`, title: `历史记录 ${i + 1} · ${seed.title}` }
-              const page = manyPages && (i === 1 || i === 2) ? previewPages(track)[1] : undefined
-              const position = i % 5 === 0 ? seed.duration_ms ?? 0 : i % 5 === 4 ? 0 : 12_000
-              return {
-                id: i + 1,
-                track,
-                played_at: now - Math.floor(i / 3) * 86_400_000 - (i % 3) * 3_600_000,
-                page_no: page?.no ?? null,
-                page_duration_ms: page?.duration_ms ?? null,
-                position_ms: page && i === 2 ? page.duration_ms - 500 : position,
-              }
-            }),
-            {
-              id: 99,
-              track: {
-                ...seed,
-                key: `${seed.key}-cross-2025`,
-                title: '跨年同日 · 2025 一段很长的标题用来确认窄窗里也不挤掉播放时间',
-                duration_ms: 1_500_000,
-              },
-              played_at: new Date(2025, 3, 10, 12).getTime(),
-              position_ms: 1_122_000,
-            },
-            {
-              id: 100,
-              track: { ...seed, key: `${seed.key}-cross-2024`, title: '跨年同日 · 2024', duration_ms: null },
-              played_at: new Date(2024, 3, 10, 12).getTime(),
-              position_ms: 90_000,
-            },
-          ]
-        : CATALOG.slice(0, 7).map((track, i) => ({
-            id: i + 1,
-            track,
-            played_at: now - i * 9.5 * 3600_000,
-            page_no: watchHistory && i === 0 ? 2 : null,
-            page_duration_ms: watchHistory && i === 0 ? previewPages(track)[1]?.duration_ms ?? null : null,
-            position_ms: watchHistory && i === 0 ? 77_000 : [12_000, 0, 20_000, 0, 0, 26_000, 0][i] ?? 0,
-          }))
-      for (const entry of all) registerTrack(entry.track)
-      return all
-        .filter((entry) => !state.historyHidden.has(entry.track.key))
-        .filter(
-          (entry) =>
-            beforePlayed === null ||
-            entry.played_at < beforePlayed ||
-            (entry.played_at === beforePlayed && entry.id < (beforeId ?? 0)),
-        )
-        .sort((a, b) => b.played_at - a.played_at)
-        .slice(0, limit)
-        .map((entry) => {
-          const progress = state.watchProgress.get(entry.track.key)
-          const part = progress?.parts.find((part) => part.page === progress.last_page)
-          return entry.page_no == null && part && part.position_ms > 0
-            ? { ...entry, page_no: part.page, page_duration_ms: part.duration_ms, position_ms: part.position_ms }
-            : entry
-        })
-    }
+    case 'library_history_timed':
+      return mockTimedHistory(args)
     case 'library_history':
       // 预览模式给几条近期记录，让「继续听」区块有内容可看。
       return CATALOG.slice(0, 5)
@@ -1273,7 +1276,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       pendingWatch = opening
       const commentJumps = import.meta.env.DEV && new URLSearchParams(window.location.search).has('commentJumps')
       const pages = previewPages(track)
-      const rows = await mockInvoke('library_history_timed', { limit: 500 }) as HistoryEntry[]
+      const rows = mockTimedHistory({ limit: 500 })
       const saved = rows.find((entry) => entry.track.key === track.key)
       saveMockWatchProgress()
       const progress = state.watchProgress.get(track.key)
