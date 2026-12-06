@@ -171,6 +171,30 @@ export async function checkUiCraft(page, web, wait, check) {
   check('私信缩到 767px 后焦点交给返回联系人按钮', await wait(`document.activeElement === ${back}`))
   await page.viewport(768, 780)
   check('私信拉宽到 768px 后焦点回到原联系人', await wait(`document.activeElement === ${contact}`))
+  await click(named('.dm-contacts', '更多联系人'))
+  const lastContact = one('[data-direct-peer="5003"]')
+  if (!await wait(lastContact)) throw Error('末尾私信联系人未加载')
+  await page.viewport(768, 350)
+  await click(lastContact)
+  await page.evaluate(`document.querySelector('.dm-list').scrollTop = 0`)
+  const hiddenBefore = await page.evaluate(`(() => {
+    const list = document.querySelector('.dm-list').getBoundingClientRect()
+    const peer = ${lastContact}.getBoundingClientRect()
+    return peer.bottom > list.bottom + 1
+  })()`)
+  await page.evaluate(`document.querySelector('.dm-contacts button[aria-label="刷新联系人"]').focus()`)
+  await page.viewport(767, 350)
+  await wait(`document.activeElement === ${back}`)
+  await page.viewport(768, 350)
+  check('私信长列表拉宽到 768px 后原联系人滚入可见区并获得焦点', hiddenBefore && await wait(`(() => {
+    const list = document.querySelector('.dm-list')
+    const peer = ${lastContact}
+    if (!list || !peer || document.activeElement !== peer) return false
+    const listBox = list.getBoundingClientRect()
+    const peerBox = peer.getBoundingClientRect()
+    return peerBox.top >= listBox.top - 1 && peerBox.bottom <= listBox.bottom + 1
+  })()`))
+  await page.viewport(768, 780)
   const composer = one('.dm-compose textarea')
   await page.evaluate(`${composer}.focus()`)
   await page.viewport(767, 780)

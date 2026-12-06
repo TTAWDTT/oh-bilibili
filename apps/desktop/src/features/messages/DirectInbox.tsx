@@ -26,7 +26,9 @@ const compactQuery = '(max-width: 767px)'
 function focusContact(shell: HTMLElement, mid: number): void {
   const contact = shell.querySelector<HTMLButtonElement>(`[data-direct-peer="${mid}"]`)
     ?? shell.querySelector<HTMLButtonElement>('.dm-contacts button:not(:disabled)')
-  contact?.focus({ preventScroll: true })
+  if (!contact) return
+  contact.scrollIntoView({ block: 'nearest' })
+  contact.focus({ preventScroll: true })
 }
 
 export function DirectInbox({ me, emotes, selected, onSelect }: {
