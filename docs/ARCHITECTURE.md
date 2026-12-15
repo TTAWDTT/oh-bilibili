@@ -31,24 +31,33 @@ model  ←  bili
 | `audio` | symphonia 解码、rubato 重采样、cpal 输出、帧计数时钟 | 不认识 URL。只吃 `MediaBytes = Box<dyn Read + Seek + Send>` |
 | `core` | 四条状态机、队列、编排、歌词、下载、IPC 契约类型 | 不直接拼 B 站 URL，不直接写 SQL 字符串 |
 
+`crates/core/src/engine.rs` 按职责拆成子模块：`watch_gate`、`downloads`、`queue_persist`、`next_page`、`output_route` 均为私有子模块，不扩大对外公开面；`download_space` 向桌面外壳暴露下载目录空间工具。Rust 与 TypeScript 之间的 wire 类型与事件契约由 `crates/core/tests/contract.rs` 双向校对，Tauri 命令注册与前端 mock 完整性由 `scripts/ipc-audit.mjs` 守门。
+
 `audio` 只吃 `Read + Seek` 是有代价的决定：seek 时的 Range 重开发生在解码线程，可能停顿几十毫秒。换来的是「只有 `bili` 知道 B 站长什么样」这条边界不被破坏。
 
 ## 三、队列的身份模型
 
 ```rust
-struct QueueEntry { id: EntryId, key: TrackKey }
+struct QueueEntry {
+    id: EntryId,
+    track: Track,
+    watch_autoplay: Option<WatchAutoplay>,
+    offline: bool,
+}
+struct ShuffleOrder {
+    perm: Vec<EntryId>, // 排列的元素是 EntryId
+    at: usize,
+}
 struct Queue {
     entries: Vec<QueueEntry>,   // 权威顺序
     cursor: Option<EntryId>,    // 身份，不是下标
-    mode: PlayMode,             // 正交的值，不进状态机
-}
-enum PlayOrder {
-    InOrder,
-    Shuffle { perm: Vec<EntryId>, at: usize },  // 排列的元素是 EntryId
+    order: Option<ShuffleOrder>,
+    next_id: u64,
+    generation: u64,            // 每次改动递增，防止迟到的后台补全覆盖用户操作
 }
 ```
 
-用下标做身份会让「重排 + 随机」互相踩，这是两份设计共同踩过的坑。关掉随机必须还原原序，所以排列不能就地打乱。
+用下标做身份会让「重排 + 随机」互相踩，这是两份设计共同踩过的坑。关掉随机必须还原原序，所以排列不能就地打乱；循环模式与随机偏好落在 SQLite 设置（`player_repeat`、`player_shuffle`），并在重启与队列切换间保持。
 
 ## 四、播放器状态机
 
@@ -57,11 +66,12 @@ enum PlayOrder {
 enum PlayerState {
     Idle,
     Loading { token: LoadToken, track: TrackKey },
-    Ready { token: LoadToken, track: TrackKey, stream: Prepared },
-    Playing { token: LoadToken, track: TrackKey, stream: Prepared,
+    Ready { token: LoadToken, track: TrackKey, prepared: Prepared },
+    Playing { token: LoadToken, track: TrackKey, prepared: Prepared,
               prefetched: Option<Prefetched> },
-    Paused { track: TrackKey, stream: Prepared },
-    Ended { track: TrackKey },
+    Paused { token: LoadToken, track: TrackKey, prepared: Prepared, since: Instant },
+    Ended { token: LoadToken, track: TrackKey, prepared: Prepared },
+    Stopped { track: TrackKey, duration_ms: u64 },
     Faulted { track: TrackKey, fault: Fault },
 }
 ```
@@ -135,5 +145,5 @@ pub enum WireError {
 ## 十、已知缺口
 
 - 登录、点赞、收藏的真机验证需要用户账号。代码路径用 fixture 测，线上成功性不作为已完成项。
-- `cargo public-api` 闸门未接入。依赖方向已由 `crates/core/tests/deps.rs` 用 `cargo metadata` 断言。
-- 播放队列不跨重启恢复，这是 v1 的明确非目标。
+- `cargo public-api` 闸门未接入。依赖方向已由 `crates/core/tests/deps.rs` 用 `cargo metadata` 断言，前后端字段契约已由 `crates/core/tests/contract.rs` 与 `scripts/ipc-audit.mjs` 断言。
+- 播放队列条目、光标、离线标记、续播位置以及循环/随机偏好（`player_repeat`、`player_shuffle`）均已通过 SQLite 设置跨重启持久化，恢复后在后台补全缺省元数据。

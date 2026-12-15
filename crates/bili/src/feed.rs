@@ -25,17 +25,11 @@ pub fn items_from(value: &serde_json::Value) -> Vec<Track> {
                 title,
                 artist: v["owner"]["name"].as_str().unwrap_or("").to_string(),
                 duration: duration.map(|s| Millis(s * 1000)),
-                cover: {
-                    let pic = v["pic"].as_str().unwrap_or("");
-                    let fixed = pic.replacen("http://", "https://", 1);
-                    (!fixed.is_empty()).then_some(fixed)
-                },
+                cover: v["pic"].as_str().and_then(crate::clean_https_url),
                 accent: None,
                 views: v["stat"]["view"].as_u64(),
                 danmaku: v["stat"]["danmaku"].as_u64(),
-                up_avatar: v["owner"]["face"]
-                    .as_str()
-                    .map(|f| f.replacen("http://", "https://", 1)),
+                up_avatar: v["owner"]["face"].as_str().and_then(crate::clean_https_url),
                 up_mid: v["owner"]["mid"].as_u64(),
                 tname: v["tname"].as_str().map(|s| s.to_string()),
                 typeid: None,

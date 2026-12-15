@@ -1,13 +1,8 @@
 import { useEffect, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import type { VideoMeta } from '../../shared/lib/contract'
+import { formatCount } from '../../shared/lib/format'
 import { Icon } from '../../shared/ui/Icon'
-
-function formatCount(n: number): string {
-  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`
-  if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
-  return String(n)
-}
 
 /**
  * 视频详情。B 站视频页右侧那栏：简介、发布时间、播放/弹幕/点赞/投币/收藏/分享。

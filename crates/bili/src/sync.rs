@@ -230,19 +230,6 @@ pub struct WeeklyIssuePage {
     pub notes: HashMap<String, String>,
 }
 
-/// 把 `03:45` / `1:02:03` 解析成毫秒。UP 主投稿列表里时长是字符串。
-fn parse_mmss(text: &str) -> Option<u64> {
-    let parts: Vec<&str> = text.split(':').collect();
-    let nums: Option<Vec<u64>> = parts.iter().map(|p| p.parse::<u64>().ok()).collect();
-    let nums = nums?;
-    let secs = match nums.as_slice() {
-        [m, s] => m * 60 + s,
-        [h, m, s] => h * 3600 + m * 60 + s,
-        _ => return None,
-    };
-    Some(secs * 1000)
-}
-
 /// 我关注的一个 UP 主。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Followed {
@@ -458,7 +445,7 @@ impl Client {
             name: card["name"].as_str().unwrap_or_default().to_string(),
             face: card["face"]
                 .as_str()
-                .map(|f| f.replacen("http://", "https://", 1))
+                .and_then(crate::clean_https_url)
                 .unwrap_or_default(),
             fans: v["data"]["follower"].as_u64(),
             sign: card["sign"].as_str().unwrap_or_default().to_string(),
@@ -513,10 +500,7 @@ impl Client {
                     id: item["id"].as_i64()?,
                     title: item["title"].as_str()?.to_string(),
                     count: item["media_count"].as_u64().unwrap_or(0) as u32,
-                    cover: item["cover"]
-                        .as_str()
-                        .filter(|c| !c.is_empty())
-                        .map(|c| c.replacen("http://", "https://", 1)),
+                    cover: item["cover"].as_str().and_then(crate::clean_https_url),
                 })
             })
             .collect())
@@ -557,8 +541,7 @@ impl Client {
             .fav_medias(folder_id, 1, limit.clamp(1, 20), std::time::Duration::from_millis(180))
             .await?
             .0.iter()
-            .filter_map(|m| m["cover"].as_str().filter(|c| !c.is_empty()))
-            .map(|c| c.replacen("http://", "https://", 1))
+            .filter_map(|m| m["cover"].as_str().and_then(crate::clean_https_url))
             .collect())
     }
 
@@ -593,17 +576,13 @@ impl Client {
                     title: m["title"].as_str().unwrap_or_default().to_string(),
                     artist: m["upper"]["name"].as_str().unwrap_or_default().to_string(),
                     duration: duration.map(|d| Millis(d * 1000)),
-                    cover: m["cover"]
-                        .as_str()
-                        .map(|c| c.replacen("http://", "https://", 1)),
+                    cover: m["cover"].as_str().and_then(crate::clean_https_url),
                     accent: None,
                     views: play,
                     danmaku,
                     // 收藏夹的响应里 upper 自带 face；拿不到就是 None，
                     // 卡片退回首字母，不比改之前差。
-                    up_avatar: m["upper"]["face"]
-                        .as_str()
-                        .map(|f| f.replacen("http://", "https://", 1)),
+                    up_avatar: m["upper"]["face"].as_str().and_then(crate::clean_https_url),
                     up_mid: upper_mid,
                     tname: None,
                     typeid: None,
@@ -672,17 +651,13 @@ impl Client {
                             artist: m["author"].as_str().unwrap_or("").to_string(),
                             duration: m["length"]
                                 .as_str()
-                                .and_then(parse_mmss)
+                                .and_then(crate::parse_duration_ms)
                                 .map(Millis),
-                            cover: m["pic"]
-                                .as_str()
-                                .map(|c| c.replacen("http://", "https://", 1)),
+                            cover: m["pic"].as_str().and_then(crate::clean_https_url),
                             accent: None,
                             views: m["play"].as_u64(),
                             danmaku: m["video_review"].as_u64(),
-                    up_avatar: m["owner"]["face"]
-                        .as_str()
-                        .map(|f| f.replacen("http://", "https://", 1)),
+                    up_avatar: m["owner"]["face"].as_str().and_then(crate::clean_https_url),
                             up_mid: Some(mid),
                             tname: None,
                             typeid: None,
@@ -742,10 +717,7 @@ impl Client {
                         Some(Followed {
                             mid: u["mid"].as_u64()?,
                             name: u["uname"].as_str().unwrap_or("").to_string(),
-                            face: u["face"]
-                                .as_str()
-                                .filter(|f| !f.is_empty())
-                                .map(|f| f.replacen("http://", "https://", 1)),
+                            face: u["face"].as_str().and_then(crate::clean_https_url),
                             sign: u["sign"].as_str().unwrap_or("").trim().to_string(),
                             official: u["official_verify"]["type"]
                                 .as_i64()
@@ -816,15 +788,11 @@ impl Client {
                     title: m["title"].as_str().unwrap_or_default().to_string(),
                     artist: m["owner"]["name"].as_str().unwrap_or_default().to_string(),
                     duration: duration.map(|d| Millis(d * 1000)),
-                    cover: m["pic"]
-                        .as_str()
-                        .map(|c| c.replacen("http://", "https://", 1)),
+                    cover: m["pic"].as_str().and_then(crate::clean_https_url),
                     accent: None,
                     views: m["stat"]["view"].as_u64(),
                     danmaku: m["stat"]["danmaku"].as_u64(),
-                    up_avatar: m["owner"]["face"]
-                        .as_str()
-                        .map(|f| f.replacen("http://", "https://", 1)),
+                    up_avatar: m["owner"]["face"].as_str().and_then(crate::clean_https_url),
                     up_mid: m["owner"]["mid"].as_u64(),
                     tname: m["tname"].as_str().map(|s| s.to_string()),
                     typeid: None,
@@ -862,15 +830,11 @@ impl Client {
                     title: m["title"].as_str().unwrap_or_default().to_string(),
                     artist: m["owner"]["name"].as_str().unwrap_or_default().to_string(),
                     duration: duration.map(|d| Millis(d * 1000)),
-                    cover: m["pic"]
-                        .as_str()
-                        .map(|c| c.replacen("http://", "https://", 1)),
+                    cover: m["pic"].as_str().and_then(crate::clean_https_url),
                     accent: None,
                     views: m["stat"]["view"].as_u64(),
                     danmaku: m["stat"]["danmaku"].as_u64(),
-                    up_avatar: m["owner"]["face"]
-                        .as_str()
-                        .map(|f| f.replacen("http://", "https://", 1)),
+                    up_avatar: m["owner"]["face"].as_str().and_then(crate::clean_https_url),
                     up_mid: m["owner"]["mid"].as_u64(),
                     tname: m["tname"]
                         .as_str()
@@ -944,17 +908,11 @@ impl Client {
             .iter()
             .filter_map(|m| {
                 let mid = m["mid"].as_u64()?;
-                let face = m["upic"].as_str().map(|u| {
-                    if let Some(rest) = u.strip_prefix("//") {
-                        format!("https://{rest}")
-                    } else {
-                        u.replacen("http://", "https://", 1)
-                    }
-                });
+                let face = m["upic"].as_str().and_then(crate::clean_https_url);
                 Some(UserHit {
                     mid,
                     name: m["uname"].as_str().unwrap_or_default().to_string(),
-                    face: face.filter(|u| !u.is_empty()),
+                    face,
                     fans: m["fans"].as_u64().unwrap_or(0),
                     videos: m["videos"].as_u64().unwrap_or(0),
                     sign: m["usign"].as_str().unwrap_or_default().trim().to_string(),
@@ -1081,10 +1039,7 @@ impl Client {
         Ok(WeeklyIssuePage {
             subject: config["subject"].as_str().unwrap_or_default().to_string(),
             label: config["label"].as_str().unwrap_or_default().to_string(),
-            cover: config["cover"]
-                .as_str()
-                .filter(|c| !c.is_empty())
-                .map(|c| c.replacen("http://", "https://", 1)),
+            cover: config["cover"].as_str().and_then(crate::clean_https_url),
             tracks: tracks_from_list(&v["data"]["list"]),
             notes: weekly_notes(&v["data"]["list"]),
         })
@@ -1264,14 +1219,11 @@ impl Client {
                             room_id: m["roomid"].as_u64()?,
                             title: m["title"].as_str().unwrap_or_default().to_string(),
                             uname: m["uname"].as_str().unwrap_or_default().to_string(),
-                            face: m["face"]
-                                .as_str()
-                                .map(|f| f.replacen("http://", "https://", 1)),
+                            face: m["face"].as_str().and_then(crate::clean_https_url),
                             cover: m["user_cover"]
                                 .as_str()
-                                .filter(|c| !c.is_empty())
-                                .or_else(|| m["system_cover"].as_str())
-                                .map(|c| c.replacen("http://", "https://", 1)),
+                                .and_then(crate::clean_https_url)
+                                .or_else(|| m["system_cover"].as_str().and_then(crate::clean_https_url)),
                             area: m["areaName"].as_str().unwrap_or_default().to_string(),
                             online: m["online"].as_u64().unwrap_or(0),
                         })
@@ -1304,9 +1256,7 @@ impl Client {
                         Some(BangumiItem {
                             season_id: m["season_id"].as_u64()?,
                             title: m["title"].as_str().unwrap_or_default().to_string(),
-                            cover: m["cover"]
-                                .as_str()
-                                .map(|c| c.replacen("http://", "https://", 1)),
+                            cover: m["cover"].as_str().and_then(crate::clean_https_url),
                             rank: m["rank"].as_u64().unwrap_or(0) as u32,
                             rating: m["rating"].as_str().unwrap_or_default().to_string(),
                             index_show: m["new_ep"]["index_show"]
@@ -1372,9 +1322,8 @@ impl Client {
                                                 title: m["title"].as_str().unwrap_or_default().to_string(),
                                                 cover: m["square_cover"]
                                                     .as_str()
-                                                    .filter(|c| !c.is_empty())
-                                                    .or_else(|| m["cover"].as_str())
-                                                    .map(|c| c.replacen("http://", "https://", 1)),
+                                                    .and_then(crate::clean_https_url)
+                                                    .or_else(|| m["cover"].as_str().and_then(crate::clean_https_url)),
                                                 pub_index: m["pub_index"]
                                                     .as_str()
                                                     .unwrap_or_default()
@@ -1561,13 +1510,8 @@ fn emote_pairs(value: &serde_json::Value) -> Vec<(String, String)> {
         .flatten()
         .filter_map(|emote| {
             let code = emote["text"].as_str().filter(|text| !text.is_empty())?;
-            let url = emote["url"]
-                .as_str()
-                .filter(|url| url.starts_with("http://") || url.starts_with("https://"))?;
-            Some((
-                code.to_string(),
-                url.replacen("http://", "https://", 1),
-            ))
+            let url = emote["url"].as_str().and_then(crate::clean_https_url)?;
+            Some((code.to_string(), url))
         })
         .collect()
 }
@@ -1625,13 +1569,11 @@ pub(crate) fn track_from_item(m: &serde_json::Value) -> Option<bilimusic_model::
         duration: duration.map(|d| Millis(d * 1000)),
         cover: m.get("pic").unwrap_or(&m["cover"])
             .as_str()
-            .map(|c| c.replacen("http://", "https://", 1)),
+            .and_then(crate::clean_https_url),
         accent: None,
         views: m["stat"]["view"].as_u64(),
         danmaku: m["stat"]["danmaku"].as_u64(),
-        up_avatar: author["face"]
-            .as_str()
-            .map(|f| f.replacen("http://", "https://", 1)),
+        up_avatar: author["face"].as_str().and_then(crate::clean_https_url),
         up_mid: author["mid"].as_u64(),
         tname: m["tname"]
             .as_str()
@@ -1741,20 +1683,6 @@ fn dynamic_mid(value: &serde_json::Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
-fn duration_text_ms(text: &str) -> Option<u64> {
-    let parts: Vec<&str> = text.split(':').collect();
-    let (hours, minutes, seconds) = match parts.as_slice() {
-        [minutes, seconds] => (0, minutes.parse::<u64>().ok()?, seconds.parse::<u64>().ok()?),
-        [hours, minutes, seconds] => (
-            hours.parse::<u64>().ok()?,
-            minutes.parse::<u64>().ok()?,
-            seconds.parse::<u64>().ok()?,
-        ),
-        _ => return None,
-    };
-    Some((hours * 3600 + minutes * 60 + seconds) * 1000)
-}
-
 fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
     if item["visible"] == false {
         return None;
@@ -1800,8 +1728,8 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
         author: author["name"].as_str().unwrap_or_default().to_string(),
         face: author["face"]
             .as_str()
-            .unwrap_or_default()
-            .replacen("http://", "https://", 1),
+            .and_then(crate::clean_https_url)
+            .unwrap_or_default(),
         official: author["official_verify"]["type"]
             .as_i64()
             .filter(|t| (0..=1).contains(t))
@@ -1837,11 +1765,11 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
             dynamic.title = archive["title"].as_str().unwrap_or_default().to_string();
             dynamic.cover = archive["cover"]
                 .as_str()
-                .unwrap_or_default()
-                .replacen("http://", "https://", 1);
+                .and_then(crate::clean_https_url)
+                .unwrap_or_default();
             dynamic.duration_ms = archive["duration_text"]
                 .as_str()
-                .and_then(duration_text_ms);
+                .and_then(crate::parse_duration_ms);
             dynamic.views = dynamic_count(&archive["stat"]["play"]);
             dynamic.danmaku = dynamic_count(&archive["stat"]["danmaku"]);
         }
@@ -1858,9 +1786,7 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
                 .as_array()
                 .map(|pics| {
                     pics.iter()
-                        .filter_map(|pic| pic["url"].as_str())
-                        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-                        .map(|url| url.replacen("http://", "https://", 1))
+                        .filter_map(|pic| pic["url"].as_str().and_then(crate::clean_https_url))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1870,9 +1796,7 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
                     .map(|items| {
                         items
                             .iter()
-                            .filter_map(|item| item["src"].as_str())
-                            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-                            .map(|url| url.replacen("http://", "https://", 1))
+                            .filter_map(|item| item["src"].as_str().and_then(crate::clean_https_url))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1894,8 +1818,7 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
                 .to_string();
             dynamic.cover = article["covers"]
                 .as_array()
-                .and_then(|covers| covers.iter().find_map(|cover| cover.as_str()))
-                .map(|url| url.replacen("http://", "https://", 1))
+                .and_then(|covers| covers.iter().find_map(|cover| cover.as_str().and_then(crate::clean_https_url)))
                 .unwrap_or_default();
         }
         DynamicKind::Live => {
@@ -1909,8 +1832,8 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
                 dynamic.title = live["title"].as_str().unwrap_or_default().to_string();
                 dynamic.cover = live["cover"]
                     .as_str()
-                    .unwrap_or_default()
-                    .replacen("http://", "https://", 1);
+                    .and_then(crate::clean_https_url)
+                    .unwrap_or_default();
                 dynamic.live_area = live["desc_first"].as_str().unwrap_or_default().to_string();
                 dynamic.views = audience_count(live["desc_second"].as_str().unwrap_or_default());
             } else {
@@ -1922,8 +1845,8 @@ fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
                 dynamic.title = info["title"].as_str().unwrap_or_default().to_string();
                 dynamic.cover = info["cover"]
                     .as_str()
-                    .unwrap_or_default()
-                    .replacen("http://", "https://", 1);
+                    .and_then(crate::clean_https_url)
+                    .unwrap_or_default();
                 dynamic.live_area = info["area_name"].as_str().unwrap_or_default().to_string();
                 dynamic.views = info["online"].as_u64().unwrap_or(0);
             }
@@ -1963,9 +1886,9 @@ mod dynamic_duration_tests {
 
     #[test]
     fn 解析动态时长() {
-        assert_eq!(super::duration_text_ms("03:12"), Some(192_000));
-        assert_eq!(super::duration_text_ms("1:02:33"), Some(3_753_000));
-        assert_eq!(super::duration_text_ms("garbage"), None);
+        assert_eq!(crate::parse_duration_ms("03:12"), Some(192_000));
+        assert_eq!(crate::parse_duration_ms("1:02:33"), Some(3_753_000));
+        assert_eq!(crate::parse_duration_ms("garbage"), None);
     }
 
     #[test]
@@ -2375,10 +2298,7 @@ fn bangumi_follow_item(value: &serde_json::Value) -> Option<BangumiItem> {
     Some(BangumiItem {
         season_id: value["season_id"].as_u64()?,
         title: value["title"].as_str().unwrap_or_default().to_string(),
-        cover: value["cover"]
-            .as_str()
-            .filter(|cover| !cover.is_empty())
-            .map(|cover| cover.replacen("http://", "https://", 1)),
+        cover: value["cover"].as_str().and_then(crate::clean_https_url),
         rank: 0,
         rating: value["rating"]["score"]
             .as_f64()

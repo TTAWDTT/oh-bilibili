@@ -26,6 +26,43 @@ use crate::client::Client;
 use crate::error::BiliError;
 use crate::search::Candidate;
 
+/// 把 B 站响应里的 `//`、`http://`、`https://` 地址统一规整为 `https://`。
+/// 空串、纯协议头或非 HTTP(S) 地址返回 `None`，避免把脏串透传给前端或网络层。
+pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        (!rest.is_empty()).then(|| format!("https://{rest}"))
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        (!rest.is_empty()).then(|| format!("https://{rest}"))
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        (!rest.is_empty()).then(|| trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// 把 `MM:SS` 或 `HH:MM:SS` 时长文本解析成毫秒。
+pub(crate) fn parse_duration_ms(raw: &str) -> Option<u64> {
+    let mut parts = raw.trim().split(':');
+    let first = parts.next()?.parse::<u64>().ok()?;
+    let second = parts.next()?.parse::<u64>().ok()?;
+    let secs = match (parts.next(), parts.next()) {
+        (None, None) => first.checked_mul(60)?.checked_add(second)?,
+        (Some(third), None) => {
+            let third = third.parse::<u64>().ok()?;
+            first
+                .checked_mul(3600)?
+                .checked_add(second.checked_mul(60)?)?
+                .checked_add(third)?
+        }
+        _ => return None,
+    };
+    secs.checked_mul(1000)
+}
+
 /// 搜索间隔。
 ///
 /// B 站的搜索限流是按窗口算请求数，不是按间隔：实测 350ms 连翻 30 页照样条条有货，
@@ -715,10 +752,8 @@ impl Source {
             return Ok(Vec::new());
         };
         let url = track["subtitle_url"].as_str().unwrap_or("");
-        let absolute = if let Some(rest) = url.strip_prefix("//") {
-            format!("https:{rest}")
-        } else {
-            url.to_string()
+        let Some(absolute) = clean_https_url(url) else {
+            return Ok(Vec::new());
         };
         // 正文在 CDN 上，是静态 JSON，不跟 B 站接口挤同一条串行闸门。
         let body = self
@@ -862,17 +897,12 @@ impl Source {
         let Some(list) = value["data"]["subtitle"]["subtitles"].as_array() else {
             return Ok(Vec::new());
         };
-        let Some(url) = list
+        let Some(absolute) = list
             .iter()
             .filter_map(|s| s["subtitle_url"].as_str())
-            .find(|u| !u.is_empty())
+            .find_map(clean_https_url)
         else {
             return Ok(Vec::new());
-        };
-        let absolute = if url.starts_with("//") {
-            format!("https:{url}")
-        } else {
-            url.to_string()
         };
         // 字幕正文在 CDN 上（aisubtitle.hdslb.com），是静态 JSON，
         // 不该和 B 站接口挤同一条串行闸门——实测被挤到 6 秒。
@@ -1039,8 +1069,8 @@ impl Source {
                             label: label.to_string(),
                             icon: item["icon"]
                                 .as_str()
-                                .unwrap_or("")
-                                .replacen("http://", "https://", 1),
+                                .and_then(clean_https_url)
+                                .unwrap_or_default(),
                             heat: item["heat_score"].as_u64().unwrap_or(0),
                         })
                     })
@@ -1429,9 +1459,7 @@ impl Source {
                 accent: None,
                 views: item["stat"]["view"].as_u64(),
                 danmaku: item["stat"]["danmaku"].as_u64(),
-                up_avatar: item["owner"]["face"]
-                    .as_str()
-                    .map(|f| f.replacen("http://", "https://", 1)),
+                up_avatar: item["owner"]["face"].as_str().and_then(clean_https_url),
                 up_mid: item["owner"]["mid"].as_u64(),
                 tname: search::partition_name(typeid).map(|n| n.to_string()),
                 typeid: Some(typeid),
@@ -1461,39 +1489,8 @@ mod wire {
             .unwrap_or(0)
     }
 
-    /// "5:17" 或 "1:02:03" 换成秒。
-    fn parse_duration(raw: &str) -> Option<u64> {
-        let parts: Vec<&str> = raw.split(':').collect();
-        match parts.as_slice() {
-            [m, s] => {
-                let m: u64 = m.parse().ok()?;
-                let s: u64 = s.parse().ok()?;
-                Some(m * 60 + s)
-            }
-            [h, m, s] => {
-                let h: u64 = h.parse().ok()?;
-                let m: u64 = m.parse().ok()?;
-                let s: u64 = s.parse().ok()?;
-                Some(h * 3600 + m * 60 + s)
-            }
-            _ => None,
-        }
-    }
-
     pub fn norm_cover(pic: &str) -> Option<String> {
-        if pic.is_empty() {
-            return None;
-        }
-        if pic.starts_with("//") {
-            Some(format!("https:{pic}"))
-        } else if let Some(rest) = pic.strip_prefix("http://") {
-            // 接口有时给 http 图床，webview 里会被判混合内容，统一升到 https。
-            Some(format!("https://{rest}"))
-        } else if pic.starts_with("https://") {
-            Some(pic.to_string())
-        } else {
-            None
-        }
+        crate::clean_https_url(pic)
     }
 
     pub fn search_has_more(data: &serde_json::Value, page: u32) -> bool {
@@ -1524,8 +1521,8 @@ mod wire {
             }
             let duration = item["duration"]
                 .as_str()
-                .and_then(parse_duration)
-                .map(|s| Millis(s * 1000));
+                .and_then(crate::parse_duration_ms)
+                .map(Millis);
             out.push(Candidate {
                 bvid: bvid.to_string(),
                 title: search::strip_tags(item["title"].as_str().unwrap_or("（无标题）")),
@@ -1628,10 +1625,7 @@ mod wire {
                         Some(StaffMember {
                             mid: member["mid"].as_u64(),
                             name: name.to_string(),
-                            face: member["face"]
-                                .as_str()
-                                .filter(|face| !face.is_empty())
-                                .map(|face| face.replacen("http://", "https://", 1)),
+                            face: member["face"].as_str().and_then(crate::clean_https_url),
                             title: member["title"].as_str().unwrap_or("").trim().to_string(),
                         })
                     })
@@ -1647,9 +1641,7 @@ mod wire {
             accent: None,
             views: data["stat"]["view"].as_u64(),
             danmaku: data["stat"]["danmaku"].as_u64(),
-            up_avatar: data["owner"]["face"]
-                .as_str()
-                .map(|f| f.replacen("http://", "https://", 1)),
+            up_avatar: data["owner"]["face"].as_str().and_then(crate::clean_https_url),
             up_mid: data["owner"]["mid"].as_u64(),
             // 有些投稿的 tname 是空串（分区被隐藏或已下线），
             // 保留成 Some("") 会让界面上多出一个空标签。
@@ -1892,6 +1884,39 @@ mod tests {
         assert_eq!(staff[2].mid, None);
         assert_eq!(staff[2].face, None);
         assert_eq!(staff[3].face, None, "空 face 不当成地址");
+    }
+
+    #[test]
+    fn 统一地址清洗覆盖协议相对和异常输入() {
+        assert_eq!(
+            crate::clean_https_url("//aisubtitle.hdslb.com/bfs/sub.json").as_deref(),
+            Some("https://aisubtitle.hdslb.com/bfs/sub.json")
+        );
+        assert_eq!(
+            crate::clean_https_url("  http://i0.hdslb.com/a.jpg  ").as_deref(),
+            Some("https://i0.hdslb.com/a.jpg")
+        );
+        assert_eq!(
+            crate::clean_https_url("https://i0.hdslb.com/b.jpg").as_deref(),
+            Some("https://i0.hdslb.com/b.jpg")
+        );
+        assert_eq!(crate::clean_https_url(""), None);
+        assert_eq!(crate::clean_https_url("   "), None);
+        assert_eq!(crate::clean_https_url("//"), None);
+        assert_eq!(crate::clean_https_url("http://"), None);
+        assert_eq!(crate::clean_https_url("https://"), None);
+        assert_eq!(crate::clean_https_url("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn 统一时长解析覆盖分秒时分秒与边界() {
+        assert_eq!(crate::parse_duration_ms("03:12"), Some(192_000));
+        assert_eq!(crate::parse_duration_ms(" 5:17 "), Some(317_000));
+        assert_eq!(crate::parse_duration_ms("1:02:33"), Some(3_753_000));
+        assert_eq!(crate::parse_duration_ms("00:00"), Some(0));
+        assert_eq!(crate::parse_duration_ms("1:2:3:4"), None);
+        assert_eq!(crate::parse_duration_ms("garbage"), None);
+        assert_eq!(crate::parse_duration_ms("999999999999999999:00"), None);
     }
 }
 
