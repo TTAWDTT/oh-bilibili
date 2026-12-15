@@ -81,7 +81,7 @@ pub enum AudioError {
     NoTrack,
     #[error("解码失败：{0}")]
     Decode(String),
-    #[error("解码失败：{0}")]
+    #[error("跳转超出范围：{0}")]
     SeekOutOfRange(String),
     #[error("声卡错误：{0}")]
     Device(String),
@@ -148,7 +148,7 @@ pub fn decode_all(media: Media) -> Result<DecodedAudio, AudioError> {
         .map(|c| c.count())
         .unwrap_or(2);
     let mut samples: Vec<f32> = Vec::new();
-    let mut buf: Option<SampleBuffer<f32>> = None;
+    let mut buf: Option<(SampleBuffer<f32>, usize, symphonia::core::audio::SignalSpec)> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -167,12 +167,16 @@ pub fn decode_all(media: Media) -> Result<DecodedAudio, AudioError> {
         match decoder.decode(&packet) {
             Ok(decoded) => {
                 let spec = *decoded.spec();
+                let need = decoded.capacity();
                 sample_rate = spec.rate;
                 channels = spec.channels.count();
-                if buf.is_none() {
-                    buf = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
+                if buf
+                    .as_ref()
+                    .is_none_or(|(_, cap, prev)| *cap < need || *prev != spec)
+                {
+                    buf = Some((SampleBuffer::new(need as u64, spec), need, spec));
                 }
-                if let Some(sb) = buf.as_mut() {
+                if let Some((sb, _, _)) = buf.as_mut() {
                     sb.copy_interleaved_ref(decoded);
                     samples.extend_from_slice(sb.samples());
                 }

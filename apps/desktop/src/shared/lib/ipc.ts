@@ -419,11 +419,6 @@ export function ranking(rid = 0): Promise<Track[]> {
   return call<Track[]>('ranking', { rid })
 }
 
-/** 分区最新投稿。发现页选中一个分区时读它，不跳去排行榜。 */
-export function regionNew(rid: number, page = 1): Promise<Track[]> {
-  return call<Track[]>('region_new', { rid, page })
-}
-
 let regionCatalog: Promise<DiscoveryRegion[]> | undefined
 
 export function discoveryRegions(): Promise<DiscoveryRegion[]> {
@@ -689,11 +684,6 @@ export function coinAdd(key: string, count: number, alsoLike: boolean): Promise<
   return call<null>('coin_set', { key, count, also_like: alsoLike })
 }
 
-/** 这条视频的真实弹幕。 */
-export function danmaku(key: string): Promise<string[]> {
-  return call<string[]>('danmaku', { key })
-}
-
 /** 视频详情元信息。 */
 export function videoMeta(key: string): Promise<import('./contract').VideoMeta> {
   return call<import('./contract').VideoMeta>('video_meta', { key })
@@ -777,21 +767,6 @@ export function danmakuColored(key: string, cid?: number): Promise<DanmakuLine[]
 export function danmakuHeat(key: string, buckets: number, cid?: number): Promise<number[]> {
   return call<number[]>('danmaku_heat', { key, buckets, cid })
 }
-
-/** 本地 MV 代理端口。浏览器预览没有这个能力，返回 0。 */
-export async function mvPort(): Promise<number> {
-  try {
-    return await call<number>('mv_port', {})
-  } catch {
-    return 0
-  }
-}
-
-/** 取一条可播放的 mp4 直链；必须经本地代理转发才有 Referer。 */
-export function mvSource(key: string): Promise<string> {
-  return call<string>('mv_source', { key })
-}
-
 
 /** 切换看/听。从看到听时传画面当前位置。 */
 export function setMode(mode: PlayMode, atMs?: number, key?: string, continuation?: WatchContinuation): Promise<PlayerSnapshot> {

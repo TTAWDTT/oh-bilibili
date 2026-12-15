@@ -4,6 +4,9 @@
 //! 队列条目的身份是 `EntryId` 而不是下标；播放器状态用带证据字段的枚举表达，
 //! 所以「播放中却没有音源」在类型上写不出来。
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
 use bilimusic_model::{EntryId, Millis, Quality, Track, TrackKey};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,17 +33,17 @@ impl WatchAutoplay {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlayOrder {
-    InOrder,
+struct ShuffleOrder {
     /// 随机顺序存的是条目身份，重排不会让它失配。关掉随机必须还原原序。
-    Shuffle { perm: Vec<EntryId>, at: usize },
+    perm: Vec<EntryId>,
+    at: usize,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct Queue {
     entries: Vec<QueueEntry>,
     cursor: Option<EntryId>,
-    order: Option<PlayOrder>,
+    order: Option<ShuffleOrder>,
     next_id: u64,
     /// 每改一次队列就 +1。后台补全据此判断期间有没有被用户编辑过：
     /// 只看曲目和下标不行，换到别的歌再清空会回到相同的空形状。
@@ -105,7 +108,7 @@ impl Queue {
             watch_autoplay: None,
             offline: false,
         });
-        if let Some(PlayOrder::Shuffle { perm, .. }) = self.order.as_mut() {
+        if let Some(ShuffleOrder { perm, .. }) = self.order.as_mut() {
             perm.push(id);
         }
         if self.cursor.is_none() {
@@ -118,6 +121,7 @@ impl Queue {
     pub fn insert_next(&mut self, track: Track) -> EntryId {
         self.next_id += 1;
         let id = EntryId(self.next_id);
+        let was_empty = self.cursor.is_none();
         let at = self.index().map(|i| i + 1).unwrap_or(0);
         self.entries.insert(
             at,
@@ -128,8 +132,17 @@ impl Queue {
                 offline: false,
             },
         );
-        if let Some(PlayOrder::Shuffle { perm, .. }) = self.order.as_mut() {
-            perm.push(id);
+        if was_empty {
+            self.cursor = Some(id);
+        }
+        if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
+            if perm.is_empty() {
+                perm.push(id);
+                *at = 0;
+            } else {
+                let next_pos = (*at + 1).min(perm.len());
+                perm.insert(next_pos, id);
+            }
         }
         self.bump();
         id
@@ -155,7 +168,7 @@ impl Queue {
             if autoplay { policy = WatchAutoplay::Next; }
             let after_current = self.index().unwrap() + 1;
             self.entries.insert(after_current, entry);
-            if let Some(PlayOrder::Shuffle { perm, at }) = &mut self.order {
+            if let Some(ShuffleOrder { perm, at }) = &mut self.order {
                 perm.retain(|other| *other != id);
                 *at = perm.iter().position(|other| *other == current).unwrap();
                 perm.insert(*at + 1, id);
@@ -172,16 +185,23 @@ impl Queue {
         };
         let was_current = self.cursor == Some(id);
         self.entries.remove(pos);
-        if let Some(PlayOrder::Shuffle { perm, at }) = self.order.as_mut() {
+        if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if let Some(i) = perm.iter().position(|e| *e == id) {
                 perm.remove(i);
                 if i < *at {
                     *at = at.saturating_sub(1);
+                } else if *at >= perm.len() && !perm.is_empty() {
+                    *at = perm.len() - 1;
                 }
             }
         }
         if was_current {
             self.cursor = self.entries.get(pos.min(self.entries.len().saturating_sub(1))).map(|e| e.id);
+            if let (Some(next_id), Some(ShuffleOrder { perm, at })) = (self.cursor, self.order.as_mut()) {
+                if let Some(i) = perm.iter().position(|e| *e == next_id) {
+                    *at = i;
+                }
+            }
         }
         self.bump();
         true
@@ -208,7 +228,7 @@ impl Queue {
             return true;
         }
         self.cursor = Some(id);
-        if let Some(PlayOrder::Shuffle { perm, at }) = self.order.as_mut() {
+        if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if let Some(i) = perm.iter().position(|e| *e == id) {
                 *at = i;
             }
@@ -236,20 +256,30 @@ impl Queue {
         if on {
             if self.order.is_none() {
                 let mut perm: Vec<EntryId> = self.entries.iter().map(|e| e.id).collect();
-                // 固定种子的洗牌，测试可复现。
-                let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-                for i in (1..perm.len()).rev() {
+                // 当前曲目固定放在 perm[0]，只洗剩余部分，这样从当前曲目往下顺序
+                // 播完整个 perm 不会漏掉原本排在光标之前的曲目。
+                let start = if let Some(pos) = self
+                    .cursor
+                    .and_then(|c| perm.iter().position(|e| *e == c))
+                {
+                    perm.swap(0, pos);
+                    1
+                } else {
+                    0
+                };
+                let mut hasher = RandomState::new().build_hasher();
+                hasher.write_u64(self.generation);
+                hasher.write_usize(perm.len());
+                let mut seed = hasher.finish() | 1;
+                let tail = &mut perm[start..];
+                for i in (1..tail.len()).rev() {
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
                     let j = (seed % (i as u64 + 1)) as usize;
-                    perm.swap(i, j);
+                    tail.swap(i, j);
                 }
-                let at = self
-                    .cursor
-                    .and_then(|c| perm.iter().position(|e| *e == c))
-                    .unwrap_or(0);
-                self.order = Some(PlayOrder::Shuffle { perm, at });
+                self.order = Some(ShuffleOrder { perm, at: 0 });
                 self.bump();
             }
         } else if self.order.is_some() {
@@ -284,7 +314,7 @@ impl Queue {
     /// 下一首。`wrap` 为真时到末尾回到开头（列表循环）。
     pub fn advance(&mut self, wrap: bool) -> Option<&QueueEntry> {
         let id = match self.order.as_mut() {
-            Some(PlayOrder::Shuffle { perm, at }) => {
+            Some(ShuffleOrder { perm, at }) => {
                 if perm.is_empty() {
                     return None;
                 }
@@ -318,7 +348,7 @@ impl Queue {
 
     pub fn retreat(&mut self) -> Option<&QueueEntry> {
         let id = match self.order.as_mut() {
-            Some(PlayOrder::Shuffle { perm, at }) => {
+            Some(ShuffleOrder { perm, at }) => {
                 if perm.is_empty() {
                     return None;
                 }
@@ -718,6 +748,30 @@ mod tests {
         let after = state.clone().stream_ready(LoadToken(1), prepared());
         assert_eq!(after.phase(), "playing");
         assert_eq!(after.token(), Some(LoadToken(2)));
+    }
+
+    #[test]
+    fn 开启随机播放不漏掉光标之前的曲目且下一首插入在当前项之后() {
+        let mut q = Queue::from_tracks(&[track(1), track(2), track(3), track(4), track(5)], 3);
+        assert_eq!(q.current().unwrap().track.key.as_opaque(), "BV4");
+        q.set_shuffle(true);
+
+        // 随机模式下 insert_next 应当紧接在当前曲目之后播放。
+        q.insert_next(track(9));
+        let mut played = vec![q.current().unwrap().track.key.as_opaque().to_string()];
+        while let Some(entry) = q.advance(false) {
+            played.push(entry.track.key.as_opaque().to_string());
+        }
+        assert_eq!(played[0], "BV4");
+        assert_eq!(played[1], "BV9", "随机模式下插入下一首应立刻排在当前项之后");
+        assert_eq!(played.len(), 6, "开启随机不应漏掉光标之前的曲目");
+        let unique: std::collections::BTreeSet<&str> = played.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 6);
+
+        // 空队列 insert_next 也应初始化光标。
+        let mut empty = Queue::default();
+        empty.insert_next(track(7));
+        assert_eq!(empty.current().unwrap().track.key.as_opaque(), "BV7");
     }
 
     #[test]

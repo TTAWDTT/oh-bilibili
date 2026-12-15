@@ -89,7 +89,16 @@ pub fn strip_tags(raw: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&quot;", "\"").replace("&amp;", "&").trim().to_string()
+    out.replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        // `&amp;` 放最后：`&amp;lt;` 这类字面量不能被二次解开。
+        .replace("&amp;", "&")
+        .trim()
+        .to_string()
 }
 
 /// 搜索联想。接口给 `result.tag[].term`，同一个词可能重复出现。
@@ -324,6 +333,14 @@ mod tests {
         b.artist = "某 UP".into();
         let ranked = rank("晴天", vec![a, b]);
         assert_eq!(ranked.len(), 1);
+    }
+
+    #[test]
+    fn strip_tags_解码常见_html_实体且不二次解开_amp() {
+        assert_eq!(
+            strip_tags("<em class=\"keyword\">Rock &amp; Roll</em> &lt;Live&gt; &#39;24 &#x27;A&apos; &quot;OK&quot; &amp;lt;"),
+            "Rock & Roll <Live> '24 'A' \"OK\" &lt;"
+        );
     }
 
     #[test]

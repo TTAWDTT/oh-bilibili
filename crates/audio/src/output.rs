@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
 use ringbuf::traits::{Consumer, Split};
-use ringbuf::{HeapProd, HeapRb};
+use ringbuf::{HeapCons, HeapProd, HeapRb};
 
 use crate::effects::{OutputEffects, Ramp};
 use crate::player::{advance_played, Lifecycle, LinearResampler};
@@ -46,60 +47,62 @@ impl Output {
             .map_err(|error| AudioError::Device(error.to_string()))?;
         let rate = config.sample_rate();
         let channels = config.channels() as usize;
-        let (producer, mut consumer) = HeapRb::<f32>::new(rate as usize * channels * 4).split();
+        if channels == 0 {
+            return Err(AudioError::Device("输出设备声道数为 0".into()));
+        }
+        let sample_format = config.sample_format();
+        let (producer, consumer) = HeapRb::<f32>::new(rate as usize * channels * 4).split();
         let flush = Arc::new(AtomicU8::new(Flush::Running as u8));
         let failed = Arc::new(AtomicBool::new(false));
-        let cb_failed = failed.clone();
-        let cb_flush = flush.clone();
-        let clock = controls.clock.clone();
-        let volume = controls.volume.clone();
-        let effects = controls.effects.clone();
-        let lifecycle = controls.lifecycle.clone();
-        let mut mixer = OutputMixer::new(
-            rate,
+        let mut runner = StreamRunner {
+            mixer: OutputMixer::new(
+                rate,
+                channels,
+                f32::from_bits(controls.volume.load(Ordering::Relaxed)),
+            ),
+            consumer,
+            clock: controls.clock.clone(),
+            volume: controls.volume.clone(),
+            effects: controls.effects.clone(),
+            lifecycle: controls.lifecycle.clone(),
+            flush: flush.clone(),
             channels,
-            f32::from_bits(volume.load(Ordering::Relaxed)),
-        );
-        let stream = device
-            .build_output_stream(
-                config.config(),
-                move |out: &mut [f32], _| {
-                    let flush = cb_flush.load(Ordering::Acquire);
-                    let volume = f32::from_bits(volume.load(Ordering::Relaxed));
-                    let playing = clock.is_playing()
-                        && !lifecycle.is_paused()
-                        && flush == Flush::Running as u8;
-                    let written = mixer.render(
-                        out,
-                        &mut consumer,
-                        playing,
-                        volume,
-                        effects.load(Ordering::Relaxed),
-                    );
-                    advance_played(&clock, written, channels);
-                    if playing && lifecycle.on_output(written) {
-                        clock.set_playing(false);
-                    }
-                    let rms = if written == 0 {
-                        0.0
-                    } else {
-                        (out[..written].iter().map(|s| s * s).sum::<f32>() / written as f32).sqrt()
-                    };
-                    clock.set_level(rms);
-                    if flush == Flush::Fading as u8 && mixer.transport.remaining() == 0 {
-                        consumer.clear();
-                        mixer.effects.reset();
-                        cb_flush.store(Flush::Flushed as u8, Ordering::Release);
-                    }
-                },
-                move |error| {
-                    if !cb_failed.swap(true, Ordering::AcqRel) {
-                        eprintln!("音频输出错误: {error}");
-                    }
-                },
-                None,
-            )
-            .map_err(|error| AudioError::Device(error.to_string()))?;
+        };
+        let stream_config = config.config();
+        let scratch_len = (rate as usize * channels / 10).max(channels);
+        let stream = match sample_format {
+            SampleFormat::F32 => {
+                let cb_failed = failed.clone();
+                device
+                    .build_output_stream(
+                        stream_config,
+                        move |out: &mut [f32], _| runner.fill_f32(out),
+                        move |error| {
+                            if !cb_failed.swap(true, Ordering::AcqRel) {
+                                eprintln!("音频输出错误: {error}");
+                            }
+                        },
+                        None,
+                    )
+                    .map_err(|error| AudioError::Device(error.to_string()))?
+            }
+            SampleFormat::I8 => build_converted_stream::<i8>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U8 => build_converted_stream::<u8>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I16 => build_converted_stream::<i16>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U16 => build_converted_stream::<u16>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I24 => build_converted_stream::<cpal::I24>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U24 => build_converted_stream::<cpal::U24>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I32 => build_converted_stream::<i32>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U32 => build_converted_stream::<u32>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I64 => build_converted_stream::<i64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U64 => build_converted_stream::<u64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::F64 => build_converted_stream::<f64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            other => {
+                return Err(AudioError::Device(format!(
+                    "不支持的输出采样格式：{other:?}"
+                )));
+            }
+        };
         stream
             .play()
             .map_err(|error| AudioError::Device(error.to_string()))?;
@@ -134,6 +137,83 @@ impl Output {
             self.flush.store(Flush::Running as u8, Ordering::Release);
         }
     }
+}
+
+struct StreamRunner {
+    mixer: OutputMixer,
+    consumer: HeapCons<f32>,
+    clock: SharedClock,
+    volume: Arc<AtomicU32>,
+    effects: Arc<AtomicU8>,
+    lifecycle: Arc<Lifecycle>,
+    flush: Arc<AtomicU8>,
+    channels: usize,
+}
+
+impl StreamRunner {
+    fn fill_f32(&mut self, out: &mut [f32]) {
+        let flush = self.flush.load(Ordering::Acquire);
+        let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
+        let playing = self.clock.is_playing()
+            && !self.lifecycle.is_paused()
+            && flush == Flush::Running as u8;
+        let written = self.mixer.render(
+            out,
+            &mut self.consumer,
+            playing,
+            volume,
+            self.effects.load(Ordering::Relaxed),
+        );
+        advance_played(&self.clock, written, self.channels);
+        if playing && self.lifecycle.on_output(written) {
+            self.clock.set_playing(false);
+        }
+        let rms = if written == 0 {
+            0.0
+        } else {
+            (out[..written].iter().map(|s| s * s).sum::<f32>() / written as f32).sqrt()
+        };
+        self.clock.set_level(rms);
+        if flush == Flush::Fading as u8 && self.mixer.transport.remaining() == 0 {
+            self.consumer.clear();
+            self.mixer.effects.reset();
+            self.flush.store(Flush::Flushed as u8, Ordering::Release);
+        }
+    }
+}
+
+fn build_converted_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    mut runner: StreamRunner,
+    failed: Arc<AtomicBool>,
+    initial_capacity: usize,
+) -> Result<cpal::Stream, AudioError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let mut scratch = vec![0.0; initial_capacity];
+    device
+        .build_output_stream(
+            config,
+            move |out: &mut [T], _| {
+                if scratch.len() < out.len() {
+                    scratch.resize(out.len(), 0.0);
+                }
+                let slice = &mut scratch[..out.len()];
+                runner.fill_f32(slice);
+                for (dst, &src) in out.iter_mut().zip(slice.iter()) {
+                    *dst = T::from_sample(src.clamp(-1.0, 1.0));
+                }
+            },
+            move |error| {
+                if !failed.swap(true, Ordering::AcqRel) {
+                    eprintln!("音频输出错误: {error}");
+                }
+            },
+            None,
+        )
+        .map_err(|error| AudioError::Device(error.to_string()))
 }
 
 struct OutputMixer {

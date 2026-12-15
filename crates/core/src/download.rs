@@ -78,7 +78,7 @@ impl DownloadJobs {
         while let Some(child) = state.children.get_mut(&pid) {
             match child.try_wait() {
                 Ok(None) => {
-                    (state, _) = self.finished.wait_timeout(state, Duration::from_millis(100))
+                    (state, _) = self.finished.wait_timeout(state, Duration::from_millis(25))
                         .unwrap_or_else(|error| error.into_inner());
                 }
                 Ok(Some(status)) => {
@@ -164,7 +164,8 @@ pub fn audio(jobs: &DownloadJobs, helper: &Path, dir: &Path, url: &str, availabl
     }
     command
         .current_dir(dir)
-        .args(["--no-playlist", "-f", "ba", "--encoding", "utf-8"])
+        // symphonia 内置解码仅支持 AAC/MP4A，限制音轨编码避免下载到无法播放的 FLAC/E-AC-3。
+        .args(["--no-playlist", "-f", "ba[acodec^=mp4a]/ba[ext=m4a]", "--encoding", "utf-8"])
         .args(["--print", "after_move:%(filepath)j", "-P", "."])
         .args(["-o", "%(title)s [%(id)s].%(ext)s", "--", url])
         .stdin(Stdio::null())
@@ -241,6 +242,22 @@ mod helper_tests {
             Some("晴天 [BV1xx411c7mD].m4a")
         );
         assert!(path.is_file());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn 下载助手限制可解码音频格式() {
+        let dir = temp_dir("format");
+        let helper = fake_helper(
+            &dir,
+            "printf '%s\\n' \"$@\" > args.txt\nprintf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '%s\\n' '\"晴天 [BV1xx411c7mD].m4a\"'",
+        );
+        let _ = audio(&DownloadJobs::default(), &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap();
+        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        assert!(
+            args.lines().any(|line| line == "ba[acodec^=mp4a]/ba[ext=m4a]"),
+            "未限定 mp4a/m4a 音轨：{args}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

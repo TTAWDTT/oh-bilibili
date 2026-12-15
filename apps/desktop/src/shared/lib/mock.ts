@@ -356,7 +356,6 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
   }
 
   switch (command) {
-    case 'search_q':
     case 'search_page': {
       const raw = str(args, 'query').trim()
       // 预览用开关：关键词以「限流」开头时，第 2 页起报错，
@@ -383,7 +382,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         return leftStarts - rightStarts
       })
       const tracks = matched.slice((page - 1) * 8, page * 8)
-      return command === 'search_q' ? tracks : { tracks, page, has_more: page * 8 < matched.length }
+      return { tracks, page, has_more: page * 8 < matched.length }
     }
     case 'search_users': {
       const keyword = str(args, 'keyword').trim()
@@ -549,15 +548,6 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         const item = { ...track, title: `${track.title} · ${region.name}`, tname: region.name }
         return start + index === 0 ? eightPartTrack(item) : item
       })
-    }
-    case 'region_new': {
-      // 预览里分区内容也换标题，能看出范围真的切换了。
-      const rid = num(args, 'rid')
-      return CATALOG.slice(0, 12).map((track, index) =>
-        index === 0
-          ? { ...eightPartTrack(track), title: `${track.title} · 分区 ${rid} 最新` }
-          : track,
-      )
     }
     case 'live_rooms': {
       // 每页换一批 room_id，预览翻页时不会把同一间房重复挂到列表中。
@@ -1698,10 +1688,6 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return false
     case 'danmaku_heat':
       return []
-    case 'mv_port':
-      return 0
-    case 'mv_source':
-      return ''
     case 'download_open_dir':
       return null
     case 'follow_set':
@@ -1867,8 +1853,6 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       }
       return base
     }
-    case 'danmaku':
-      return ['前面的别走！', '这段真的顶', '爷青回', '耳机党狂喜', '循环第 8 遍了', '这就是 B 站']
     case 'library_playlists':
       if (libraryEmpty) return []
       return state.playlists.map((item) => ({ id: item.id, name: item.name }))

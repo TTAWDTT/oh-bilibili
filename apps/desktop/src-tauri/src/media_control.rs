@@ -82,6 +82,17 @@ fn apply(controls: &mut MediaControls, snapshot: Option<&PlayerSnapshot>, cover_
     let _ = controls.set_playback(playback);
 }
 
+fn cover_file_url(path: &std::path::Path) -> Option<String> {
+    #[cfg(not(windows))]
+    {
+        reqwest::Url::from_file_path(path).ok().map(String::from)
+    }
+    #[cfg(windows)]
+    {
+        Some(format!("file://{}", path.to_str()?))
+    }
+}
+
 async fn follow_playback(
     engine: Arc<Engine>,
     cache_dir: PathBuf,
@@ -126,7 +137,7 @@ async fn follow_playback(
                 let cache_dir = cache_dir.clone();
                 covers.spawn(async move {
                     let path = engine.cache_cover(&url, &cache_dir).await?;
-                    Some(format!("file://{}", path.to_str()?))
+                    cover_file_url(&path)
                 });
             }
         }
@@ -143,6 +154,15 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::timeout;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 封面本地路径中的空格和中文会做_uri_编码() {
+        let path = std::path::Path::new("/Users/test/Library/Application Support/oh-bilibili/封面 1.jpg");
+        let uri = cover_file_url(path).expect("生成 file URI");
+        assert!(uri.starts_with("file:///Users/test/Library/Application%20Support/"), "{uri}");
+        assert!(!uri.contains(' '), "file URI 不应含未编码空格：{uri}");
+    }
 
     #[test]
     fn 系统停止更新播放快照() {

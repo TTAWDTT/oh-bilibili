@@ -298,8 +298,12 @@ impl Client {
             // 只清登录态。buvid3/buvid4/b_nut 是设备指纹，属于这台机器而不是账号，
             // 退出登录后保留它们——否则本会话内所有需要指纹的接口都会变成 -412。
             let keep = ["buvid3", "buvid4", "b_nut", "buvid_fp"];
+            let before = jar.entries.len();
             jar.entries.retain(|k, _| keep.contains(&k.as_str()));
-            jar.refresh_token = None;
+            let cleared_token = jar.refresh_token.take().is_some();
+            if jar.entries.len() != before || cleared_token {
+                jar.dirty = true;
+            }
         }
         if let Ok(mut nav) = self.nav.write() {
             *nav = NavState::default();
@@ -628,8 +632,12 @@ impl Client {
             Ok(j) => j,
             Err(_) => return,
         };
-        for (name, value) in Self::response_cookies(headers) {
-            if jar.entries.get(name).map(String::as_str) != Some(value) {
+        for (name, value, expired) in Self::response_cookie_updates(headers) {
+            if expired || value.is_empty() {
+                if jar.entries.remove(name).is_some() {
+                    changed = true;
+                }
+            } else if jar.entries.get(name).map(String::as_str) != Some(value) {
                 jar.entries.insert(name.to_owned(), value.to_owned());
                 changed = true;
             }
@@ -637,15 +645,33 @@ impl Client {
         jar.dirty |= changed;
     }
 
+    fn response_cookie_updates(
+        headers: &reqwest::header::HeaderMap,
+    ) -> impl Iterator<Item = (&str, &str, bool)> {
+        headers.get_all("set-cookie").iter().filter_map(|raw| {
+            let mut parts = raw.to_str().ok()?.split(';');
+            let pair = parts.next()?;
+            let (name, value) = pair.split_once('=')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let expired = parts.any(|attr| {
+                attr.split_once('=').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("max-age")
+                        && v.trim().parse::<i64>().is_ok_and(|secs| secs <= 0)
+                })
+            });
+            Some((name, value.trim(), expired))
+        })
+    }
+
     fn response_cookies(
         headers: &reqwest::header::HeaderMap,
     ) -> impl Iterator<Item = (&str, &str)> {
-        headers.get_all("set-cookie").iter().filter_map(|raw| {
-            let pair = raw.to_str().ok()?.split(';').next()?;
-            let (name, value) = pair.split_once('=')?;
-            let name = name.trim();
-            (!name.is_empty()).then(|| (name, value.trim()))
-        })
+        Self::response_cookie_updates(headers)
+            .filter(|(_, value, expired)| !expired && !value.is_empty())
+            .map(|(name, value, _)| (name, value))
     }
 
     pub(crate) fn rotate_session(
@@ -1030,6 +1056,23 @@ mod cookie_dirty_tests {
         client.set_cookie("SESSDATA", "new");
         assert!(client.take_cookies_dirty(), "值变了要标脏");
         assert!(!client.take_cookies_dirty(), "取走之后要复位");
+
+        // 退出登录清理凭据时也要标脏，持久化线程才能把空凭据写回磁盘。
+        client.clear_cookies();
+        assert!(client.take_cookies_dirty(), "clear_cookies 必须标脏");
+        assert!(!client.take_cookies_dirty());
+
+        // 服务端通过 Max-Age=0 或空值删除 cookie 时也要移除条目并标脏。
+        client.set_cookie("SESSDATA", "active");
+        let _ = client.take_cookies_dirty();
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append(
+            "set-cookie",
+            "SESSDATA=gone; Max-Age=0; Path=/".parse().unwrap(),
+        );
+        client.absorb_cookies(&headers);
+        assert!(client.cookie_value("SESSDATA").is_none());
+        assert!(client.take_cookies_dirty(), "Max-Age=0 删 cookie 应标脏");
     }
 }
 

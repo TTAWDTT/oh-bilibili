@@ -24,6 +24,14 @@ fn listening_inserts_the_remaining_watch_order_without_losing_the_queue() {
         if !shuffle {
             assert_eq!(queue.advance(false).unwrap().watch_autoplay, None);
             assert!(queue.advance(false).is_none());
+        } else {
+            let mut rest = Vec::new();
+            while let Some(entry) = queue.advance(false) {
+                assert_eq!(entry.watch_autoplay, None);
+                rest.push(entry.track.key.as_opaque().to_string());
+            }
+            rest.sort();
+            assert_eq!(rest, ["music", "past"]);
         }
     }
 }

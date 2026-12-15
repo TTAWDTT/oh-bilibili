@@ -176,9 +176,9 @@ impl Library {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(provider_key) DO UPDATE SET
                    title = excluded.title,
-                   artist = excluded.artist,
-                   cover = excluded.cover,
-                   duration_ms = excluded.duration_ms,
+                   artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE tracks.artist END,
+                   cover = COALESCE(excluded.cover, tracks.cover),
+                   duration_ms = COALESCE(excluded.duration_ms, tracks.duration_ms),
                    accent_rgb = COALESCE(excluded.accent_rgb, tracks.accent_rgb),
                    -- 头像与 uid 不是每条接口都带，别用 NULL 覆盖已有的。
                    up_avatar = COALESCE(excluded.up_avatar, tracks.up_avatar),
@@ -827,6 +827,9 @@ impl Library {
     }
 
     pub fn rekey_download(&self, from: &str, to: &str) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
         let mut conn = self.connection()?;
         let tx = conn.transaction()?;
         let source: i64 = tx.query_row(
@@ -1908,6 +1911,53 @@ mod tests {
         assert!(library.history_positions(&[])?.is_empty());
         assert!(library.watch_progress(&[])?.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn 同名下载键重映射不误删记录且残缺曲目更新不清空既有封面与时长() {
+        let l = lib();
+        let full = Track {
+            key: TrackKey::from_provider("BV1FULL"),
+            title: "完整标题".into(),
+            artist: "原作者".into(),
+            duration: Some(Millis(210_000)),
+            cover: Some("https://example.com/cover.jpg".into()),
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: Some("https://example.com/avatar.jpg".into()),
+            up_mid: Some(7),
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        l.save_download(&full, Some("/tmp/full.m4a"), "done", None).unwrap();
+        l.rekey_download("BV1FULL", "BV1FULL").unwrap();
+        let downloads = l.downloads().unwrap();
+        assert_eq!(downloads.len(), 1, "同名重映射不能把自己的下载记录删掉");
+        assert_eq!(downloads[0].key.as_opaque(), "BV1FULL");
+
+        let partial = Track {
+            key: TrackKey::from_provider("BV1FULL"),
+            title: "新标题".into(),
+            artist: String::new(),
+            duration: None,
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        l.upsert_track(&partial).unwrap();
+        let stored = l.track_by_key(&full.key).unwrap().expect("曲目还在");
+        assert_eq!(stored.title, "新标题");
+        assert_eq!(stored.artist, "原作者", "空作者不能覆盖已有作者");
+        assert_eq!(stored.cover.as_deref(), Some("https://example.com/cover.jpg"));
+        assert_eq!(stored.duration, Some(Millis(210_000)));
     }
 
     #[test]

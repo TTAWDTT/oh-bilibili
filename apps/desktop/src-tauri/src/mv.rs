@@ -55,22 +55,94 @@ fn handle_of(request_line: &str) -> Option<&str> {
 const MAX_CONNECTIONS: usize = 64;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_HEADER_LINES: usize = 64;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Get,
+    Head,
+    Options,
+    Other,
+}
 
 struct Request {
-    ticket: String,
+    method: Method,
+    ticket: Option<String>,
     range: Option<String>,
 }
 
-async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Request>> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).await?;
-    let ticket = handle_of(&line).map(str::to_owned);
-    let mut range = None;
+enum ReadRequest {
+    Ok(Request),
+    BadRequest,
+    HeadersTooLarge,
+}
+
+async fn read_bounded_line(
+    reader: &mut BufReader<&mut (impl AsyncRead + Unpin)>,
+    remaining: &mut usize,
+) -> io::Result<Option<String>> {
+    let mut raw = Vec::new();
     loop {
-        line.clear();
-        if reader.read_line(&mut line).await? == 0 || line == "\r\n" || line == "\n" {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
             break;
+        }
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let take = newline.map(|pos| pos + 1).unwrap_or(chunk.len());
+        if take > *remaining {
+            return Ok(None);
+        }
+        raw.extend_from_slice(&chunk[..take]);
+        reader.consume(take);
+        *remaining -= take;
+        if newline.is_some() {
+            break;
+        }
+    }
+    let line = String::from_utf8(raw)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "请求头不是合法 UTF-8"))?;
+    Ok(Some(line))
+}
+
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadRequest> {
+    let mut reader = BufReader::new(stream);
+    let mut remaining = MAX_HEADER_BYTES;
+    let Some(first_line) = read_bounded_line(&mut reader, &mut remaining).await? else {
+        return Ok(ReadRequest::HeadersTooLarge);
+    };
+    if !first_line.ends_with('\n') {
+        return Ok(ReadRequest::BadRequest);
+    }
+    let mut parts = first_line.split_whitespace();
+    let Some(raw_method) = parts.next() else {
+        return Ok(ReadRequest::BadRequest);
+    };
+    if parts.next().is_none() {
+        return Ok(ReadRequest::BadRequest);
+    }
+    let method = match raw_method {
+        "GET" => Method::Get,
+        "HEAD" => Method::Head,
+        "OPTIONS" => Method::Options,
+        _ => Method::Other,
+    };
+    let ticket = handle_of(&first_line).map(str::to_owned);
+    let mut range = None;
+    let mut lines = 0usize;
+    loop {
+        let Some(line) = read_bounded_line(&mut reader, &mut remaining).await? else {
+            return Ok(ReadRequest::HeadersTooLarge);
+        };
+        if line.is_empty() {
+            return Ok(ReadRequest::BadRequest);
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        lines += 1;
+        if lines > MAX_HEADER_LINES {
+            return Ok(ReadRequest::HeadersTooLarge);
         }
         if let Some((name, value)) = line.split_once(':') {
             if name.eq_ignore_ascii_case("range") {
@@ -78,7 +150,14 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Optio
             }
         }
     }
-    Ok(ticket.map(|ticket| Request { ticket, range }))
+    if method != Method::Options && method != Method::Other && ticket.is_none() {
+        return Ok(ReadRequest::BadRequest);
+    }
+    Ok(ReadRequest::Ok(Request {
+        method,
+        ticket,
+        range,
+    }))
 }
 
 struct Connection<Stream> {
@@ -97,15 +176,29 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         self.write(head.as_bytes()).await
     }
 
+    async fn status_with_headers(&mut self, status: StatusCode, extra: &str) -> io::Result<()> {
+        let len_header = if status == StatusCode::NO_CONTENT || status.is_informational() {
+            ""
+        } else {
+            "content-length: 0\r\n"
+        };
+        let head = format!("{}{extra}{len_header}\r\n", response_head(status));
+        self.write(head.as_bytes()).await
+    }
+
     async fn write_preloaded_range(
         &mut self,
         (start, end, total, mut body): (u64, u64, u64, impl Read + Send + 'static),
+        head_only: bool,
     ) -> io::Result<()> {
         let head = format!(
             "{}content-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
             response_head(StatusCode::PARTIAL_CONTENT),
             end - start + 1,
         );
+        if head_only {
+            return self.write(head.as_bytes()).await;
+        }
         let (chunks, mut reader) = mpsc::channel(2);
         let permit = self.permit.clone();
         tokio::task::spawn_blocking(move || {
@@ -137,12 +230,34 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
 
     async fn handle(mut self, engine: &Engine, upstream: &UpstreamClients) -> io::Result<()> {
         let request = match timeout(self.idle_timeout, read_request(&mut self.stream)).await {
-            Ok(Ok(Some(request))) => request,
-            Ok(Ok(None)) => return self.status(StatusCode::BAD_REQUEST).await,
+            Ok(Ok(ReadRequest::Ok(request))) => request,
+            Ok(Ok(ReadRequest::BadRequest)) => return self.status(StatusCode::BAD_REQUEST).await,
+            Ok(Ok(ReadRequest::HeadersTooLarge)) => {
+                return self
+                    .status(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
+                    .await;
+            }
             Ok(Err(error)) => return Err(error),
             Err(_) => return self.status(StatusCode::REQUEST_TIMEOUT).await,
         };
-        let Some(payload) = engine.redeem_stream(&request.ticket) else {
+        if request.method == Method::Options {
+            return self
+                .status_with_headers(
+                    StatusCode::NO_CONTENT,
+                    "access-control-allow-methods: GET, HEAD, OPTIONS\r\naccess-control-allow-headers: Range\r\n",
+                )
+                .await;
+        }
+        if request.method == Method::Other {
+            return self
+                .status_with_headers(StatusCode::METHOD_NOT_ALLOWED, "allow: GET, HEAD, OPTIONS\r\n")
+                .await;
+        }
+        let head_only = request.method == Method::Head;
+        let Some(ticket) = request.ticket.as_deref() else {
+            return self.status(StatusCode::BAD_REQUEST).await;
+        };
+        let Some(payload) = engine.redeem_stream(ticket) else {
             return self.status(StatusCode::NOT_FOUND).await;
         };
         let target = match payload {
@@ -153,6 +268,9 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
                     xml.len()
                 );
                 self.write(head.as_bytes()).await?;
+                if head_only {
+                    return Ok(());
+                }
                 return self.write(xml.as_bytes()).await;
             }
             Payload::Url(url) => url,
@@ -168,15 +286,17 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             .as_deref()
             .and_then(|range| engine.preloaded_video_range(&upstream.preloaded, &target, range))
         {
-            return self.write_preloaded_range(range).await;
+            return self.write_preloaded_range(range, head_only).await;
         }
 
-        let mut upstream = upstream
-            .streaming
-            .get(target)
-            .header(header::USER_AGENT, UA)
-            .header(header::REFERER, "https://www.bilibili.com/")
-            .header(header::ORIGIN, "https://www.bilibili.com");
+        let mut upstream = if head_only {
+            upstream.streaming.head(target)
+        } else {
+            upstream.streaming.get(target)
+        }
+        .header(header::USER_AGENT, UA)
+        .header(header::REFERER, "https://www.bilibili.com/")
+        .header(header::ORIGIN, "https://www.bilibili.com");
         if let Some(range) = request.range {
             upstream = upstream.header(header::RANGE, range);
         }
@@ -184,9 +304,13 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             Ok(response) => response,
             Err(error) => return self.status(gateway_status(&error)).await,
         };
-        let first = match response.chunk().await {
-            Ok(first) => first,
-            Err(error) => return self.status(gateway_status(&error)).await,
+        let first = if head_only {
+            None
+        } else {
+            match response.chunk().await {
+                Ok(first) => first,
+                Err(error) => return self.status(gateway_status(&error)).await,
+            }
         };
         let mut head = response_head(response.status());
         for name in [
@@ -205,6 +329,9 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         }
         head.push_str("\r\n");
         self.write(head.as_bytes()).await?;
+        if head_only {
+            return Ok(());
+        }
         if let Some(chunk) = first {
             self.write(&chunk).await?;
         }
@@ -217,7 +344,7 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
 
 fn response_head(status: StatusCode) -> String {
     format!(
-        "HTTP/1.1 {} {}\r\naccess-control-allow-origin: *\r\nconnection: close\r\n",
+        "HTTP/1.1 {} {}\r\naccess-control-allow-origin: *\r\naccess-control-expose-headers: content-length, content-range, accept-ranges\r\nconnection: close\r\n",
         status.as_u16(),
         status.canonical_reason().unwrap_or("Unknown")
     )
@@ -506,7 +633,9 @@ pub(crate) mod tests {
             let (upstream, origin) = bind().await;
             let stalled = tokio::spawn(async move {
                 let (mut stream, _) = upstream.accept().await.unwrap();
-                let request = read_request(&mut stream).await.unwrap().unwrap();
+                let ReadRequest::Ok(request) = read_request(&mut stream).await.unwrap() else {
+                    panic!("请求解析失败");
+                };
                 assert_eq!(request.range.as_deref(), Some("bytes=3-9"));
                 stream
                     .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 7\r\nContent-Range: bytes 3-9/10\r\n\r\nd")
@@ -536,7 +665,7 @@ pub(crate) mod tests {
             };
             let handler = tokio::spawn(async move {
                 let body = Read::chain(&b"abc"[..], remote);
-                connection.write_preloaded_range((0, 9, 10, body)).await
+                connection.write_preloaded_range((0, 9, 10, body), false).await
             });
 
             let received = timeout(Duration::from_secs(2), response(stream))
@@ -593,6 +722,49 @@ pub(crate) mod tests {
         assert!(forwarded.ends_with("\r\n\r\nabcdefghij"));
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 代理正确处理_options_head_非法方法和超长请求头() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                MAX_CONNECTIONS,
+                SOCKET_TIMEOUT,
+            ));
+            let send_raw = |raw: String| async move {
+                let mut stream = TcpStream::connect(proxy).await.unwrap();
+                stream.write_all(raw.as_bytes()).await.unwrap();
+                response(stream).await
+            };
+
+            let ticket = engine.mint_doc("<MPD>hello</MPD>");
+
+            let opt = send_raw(format!("OPTIONS /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            assert!(opt.starts_with("HTTP/1.1 204 No Content"), "{opt}");
+            assert!(!opt.contains("\r\ncontent-length:"), "204 不应带 content-length：{opt}");
+            assert!(opt.contains("access-control-allow-methods: GET, HEAD, OPTIONS"));
+            assert!(opt.contains("access-control-expose-headers: content-length, content-range, accept-ranges"));
+
+            let head = send_raw(format!("HEAD /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+            assert!(head.contains("content-length: 16"));
+            assert!(head.ends_with("\r\n\r\n"), "HEAD 不应发送响应体：{head}");
+
+            let post = send_raw(format!("POST /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            assert!(post.starts_with("HTTP/1.1 405 Method Not Allowed"), "{post}");
+
+            let huge = format!("GET /m/{ticket} HTTP/1.1\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES + 64));
+            let too_large = send_raw(huge).await;
+            assert!(too_large.starts_with("HTTP/1.1 431"), "{too_large}");
+
+            server.abort();
+            let _ = std::fs::remove_dir_all(dir);
+        });
     }
 
     #[test]

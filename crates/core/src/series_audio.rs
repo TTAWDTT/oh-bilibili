@@ -72,6 +72,30 @@ impl SeriesAudio {
         self.holding_speed = false;
     }
 
+    pub fn profile_for(&self, key: &str, parts: usize, season: Option<&SeasonRef>) -> AudioProfile {
+        let scope = self
+            .by_track
+            .get(key)
+            .map(String::as_str)
+            .or_else(|| if season.is_none() && parts > 1 { Some(key) } else { None });
+        let owned;
+        let scope = match scope {
+            Some(scope) => scope,
+            None => match season {
+                Some(season) => {
+                    owned = season.id.to_string();
+                    owned.as_str()
+                }
+                None => "",
+            },
+        };
+        self.profiles
+            .get(scope)
+            .copied()
+            .or_else(|| self.profiles.get("").copied())
+            .unwrap_or_default()
+    }
+
     pub fn remember_series(&mut self, key: &str, parts: usize, season: Option<&SeasonRef>) -> bool {
         let scope = match season {
             Some(season) => season.id.to_string(),
