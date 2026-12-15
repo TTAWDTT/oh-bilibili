@@ -331,8 +331,7 @@ impl Player {
         .map_err(|_| AudioError::Device("音频线程已退出".into()))
     }
     pub fn load_prepared(&self, audio: PreparedAudio, paused: bool) -> Result<(), AudioError> {
-        let tx = self.output.lock().unwrap().as_ref().cloned()
-            .ok_or_else(|| AudioError::Device("声卡输出未连接".into()))?;
+        let tx = self.connect(default_output)?;
         let (done, ready) = channel();
         tx.send(Cmd::Replace { audio, paused, done })
             .map_err(|_| AudioError::Device("音频线程已退出".into()))?;
@@ -959,6 +958,16 @@ fn run_engine(
                     };
                 }
                 Cmd::Replace { audio, paused, done } => {
+                    if output.is_none() || output.as_ref().is_some_and(Output::failed) {
+                        let _ = rebuild_output(
+                            &mut output,
+                            &controls,
+                            &available,
+                            default_output,
+                            None,
+                            speed,
+                        );
+                    }
                     let result = output.as_mut().filter(|output| !output.failed())
                         .ok_or_else(|| AudioError::Device("声卡输出不可用".into()))
                         .and_then(|output| {
@@ -1291,6 +1300,13 @@ impl LinearResampler {
 
         let frames = samples.chunks_exact(source_channels);
         let mut mapped = Vec::with_capacity(frames.len() * self.device_channels);
+        if self.device_channels == 1 && source_channels >= 2 {
+            let scale = 1.0 / source_channels as f32;
+            for frame in frames {
+                mapped.push(frame.iter().copied().sum::<f32>() * scale);
+            }
+            return Cow::Owned(mapped);
+        }
         let copied_channels = source_channels.min(self.device_channels);
         for frame in frames {
             mapped.extend_from_slice(&frame[..copied_channels]);
@@ -1339,6 +1355,20 @@ mod resampler_tests {
         let mut output = [0.0; 8];
         assert_eq!(consumer.pop_slice(&mut output), 6);
         assert_eq!(output[..6], [0.25, 0.25, -0.5, -0.5, 0.75, 0.75]);
+    }
+
+    #[test]
+    fn 双声道缩混为单声道时平均左右声道() {
+        let (mut producer, mut consumer) = HeapRb::<f32>::new(8).split();
+        let mut resampler = LinearResampler::new(48_000.0, 1);
+
+        resampler.push(&[0.2, 0.8, -0.4, 0.4, 0.0, 1.0], 2, &mut producer);
+
+        let mut output = [0.0; 8];
+        assert_eq!(consumer.pop_slice(&mut output), 3);
+        assert!((output[0] - 0.5).abs() < 1e-6);
+        assert!((output[1] - 0.0).abs() < 1e-6);
+        assert!((output[2] - 0.5).abs() < 1e-6);
     }
 
     #[test]

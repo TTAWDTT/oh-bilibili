@@ -402,7 +402,7 @@ impl Client {
             ("source", "web_normal".to_string()),
             ("ga", "1".to_string()),
         ];
-        self.post_form(&format!("{API}/x/web-interface/archive/like"), body)
+        self.post_form(&self.endpoint(API, "/x/web-interface/archive/like"), body)
             .await?;
         Ok(())
     }
@@ -487,9 +487,12 @@ impl Client {
             .logged_in_mid()
             .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?;
         let url = if all {
-            format!("{API}/x/v3/fav/folder/created/list-all?up_mid={mid}&rid=0")
+            self.endpoint(API, &format!("/x/v3/fav/folder/created/list-all?up_mid={mid}&rid=0"))
         } else {
-            format!("{API}/x/v3/fav/folder/created/list?up_mid={mid}&pn=1&ps=100&web_location=333.1387")
+            self.endpoint(
+                API,
+                &format!("/x/v3/fav/folder/created/list?up_mid={mid}&pn=1&ps=100&web_location=333.1387"),
+            )
         };
         let v = self.get_json(&url, std::time::Duration::from_millis(400)).await?;
         let Some(list) = v["data"]["list"].as_array() else {
@@ -701,24 +704,26 @@ impl Client {
         ))
     }
 
-    /// 我关注的人。分页取，一页 20 个。
+    /// 我关注的人。分页取，一页最多 50 个。
     pub async fn following(&self, page: u32) -> Result<(Vec<Followed>, u32), BiliError> {
-        let nav = self
-            .get_json(
-                &format!("{API}/x/web-interface/nav"),
-                std::time::Duration::from_millis(200),
-            )
-            .await?;
-        let mid = nav["data"]["mid"]
-            .as_u64()
-            .ok_or_else(|| BiliError::NeedsLogin("没有登录".into()))?;
+        let mid = match self.logged_in_mid() {
+            Some(mid) => mid,
+            None => self
+                .refresh_nav()
+                .await?
+                .mid
+                .ok_or_else(|| BiliError::NeedsLogin("没有登录".into()))?,
+        };
         let v = self
             .get_json(
                 // 实测这个接口最多给到 ps=50（传 100 也只回 50），
                 // 一次取满 50 条能把翻页请求数砍掉一半多。
-                &format!(
-                    "{API}/x/relation/followings?vmid={mid}&pn={}&ps={FOLLOW_PAGE_SIZE}&order=desc",
-                    page.max(1)
+                &self.endpoint(
+                    API,
+                    &format!(
+                        "/x/relation/followings?vmid={mid}&pn={}&ps={FOLLOW_PAGE_SIZE}&order=desc",
+                        page.max(1)
+                    ),
                 ),
                 std::time::Duration::from_millis(400),
             )
@@ -1433,8 +1438,8 @@ impl Client {
     /// 不能写成 `attribute == 2`，互关的情况下会误报成没关注。
     pub async fn is_following(&self, mid: u64) -> Result<bool, BiliError> {
         let value = self
-            .get_json(
-                &format!("{API}/x/relation?fid={mid}"),
+            .get_json_relation(
+                &self.endpoint(API, &format!("/x/relation?fid={mid}")),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -1444,7 +1449,7 @@ impl Client {
 
     /// 批量查关注状态，返回顺序和入参一致。
     ///
-    /// 没关注的 mid 直接不出现在 `data` 里，所以缺项按未关注处理。
+    /// 没关注的 mid 直接不出现在 `data` 里，所以缺项按未关注处理；按 40 个一批分片避免 URL/接口超限。
     pub async fn relation_followed_many(
         &self,
         mids: &[u64],
@@ -1452,27 +1457,28 @@ impl Client {
         if mids.is_empty() {
             return Ok(Vec::new());
         }
-        let fids = mids
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let value = self
-            .get_json(
-                &format!("{API}/x/relation/relations?fids={fids}"),
-                std::time::Duration::from_millis(400),
-            )
-            .await?;
-        let data = &value["data"];
-        Ok(mids
-            .iter()
-            .map(|&mid| {
+        let mut out = Vec::with_capacity(mids.len());
+        for chunk in mids.chunks(40) {
+            let fids = chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let value = self
+                .get_json_relation(
+                    &self.endpoint(API, &format!("/x/relation/relations?fids={fids}")),
+                    std::time::Duration::from_millis(400),
+                )
+                .await?;
+            let data = &value["data"];
+            for &mid in chunk {
                 let attribute = data[mid.to_string().as_str()]["attribute"]
                     .as_u64()
                     .unwrap_or(0);
-                (mid, attribute & 2 == 2)
-            })
-            .collect())
+                out.push((mid, attribute & 2 == 2));
+            }
+        }
+        Ok(out)
     }
 
     /// 投币。`count` 是 1 或 2（B 站上限两枚）；`also_like` 为真时同时点赞，一键三连就是这么来的。
@@ -1502,7 +1508,7 @@ impl Client {
             .ok_or_else(|| BiliError::NeedsLogin("没有 bili_jct".into()))?;
         let created = self
             .post_form(
-                &format!("{API}/x/v3/fav/folder/add"),
+                &self.endpoint(API, "/x/v3/fav/folder/add"),
                 vec![
                     ("title", name.to_string()),
                     ("privacy", "0".to_string()),
@@ -1526,7 +1532,7 @@ impl Client {
             .csrf()
             .ok_or_else(|| BiliError::NeedsLogin("没有 bili_jct".into()))?;
         self.post_form(
-            &format!("{API}/x/v3/fav/resource/deal"),
+            &self.endpoint(API, "/x/v3/fav/resource/deal"),
             vec![
                 ("rid", aid.to_string()),
                 ("type", "2".to_string()),

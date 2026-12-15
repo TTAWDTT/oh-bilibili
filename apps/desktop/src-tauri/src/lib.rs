@@ -124,20 +124,6 @@ fn show_main_window(window: WebviewWindow, shown: tauri::State<'_, Arc<AtomicBoo
     show_window_once(&window, &shown).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-fn mv_port(port: tauri::State<'_, MvPort>) -> u16 {
-    port.0
-}
-
-/// 这条视频的真实弹幕文本。
-#[tauri::command(rename_all = "snake_case")]
-async fn danmaku(
-    engine: tauri::State<'_, Arc<Engine>>,
-    key: String,
-) -> Result<Vec<String>, WireError> {
-    engine.danmaku(&TrackKey::from_provider(key)).await
-}
-
 /// 视频详情元信息。
 #[tauri::command(rename_all = "snake_case")]
 async fn video_meta(
@@ -649,18 +635,6 @@ async fn watch_preload_next(
     Ok(())
 }
 
-/// 取一条可播放的 mp4。返回的是本机句柄地址，远端直链不出这一层。
-#[tauri::command(rename_all = "snake_case")]
-async fn mv_source(
-    engine: tauri::State<'_, Arc<Engine>>,
-    port: tauri::State<'_, MvPort>,
-    key: String,
-) -> Result<String, WireError> {
-    let remote = engine.mv_url(&TrackKey::from_provider(key)).await?;
-    let handle = engine.mint_stream(remote);
-    Ok(format!("http://127.0.0.1:{}/m/{}", port.0, handle))
-}
-
 #[tauri::command]
 fn health(engine: tauri::State<'_, Arc<Engine>>) -> Health {
     Health {
@@ -670,18 +644,6 @@ fn health(engine: tauri::State<'_, Arc<Engine>>) -> Health {
         platform: std::env::consts::OS,
         database_backup: engine.database_backup().map(|path| path.to_string_lossy().into_owned()),
     }
-}
-
-#[tauri::command(rename_all = "snake_case")]
-async fn search_q(
-    engine: tauri::State<'_, Arc<Engine>>,
-    query: String,
-    page: u32,
-    order: Option<String>,
-    partition_ids: Option<Vec<u32>>,
-    duration: Option<u32>,
-) -> Result<Vec<Track>, WireError> {
-    Ok(search_page(engine, query, page, order, partition_ids, duration).await?.tracks)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1167,15 +1129,6 @@ async fn video_shots(
 #[tauri::command(rename_all = "snake_case")]
 async fn ranking(engine: tauri::State<'_, Arc<Engine>>, rid: u32) -> Result<Vec<Track>, WireError> {
     engine.ranking(rid).await
-}
-
-#[tauri::command(rename_all = "snake_case")]
-async fn region_new(
-    engine: tauri::State<'_, Arc<Engine>>,
-    rid: u32,
-    page: u32,
-) -> Result<Vec<Track>, WireError> {
-    engine.region_new(rid, page).await
 }
 
 #[tauri::command]
@@ -1787,8 +1740,6 @@ pub fn run() {
             theme_preference,
             show_main_window,
             double_click_interval_ms,
-            mv_port,
-            danmaku,
             danmaku_colored,
             danmaku_heat,
             related,
@@ -1804,7 +1755,6 @@ pub fn run() {
             season_follow_ack,
             season_follow_download_remaining,
             season_follow_download_active,
-            mv_source,
             watch_open,
             watch_preload_next,
             watch_comments,
@@ -1837,7 +1787,6 @@ pub fn run() {
             space_stat,
             set_mode,
             close_watch,
-            search_q,
             search_page,
             player_state,
             player_play,
@@ -1895,7 +1844,6 @@ pub fn run() {
             ranking,
             discovery_regions,
             discovery_region_feed,
-            region_new,
             live_rooms,
             bangumi_rank,
             followed_bangumi,

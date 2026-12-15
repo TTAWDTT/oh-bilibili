@@ -176,6 +176,61 @@ fn danmaku_heat_buckets(items: &[DanmakuLine], buckets: usize, duration_ms: u64)
 }
 
 #[cfg(test)]
+#[tokio::test]
+async fn 主评论续页游标含引号_json_时仍编码为合法_pagination_str() {
+    use std::sync::{Arc, Mutex};
+    let captured = Arc::new(Mutex::new(None::<String>));
+    let seen = captured.clone();
+    let client = client::http_tests::local_client(move |path, _, _| match path {
+        "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"guest"}}"#.into()),
+        "/x/web-interface/nav" => (
+            200,
+            vec![],
+            serde_json::json!({
+                "code": 0,
+                "data": {"wbi_img": {
+                    "img_url": format!("https://img.invalid/{}.png", "a".repeat(32)),
+                    "sub_url": format!("https://img.invalid/{}.png", "b".repeat(32)),
+                }}
+            })
+            .to_string(),
+        ),
+        path if path.starts_with("/x/web-interface/wbi/view?") => (
+            200,
+            vec![],
+            r#"{"code":0,"data":{"aid":999,"title":"t","cid":1,"duration":60,"pages":[{"page":1,"cid":1,"part":"p1","duration":60}]}}"#
+                .into(),
+        ),
+        path if path.starts_with("/x/v2/reply/wbi/main?") => {
+            *seen.lock().unwrap() = Some(path.to_owned());
+            (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"cursor":{"all_count":1,"is_end":true,"pagination_reply":{}},"replies":[]}}"#
+                    .into(),
+            )
+        }
+        other => panic!("意外请求：{other}"),
+    })
+    .await;
+    let source = Source::with_client(client);
+    let cursor = r#"{"type":1,"direction":1,"data":{"cursor":2}}"#;
+    source
+        .comments(&TrackKey::from_provider("BV1CURSOR"), Some(cursor), true)
+        .await
+        .unwrap();
+    let req = captured.lock().unwrap().clone().expect("应当请求主评论接口");
+    let url = reqwest::Url::parse(&format!("http://localhost{req}")).unwrap();
+    let pagination = url
+        .query_pairs()
+        .find(|(k, _)| k == "pagination_str")
+        .map(|(_, v)| v.into_owned())
+        .expect("缺少 pagination_str");
+    let parsed: serde_json::Value = serde_json::from_str(&pagination).expect("pagination_str 必须是合法 JSON");
+    assert_eq!(parsed["offset"].as_str(), Some(cursor));
+}
+
+#[cfg(test)]
 #[test]
 fn 弹幕热度使用完整分集时长() {
     let items = [DanmakuLine { secs: 120.0, text: "弹幕".into(), color: 0, mode: 1 }];
@@ -218,7 +273,9 @@ impl Source {
     /// 断网冷启动时 nav 尚未返回，已保存的会话仍能读回本账号的本地资料。
     pub fn local_account_mid(&self) -> Option<u64> {
         self.nav().mid.or_else(|| {
-            self.client.cookie_value("SESSDATA")?;
+            self.client
+                .cookie_value("SESSDATA")
+                .filter(|s| !s.is_empty())?;
             self.client.cookie_value("DedeUserID")?.parse().ok()
         })
     }
@@ -863,14 +920,14 @@ impl Source {
         let value = self
             .client
             .signed_get(
-                &format!("{}/x/v2/reply/wbi/main", client::API),
+                &self.client.endpoint(client::API, "/x/v2/reply/wbi/main"),
                 vec![
                     ("type", "1".to_string()),
                     ("oid", detail.aid.to_string()),
                     ("mode", mode.to_string()),
                     (
                         "pagination_str",
-                        format!("{{\"offset\":\"{offset}\"}}"),
+                        serde_json::json!({ "offset": offset }).to_string(),
                     ),
                     ("plat", "1".to_string()),
                     ("web_location", "1315875".to_string()),

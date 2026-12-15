@@ -755,3 +755,122 @@ async fn 本地音频停止后保持进度并从停止时的拖动位置续播()
     assert_eq!(resumed.phase, "playing");
     assert!((2_200..2_500).contains(&resumed.position_ms));
 }
+
+#[tokio::test]
+async fn 离线或超时点赞收藏写入待办并在恢复后由_sync_now_推完() {
+    let like_hits = Arc::new(AtomicUsize::new(0));
+    let fav_hits = Arc::new(AtomicUsize::new(0));
+
+    let (offline_source, _) = Source::local_fixture(|path, _, _| match path {
+        "/x/frontend/finger/spi" => (
+            200,
+            vec![],
+            json!({"code": 0, "data": {"b_3": "fixture"}}).to_string(),
+        ),
+        "/x/web-interface/nav" => (
+            200,
+            vec![],
+            json!({
+                "code": 0,
+                "data": {"wbi_img": {
+                    "img_url": format!("https://img.invalid/{}.png", "a".repeat(32)),
+                    "sub_url": format!("https://img.invalid/{}.png", "b".repeat(32)),
+                }},
+            })
+            .to_string(),
+        ),
+        path if path.starts_with("/x/web-interface/wbi/view?") => (200, vec![], detail().to_string()),
+        "/x/web-interface/archive/like" => (412, vec![], "<html>blocked</html>".into()),
+        "/x/v3/fav/resource/deal" => (412, vec![], "<html>blocked</html>".into()),
+        other => panic!("离线阶段意外请求：{other}"),
+    })
+    .await;
+    offline_source.import_cookies(&[
+        ("SESSDATA".into(), "sess-ok".into()),
+        ("DedeUserID".into(), "4242".into()),
+        ("bili_jct".into(), "csrf-ok".into()),
+    ]);
+
+    let folder = tempfile::tempdir().unwrap();
+    let engine =
+        Engine::open_with_source(&folder.path().join("library.sqlite"), offline_source).unwrap();
+    let track: Track = serde_json::from_value(json!({
+        "key": "BV1REACTION",
+        "title": "离线互动测试",
+        "artist": "测试作者",
+        "duration_ms": 180000
+    }))
+    .unwrap();
+    engine.remember(&track);
+
+    // 临时失败（如断网/风控拦截）时，意图必须先落为 pending，再向前端报错。
+    assert!(engine.like_set(&track.key, true).await.is_err());
+    assert!(engine.fav_set(&track.key, true, Some(77)).await.is_err());
+    let pending = engine.library.pending_reactions_all(4242).unwrap();
+    assert_eq!(pending.len(), 2, "点赞与收藏都应写入待办队列：{pending:?}");
+    drop(engine);
+
+    // 网络恢复后，sync_now 应把两条待办全部推完。
+    let (recovered_source, _) = Source::local_fixture({
+        let like_counter = like_hits.clone();
+        let fav_counter = fav_hits.clone();
+        move |path, _, _| match path {
+            "/x/frontend/finger/spi" => (
+                200,
+                vec![],
+                json!({"code": 0, "data": {"b_3": "fixture"}}).to_string(),
+            ),
+            "/x/web-interface/nav" => (
+                200,
+                vec![],
+                json!({
+                    "code": 0,
+                    "data": {
+                        "isLogin": true,
+                        "mid": 4242,
+                        "uname": "测试账号",
+                        "wbi_img": {
+                            "img_url": format!("https://img.invalid/{}.png", "a".repeat(32)),
+                            "sub_url": format!("https://img.invalid/{}.png", "b".repeat(32)),
+                        }
+                    }
+                })
+                .to_string(),
+            ),
+            path if path.starts_with("/x/web-interface/wbi/view?") => {
+                (200, vec![], detail().to_string())
+            }
+            "/x/web-interface/archive/like" => {
+                like_counter.fetch_add(1, Ordering::Relaxed);
+                (200, vec![], json!({ "code": 0 }).to_string())
+            }
+            path if path.starts_with("/x/v3/fav/folder/created/list-all?") => (
+                200,
+                vec![],
+                json!({ "code": 0, "data": { "list": [{ "id": 77, "title": bilimusic_bili::sync::DEFAULT_FOLDER, "media_count": 0 }] } })
+                    .to_string(),
+            ),
+            "/x/v3/fav/resource/deal" => {
+                fav_counter.fetch_add(1, Ordering::Relaxed);
+                (200, vec![], json!({ "code": 0 }).to_string())
+            }
+            other => panic!("恢复后意外请求：{other}"),
+        }
+    })
+    .await;
+    recovered_source.import_cookies(&[
+        ("SESSDATA".into(), "sess-ok".into()),
+        ("DedeUserID".into(), "4242".into()),
+        ("bili_jct".into(), "csrf-ok".into()),
+    ]);
+    let recovered =
+        Engine::open_with_source(&folder.path().join("library.sqlite"), recovered_source).unwrap();
+    recovered.refresh_session().await.unwrap();
+    let outcome = recovered.sync_now().await.unwrap();
+    assert!(recovered.library.pending_reactions_all(4242).unwrap().is_empty());
+    assert_eq!(outcome.synced, 2);
+    assert_eq!(outcome.deferred, 0);
+    assert_eq!(outcome.rejected, 0);
+    assert_eq!(like_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(fav_hits.load(Ordering::Relaxed), 1);
+}
