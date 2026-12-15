@@ -405,6 +405,17 @@ pub struct WatchView {
     pub audio_quality: Option<u16>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadView {
+    pub key: String,
+    pub title: String,
+    pub cover: Option<String>,
+    pub state: String,
+    pub progress: f32,
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaffView {
     pub mid: Option<u64>,
@@ -457,7 +468,7 @@ pub enum AppEvent {
         op: String,
     },
     Download {
-        view: serde_json::Value,
+        view: DownloadView,
     },
     LibraryChanged,
     DownloadsChanged,

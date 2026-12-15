@@ -743,7 +743,7 @@ async fn watch_session_preserves_listen_queue_and_bookmark() {
 /// 分P 要能取到，并且切换分P 会换 cid。
 #[test]
 #[ignore = "真实网络"]
-fn 分P_列表与切换() {
+fn 分集列表与切换() {
     let dir = TestDir::new("pg");
     stage_live_cookies(&dir, false);
     let engine = Engine::new(&dir.join("library.sqlite")).expect("引擎");

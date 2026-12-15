@@ -133,8 +133,12 @@ pub struct Client {
 
 impl Client {
     pub fn new() -> Result<Client, BiliError> {
+        Self::build(false)
+    }
+
+    fn build(no_proxy: bool) -> Result<Client, BiliError> {
         let redirects = reqwest::redirect::Policy::default();
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .user_agent(UA)
             .timeout(Duration::from_secs(20))
             // DNS 被断网/坏解析器拖住时，20 秒的整请求超时到不了；连接阶段单独兜底，
@@ -151,7 +155,11 @@ impl Client {
                     return attempt.stop();
                 }
                 redirects.redirect(attempt)
-            }))
+            }));
+        if no_proxy {
+            builder = builder.no_proxy();
+        }
+        let http = builder
             .build()
             .map_err(|e| BiliError::Network(e.to_string()))?;
         Ok(Client {
@@ -775,6 +783,12 @@ impl Client {
         let mut guard = self.cooldown.lock().await;
         *guard = Some(Instant::now() + dur);
     }
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub(crate) fn unreachable_client() -> Client {
+        let mut client = Client::build(true).unwrap();
+        client.test_origin = Some("http://127.0.0.1:1".into());
+        client
+    }
 }
 
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -791,7 +805,7 @@ pub(crate) mod http_tests {
         mut respond: impl FnMut(&str, &str, &str) -> (u16, Vec<&'static str>, String) + Send + 'static,
     ) -> Client {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut client = Client::new().unwrap();
+        let mut client = Client::build(true).unwrap();
         client.test_origin = Some(format!("http://{}", listener.local_addr().unwrap()));
         tokio::spawn(async move {
             loop {

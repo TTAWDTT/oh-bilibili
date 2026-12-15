@@ -36,16 +36,7 @@ pub use output_route::OutputRoute;
 const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下载";
 const WATCH_REFRESH_AFTER_PAUSE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DownloadView {
-    pub key: String,
-    pub title: String,
-    pub cover: Option<String>,
-    pub state: String,
-    pub progress: f32,
-    pub path: Option<String>,
-    pub error: Option<String>,
-}
+pub use crate::wire::DownloadView;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -833,7 +824,7 @@ wait "$downloader"
             assert_eq!(running.state, "running");
             assert!(matches!(
                 events.try_recv().unwrap(),
-                AppEvent::Download { view } if view["state"] == "running"
+                AppEvent::Download { view } if view.state == "running"
             ));
             let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
                 .await
@@ -842,8 +833,8 @@ wait "$downloader"
             let AppEvent::Download { view } = event else {
                 panic!("缺少下载完成事件");
             };
-            assert_eq!(view["state"], expected_state);
-            assert_eq!(view["path"], output.to_str().unwrap());
+            assert_eq!(view.state, expected_state);
+            assert_eq!(view.path.as_deref(), output.to_str());
             assert_eq!(std::fs::read(&output).unwrap(), expected_bytes);
 
             let records = engine.library.downloads().unwrap();
@@ -852,10 +843,10 @@ wait "$downloader"
             assert_eq!(record.state, expected_state);
             assert_eq!(record.path.as_deref(), output.to_str());
             if expected_state == "failed" {
-                assert!(view["error"].as_str().unwrap().contains("请重试下载"));
-                assert_eq!(record.error.as_deref(), view["error"].as_str());
+                assert!(view.error.as_deref().unwrap().contains("请重试下载"));
+                assert_eq!(record.error.as_deref(), view.error.as_deref());
             } else {
-                assert!(view["error"].is_null());
+                assert!(view.error.is_none());
                 assert!(record.error.is_none());
             }
         }
@@ -1178,7 +1169,7 @@ wait "$downloader"
         assert_eq!(engine.downloads()[0].state, "failed");
         assert_eq!(engine.library.downloads().unwrap()[0].state, "failed");
         assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(event, crate::wire::AppEvent::Download { view } if view["state"] == "failed")
+            matches!(event, crate::wire::AppEvent::Download { view } if view.state == "failed")
         }));
         drop(engine);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2438,7 +2429,11 @@ fn direct_seqno(raw: &str) -> Result<u64, WireError> {
 
 impl Engine {
     pub fn new(db_path: &Path) -> Result<Arc<Engine>, WireError> {
-        let engine = Self::open(db_path)?;
+        Self::new_with_source(db_path, Source::new()?)
+    }
+
+    fn new_with_source(db_path: &Path, source: Source) -> Result<Arc<Engine>, WireError> {
+        let engine = Self::open_with_source(db_path, source)?;
         engine.start_session_refresh();
         engine.restore_queue();
         engine.restore_downloads();
@@ -4718,7 +4713,7 @@ impl Engine {
                 view.error.as_deref(),
             );
             self.emit(AppEvent::Download {
-                view: serde_json::to_value(view).unwrap_or(serde_json::Value::Null),
+                view: view.clone(),
             });
         }
         error
@@ -5864,8 +5859,8 @@ impl Engine {
                 loop {
                     match tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
                         Ok(Ok(AppEvent::Download { view }))
-                            if view["key"].as_str() == Some(expected.as_str())
-                                && matches!(view["state"].as_str(), Some("done" | "failed" | "missing")) =>
+                            if view.key == expected
+                                && matches!(view.state.as_str(), "done" | "failed" | "missing") =>
                         {
                             break;
                         }
@@ -6139,9 +6134,7 @@ impl Engine {
             list.push(view.clone());
             (retry_path, available)
         };
-        self.emit(AppEvent::Download {
-            view: serde_json::to_value(&view).unwrap_or(serde_json::Value::Null),
-        });
+        self.emit(AppEvent::Download { view: view.clone() });
 
         let engine = self.clone();
         let view_key = view.key.clone();
@@ -6209,9 +6202,7 @@ impl Engine {
                 let mut snapshot = item.clone();
                 drop(list);
                 snapshot.refresh_file_state();
-                engine.emit(AppEvent::Download {
-                    view: serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null),
-                });
+                engine.emit(AppEvent::Download { view: snapshot });
             }
         }));
 
@@ -6847,49 +6838,22 @@ pub fn downloads_dir() -> std::path::PathBuf {
 mod offline_boot_tests {
     use super::{lock, Engine};
     use bilimusic_model::{Millis, Track, TrackKey};
-    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    /// 把所有代理指向一个必然拒绝连接的地址，等价于外网不可达。
-    struct BlockedNetwork {
-        old: Vec<(&'static str, Option<OsString>)>,
-    }
-
-    impl BlockedNetwork {
-        fn new() -> BlockedNetwork {
-            let keys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
-            let old = keys.iter().map(|key| (*key, std::env::var_os(key))).collect();
-            for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-                std::env::set_var(key, "http://127.0.0.1:1");
-            }
-            std::env::set_var("NO_PROXY", "");
-            BlockedNetwork { old }
-        }
-    }
-
-    impl Drop for BlockedNetwork {
-        fn drop(&mut self) {
-            for (key, value) in &self.old {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     fn temp_db() -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!("bilimusic-offline-{}-{nanos}.sqlite", std::process::id()))
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "bilimusic-offline-{}-{n}.sqlite",
+            std::process::id()
+        ))
     }
 
     #[test]
     fn 主题默认跟随系统并随数据库持久化() {
         let db = temp_db();
-        let engine = Engine::new(&db).unwrap();
+        let engine = Engine::new_with_source(&db, bilimusic_bili::Source::unreachable_fixture()).unwrap();
         assert_eq!(engine.theme_preference(None).unwrap(), "system");
         for mode in ["light", "dark", "system", "dark"] {
             assert_eq!(engine.theme_preference(Some(mode)).unwrap(), mode);
@@ -6898,30 +6862,32 @@ mod offline_boot_tests {
         assert!(engine.theme_preference(Some("auto")).is_err());
         drop(engine);
 
-        let reopened = Engine::new(&db).unwrap();
+        let reopened = Engine::new_with_source(&db, bilimusic_bili::Source::unreachable_fixture()).unwrap();
         assert_eq!(reopened.theme_preference(None).unwrap(), "dark");
         reopened.library.set_setting("ui_theme", "auto").unwrap();
         assert_eq!(reopened.theme_preference(None).unwrap(), "system");
         drop(reopened);
-        std::fs::remove_file(db).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
     }
 
     #[test]
     fn 断网时引擎仍能起来并读本地曲库() {
-        let network = BlockedNetwork::new();
-        let probe = bilimusic_bili::Source::new().expect("数据源构造不该联网");
+        let probe = bilimusic_bili::Source::unreachable_fixture();
         let probe_rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime");
         assert!(
             probe_rt.block_on(probe.refresh_session()).is_err(),
-            "不可达代理应该让网络请求失败"
+            "不可达源应该让网络请求失败"
         );
 
         let db = temp_db();
         let started = Instant::now();
-        let engine = Engine::new(&db).expect("断网不该挡住启动");
+        let engine = Engine::new_with_source(&db, bilimusic_bili::Source::unreachable_fixture())
+            .expect("断网不该挡住启动");
         // 这里检查启动是否等到 20 秒的 HTTP 超时。
         assert!(
             started.elapsed() < Duration::from_secs(15),
@@ -6945,7 +6911,6 @@ mod offline_boot_tests {
         assert!(engine.history(10).expect("读历史").is_empty());
 
         drop(engine);
-        drop(network);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
         }

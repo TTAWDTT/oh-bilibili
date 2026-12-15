@@ -26,10 +26,11 @@ case ":$PATH:" in
 esac
 
 # 直接看 cargo 的退出码：解析输出容易漏（"0 failed" 里也有 failed）
-step "Rust 测试" cargo test --workspace --quiet
+step "Rust 测试" cargo test --workspace --locked --quiet
 step "TypeScript 类型" npm run typecheck --silent
-step "浅色主题一致性" node scripts/ui-audit.mjs
+step "主题与样式审计" node scripts/ui-audit.mjs
 step "IPC 命令注册" node scripts/ipc-audit.mjs
+step "前端单元测试" bash -c 'npm run test:sources --silent && npm run test:watch-session --silent && node scripts/playhead-test.mjs && npm run test:bookmarks --silent && npm run test:recent-positions --silent && npm run test:subtitle-tools --silent && npm run test:shortcuts --silent && npm run test:local-search --silent && npm run test:following-inbox --silent && npm run test:comment-time --silent && npm run test:fav-pages --silent && npm run test:danmaku-merge --silent && npm run test:note-reader --silent && npm run test:season-mark --silent && npm run test:page-spine --silent && npm run test:danmaku-filter --silent'
 
 printf '\n'
 if [ "$fail" -eq 0 ]; then
