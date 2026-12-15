@@ -33,6 +33,9 @@ export async function checkDesktopNative(page, web, wait, check) {
   check('菜单初始聚焦观看', await page.evaluate(`document.activeElement.textContent === '观看视频'`))
   await key('ArrowDown', 40)
   check('下方向键移动到听视频', await wait(`document.activeElement.textContent === '听视频'`))
+  await key('ArrowUp', 38)
+  await key('ArrowUp', 38)
+  check('上方向键可回绕到最后一项稍后再看', await wait(`document.activeElement.textContent === '稍后再看'`))
   await key('Escape', 27)
   check('Esc 关闭并归还投稿焦点', await wait(`!${one(menu)} && !!document.activeElement.closest('[data-track-card]')`))
   const input = '[aria-label="顶栏搜索"]'
