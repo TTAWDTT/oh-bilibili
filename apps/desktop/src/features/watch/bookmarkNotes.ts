@@ -10,6 +10,7 @@ export function parseBookmarks(
   note: string,
   currentPage: number | null,
   pageCount: number,
+  maxPage?: number,
 ): VideoBookmark[] {
   const bookmarks: VideoBookmark[] = []
   for (const line of note.split('\n')) {
@@ -19,7 +20,13 @@ export function parseBookmarks(
       if (match[1]) page = Number(match[1])
       else if (pageCount > 1) page = null
       const at = timestampMs(match[2] ?? '')
-      if (page === null || (currentPage !== null && page !== currentPage) || at === null) continue
+      if (
+        page === null ||
+        page < 1 ||
+        (maxPage !== undefined && page > maxPage) ||
+        (currentPage !== null && page !== currentPage) ||
+        at === null
+      ) continue
       const remarkStart = (match.index ?? 0) + match[0].length
       const remarkEnd = matches[index + 1]?.index ?? line.length
       const remark = line.slice(remarkStart, remarkEnd).trim()
@@ -32,7 +39,7 @@ export function parseBookmarks(
       })
     }
   }
-  return bookmarks.sort((left, right) => left.at - right.at || left.page - right.page)
+  return bookmarks.sort((left, right) => left.page - right.page || left.at - right.at)
 }
 
 export function appendBookmark(

@@ -46,6 +46,7 @@ export async function checkSubtitles(page, web, wait, check) {
 
   await page.viewport(1320, 900)
   const startErrors = page.runtimeErrors.length
+  try {
   await openVideo('seasonNone=1')
   await wait(subtitleButton)
   const video = await page.evaluate(`import('/src/shared/lib/mockEngine.ts').then(async (engine) => {
@@ -214,4 +215,7 @@ export async function checkSubtitles(page, web, wait, check) {
   const errors = page.runtimeErrors.slice(startErrors)
   check('字幕搜索与导出没有控制台错误', errors.length === 0)
   for (const error of errors) console.log(error)
+  } finally {
+    await page.evaluate(`localStorage.removeItem('oh-bilibili:subtitle-pref')`).catch(() => {})
+  }
 }

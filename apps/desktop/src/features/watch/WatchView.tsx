@@ -118,10 +118,13 @@ export function WatchView({
 
   useEffect(() => {
     return () => {
-      if (useAppStore.getState().view.kind === 'watch') return
-      const shouldExitOs = osFullscreenRef.current || useAppStore.getState().osFullscreen
-      useAppStore.getState().setCinema(false)
-      useAppStore.getState().setOsFullscreen(false)
+      const app = useAppStore.getState()
+      const stayingWatch = app.view.kind === 'watch'
+      const shouldExitOs = osFullscreenRef.current && (!stayingWatch || !app.osFullscreen)
+      if (!stayingWatch) {
+        app.setCinema(false)
+        app.setOsFullscreen(false)
+      }
       if (!shouldExitOs) return
       try {
         void getCurrentWindow().setFullscreen(false).catch(() => {})

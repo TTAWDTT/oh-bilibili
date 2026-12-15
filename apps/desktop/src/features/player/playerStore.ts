@@ -187,7 +187,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     },
     playLocalContext: async (keys, index) => {
       const ok = await run('开始播放', () => ipc.playerPlayLocalContext(keys, index))
-      if (ok) await refreshQueue()
+      await refreshQueue()
       return ok
     },
     playQueueIndex: async (index) => {

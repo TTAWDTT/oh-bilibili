@@ -351,7 +351,7 @@ export function WatchPlayer({
    * 不在每次进视频都白拉一份 JSON——多数字幕轨是 AI 生成的长列表。
    */
   const [subTrack, setSubTrack] = useState<string | null>(null)
-  const lastSubtitleLanguage = useRef<string | null>(loadSubtitlePref().lan)
+  const subtitlePrefRef = useRef<SubtitlePref>(loadSubtitlePref())
   const [loadedSub, setLoadedSub] = useState<{
     lan: string | null
     cid: number | undefined
@@ -359,9 +359,13 @@ export function WatchPlayer({
   } | null>(null)
   const [subLoadFailed, setSubLoadFailed] = useState(false)
   const selectSubTrack = (lan: string | null): void => {
-    if (lan !== null) lastSubtitleLanguage.current = lan
+    const nextPref: SubtitlePref = {
+      enabled: lan !== null,
+      lan: lan ?? subtitlePrefRef.current.lan,
+    }
+    subtitlePrefRef.current = nextPref
     setSubTrack(lan)
-    saveSubtitlePref({ enabled: lan !== null, lan: lan ?? lastSubtitleLanguage.current })
+    saveSubtitlePref(nextPref)
   }
   /** 搜索面板开着。关掉后台词和搜索词都留着，菜单里的导出还要按搜索词筛。 */
   const [subSearchOpen, setSubSearchOpen] = useState(false)
@@ -442,7 +446,12 @@ export function WatchPlayer({
     }
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Element && !event.target.closest('[data-watch-menu]')) {
-        dismissedMenuTarget.current = event.target
+        if (event.isPrimary && event.button === 0 && event.target === videoRef.current) {
+          dismissedMenuTarget.current = event.target
+          queueMicrotask(() => {
+            if (dismissedMenuTarget.current === event.target) dismissedMenuTarget.current = null
+          })
+        }
         setMenu(null)
       }
     }
@@ -1037,7 +1046,7 @@ export function WatchPlayer({
       if (subTrack !== null) {
         selectSubTrack(null)
       } else {
-        const selected = subtitleTracks.find((t) => t.lan === lastSubtitleLanguage.current) ?? subtitleTracks[0]
+        const selected = subtitleTracks.find((t) => t.lan === subtitlePrefRef.current.lan) ?? subtitleTracks[0]
         if (selected) selectSubTrack(selected.lan)
       }
       return
@@ -1087,26 +1096,22 @@ export function WatchPlayer({
       ? loadedSub.cues
       : null
 
-  // 字幕偏好跨分 P、线路恢复和视频保持：用户开过字幕就沿用其语言，没开过则默认保持关闭。
+  // 字幕偏好跨分 P、线路恢复和视频保持：用户开过字幕就沿用其语言，回退时绝不覆盖原偏好语言。
   useEffect(() => {
     if (subtitleTracks.length === 0) {
       setSubTrack(null)
       return
     }
-    const pref = loadSubtitlePref()
+    const pref = subtitlePrefRef.current
     if (!pref.enabled) {
       setSubTrack(null)
       return
     }
-    const wanted = lastSubtitleLanguage.current ?? pref.lan
     const match =
-      (wanted ? subtitleTracks.find((t) => t.lan === wanted) : undefined) ??
+      (pref.lan ? subtitleTracks.find((t) => t.lan === pref.lan) : undefined) ??
       subtitleTracks.find((t) => t.lan.startsWith('zh')) ??
       subtitleTracks[0]
-    if (match) {
-      lastSubtitleLanguage.current = match.lan
-      setSubTrack(match.lan)
-    }
+    if (match) setSubTrack(match.lan)
   }, [subtitleTracks])
 
   /** 当前该显示哪句字幕。台词按开始时间升序，取最后一条已经开始的。 */
@@ -1171,7 +1176,7 @@ export function WatchPlayer({
     }
   }
 
-  // 打开字幕时取台词；关掉就清空，避免下次换轨还显示旧的一轨。
+  // 打开字幕时取台词；关掉就清空，且仅在当前分 P 存在该轨时发起请求，避免换 P 时发出重复请求。
   useEffect(() => {
     if (subTrack === null) {
       subRequest.current += 1
@@ -1179,9 +1184,10 @@ export function WatchPlayer({
       setLoadedSub((current) => (current?.lan === null && current.cid === cid ? current : null))
       return
     }
+    if (!subtitleTracks.some((t) => t.lan === subTrack)) return
     void loadSubCues(subTrack).catch(() => {})
     // 字幕按 P 分，切 P 必须重取：语言代码通常一样，少了 cid 就会一直挂着上一集。
-  }, [subTrack, track.key, cid])
+  }, [subTrack, subtitleTracks, track.key, cid])
 
   // 换 P：搜索面板关掉，上一 P 的搜索词不带走。
   useEffect(() => {
@@ -1281,16 +1287,25 @@ export function WatchPlayer({
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target
       if (target instanceof Element && target.closest('[data-shot-menu]')) return
-      dismissedMenuTarget.current = target
+      if (event.isPrimary && event.button === 0 && target === videoRef.current) {
+        dismissedMenuTarget.current = target
+        queueMicrotask(() => {
+          if (dismissedMenuTarget.current === target) dismissedMenuTarget.current = null
+        })
+      }
       setShotMenu(null)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
+      dismissedMenuTarget.current = null
       setShotMenu(null)
     }
-    const onBlur = (): void => setShotMenu(null)
+    const onBlur = (): void => {
+      dismissedMenuTarget.current = null
+      setShotMenu(null)
+    }
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('blur', onBlur)

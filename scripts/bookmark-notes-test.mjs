@@ -13,9 +13,9 @@ assert.deepEqual(
   '其他分 P 的书签不能混进当前列表',
 )
 assert.deepEqual(
-  parseBookmarks(note, null, 2).map((item) => item.label),
-  ['P1 0:10 第一', 'P1 0:30 第三', 'P2 1:00 第二'],
-  '笔记编辑器传入 null 时保留全部跨分 P 书签',
+  parseBookmarks('P2 [00:10] 第二\n\nP1 [00:30] 第一\n\nP0 [00:05] 零\n\nP99 [00:08] 越界', null, 2, 2).map((item) => item.label),
+  ['P1 0:30 第一', 'P2 0:10 第二'],
+  '笔记编辑器传入 null 与最大分 P 时过滤越界分 P 并按分 P 与时间排序',
 )
 assert.equal(parseBookmarks('[00:10] 单 P', 1, 1)[0].label, '0:10 单 P', '单 P 不加前缀')
 assert.equal(parseBookmarks('[00:10] 旧稿', 2, 2).length, 0, '多 P 旧时间码不能猜分 P')

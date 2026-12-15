@@ -372,7 +372,7 @@ export function WatchInfo({
     setHolding(false)
   }
 
-  const noteTimes = parseBookmarks(noteDraft, null, data.pages.length)
+  const noteTimes = parseBookmarks(noteDraft, null, data.pages.length, data.pages.length)
   const openNote = (): void => {
     useVideoNoteStore.getState().load(track.key)
     setNoteDraft(useVideoNoteStore.getState().notes[track.key] ?? '')

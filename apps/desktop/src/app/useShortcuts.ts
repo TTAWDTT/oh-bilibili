@@ -27,7 +27,15 @@ const TEXT_INPUT_TYPES = new Set([
   'month',
   'week',
 ])
-const ACTIVATION_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset'])
+const ACTIVATION_INPUT_TYPES = new Set([
+  'checkbox',
+  'button',
+  'submit',
+  'reset',
+  'file',
+  'color',
+  'image',
+])
 const NATIVE_ACTIVATION = new Set(['BUTTON', 'A', 'SUMMARY'])
 const ACTIVATION_ROLES = new Set([
   'button',
@@ -36,27 +44,28 @@ const ACTIVATION_ROLES = new Set([
   'menuitemcheckbox',
   'menuitemradio',
   'option',
-  'radio',
   'switch',
   'tab',
   'checkbox',
 ])
 
 /**
- * 焦点元素自己会不会用空格或字母键：输入类往里打字，按钮/链接/ARIA 控件由空格/回车原生激活。
- * 非文本 input（如 range/checkbox）不拦截 M/D/F/W 等单键快捷键。
+ * 焦点元素自己会不会用空格、方向键或字母键：输入类往里打字，按钮/链接/ARIA 控件由空格/回车原生激活，
+ * 单选框与滑块保留方向键原生切换，但不拦截 M/D/F/W 等单键快捷键。
  */
-function keyTarget(element: Element | null): 'text' | 'activation' | 'range' | 'other' {
+function keyTarget(element: Element | null): 'text' | 'activation' | 'radio' | 'range' | 'other' {
   if (!(element instanceof HTMLElement)) return 'other'
   if (element instanceof HTMLInputElement) {
+    if (element.disabled) return 'other'
     const type = (element.type || 'text').toLowerCase()
     if (type === 'range') return 'range'
-    if (TEXT_INPUT_TYPES.has(type)) return element.readOnly || element.disabled ? 'other' : 'text'
+    if (type === 'radio') return 'radio'
+    if (TEXT_INPUT_TYPES.has(type)) return 'text'
     if (ACTIVATION_INPUT_TYPES.has(type)) return 'activation'
     return 'other'
   }
   if (element instanceof HTMLTextAreaElement) {
-    return element.readOnly || element.disabled ? 'other' : 'text'
+    return element.disabled ? 'other' : 'text'
   }
   if (
     element.tagName === 'SELECT' ||
@@ -66,6 +75,7 @@ function keyTarget(element: Element | null): 'text' | 'activation' | 'range' | '
     return 'text'
   }
   const role = element.getAttribute('role')
+  if (role === 'radio') return 'radio'
   if (NATIVE_ACTIVATION.has(element.tagName) || (role !== null && ACTIVATION_ROLES.has(role))) {
     return 'activation'
   }
@@ -95,7 +105,8 @@ export function useShortcuts(): void {
       const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey
       if (plainKey && (
         event.code === 'Tab' ||
-        (target === 'activation' && (event.code === 'Space' || event.key === 'Enter')) ||
+        ((target === 'activation' || target === 'radio') && (event.code === 'Space' || event.key === 'Enter')) ||
+        (target === 'radio' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) ||
         (target === 'range' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))
       )) return
 

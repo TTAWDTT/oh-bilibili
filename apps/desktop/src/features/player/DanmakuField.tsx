@@ -80,6 +80,7 @@ export function DanmakuField({
   useEffect(() => {
     if (!enabled) return
     let previous = clock.current.position()
+    let wasPlaying = clock.current.playing
     let sampledAt = performance.now()
     setFrame((frame) => ({ ...frame, now: previous }))
     const timer = window.setInterval(() => {
@@ -89,8 +90,16 @@ export function DanmakuField({
       const elapsed = sampled - sampledAt
       sampledAt = sampled
       const advance = now - previous
-      const expected = playing ? elapsed * Math.max(1, playbackRate) : 0
-      const seek = (!playing && Math.abs(advance) > 1) || advance < -SEEK_TOLERANCE_MS || advance > expected + SEEK_TOLERANCE_MS
+      const stayedPaused = !wasPlaying && !playing
+      const justPaused = wasPlaying && !playing
+      const expected = (wasPlaying || playing) ? elapsed * Math.max(1, playbackRate) : 0
+      wasPlaying = playing
+      const largeJump = advance < -SEEK_TOLERANCE_MS || advance > expected + SEEK_TOLERANCE_MS
+      if (justPaused && !largeJump) {
+        previous = now
+        return
+      }
+      const seek = (stayedPaused && Math.abs(advance) > 1) || largeJump
       if (advance <= 0 && !seek) return
       previous = now
       setFrame((frame) => ({ now, epoch: frame.epoch + Number(seek) }))
