@@ -171,7 +171,6 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     if (cached) {
       setUploads(cached)
     } else {
-      setUploads(null)
       void fetchUploads(name, mid, order).then((page) => {
         if (loadEpoch.current !== epoch) return
         if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
@@ -361,6 +360,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
               isFallback={isFallback} loadingMore={loadingMore} onNeedMore={loadMore}
               onRetry={() => {
                 session.uploads.delete(order)
+                setUploads(null)
                 setUploadsAttempt((n) => n + 1)
               }} />
           )}
