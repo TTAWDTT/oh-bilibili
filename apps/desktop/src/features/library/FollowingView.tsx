@@ -352,7 +352,7 @@ export function FollowingView() {
             title="刷新关注列表"
             disabled={accountMid == null || index.loading}
             onClick={index.refresh}
-            className="t press flex h-7 w-7 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)] disabled:opacity-40"
+            className="t press flex h-7 w-7 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)] disabled:opacity-40"
           >
             <Icon name="refresh" size={14} />
           </button>
@@ -405,11 +405,11 @@ export function FollowingView() {
                 className={`t press rounded-[4px] px-3 py-1 text-[13px] ${
                   active
                     ? 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)]'
-                    : 'text-[var(--text-3)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)]'
+                    : 'text-[var(--text-3)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]'
                 }`}
               >
                 {item.label}
-                <span className={`num ml-1 text-[11px] ${active ? 'opacity-85' : 'text-[var(--text-3)]'}`}>
+                <span className={`num ml-1 text-[11px] ${active ? '' : 'text-[var(--text-3)]'}`}>
                   {formatCount(counts[item.key])}
                   {partial ? '+' : ''}
                 </span>

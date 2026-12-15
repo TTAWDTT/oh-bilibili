@@ -172,7 +172,7 @@ export function SharePanel({
               copyState.link === 'failed'
                 ? 'bg-[var(--danger)] text-[var(--status-on-fill)] hover:opacity-90'
                 : copyState.link === 'done'
-                  ? 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] opacity-90'
+                  ? 'bg-[var(--accent-fill-hover)] text-[var(--accent-on-fill)]'
                   : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
             ].join(' ')}
           >

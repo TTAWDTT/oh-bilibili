@@ -290,7 +290,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
                 't press flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px]',
                 on
                   ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                  : 'text-[var(--text-2)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)]',
+                  : 'text-[var(--text-2)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]',
               ].join(' ')}
             >
               {entry.label}

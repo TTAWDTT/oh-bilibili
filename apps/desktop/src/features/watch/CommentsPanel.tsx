@@ -1341,7 +1341,7 @@ export function CommentsPanel({
             )}
           </button>
           {emojiOpen ? (
-            <div className="absolute bottom-10 right-0 z-30 w-[min(304px,calc(100vw-24px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]">
+            <div className="absolute bottom-10 -right-10 z-30 w-[min(304px,calc(100vw-32px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]">
               {emotes === null ? (
                 <BiliLoader compact label="正在读表情…" />
               ) : emotes.length === 0 ? (

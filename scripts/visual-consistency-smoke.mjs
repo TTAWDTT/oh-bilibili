@@ -9,9 +9,11 @@ async function measureContrast(samples, screenshot) {
   }
   const ctx = new OffscreenCanvas(1, 1).getContext('2d')
   const rgb = () => ctx.getImageData(0, 0, 1, 1).data
-  const paint = (color) => {
+  const paint = (color, alpha = 1) => {
+    ctx.globalAlpha = alpha
     ctx.fillStyle = color
     ctx.fillRect(0, 0, 1, 1)
+    ctx.globalAlpha = 1
   }
   const luminance = (rgb) => {
     const linear = Array.from(rgb.slice(0, 3), (channel) => {
@@ -23,19 +25,32 @@ async function measureContrast(samples, screenshot) {
   return samples.map(([selector, , pseudo]) => {
     const element = document.querySelector(selector)
     if (!element?.getClientRects().length) return 0
+    const parseOpacity = (value) => {
+      const n = Number.parseFloat(value)
+      return Number.isFinite(n) ? n : 1
+    }
+    let textAlpha = 1
     if (frame) {
       const box = element.getBoundingClientRect()
       ctx.drawImage(frame, Math.round(box.right - 8), Math.round(box.top + box.height / 2), 1, 1, 0, 0, 1, 1)
+      const style = pseudo ? getComputedStyle(element, pseudo) : getComputedStyle(element)
+      textAlpha = parseOpacity(style.opacity)
     } else {
-      const layers = []
+      const chain = []
       for (let node = element; node; node = node.parentElement) {
-        layers.push(getComputedStyle(node).backgroundColor)
+        const style = getComputedStyle(node)
+        chain.push({ bg: style.backgroundColor, opacity: parseOpacity(style.opacity) })
       }
       paint('white')
-      for (const layer of layers.reverse()) paint(layer)
+      let inheritedAlpha = 1
+      for (const layer of chain.reverse()) {
+        inheritedAlpha *= layer.opacity
+        paint(layer.bg, inheritedAlpha)
+      }
+      textAlpha = inheritedAlpha * (pseudo ? parseOpacity(getComputedStyle(element, pseudo).opacity) : 1)
     }
     const backdrop = luminance(rgb())
-    paint(pseudo ? getComputedStyle(element, pseudo).backgroundColor : getComputedStyle(element).color)
+    paint(pseudo ? getComputedStyle(element, pseudo).backgroundColor : getComputedStyle(element).color, textAlpha)
     const text = luminance(rgb())
     return (Math.max(backdrop, text) + 0.05) / (Math.min(backdrop, text) + 0.05)
   })
@@ -153,6 +168,11 @@ async function checkThemes(page, web, wait, check) {
     const opposite = scheme === 'light' ? 'dark' : 'light'
     const contrast = async (name, samples, frame) => {
       await wait(samples.map(([selector]) => one(selector)).join(' && '))
+      await page.evaluate(`Promise.all(
+        document.getAnimations().filter(animation =>
+          animation.playState === 'running' && animation.effect?.getTiming().iterations !== Infinity
+        ).map(animation => animation.finished.catch(() => undefined))
+      ).then(() => true)`)
       const ratios = await page.evaluate('(' + measureContrast + ')(...'+ JSON.stringify([samples, frame]) + ')')
       check(scheme + ' ' + name + ' 对比度 ' + ratios.map(ratio => ratio.toFixed(2)).join(' / '),
         ratios.every((ratio, index) => ratio >= (samples[index][1] ?? 4.5)))
