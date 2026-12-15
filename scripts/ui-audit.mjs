@@ -7,7 +7,8 @@
  * 它们出现在 DARK_CONTEXT_FILES 里的文件时会被跳过。
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const ROOT = join(import.meta.dirname, '../apps/desktop/src')
 
@@ -30,13 +31,13 @@ const ON_IMAGE_PROPS = ['glyphClassName']
 const RULES = [
   {
     name: '深底 + 深字（文字完全不可见）',
-    re: /bg-black\/\d+[^"'`]*text-\[var\(--text-[123]\)\]/,
+    re: /(?<![:\w-])bg-black\/\d+[^"'`]*(?<![:\w-])text-\[var\(--text-[123]\)\]/,
     skipDarkContext: false,
     hint: '深色遮罩上用了深色文字，改用 text-white',
   },
   {
     name: '主题色实心背景 + 固定白字',
-    re: /bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\][^"'`]*text-white\b/,
+    re: /(?<![:\w-])bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\][^"'`]*(?<![:\w-])text-white\b/,
     skipDarkContext: false,
     hint: '强调色使用 --accent-fill 和 --accent-on-fill，语义色使用 --status-on-fill',
   },
@@ -81,6 +82,27 @@ const RULES = [
   },
 ]
 
+const PAIR_RULES = [
+  {
+    name: '深底 + 深字（文字完全不可见）',
+    a: /(?<![:\w-])bg-black\/\d+\b/,
+    b: /(?<![:\w-])text-\[var\(--text-[123]\)\]/,
+    hint: '深色遮罩上用了深色文字，改用 text-white',
+  },
+  {
+    name: '主题色实心背景 + 固定白字',
+    a: /(?<![:\w-])bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\]/,
+    b: /(?<![:\w-])text-white\b/,
+    hint: '强调色使用 --accent-fill 和 --accent-on-fill，语义色使用 --status-on-fill',
+  },
+  {
+    name: '悬停主题色实心背景 + 悬停固定白字',
+    a: /(?<![:\w-])hover:bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\]/,
+    b: /(?<![:\w-])hover:text-white\b/,
+    hint: '悬停强调色使用 hover:bg-[var(--accent-fill)] 和 hover:text-[var(--accent-on-fill)]',
+  },
+]
+
 function walk(dir) {
   const out = []
   for (const name of readdirSync(dir)) {
@@ -91,11 +113,289 @@ function walk(dir) {
   return out
 }
 
-const findings = []
-for (const file of walk(ROOT)) {
-  const rel = relative(ROOT, file).split(sep).join('/')
+function lineNumberAt(source, index) {
+  let line = 1
+  for (let i = 0; i < index; i += 1) {
+    if (source.charCodeAt(i) === 10) line += 1
+  }
+  return line
+}
+
+/**
+ * 提取 JSX className 属性块（支持单行字符串、多行数组、嵌套模板字面量）。
+ * 返回每块内所有字符串片段及它们是否处于无条件（非三元分支）位置。
+ */
+export function extractClassNameBlocks(source) {
+  const blocks = []
+  const re = /\bclassName\s*=\s*/g
+  let match
+  while ((match = re.exec(source))) {
+    const start = match.index
+    const i = match.index + match[0].length
+    const opener = source[i]
+    if (opener === '"' || opener === "'") {
+      let end = -1
+      for (let j = i + 1; j < source.length; j += 1) {
+        if (source[j] === '\\') { j += 1; continue }
+        if (source[j] === opener) { end = j; break }
+      }
+      if (end < 0) continue
+      const text = source.slice(i + 1, end)
+      blocks.push({ start, end: end + 1, raw: source.slice(start, end + 1), segments: [{ text, unconditional: true }] })
+      re.lastIndex = end + 1
+      continue
+    }
+    if (opener !== '{') continue
+    const stack = ['brace']
+    let quote = null
+    let end = -1
+    for (let j = i + 1; j < source.length; j += 1) {
+      const ch = source[j]
+      if (quote) {
+        if (ch === '\\') { j += 1; continue }
+        if (quote === '`' && ch === '$' && source[j + 1] === '{') {
+          quote = null
+          stack.push('tpl-expr')
+          j += 1
+          continue
+        }
+        if (ch === quote) quote = null
+        continue
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+      if (ch === '/' && source[j + 1] === '/') {
+        const nl = source.indexOf('\n', j)
+        j = nl < 0 ? source.length : nl
+        continue
+      }
+      if (ch === '/' && source[j + 1] === '*') {
+        const close = source.indexOf('*/', j + 2)
+        j = close < 0 ? source.length : close + 1
+        continue
+      }
+      if (ch === '{') stack.push('brace')
+      else if (ch === '}') {
+        const top = stack.pop()
+        if (top === 'tpl-expr') quote = '`'
+        else if (stack.length === 0) { end = j + 1; break }
+      }
+    }
+    if (end < 0) continue
+    const raw = source.slice(start, end)
+    const inner = source.slice(i + 1, end - 1)
+    const segments = parseClassSegments(inner)
+    blocks.push({ start, end, raw, segments })
+    re.lastIndex = end
+  }
+  return blocks
+}
+
+function isWholeTemplateLiteral(str) {
+  if (!str.startsWith('`') || !str.endsWith('`') || str.length < 2) return false
+  const stack = []
+  let quote = '`'
+  for (let i = 1; i < str.length; i += 1) {
+    const ch = str[i]
+    if (quote) {
+      if (ch === '\\') { i += 1; continue }
+      if (quote === '`' && ch === '$' && str[i + 1] === '{') {
+        quote = null
+        stack.push('tpl-expr')
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+        if (stack.length === 0) return i === str.length - 1
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+    if (ch === '/' && str[i + 1] === '/') {
+      const nl = str.indexOf('\n', i)
+      i = nl < 0 ? str.length : nl
+      continue
+    }
+    if (ch === '/' && str[i + 1] === '*') {
+      const close = str.indexOf('*/', i + 2)
+      i = close < 0 ? str.length : close + 1
+      continue
+    }
+    if (ch === '{') stack.push('brace')
+    else if (ch === '}') {
+      const top = stack.pop()
+      if (top === 'tpl-expr') quote = '`'
+    }
+  }
+  return false
+}
+
+function collectLiterals(source, unconditional, segments) {
+  const stack = []
+  let quote = null
+  let cur = ''
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+    if (quote) {
+      if (ch === '\\') { cur += ch + (source[i + 1] ?? ''); i += 1; continue }
+      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
+        if (cur.trim()) segments.push({ text: cur, unconditional: unconditional && stack.length === 0 })
+        cur = ''
+        quote = null
+        stack.push('tpl-expr')
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        if (cur.trim()) segments.push({ text: cur, unconditional: unconditional && stack.length === 0 })
+        cur = ''
+        quote = null
+        continue
+      }
+      cur += ch
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i)
+      i = nl < 0 ? source.length : nl
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2)
+      i = close < 0 ? source.length : close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; cur = ''; continue }
+    if (ch === '{') stack.push('brace')
+    else if (ch === '}') {
+      const top = stack.pop()
+      if (top === 'tpl-expr') { quote = '`'; cur = '' }
+    }
+  }
+}
+
+function stripStringsAndComments(source) {
+  let out = ''
+  const stack = []
+  let quote = null
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+    if (quote) {
+      if (ch === '\\') { i += 1; continue }
+      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
+        quote = null
+        stack.push('tpl-expr')
+        out += ' '
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i)
+      i = nl < 0 ? source.length : nl
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2)
+      i = close < 0 ? source.length : close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ' '; continue }
+    if (ch === '{') stack.push('brace')
+    else if (ch === '}') {
+      const top = stack.pop()
+      if (top === 'tpl-expr') { quote = '`'; out += ' '; continue }
+    }
+    out += ch
+  }
+  return out
+}
+
+export function parseClassSegments(expr) {
+  const trimmed = expr.trim()
+  const segments = []
+  // 模板字面量：外层静态段是无条件类名，${...} 内的字面量可能是条件分支。
+  if (isWholeTemplateLiteral(trimmed)) {
+    collectLiterals(trimmed, true, segments)
+    return segments
+  }
+  // 其他表达式（如 [base, cond ? a : b].join(' ') 或 clsx(base, cond && a)）：按顶层逗号拆分。
+  let body = trimmed
+  const callMatch = /^(?:clsx|cn|classNames)\(([\s\S]*)\)$/.exec(trimmed)
+  if (trimmed.startsWith('[') && /\.join\(/.test(trimmed)) {
+    body = trimmed.slice(1, trimmed.lastIndexOf(']'))
+  } else if (callMatch) {
+    body = callMatch[1]
+  }
+  const parts = []
+  let buf = ''
+  let paren = 0
+  let bracket = 0
+  const braceStack = []
+  let quote = null
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]
+    if (quote) {
+      buf += ch
+      if (ch === '\\') { buf += body[i + 1] ?? ''; i += 1; continue }
+      if (quote === '`' && ch === '$' && body[i + 1] === '{') {
+        buf += '{'
+        quote = null
+        braceStack.push('tpl-expr')
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && body[i + 1] === '/') {
+      const nl = body.indexOf('\n', i)
+      i = nl < 0 ? body.length : nl
+      continue
+    }
+    if (ch === '/' && body[i + 1] === '*') {
+      const close = body.indexOf('*/', i + 2)
+      i = close < 0 ? body.length : close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; buf += ch; continue }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket -= 1
+    else if (ch === '{') braceStack.push('brace')
+    else if (ch === '}') {
+      const top = braceStack.pop()
+      if (top === 'tpl-expr') quote = '`'
+    } else if (ch === ',' && paren === 0 && bracket === 0 && braceStack.length === 0) {
+      parts.push(buf)
+      buf = ''
+      continue
+    }
+    buf += ch
+  }
+  if (buf.trim()) parts.push(buf)
+  for (const part of parts) {
+    const codeOnly = stripStringsAndComments(part)
+    const conditional = /[?:]|&&|\|\|/.test(codeOnly)
+    collectLiterals(part, !conditional, segments)
+  }
+  return segments
+}
+
+export function auditSource(source, rel) {
+  const findings = []
+  const seenFinding = new Set()
+  const record = (finding) => {
+    const key = `${finding.file}:${finding.line}:${finding.rule}`
+    if (seenFinding.has(key)) return
+    seenFinding.add(key)
+    findings.push(finding)
+  }
   const darkContext = DARK_CONTEXT_FILES.includes(rel)
-  const lines = readFileSync(file, 'utf8').split('\n')
+  const lines = source.split('\n')
   for (const rule of RULES) {
     if (darkContext && rule.skipDarkContext) continue
     lines.forEach((line, i) => {
@@ -107,23 +407,55 @@ for (const file of walk(ROOT)) {
         (i > 0 && lines[i - 1].includes('ui-audit-ok')) ||
         ON_IMAGE_PROPS.some((prop) => line.includes(prop))
       if (marked) return
-      findings.push({ file: rel, line: i + 1, rule: rule.name, hint: rule.hint, snippet: line.trim().slice(0, 96) })
+      record({ file: rel, line: i + 1, rule: rule.name, hint: rule.hint, snippet: line.trim().slice(0, 96) })
     })
   }
-}
-
-if (findings.length === 0) {
-  console.log('✓ 没有发现已知的主题配色错误')
-  process.exit(0)
-}
-
-console.log(`发现 ${findings.length} 处：\n`)
-let last = ''
-for (const f of findings) {
-  if (f.rule !== last) {
-    console.log(`── ${f.rule}\n   ${f.hint}`)
-    last = f.rule
+  if (/\.(tsx|ts)$/.test(rel)) {
+    for (const block of extractClassNameBlocks(source)) {
+      const line = lineNumberAt(source, block.start)
+      const prevLine = line > 1 ? lines[line - 2] : ''
+      if (block.raw.includes('ui-audit-ok') || prevLine.includes('ui-audit-ok')) continue
+      for (const rule of PAIR_RULES) {
+        const sameSegHit = block.segments.some((seg) => rule.a.test(seg.text) && rule.b.test(seg.text))
+        const uncondA = block.segments.some((seg) => seg.unconditional && rule.a.test(seg.text))
+        const uncondB = block.segments.some((seg) => seg.unconditional && rule.b.test(seg.text))
+        const anyA = block.segments.some((seg) => rule.a.test(seg.text))
+        const anyB = block.segments.some((seg) => rule.b.test(seg.text))
+        if (sameSegHit || (uncondA && anyB) || (uncondB && anyA)) {
+          record({
+            file: rel,
+            line,
+            rule: rule.name,
+            hint: rule.hint,
+            snippet: lines[line - 1].trim().slice(0, 96),
+          })
+        }
+      }
+    }
   }
-  console.log(`   ${f.file}:${f.line}  ${f.snippet}`)
+  return findings
 }
-process.exit(1)
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const findings = []
+  for (const file of walk(ROOT)) {
+    const rel = relative(ROOT, file).split(sep).join('/')
+    findings.push(...auditSource(readFileSync(file, 'utf8'), rel))
+  }
+
+  if (findings.length === 0) {
+    console.log('✓ 没有发现已知的主题配色错误')
+    process.exit(0)
+  }
+
+  console.log(`发现 ${findings.length} 处：\n`)
+  let last = ''
+  for (const f of findings) {
+    if (f.rule !== last) {
+      console.log(`── ${f.rule}\n   ${f.hint}`)
+      last = f.rule
+    }
+    console.log(`   ${f.file}:${f.line}  ${f.snippet}`)
+  }
+  process.exit(1)
+}

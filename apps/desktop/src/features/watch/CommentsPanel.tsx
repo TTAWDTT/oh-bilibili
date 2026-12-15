@@ -1341,13 +1341,13 @@ export function CommentsPanel({
             )}
           </button>
           {emojiOpen ? (
-            <div className="absolute bottom-10 right-0 z-30 w-[304px] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]">
+            <div className="absolute bottom-10 -right-10 z-30 w-[min(304px,calc(100vw-32px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]">
               {emotes === null ? (
                 <BiliLoader compact label="正在读表情…" />
               ) : emotes.length === 0 ? (
                 <p className="px-2 py-3 text-[12px] text-[var(--text-3)]">表情没取到</p>
               ) : (
-                <div className="grid max-h-[220px] grid-cols-8 gap-1 overflow-y-auto">
+                <div className="grid max-h-[220px] grid-cols-6 gap-1 overflow-y-auto sm:grid-cols-8">
                   {emotes
                     .filter(([code]) => !brokenEmotes.has(code))
                     .map(([code, url]) => (

@@ -1,4 +1,11 @@
 [data-watch-player] {
+  color-scheme: dark;
+  --accent: #49c4f5;
+  --accent-strong: #49c4f5;
+  --accent-fill: #26b7ee;
+  --accent-fill-hover: #63ccf5;
+  --accent-on-fill: #0d1419;
+  --focus-ring: #49c4f5;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 

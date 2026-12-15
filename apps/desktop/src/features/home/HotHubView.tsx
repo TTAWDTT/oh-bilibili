@@ -14,15 +14,17 @@ export function HotHubView({ view }: { view: Extract<View, { kind: HotChannel }>
     <>
       <nav
         aria-label="热门频道"
-        className="flex shrink-0 gap-1 overflow-x-auto border-b border-hairline bg-[var(--panel)] px-3 pt-2 md:gap-4 md:px-8"
+        className="flex shrink-0 gap-1 overflow-x-auto border-b border-hairline bg-[var(--panel)] px-4 pt-2 md:gap-4 md:px-8"
       >
-        {HOT_CHANNELS.map(({ view: channel, label }) => (
+        {HOT_CHANNELS.map(({ view: channel, label }, index) => (
           <button
             key={channel}
             type="button"
             aria-current={kind === channel ? 'page' : undefined}
             onClick={() => { if (kind !== channel) replace({ kind: channel }) }}
             className={`t shrink-0 whitespace-nowrap border-b-2 px-2 py-1.5 text-[13px] md:text-[14px] ${
+              index === 0 ? '-ml-2' : ''
+            } ${
               kind === channel
                 ? 'border-[var(--accent)] font-medium text-[var(--accent-strong)]'
                 : 'border-transparent text-[var(--text-2)] hover:text-[var(--accent)]'

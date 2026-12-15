@@ -70,21 +70,21 @@ function TrackInfo({ track, quality }: { track: Track | null; quality: number | 
   }, [track?.title])
   const page = usePlayerStore((state) => state.snapshot?.page)
   const setStage = useAppStore((state) => state.setStage)
+  const focusSearch = useAppStore((state) => state.focusSearch)
   const playing = usePlayerStore((state) => state.snapshot?.phase === 'playing')
 
   if (!track) {
     return (
       <button
         type="button"
-        onClick={() => setStage(true)}
+        onClick={() => focusSearch()}
         className="t group flex h-10 items-center gap-2 px-1 text-left"
       >
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[4px] border border-hairline text-[var(--text-2)]">
           <Icon name="music" size={20} />
         </span>
-        <span className="min-w-0">
-          <span className="block text-[14px] font-medium text-[var(--text-2)] group-hover:text-[var(--text-1)]">还没有在播放</span>
-          <span className="mt-1 block text-[14px] text-[var(--text-2)] group-hover:text-[var(--text-2)]">去搜索里挑一首 →</span>
+        <span className="min-w-0 truncate text-[13px] text-[var(--text-2)] group-hover:text-[var(--text-1)]">
+          去搜索里挑一首 →
         </span>
       </button>
     )

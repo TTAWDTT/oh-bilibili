@@ -28,10 +28,10 @@ export class CrashNote extends Component<
       <div className="flex h-full flex-col gap-2 p-6 text-[13px]">
         <h1 className="text-[15px] font-medium">这个页面渲染失败了</h1>
         <p className="text-[var(--text-2)]">其余页面仍可用。下面的信息是给开发者看的。</p>
-        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-[6px] bg-[var(--panel-alt)] p-3 text-[12px] text-[var(--text-2)]">
+        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-[6px] border border-[var(--line)] bg-[var(--panel)] p-3 text-[12px] text-[var(--text-2)]">
           {[error.name, error.message, String(error), error.stack ?? ''].filter(Boolean).join('\n')}
         </pre>
-        <pre className="max-h-[30%] overflow-auto whitespace-pre-wrap break-words rounded-[6px] bg-[var(--panel-alt)] p-3 text-[12px] text-[var(--text-2)]">
+        <pre className="max-h-[30%] overflow-auto whitespace-pre-wrap break-words rounded-[6px] border border-[var(--line)] bg-[var(--panel)] p-3 text-[12px] text-[var(--text-2)]">
           {componentStack}
         </pre>
         <button

@@ -68,7 +68,7 @@ export function QrPanel({ state, url, svg }: QrPanelProps) {
           <button
             type="button"
             onClick={() => void copy()}
-            className="t press mt-3 flex h-8 items-center justify-center gap-2 rounded-[4px] border border-[var(--line)] px-3 text-[12px] text-[var(--text-2)] hover:border-[var(--line)] hover:text-[var(--text-1)]"
+            className="t press mt-3 flex h-8 items-center justify-center gap-2 rounded-[4px] border border-[var(--line)] px-3 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--text-1)]"
           >
             <Icon name="copy" size={12} />
             复制登录链接

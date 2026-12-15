@@ -168,12 +168,12 @@ export function SharePanel({
             onClick={() => copy('link', shareUrl)}
             aria-live="polite"
             className={[
-              't press mt-2 h-8 w-full rounded-[4px] text-[13px] text-white',
+              't press mt-2 h-8 w-full rounded-[4px] text-[13px]',
               copyState.link === 'failed'
-                ? 'bg-[var(--danger)] hover:opacity-90'
+                ? 'bg-[var(--danger)] text-[var(--status-on-fill)] hover:opacity-90'
                 : copyState.link === 'done'
-                  ? 'bg-[var(--accent)] opacity-90'
-                  : 'bg-[var(--accent)] hover:opacity-90',
+                  ? 'bg-[var(--accent-fill-hover)] text-[var(--accent-on-fill)]'
+                  : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
             ].join(' ')}
           >
             {copyState.link === 'done' ? '✓ 已复制' : copyState.link === 'failed' ? '复制失败，点此重试' : '获取视频分享链接'}
@@ -185,7 +185,7 @@ export function SharePanel({
             {qr ? (
               <div className="h-full w-full" dangerouslySetInnerHTML={{ __html: qr }} />
             ) : qrError ? (
-              <span className="text-center text-[11px] text-[var(--text-3)]">二维码生成失败</span>
+              <span className="text-center text-[11px] text-[#555b63]">二维码生成失败</span>
             ) : (
               <BiliLoader compact label="" />
             )}
@@ -233,8 +233,10 @@ export function SharePanel({
             type="button"
             onClick={() => copy('embed', embedCode)}
             aria-live="polite"
-            className={`t mt-1.5 h-7 rounded-[4px] px-3 text-[12px] text-white hover:opacity-90 ${
-              copyState.embed === 'failed' ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'
+            className={`t mt-1.5 h-7 rounded-[4px] px-3 text-[12px] ${
+              copyState.embed === 'failed'
+                ? 'bg-[var(--danger)] text-[var(--status-on-fill)] hover:opacity-90'
+                : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]'
             }`}
           >
             {copyState.embed === 'done' ? '✓ 已复制' : copyState.embed === 'failed' ? '复制失败，点此重试' : '复制嵌入代码'}

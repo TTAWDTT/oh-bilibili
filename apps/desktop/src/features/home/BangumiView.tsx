@@ -153,41 +153,45 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
   }
 
   return (
-    <div ref={scrollRef} id={active ? 'scroll-main' : undefined} hidden={!active} onScroll={onScroll} className="bili-canvas min-h-0 flex-1 overflow-y-auto pb-10">
+    <div ref={scrollRef} id={active ? 'scroll-main' : undefined} hidden={!active} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto pb-10">
       {mode === 'public' ? (
-        <div className="mb-4 bg-[var(--panel)] px-4 pt-4 md:px-8">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <PageTitle flush>番剧</PageTitle>
-            <button
-              type="button"
-              onClick={() => void ipc.openExternal(activeTab.url).catch(() => {})}
-              className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
-            >
-              <Icon name="info" size={12} />
-              在浏览器里看
-            </button>
-          </div>
-          <nav aria-label="番剧分类" className="no-scrollbar flex items-center gap-5 overflow-x-auto">
-            {TABS.map((tab) => (
+        <div className="mb-4 bg-[var(--panel)] pt-4">
+          <div className="browse-inner">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <PageTitle flush>番剧</PageTitle>
               <button
-                key={tab.type}
                 type="button"
-                aria-pressed={seasonType === tab.type}
-                onClick={() => setSeasonType(tab.type)}
-                className={`t shrink-0 whitespace-nowrap border-b-2 pb-2 text-[14px] ${
-                  seasonType === tab.type
-                    ? 'border-[var(--accent)] text-[var(--accent)]'
-                    : 'border-transparent text-[var(--text-2)] hover:text-[var(--accent)]'
-                }`}
+                onClick={() => void ipc.openExternal(activeTab.url).catch(() => {})}
+                className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
               >
-                {tab.label}
+                <Icon name="info" size={12} />
+                在浏览器里看
               </button>
-            ))}
-          </nav>
+            </div>
+            <nav aria-label="番剧分类" className="no-scrollbar flex items-center gap-5 overflow-x-auto">
+              {TABS.map((tab) => (
+                <button
+                  key={tab.type}
+                  type="button"
+                  aria-pressed={seasonType === tab.type}
+                  onClick={() => setSeasonType(tab.type)}
+                  className={`t shrink-0 whitespace-nowrap border-b-2 pb-2 text-[14px] ${
+                    seasonType === tab.type
+                      ? 'border-[var(--accent)] text-[var(--accent)]'
+                      : 'border-transparent text-[var(--text-2)] hover:text-[var(--accent)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+          </div>
         </div>
-      ) : total !== null ? (
-        <p className="px-4 py-4 text-[12px] text-[var(--text-3)] md:px-8">共 {total} 部</p>
-      ) : null}
+      ) : (
+        <div className="browse-inner pt-4 pb-2">
+          <PageTitle extra={total !== null ? `共 ${total} 部` : undefined}>我的追番</PageTitle>
+        </div>
+      )}
       {mode === 'mine' && !auth ? (
         <BiliLoader label="正在确认登录状态…" />
       ) : mode === 'mine' && auth?.logged_in !== true ? (
@@ -197,7 +201,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
           <PageError title={mode === 'mine' ? '追番没取到' : '榜单没取到'} error={error} retry={() => setNonce((n) => n + 1)} />
         ) : (
           <div role="status" aria-label={mode === 'mine' ? '正在取追番' : '正在取榜单'}
-            className="grid grid-cols-3 gap-x-3 gap-y-6 px-4 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 md:px-8">
+            className="browse-inner grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">
             {Array.from({ length: 7 }, (_, i) => <CoverSkeleton key={i} aspect="poster" />)}
           </div>
         )
@@ -210,11 +214,11 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
       ) : (
         <>
           {mode === 'public' && seasonType === 1 ? (
-            <div className="px-4 md:px-8">
+            <div className="browse-inner">
               <BangumiTimeline />
             </div>
           ) : null}
-          <div className="grid grid-cols-3 gap-x-3 gap-y-6 px-4 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 md:px-8">
+          <div className="browse-inner grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">
             {items.map((item) => (
               <button
                 key={item.season_id}
@@ -227,11 +231,15 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
                   <Cover cover={item.cover} title={item.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
                   {item.rank > 0 ? (
                     <span
-                      className="num absolute left-0 top-0 px-1.5 text-[12px] font-medium leading-[18px] text-white"
-                      style={{
-                        background:
-                          item.rank === 1 ? 'var(--accent)' : item.rank === 2 ? '#ff8f3f' : item.rank === 3 ? '#f6c34a' : 'rgba(0,0,0,0.55)',
-                      }}
+                      className={`num absolute left-0 top-0 px-1.5 text-[12px] font-medium leading-[18px] ${
+                        item.rank === 1
+                          ? 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)]'
+                          : item.rank === 2
+                            ? 'bg-[#ff8f3f] text-[#18191c]'
+                            : item.rank === 3
+                              ? 'bg-[#f6c34a] text-[#18191c]'
+                              : 'bg-black/55 text-white'
+                      }`}
                     >
                       {item.rank}
                     </span>

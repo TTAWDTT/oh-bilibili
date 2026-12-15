@@ -146,7 +146,7 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
     't press flex h-8 items-center gap-2 rounded-[4px] border border-[var(--line)] px-4 text-[14px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-35'
 
   return (
-    <div id="scroll-main" className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8">
+    <div id="scroll-main" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8">
       <PageTitle
         extra={watched === null ? `${detail.season.episodes.length} 集` : `已看 ${watched}/${detail.season.episodes.length}`}
         action={

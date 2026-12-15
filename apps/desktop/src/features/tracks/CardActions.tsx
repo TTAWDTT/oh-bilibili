@@ -1,4 +1,4 @@
-import type React from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { DownloadButton } from '../downloads/DownloadButton'
 import { useReactionStore } from '../reactions/reactionStore'
@@ -15,7 +15,7 @@ function MenuItem({
   disabled,
   onSelect,
 }: {
-  icon: React.ReactNode
+  icon: ReactNode
   label: string
   tone?: string | undefined
   disabled?: boolean
@@ -144,6 +144,13 @@ export function CardActions({
           <div
             role="menu"
             aria-label="更多操作"
+            style={{
+              '--accent': '#49c4f5',
+              '--accent-strong': '#49c4f5',
+              '--coin': '#efbe6d',
+              '--ok': '#76d7a2',
+              '--danger': '#ff91ac',
+            } as CSSProperties}
             className="absolute right-0 top-7 z-30 w-[136px] overflow-hidden rounded-[6px] border border-white/15 bg-black/90 py-1 shadow-[0_10px_28px_rgba(0,0,0,0.5)] backdrop-blur"
           >
             <MenuItem

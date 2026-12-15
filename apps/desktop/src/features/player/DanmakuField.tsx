@@ -176,12 +176,24 @@ function ScrollingLine({
     }}>
       {flight.text}
       {merge && flight.mode === 1 ? (
-        <span className="num ml-1 inline-block min-w-[3ch] tabular-nums text-[0.82em] text-[#ffd76a]">
+        <span className="danmaku-count num ml-1 inline-block min-w-[3ch] tabular-nums text-[0.82em]">
           {count > 1 ? `×${count}` : ''}
         </span>
       ) : null}
     </span>
   )
+}
+
+/** 判断十六进制弹幕颜色在浅底或深底上是否可读；过浅或过暗时退回默认文字色。 */
+export function isReadableDanmakuColor(hex: string, darkSurface: boolean): boolean {
+  const clean = hex.replace('#', '')
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false
+  const channel = (offset: number): number => {
+    const s = parseInt(clean.slice(offset, offset + 2), 16) / 255
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+  return darkSurface ? luminance >= 0.16 : luminance <= 0.30
 }
 
 /** 把接口返回的弹幕转成带毫秒时间轴的条目。 */

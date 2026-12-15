@@ -131,7 +131,7 @@ function LikedContent({ accountKey }: { accountKey: number | 'guest' }) {
         赞过的视频
       </PageTitle>
 
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mb-4 mt-3 flex items-center gap-2">
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -155,7 +155,7 @@ function LikedContent({ accountKey }: { accountKey: number | 'guest' }) {
           <EmptyState
             icon="search"
             title="没有匹配的视频"
-            detail="只在这个账号赞过的视频里按标题和 UP 主查找。"
+            detail="换个关键词试试。"
             action={{ label: '清除查找', onClick: () => setQuery('') }}
             compact
           />
