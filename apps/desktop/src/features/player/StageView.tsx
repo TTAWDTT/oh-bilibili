@@ -21,6 +21,8 @@ import { useStageCoverMorph } from './stageCoverMorph'
 import { Transport } from './Transport'
 import { VolumeControl } from './VolumeControl'
 import { AudioEffectsButton } from './AudioEffectsButton'
+import { SpeedButton } from './PlayerBar'
+import { SleepTimerButton } from './sleepTimer'
 
 /**
  * 整屏舞台。播放时点封面进入，退出后回到列表。
@@ -145,6 +147,36 @@ export function StageView() {
 
   const lineTimes = useMemo(() => open && doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc, open])
   const activeLine = useSmoothIndex(lineTimes, snapshot?.phase === 'playing' ? null : snapshot?.position_ms ?? 0)
+
+  // 舞台内弹出的浮层（倍速、声音设置、睡眠定时）挂在 document.body 上，
+  // 焦点落在浮层里时也要拦截 Tab，防止穿回舞台背后的页面。
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Tab') return
+      const activeEl = document.activeElement
+      if (!(activeEl instanceof HTMLElement)) return
+      const panel = activeEl.closest<HTMLElement>('.floating-panel[role="dialog"]')
+      if (!panel || stageRef.current?.contains(panel)) return
+      const focusable = [
+        ...panel.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ].filter((element) => element.getClientRects().length > 0)
+      const first = focusable[0]
+      const last = focusable.at(-1)
+      if (!first || !last) return
+      if (event.shiftKey && activeEl === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && activeEl === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open])
 
   if (!open || !track) return null
 
@@ -328,7 +360,11 @@ export function StageView() {
 
         <div className="mt-3 flex shrink-0 items-center justify-center gap-1 sm:gap-3">
           <Transport stage />
-          <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
+          <span className="hidden items-center gap-1 sm:inline-flex">
+            <SpeedButton />
+            <AudioEffectsButton />
+            <SleepTimerButton />
+          </span>
           <span className="ml-1 sm:ml-3">
             <VolumeControl compact />
           </span>

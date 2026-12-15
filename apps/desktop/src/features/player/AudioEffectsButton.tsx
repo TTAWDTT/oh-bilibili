@@ -6,6 +6,7 @@ import { usePlayerStore } from './playerStore'
 
 export function AudioEffectsButton({ labeled = false }: { labeled?: boolean }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null)
+  const active = usePlayerStore((state) => Boolean(state.snapshot?.normalize || state.snapshot?.voice))
   return (
     <>
       <button
@@ -15,7 +16,9 @@ export function AudioEffectsButton({ labeled = false }: { labeled?: boolean }) {
         aria-expanded={!!anchor}
         title="声音设置"
         onClick={(event) => setAnchor(anchor ? null : buttonAnchor(event.currentTarget, 176))}
-        className={`t press flex h-7 shrink-0 items-center justify-center rounded-[4px] hover:text-[var(--accent)] ${labeled ? 'w-full gap-2' : 'w-7'}`}
+        className={`t press flex h-8 shrink-0 items-center justify-center rounded-[4px] ${
+          active || anchor ? 'text-[var(--accent)]' : 'text-[var(--text-2)] hover:text-[var(--accent)]'
+        } ${labeled ? 'w-full gap-2' : 'w-8'}`}
       >
         <Icon name="audioSliders" size={16} />
         {labeled && <span>声音设置</span>}

@@ -19,23 +19,83 @@ type TrackRowProps = {
   active: boolean
   playing: boolean
   onPlay: () => void
+  onRemove?: (() => void) | undefined
+  onMove?: ((fromKey: string, beforeKey: string | null) => void) | undefined
+  prevKey?: string | null | undefined
+  afterKey?: string | null | undefined
+  afterNextKey?: string | null | undefined
 }
 
-export function TrackRow({ track, index, active, playing, onPlay }: TrackRowProps) {
+const PLAYLIST_DRAG_MIME = 'application/x-bilimusic-playlist-track'
+
+export function TrackRow({
+  track,
+  index,
+  active,
+  playing,
+  onPlay,
+  onRemove,
+  onMove,
+  prevKey = null,
+  afterKey = null,
+  afterNextKey,
+}: TrackRowProps) {
   const navigate = useAppStore((state) => state.navigate)
   const [adding, setAdding] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [edge, setEdge] = useState<'before' | 'after' | null>(null)
+  const reorderable = Boolean(onMove)
+
+  const menuItems = [
+    { label: '播放', run: onPlay },
+    { label: '观看视频', run: () => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`) },
+    { label: '加入歌单', run: () => setAdding(true) },
+    ...(onMove && prevKey !== null ? [{ label: '上移', run: () => onMove(track.key, prevKey) }] : []),
+    ...(onMove && afterNextKey !== undefined ? [{ label: '下移', run: () => onMove(track.key, afterNextKey) }] : []),
+    ...(onRemove ? [{ label: '从歌单移除', run: onRemove }] : []),
+  ]
 
   return (
     <div
       aria-current={active ? 'true' : undefined}
+      draggable={reorderable}
+      data-queue-dragging={dragging || undefined}
+      data-drop-edge={edge ?? undefined}
+      onDragStart={reorderable ? (event) => {
+        event.dataTransfer.setData(PLAYLIST_DRAG_MIME, track.key)
+        event.dataTransfer.effectAllowed = 'move'
+        setDragging(true)
+      } : undefined}
+      onDragOver={reorderable ? (event) => {
+        if (!event.dataTransfer.types.includes(PLAYLIST_DRAG_MIME) || dragging) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const rect = event.currentTarget.getBoundingClientRect()
+        setEdge(event.clientY < rect.top + rect.height / 2 ? 'before' : 'after')
+      } : undefined}
+      onDragLeave={reorderable ? (event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+          setEdge(null)
+        }
+      } : undefined}
+      onDragEnd={reorderable ? () => {
+        setDragging(false)
+        setEdge(null)
+      } : undefined}
+      onDrop={reorderable && onMove ? (event) => {
+        if (!event.dataTransfer.types.includes(PLAYLIST_DRAG_MIME)) return
+        event.preventDefault()
+        const from = event.dataTransfer.getData(PLAYLIST_DRAG_MIME)
+        const rect = event.currentTarget.getBoundingClientRect()
+        const before = event.clientY < rect.top + rect.height / 2 ? track.key : afterKey
+        setEdge(null)
+        if (from && from !== track.key && from !== before) onMove(from, before)
+      } : undefined}
       style={{ height: TRACK_ROW_HEIGHT }}
       className="group flex items-center gap-2 border-b border-hairline px-4"
       data-row="track"
-      onContextMenu={event => showContextMenu(event, [
-        { label: '播放', run: onPlay },
-        { label: '观看视频', run: () => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`) },
-        { label: '加入歌单', run: () => setAdding(true) },
-      ])}
+      data-track-key={track.key}
+      onContextMenu={event => showContextMenu(event, menuItems)}
     >
       <span className="num flex w-4 shrink-0 items-center justify-center font-mono text-[12px] text-[var(--text-2)]">
         {active && playing ? <Equalizer size="sm" /> : <span className={active ? 'text-[var(--accent)]' : ''}>{index + 1}</span>}
@@ -66,7 +126,7 @@ export function TrackRow({ track, index, active, playing, onPlay }: TrackRowProp
         >
           {track.title}
         </span>
-        <span className="mt-0 block truncate text-[12px] text-[var(--text-2)] group-hover:text-[var(--text-2)]" title={track.artist}>
+        <span className="mt-0 block truncate text-[12px] text-[var(--text-2)]" title={track.artist}>
           {track.artist}
         </span>
       </button>
@@ -86,18 +146,29 @@ export function TrackRow({ track, index, active, playing, onPlay }: TrackRowProp
         >
           <Icon name="plus" size={14} />
         </button>
-  
-      <button
-        type="button"
-        aria-label={`看视频 ${track.title}`}
-        title="看视频"
-        onClick={() => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`)}
-        data-focus-id={`row:${track.key}`}
-        className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:text-[var(--text-1)]"
-      >
-        <Icon name="play" size={13} />
-      </button>
-      <DownloadButton trackKey={track.key} size={14} />
+
+        <button
+          type="button"
+          aria-label={`看视频 ${track.title}`}
+          title="看视频"
+          onClick={() => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`)}
+          data-focus-id={`row:${track.key}`}
+          className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:text-[var(--text-1)]"
+        >
+          <Icon name="play" size={13} />
+        </button>
+        <DownloadButton trackKey={track.key} size={14} />
+        {onRemove ? (
+          <button
+            type="button"
+            aria-label={`从歌单移除 ${track.title}`}
+            title="从歌单移除"
+            onClick={onRemove}
+            className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:text-[var(--danger)]"
+          >
+            <Icon name="close" size={13} />
+          </button>
+        ) : null}
       </div>
 
       <AddToPlaylistModal track={track} open={adding} onClose={() => setAdding(false)} />

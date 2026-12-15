@@ -11,6 +11,7 @@ type DownloadsStore = {
   load: () => Promise<void>
   enqueue: (key: string) => Promise<void>
   retry: (key: string) => Promise<void>
+  cancel: (key: string) => Promise<void>
   upsert: (view: DownloadView) => void
 }
 
@@ -53,6 +54,25 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     },
     enqueue: (key) => start(key, '已加入下载队列'),
     retry: (key) => start(key, '已重新加入下载队列'),
+    cancel: async (key) => {
+      if (get().pending.has(key)) return
+      const hadActive = get().items?.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running')) ?? false
+      set((state) => ({ pending: new Set(state.pending).add(key) }))
+      try {
+        const items = await ipc.downloadCancel(key)
+        set({ items })
+        const stillActive = items.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running'))
+        if (hadActive && !stillActive) toastDone('已取消下载')
+      } catch (cause) {
+        toastFailure('取消下载', cause)
+      } finally {
+        set((state) => {
+          const pending = new Set(state.pending)
+          pending.delete(key)
+          return { pending }
+        })
+      }
+    },
     upsert: (view) => {
       set((state) => ({ items: merge(state.items, view) }))
     },

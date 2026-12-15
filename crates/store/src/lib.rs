@@ -203,6 +203,18 @@ impl Library {
         })
     }
 
+    pub fn track_id_by_key(&self, key: &TrackKey) -> Result<Option<TrackId>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT id FROM tracks WHERE provider_key = ?1",
+                params![key.as_opaque()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|id| id.map(TrackId))
+        })
+    }
+
     pub fn track_by_key(&self, key: &TrackKey) -> Result<Option<Track>> {
         self.with(|conn| {
             conn.query_row(
@@ -245,20 +257,30 @@ impl Library {
         if name.is_empty() {
             return Err(StoreError::Invalid("歌单名不能为空".into()));
         }
-        let next_key: i64 = self.with(|conn| {
-            conn.query_row(
-                "SELECT COALESCE(MAX(sort_key), 0) + 1024 FROM playlists",
-                [],
-                |r| r.get(0),
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let duplicate: bool = tx
+            .query_row(
+                "SELECT 1 FROM playlists WHERE name = ?1 LIMIT 1",
+                params![name],
+                |_| Ok(true),
             )
-        })?;
-        let id = self.with(|conn| {
-            conn.execute(
-                "INSERT INTO playlists (name, sort_key) VALUES (?1, ?2)",
-                params![name, next_key],
-            )?;
-            Ok::<i64, rusqlite::Error>(conn.last_insert_rowid())
-        })?;
+            .optional()?
+            .unwrap_or(false);
+        if duplicate {
+            return Err(StoreError::Invalid("已经有同名歌单了".into()));
+        }
+        let next_key: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_key), 0) + 1024 FROM playlists",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO playlists (name, sort_key) VALUES (?1, ?2)",
+            params![name, next_key],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
         Ok(Playlist {
             id,
             name: name.to_string(),
@@ -278,6 +300,70 @@ impl Library {
                 })
             })?;
             rows.collect()
+        })
+    }
+
+    pub fn rename_playlist(&self, playlist_id: i64, name: &str) -> Result<Playlist> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::Invalid("歌单名不能为空".into()));
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let duplicate: bool = tx
+            .query_row(
+                "SELECT 1 FROM playlists WHERE name = ?1 AND id != ?2 LIMIT 1",
+                params![name, playlist_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if duplicate {
+            return Err(StoreError::Invalid("已经有同名歌单了".into()));
+        }
+        let changed = tx.execute(
+            "UPDATE playlists SET name = ?1, updated_at = unixepoch() * 1000 WHERE id = ?2",
+            params![name, playlist_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Invalid("歌单不存在".into()));
+        }
+        let playlist = tx.query_row(
+            "SELECT id, name, sort_key FROM playlists WHERE id = ?1",
+            params![playlist_id],
+            |r| {
+                Ok(Playlist {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    sort_key: r.get(2)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(playlist)
+    }
+
+    pub fn delete_playlist(&self, playlist_id: i64) -> Result<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        tx.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_from_playlist(&self, playlist_id: i64, key: &TrackKey) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "DELETE FROM playlist_tracks
+                 WHERE playlist_id = ?1
+                   AND track_id IN (SELECT id FROM tracks WHERE provider_key = ?2)",
+                params![playlist_id, key.as_opaque()],
+            )?;
+            Ok(())
         })
     }
 
@@ -312,25 +398,20 @@ impl Library {
         })
     }
 
-    /// 把某一项移到目标位置之前。只改一行，靠分数索引留出空隙。
+    /// 把某一项移到目标位置之前。单事务内读改，靠分数索引留出空隙。
     pub fn reorder_playlist(
         &self,
         playlist_id: i64,
         track_id: TrackId,
         before_track: Option<TrackId>,
     ) -> Result<()> {
-        let keys: Vec<(i64, i64)> = self.with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT track_id, sort_key FROM playlist_tracks
-                 WHERE playlist_id = ?1 ORDER BY sort_key ASC",
-            )?;
-            let rows = stmt.query_map(params![playlist_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect()
-        })?;
-        if keys.is_empty() {
-            return Ok(());
-        }
-
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let mut keys = Self::playlist_sort_keys_tx(&tx, playlist_id)?;
+        let moving = keys
+            .iter()
+            .position(|(id, _)| *id == track_id.0)
+            .ok_or_else(|| StoreError::Invalid("要移动的项不在这个歌单里".into()))?;
         let target_pos = match before_track {
             Some(b) => keys
                 .iter()
@@ -338,59 +419,64 @@ impl Library {
                 .ok_or_else(|| StoreError::Invalid("目标项不在这个歌单里".into()))?,
             None => keys.len(),
         };
-        let moving = keys
-            .iter()
-            .position(|(id, _)| *id == track_id.0)
-            .ok_or_else(|| StoreError::Invalid("要移动的项不在这个歌单里".into()))?;
+        if before_track == Some(track_id) {
+            return Ok(());
+        }
 
-        let mut rest: Vec<(i64, i64)> = keys.clone();
-        rest.remove(moving);
-        let insert_at = if moving < target_pos {
-            target_pos - 1
-        } else {
-            target_pos
-        };
-        let insert_at = insert_at.min(rest.len());
-
-        let prev_key = if insert_at == 0 {
-            None
-        } else {
-            rest.get(insert_at - 1).map(|(_, k)| *k)
-        };
-        let next_key = rest.get(insert_at).map(|(_, k)| *k);
-
-        let new_key = match (prev_key, next_key) {
-            (None, None) => 1024,
-            (None, Some(n)) => n - 1024,
-            (Some(p), None) => p + 1024,
-            (Some(p), Some(n)) if n - p > 1 => p + (n - p) / 2,
-            // 空隙用尽：把整张表按 1024 重排一次，再取中间值。
-            (Some(_), Some(_)) => {
-                self.respace_playlist(playlist_id)?;
-                return self.reorder_playlist(playlist_id, track_id, before_track);
+        let compute_key = |rows: &[(i64, i64)], mv: usize, target: usize| -> Option<i64> {
+            let mut rest = rows.to_vec();
+            rest.remove(mv);
+            let insert_at = if mv < target { target - 1 } else { target }.min(rest.len());
+            let prev_key = if insert_at == 0 {
+                None
+            } else {
+                rest.get(insert_at - 1).map(|(_, k)| *k)
+            };
+            let next_key = rest.get(insert_at).map(|(_, k)| *k);
+            match (prev_key, next_key) {
+                (None, None) => Some(1024),
+                (None, Some(n)) => Some(n - 1024),
+                (Some(p), None) => Some(p + 1024),
+                (Some(p), Some(n)) if n - p > 1 => Some(p + (n - p) / 2),
+                (Some(_), Some(_)) => None,
             }
         };
 
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
-                params![new_key, playlist_id, track_id.0],
-            )?;
-            Ok(())
-        })
+        let new_key = match compute_key(&keys, moving, target_pos) {
+            Some(key) => key,
+            None => {
+                // 空隙用尽：同一事务内把整张歌单按 1024 重排一次，再取中间值。
+                Self::respace_playlist_tx(&tx, playlist_id, &keys)?;
+                keys = Self::playlist_sort_keys_tx(&tx, playlist_id)?;
+                compute_key(&keys, moving, target_pos)
+                    .ok_or_else(|| StoreError::Invalid("歌单排序重算失败".into()))?
+            }
+        };
+
+        tx.execute(
+            "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+            params![new_key, playlist_id, track_id.0],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
-    fn respace_playlist(&self, playlist_id: i64) -> Result<()> {
-        let ids: Vec<i64> = self.with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY sort_key ASC",
-            )?;
-            let rows = stmt.query_map(params![playlist_id], |r| r.get(0))?;
-            rows.collect()
-        })?;
-        let conn = self.connection()?;
-        for (i, id) in ids.iter().enumerate() {
-            conn.execute(
+    fn playlist_sort_keys_tx(tx: &Transaction<'_>, playlist_id: i64) -> Result<Vec<(i64, i64)>> {
+        let mut stmt = tx.prepare(
+            "SELECT track_id, sort_key FROM playlist_tracks
+             WHERE playlist_id = ?1 ORDER BY sort_key ASC",
+        )?;
+        let rows = stmt.query_map(params![playlist_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn respace_playlist_tx(
+        tx: &Transaction<'_>,
+        playlist_id: i64,
+        keys: &[(i64, i64)],
+    ) -> Result<()> {
+        for (i, (id, _)) in keys.iter().enumerate() {
+            tx.execute(
                 "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
                 params![(i as i64 + 1) * 1024, playlist_id, id],
             )?;
@@ -1985,5 +2071,75 @@ mod tests {
         l.push_history(b, 0, None).unwrap();
         let h = l.history(10).unwrap();
         assert_eq!(h[0].title, "歌 2");
+    }
+
+    #[test]
+    fn 歌单支持重命名移除曲目与删除() {
+        let l = lib();
+        let p1 = l.create_playlist("第一张").unwrap();
+        let p2 = l.create_playlist("第二张").unwrap();
+        let a = l.upsert_track(&track("A")).unwrap();
+        let b = l.upsert_track(&track("B")).unwrap();
+        l.add_to_playlist(p1.id, a).unwrap();
+        l.add_to_playlist(p1.id, b).unwrap();
+
+        let renamed = l.rename_playlist(p1.id, "  夜听  ").unwrap();
+        assert_eq!(renamed.name, "夜听");
+        assert!(l.rename_playlist(p1.id, "   ").is_err(), "空歌单名应被拒绝");
+        assert!(l.rename_playlist(p1.id, &p2.name).is_err(), "重名歌单应被拒绝");
+        assert!(l.rename_playlist(999_999, "不存在").is_err(), "不存在的歌单应报错");
+
+        assert_eq!(l.track_id_by_key(&TrackKey::from_provider("BVA")).unwrap(), Some(a));
+        assert_eq!(l.track_id_by_key(&TrackKey::from_provider("BVNONE")).unwrap(), None);
+
+        l.reorder_playlist(p1.id, b, Some(a)).unwrap();
+        let ordered: Vec<_> = l
+            .playlist_tracks(p1.id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        assert_eq!(ordered, vec!["BVB", "BVA"]);
+
+        l.remove_from_playlist(p1.id, &TrackKey::from_provider("BVB")).unwrap();
+        let remaining: Vec<_> = l
+            .playlist_tracks(p1.id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        assert_eq!(remaining, vec!["BVA"]);
+
+        l.delete_playlist(p1.id).unwrap();
+        let list = l.playlists().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, p2.id);
+        assert!(l.playlist_tracks(p1.id).unwrap().is_empty());
+
+        // 同名新建应被拒绝，重排支持移到末尾、自身无操作、空隙耗尽重算和成员校验。
+        assert!(l.create_playlist("第二张").is_err(), "同名歌单不应重复创建");
+        let p3 = l.create_playlist("排序测试").unwrap();
+        let c = l.upsert_track(&track("C")).unwrap();
+        assert!(l.reorder_playlist(p3.id, a, None).is_err(), "空歌单重排缺失项应报错");
+        l.add_to_playlist(p3.id, a).unwrap();
+        l.add_to_playlist(p3.id, b).unwrap();
+        l.add_to_playlist(p3.id, c).unwrap();
+        l.reorder_playlist(p3.id, a, Some(a)).unwrap();
+        l.reorder_playlist(p3.id, a, None).unwrap();
+        let order = || {
+            l.playlist_tracks(p3.id)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.key.as_opaque().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(), vec!["BVB", "BVC", "BVA"]);
+        // 连续反复插入同一区间，超过 log2(1024) 次后触发整表 respace。
+        for _ in 0..14 {
+            l.reorder_playlist(p3.id, a, Some(c)).unwrap();
+            assert_eq!(order(), vec!["BVB", "BVA", "BVC"]);
+            l.reorder_playlist(p3.id, c, Some(a)).unwrap();
+            assert_eq!(order(), vec!["BVB", "BVC", "BVA"]);
+        }
     }
 }

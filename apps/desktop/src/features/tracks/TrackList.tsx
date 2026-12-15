@@ -10,10 +10,12 @@ type TrackListProps = {
   activeKey: string | null
   playing: boolean
   onPlay: (index: number) => void
+  onRemove?: ((track: Track) => void) | undefined
+  onMove?: ((fromKey: string, beforeKey: string | null) => void) | undefined
   scrollId?: string | undefined
 }
 
-export function TrackList({ tracks, activeKey, playing, onPlay, scrollId }: TrackListProps) {
+export function TrackList({ tracks, activeKey, playing, onPlay, onRemove, onMove, scrollId }: TrackListProps) {
   const row = (track: Track, index: number) => (
     <TrackRow
       key={track.key}
@@ -22,6 +24,11 @@ export function TrackList({ tracks, activeKey, playing, onPlay, scrollId }: Trac
       active={track.key === activeKey}
       playing={playing}
       onPlay={() => onPlay(index)}
+      onRemove={onRemove ? () => onRemove(track) : undefined}
+      onMove={onMove}
+      prevKey={index > 0 ? tracks[index - 1]?.key ?? null : null}
+      afterKey={tracks[index + 1]?.key ?? null}
+      afterNextKey={index < tracks.length - 1 ? tracks[index + 2]?.key ?? null : undefined}
     />
   )
 
