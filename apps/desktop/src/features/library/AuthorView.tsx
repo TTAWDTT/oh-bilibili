@@ -69,6 +69,8 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const [loadingMore, setLoadingMore] = useState(false)
   const loadEpoch = useRef(0)
   const loadingRef = useRef(false)
+  const loadingOrderRef = useRef<Order | null>(null)
+  const interruptedOrders = useRef(new Set<Order>())
   const tracks = uploads?.tracks ?? null
   const isFallback = uploads?.fallback ?? false
 
@@ -163,15 +165,51 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     }
   }
 
+  const fetchNextPage = async (current: Uploads, epoch: number): Promise<void> => {
+    if (!mid || current.fallback || current.tracks.length >= current.total || loadingRef.current) return
+    loadingRef.current = true
+    loadingOrderRef.current = current.order
+    setLoadingMore(true)
+    try {
+      const [list] = await ipc.spaceVideos(mid, current.page + 1, current.order)
+      if (loadEpoch.current !== epoch) return
+      const seen = new Set(current.tracks.map((track) => track.key))
+      const fresh = list.filter((track) => {
+        if (seen.has(track.key)) return false
+        seen.add(track.key)
+        return true
+      })
+      const page = list.length > 0
+        ? { ...current, tracks: [...current.tracks, ...fresh], page: current.page + 1 }
+        : { ...current, total: current.tracks.length }
+      session.uploads.set(current.order, page)
+      setUploads(page)
+    } catch {
+      // 取不到就停在已加载的那一页，不假装到底
+    } finally {
+      if (loadEpoch.current === epoch) {
+        loadingRef.current = false
+        loadingOrderRef.current = null
+        setLoadingMore(false)
+      }
+    }
+  }
+
   useLayoutEffect(() => {
     const epoch = ++loadEpoch.current
+    if (loadingRef.current && loadingOrderRef.current) {
+      interruptedOrders.current.add(loadingOrderRef.current)
+    }
     loadingRef.current = false
+    loadingOrderRef.current = null
     setLoadingMore(false)
     const cached = session.uploads.get(order)
     if (cached) {
       setUploads(cached)
+      if (interruptedOrders.current.delete(order)) {
+        void fetchNextPage(cached, epoch)
+      }
     } else {
-      setUploads(null)
       void fetchUploads(name, mid, order).then((page) => {
         if (loadEpoch.current !== epoch) return
         if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
@@ -182,33 +220,8 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   }, [name, mid, order, session, uploadsAttempt])
 
   const loadMore = async (): Promise<void> => {
-    if (!mid || !uploads || uploads.order !== order || uploads.fallback ||
-      uploads.tracks.length >= uploads.total || loadingRef.current) return
-    const epoch = loadEpoch.current
-    loadingRef.current = true
-    setLoadingMore(true)
-    try {
-      const [list] = await ipc.spaceVideos(mid, uploads.page + 1, order)
-      if (loadEpoch.current !== epoch) return
-      const seen = new Set(uploads.tracks.map((track) => track.key))
-      const fresh = list.filter((track) => {
-        if (seen.has(track.key)) return false
-        seen.add(track.key)
-        return true
-      })
-      const page = list.length > 0
-        ? { ...uploads, tracks: [...uploads.tracks, ...fresh], page: uploads.page + 1 }
-        : { ...uploads, total: uploads.tracks.length }
-      session.uploads.set(order, page)
-      setUploads(page)
-    } catch {
-      // 取不到就停在已加载的那一页，不假装到底
-    } finally {
-      if (loadEpoch.current === epoch) {
-        loadingRef.current = false
-        setLoadingMore(false)
-      }
-    }
+    if (!uploads || uploads.order !== order) return
+    await fetchNextPage(uploads, loadEpoch.current)
   }
 
   const avatar = card?.face || tracks?.find((t) => t.up_avatar)?.up_avatar || null
@@ -361,6 +374,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
               isFallback={isFallback} loadingMore={loadingMore} onNeedMore={loadMore}
               onRetry={() => {
                 session.uploads.delete(order)
+                setUploads(null)
                 setUploadsAttempt((n) => n + 1)
               }} />
           )}
