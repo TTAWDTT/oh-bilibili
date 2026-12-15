@@ -45,6 +45,10 @@ const visitsByAccount = new Map<number | 'guest', AccountFavVisit>()
  */
 export function FavFoldersView() {
   const accountKey = useAuthStore((state) => state.auth?.user?.mid ?? 'guest')
+  return <FavFoldersContent key={accountKey} accountKey={accountKey} />
+}
+
+function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const visit = useRef(useAppStore.getState().view).current
   const savedVisit = visitsByAccount.get(accountKey)
   const [folders, setFolders] = useState<FavFolder[] | null>(null)
@@ -74,9 +78,9 @@ export function FavFoldersView() {
   const backRef = useRef<HTMLButtonElement>(null)
   /** 切回某个夹子时，等列表渲染出来再落位。 */
   const restoreTop = useRef<number | null>(null)
+  const pendingPickedId = useRef<number | null>(savedVisit?.pickedId ?? null)
   const memory = useRef(savedVisit?.folders ?? new Map<number, FolderSnapshot>())
   const savedOnLeave = useRef(false)
-  const mountedAccount = useRef(accountKey)
   const [attempt, setAttempt] = useState(0)
   const navigate = useAppStore((state) => state.navigate)
   const snapshot = usePlayerStore((state) => state.snapshot)
@@ -92,25 +96,6 @@ export function FavFoldersView() {
   }, [])
 
   useEffect(() => {
-    if (mountedAccount.current !== accountKey) {
-      mountedAccount.current = accountKey
-      const nextSaved = visitsByAccount.get(accountKey)
-      memory.current = nextSaved?.folders ?? new Map<number, FolderSnapshot>()
-      directoryTop.current = nextSaved?.directoryTop ?? 0
-      requestTicket.current += 1
-      prepTicket.current += 1
-      busy.current = false
-      prepBusy.current = false
-      setPrep(null)
-      setFolders(null)
-      setPickedId(null)
-      setTracks(null)
-      setTrackError(null)
-      setQuery('')
-      setPage(1)
-      setExhausted(false)
-      setFailed(false)
-    }
     let cancelled = false
     setError(null)
     void ipc
@@ -124,7 +109,7 @@ export function FavFoldersView() {
     return () => {
       cancelled = true
     }
-  }, [attempt, accountKey])
+  }, [attempt])
 
   const snapshotOf = (): FolderSnapshot => ({
     tracks,
@@ -184,6 +169,7 @@ export function FavFoldersView() {
 
   const closeFolder = (): void => {
     if (pickedId !== null) memory.current.set(pickedId, snapshotOf())
+    pendingPickedId.current = null
     requestTicket.current += 1
     busy.current = false
     setLoadingMore(false)
@@ -194,15 +180,16 @@ export function FavFoldersView() {
     setPickedId(null)
   }
 
-  // 宽窗进页时直接选第一个夹子；窄窗仍从目录开始。
+  // 宽窗进页时直接选第一个夹子；窄窗仍从目录开始。恢复上次打开的夹子只消费一次，避免窄窗点返回被拉回。
   const openRef = useRef(openFolder)
   openRef.current = openFolder
   useEffect(() => {
     if (pickedId !== null || !folders?.length) return
-    const saved = visitsByAccount.get(accountKey)
-    const folder = folders.find((item) => item.id === saved?.pickedId) ?? (wide ? folders[0] : null)
+    const restoreId = pendingPickedId.current
+    pendingPickedId.current = null
+    const folder = folders.find((item) => item.id === restoreId) ?? (wide ? folders[0] : null)
     if (folder) openRef.current(folder)
-  }, [wide, folders, pickedId, accountKey])
+  }, [wide, folders, pickedId])
 
   const saveVisit = useRef(() => {})
   saveVisit.current = () => {

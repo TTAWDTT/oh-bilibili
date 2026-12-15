@@ -56,8 +56,8 @@ export function PopularView() {
         tracks: [...previous, ...fresh],
         notes: { ...list?.notes, ...notes },
         nextPage: page + 1,
-        // 接口有时到末页返回空列表，却还给 no_more: false。
-        noMore: next.no_more || next.items.length === 0,
+        // 接口有时到末页返回空列表或全是已展示项，却还给 no_more: false。
+        noMore: next.no_more || next.items.length === 0 || fresh.length === 0,
       }
       memory.list = merged
       setList(merged)

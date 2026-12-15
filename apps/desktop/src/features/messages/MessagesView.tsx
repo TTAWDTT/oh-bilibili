@@ -126,12 +126,12 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
 
 function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; accountMid: number | undefined; emotes: Map<string, string> }) {
   const cacheKey = `${accountMid ?? 'guest'}:${kind}`
-  const cached = messageListMemory.get(cacheKey)
-  const [items, setItems] = useState<ipc.MessageItem[]>(cached?.items ?? [])
-  const [page, setPage] = useState(cached?.page ?? 0)
-  const [cursor, setCursor] = useState<string | null>(cached?.cursor ?? null)
-  const [hasMore, setHasMore] = useState(cached?.hasMore ?? false)
-  const [loading, setLoading] = useState(!cached)
+  const initialCached = useRef(messageListMemory.get(cacheKey)).current
+  const [items, setItems] = useState<ipc.MessageItem[]>(initialCached?.items ?? [])
+  const [page, setPage] = useState(initialCached?.page ?? 0)
+  const [cursor, setCursor] = useState<string | null>(initialCached?.cursor ?? null)
+  const [hasMore, setHasMore] = useState(initialCached?.hasMore ?? false)
+  const [loading, setLoading] = useState(!initialCached)
   const [error, setError] = useState<WireError | null>(null)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const restoredScroll = useRef(false)
@@ -168,13 +168,14 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
   }, [kind])
 
   useEffect(() => {
-    if (cached && cached.page > 0) return
-    void load(null, 1)
+    if (!initialCached || initialCached.page === 0) {
+      void load(null, 1)
+    }
     return () => {
       request.current += 1
       pending.current = false
     }
-  }, [load, cached])
+  }, [load, initialCached])
 
   useEffect(() => {
     if (page === 0) return
@@ -189,10 +190,10 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
   }, [cacheKey, items, page, cursor, hasMore])
 
   useLayoutEffect(() => {
-    if (restoredScroll.current || !scrollerRef.current || !cached) return
+    if (restoredScroll.current || !scrollerRef.current || !initialCached) return
     restoredScroll.current = true
-    scrollerRef.current.scrollTop = cached.top
-  }, [cached, items.length])
+    scrollerRef.current.scrollTop = initialCached.top
+  }, [initialCached, items.length])
 
   return (
     <div

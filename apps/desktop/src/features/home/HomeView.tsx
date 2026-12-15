@@ -217,6 +217,8 @@ export function HomeView() {
         heroRef.current = swapped
         feedMemory.hero = swapped
         setHero(swapped)
+        const heroBox = scrollerRef.current?.querySelector('[data-home-recommend]')?.getBoundingClientRect()
+        if (heroBox && heroBox.bottom < 120) scrollerRef.current?.scrollTo({ top: 0 })
       } else {
         useAppStore.getState().pushToast('info', '暂时没有新推荐', null)
       }

@@ -30,22 +30,18 @@ function memoryFor(accountKey: number | 'guest'): { query: string; top: number }
  */
 export function LikedView() {
   const accountKey = useAuthStore((state) => state.auth?.user?.mid ?? 'guest')
+  return <LikedContent key={accountKey} accountKey={accountKey} />
+}
+
+function LikedContent({ accountKey }: { accountKey: number | 'guest' }) {
   const [tracks, setTracks] = useState<Track[] | null>(null)
   const [error, setError] = useState<WireError | null>(null)
   const [nonce, setNonce] = useState(0)
   const [query, setQuery] = useState(() => memoryFor(accountKey).query)
   const scroller = useRef<HTMLDivElement | null>(null)
-  const previousAccount = useRef(accountKey)
   const navigate = useAppStore((state) => state.navigate)
   const snapshot = usePlayerStore((state) => state.snapshot)
   const playContext = usePlayerStore((state) => state.playContext)
-
-  useEffect(() => {
-    if (previousAccount.current !== accountKey) {
-      previousAccount.current = accountKey
-      setQuery(memoryFor(accountKey).query)
-    }
-  }, [accountKey])
 
   useEffect(() => {
     memoryFor(accountKey).query = query
@@ -66,7 +62,7 @@ export function LikedView() {
     return () => {
       cancelled = true
     }
-  }, [nonce, accountKey])
+  }, [nonce])
 
   // 数据晚到，滚动位置要等列表渲染出来再恢复。
   useLayoutEffect(() => {

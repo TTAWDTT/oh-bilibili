@@ -168,7 +168,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     loadingRef.current = false
     setLoadingMore(false)
     const cached = session.uploads.get(order)
-    if (cached && uploadsAttempt === 0) {
+    if (cached) {
       setUploads(cached)
     } else {
       setUploads(null)

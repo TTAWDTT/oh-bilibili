@@ -37,6 +37,13 @@ export async function checkSocialPages(page, web, wait, check) {
     return [r.left, r.width].join(',')
   })()`)
   const notificationsHeader = await headerBox()
+  await wait(`document.querySelectorAll('#scroll-main article').length === 8`)
+  await byName('#scroll-main', '加载更多')
+  await wait(`document.querySelectorAll('#scroll-main article').length === 16`)
+  check('回复我的列表翻页加载第 2 页后数量增加且不卡在加载中', await page.evaluate(`(() => {
+    const more = ${buttons('#scroll-main', '加载更多')}
+    return !!more && !more.disabled
+  })()`))
   await byName('nav[aria-label="消息分类"]', '私信')
   check('切到私信后页头宽度和起点保持一致', await headerBox() === notificationsHeader)
   await click(element('[data-direct-peer="5000"]'))

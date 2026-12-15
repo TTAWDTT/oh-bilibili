@@ -22,6 +22,7 @@ function QueueRow({
   track,
   index,
   active,
+  playing,
   afterKey,
   onPlay,
   onMove,
@@ -30,6 +31,7 @@ function QueueRow({
   track: Track
   index: number
   active: boolean
+  playing: boolean
   afterKey: string | null
   onPlay: () => void
   onMove: (from: string, before: string | null) => void
@@ -91,7 +93,7 @@ function QueueRow({
       >
         <span className="flex w-4 shrink-0 items-center justify-center">
           {active ? (
-            <Equalizer size="sm" />
+            <Equalizer size="sm" playing={playing} />
           ) : (
             <>
               <span className="num font-mono text-[12px] text-[var(--text-2)] group-hover:hidden">{index + 1}</span>
@@ -139,6 +141,7 @@ function QueueRow({
 
 export function QueueList() {
   const queue = usePlayerStore((state) => state.queue)
+  const playing = usePlayerStore((state) => state.snapshot?.phase === 'playing')
   const playQueueIndex = usePlayerStore((state) => state.playQueueIndex)
   const moveInQueue = usePlayerStore((state) => state.moveInQueue)
   const removeFromQueue = usePlayerStore((state) => state.removeFromQueue)
@@ -238,6 +241,7 @@ export function QueueList() {
       track={track}
       index={index}
       active={queue.index === index}
+      playing={playing}
       afterKey={queue.items[index + 1]?.key ?? null}
       onPlay={() => void playQueueIndex(index)}
       onMove={(from, to) => void moveInQueue(from, to)}

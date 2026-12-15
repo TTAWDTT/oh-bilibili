@@ -155,4 +155,8 @@ export async function checkPageFlows(page, web, wait, check) {
   await wait(`document.querySelectorAll('[data-row="track"]').length > 0`)
   const renderedRows = await page.evaluate(`document.querySelectorAll('[data-row="track"]').length`)
   check('百首长歌单只挂载可视区附近行而非全量渲染', renderedRows > 0 && renderedRows < 60)
+  await page.evaluate(`document.querySelector('#scroll-main').scrollTop = 3200`)
+  const scrolledMounted = await wait(`[...document.querySelectorAll('[data-row="track"]')].some(r => /长歌单曲目 (6[0-9]|7[0-9]|8[0-9])/.test(r.textContent || ''))`)
+  const renderedAfterScroll = await page.evaluate(`document.querySelectorAll('[data-row="track"]').length`)
+  check('百首长歌单向下滚动后切换挂载后段曲目并保持窗口化', scrolledMounted && renderedAfterScroll > 0 && renderedAfterScroll < 60)
 }

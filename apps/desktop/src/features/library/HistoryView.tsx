@@ -171,7 +171,7 @@ export function HistoryView() {
 
   // 按自然日分组：今天 / 昨天 / 更早。B 站的历史就是这么分的。
   /** 删掉一首歌的全部历史。 */
-  const removeOne = async (key: string): Promise<void> => {
+  const removeOne = async (key: string): Promise<boolean> => {
     try {
       await ipc.historyDelete(key)
       revision.current += 1
@@ -197,9 +197,11 @@ export function HistoryView() {
       } else {
         setEntries(next)
       }
+      return true
     } catch (e) {
       focusRequest.current = null
       reportActionError('删除记录', e)
+      return false
     }
   }
 
@@ -361,7 +363,7 @@ export function HistoryView() {
                       }, 900)
                     })
                 }}
-                onDelete={() => void removeOne(entry.track.key)}
+                onDelete={() => removeOne(entry.track.key)}
               />
             ))}
           </div>
@@ -394,7 +396,7 @@ function HistoryRow({
   active: boolean
   playing: boolean
   onPlay: (resume: ipc.PlaybackResume) => void
-  onDelete: () => void
+  onDelete: () => Promise<boolean>
 }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -485,7 +487,9 @@ function HistoryRow({
           type="button"
           onClick={() => {
             setAnchor(null)
-            onDelete()
+            void onDelete().then((ok) => {
+              if (!ok) triggerRef.current?.focus({ preventScroll: true })
+            })
           }}
           className="flex w-full items-center gap-2 rounded-[6px] px-2 py-2 text-left text-[13px] text-[var(--danger)] hover:bg-[var(--panel-raised)]"
         >

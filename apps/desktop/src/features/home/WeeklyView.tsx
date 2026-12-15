@@ -257,7 +257,14 @@ export function WeeklyView() {
 
       <div className="px-4 md:px-8">
       {issuesError ? (
-        <PageError error={issuesError} title="每周必看没取到" retry={() => setNonce((n) => n + 1)} />
+        <PageError
+          error={issuesError}
+          title="每周必看没取到"
+          retry={() => {
+            setNonce((n) => n + 1)
+            if (issueError) setPeriodNonce((n) => n + 1)
+          }}
+        />
       ) : issueError ? (
         <PageError error={issueError} title="本期内容没取到" retry={() => setPeriodNonce((n) => n + 1)} />
       ) : issues === null || (number !== null && page === null) ? (
