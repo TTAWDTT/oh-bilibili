@@ -77,7 +77,9 @@ export async function checkDesktopNative(page, web, wait, check) {
   const trackCover = '[data-row="track"] [data-row="cover"]'
   await rightClick(trackCover)
   await wait(one(menu))
-  await key('ArrowUp', 38)
+  await key('ArrowDown', 40)
+  await key('ArrowDown', 40)
+  await wait("document.activeElement?.textContent === '加入歌单'")
   await key('Enter', 13)
   const addTitle = '[role=dialog][aria-label="加入歌单"] h2'
   await rightClick(addTitle)
