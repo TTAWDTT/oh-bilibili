@@ -80,13 +80,17 @@ impl Source {
                         let meta = &entry["meta"];
                         let cover = meta["cover"]
                             .as_str()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| entry["archives"][0]["pic"].as_str());
+                            .and_then(crate::clean_https_url)
+                            .or_else(|| {
+                                entry["archives"][0]["pic"]
+                                    .as_str()
+                                    .and_then(crate::clean_https_url)
+                            });
                         Some(SpaceCollection {
                             id: meta[id_field].as_u64()?,
                             kind,
                             name: meta["name"].as_str()?.to_owned(),
-                            cover: cover.map(|s| s.replacen("http://", "https://", 1)),
+                            cover,
                             total: meta["total"].as_u64()?,
                         })
                     }),

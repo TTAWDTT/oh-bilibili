@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
-import { toastDone, toastFailure, toastInfo } from '../../app/notice'
+import { toastDone, toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
 import * as ipc from '../../shared/lib/ipc'
 import type { QualityOption, Track, WatchView as WatchData } from '../../shared/lib/contract'
@@ -11,7 +11,6 @@ import { watchUrl } from './watchUrl'
 import { canvasPng, recentQuotes, thumbnailOf } from './highlightFrame'
 import { HighlightCapture, type HighlightDraft } from './HighlightCapture'
 import { chaptersFrom, type Chapter } from '../../shared/lib/chapters'
-import type { SubtitleBounds } from '../player/danmakuSubtitles'
 import { DanmakuField } from '../player/DanmakuField'
 import { filterDanmaku } from '../player/danmakuFilter'
 import type { DanmakuItem } from '../player/DanmakuField'
@@ -34,12 +33,11 @@ import { WatchPoster } from './WatchPoster'
 import { useTimelineZoom } from './useTimelineZoom'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
-import { filterCues, subtitleLanguage, toBilingualSrt, toPlainText, toSrt } from './subtitleTools'
-import { setSubtitleSearchHandler } from './watchActions'
+import { WatchEndOverlay } from './WatchEndOverlay'
+import { useWatchSubtitles } from './useWatchSubtitles'
 import { useWatchMouseShortcuts } from './watchMouseShortcuts'
 import { useWatchGestures } from './useWatchGestures'
 import './watch-player.css'
-import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import { isMacOS } from '../../shared/lib/runtime'
 import { describePlaybackError, isExpiredMedia, type PlaybackError, type ShakaGlobal, type ShakaPlayer } from './shaka'
 
@@ -63,30 +61,6 @@ const DRIFT_ALIGNED_MS = 40
 const DRIFT_LAG_SEEK_MS = 1500
 /** 追偏差时最多把画面速度改这么多，再多就看得出来变速了。 */
 const NUDGE_RATIO = 0.06
-const SUBTITLE_PREF_KEY = 'oh-bilibili:subtitle-pref'
-type SubtitlePref = { enabled: boolean; lan: string | null }
-
-function loadSubtitlePref(): SubtitlePref {
-  try {
-    const raw = localStorage.getItem(SUBTITLE_PREF_KEY)
-    if (!raw) return { enabled: false, lan: null }
-    const parsed = JSON.parse(raw) as Partial<SubtitlePref>
-    return {
-      enabled: parsed.enabled === true,
-      lan: typeof parsed.lan === 'string' && parsed.lan.length > 0 ? parsed.lan : null,
-    }
-  } catch {
-    return { enabled: false, lan: null }
-  }
-}
-
-function saveSubtitlePref(pref: SubtitlePref): void {
-  try {
-    localStorage.setItem(SUBTITLE_PREF_KEY, JSON.stringify(pref))
-  } catch {
-    /* 无痕或受限环境 */
-  }
-}
 
 type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed' | 'sleep' | 'settings'
 
@@ -346,30 +320,6 @@ export function WatchPlayer({
   const [pip, setPip] = useState(false)
   const pipSupported = typeof document !== 'undefined' && document.pictureInPictureEnabled
   const [now, setNow] = useState(data.resume_ms)
-  /**
-   * 字幕：开着哪一轨（null 表示关）。台词只在打开时取一次，
-   * 不在每次进视频都白拉一份 JSON——多数字幕轨是 AI 生成的长列表。
-   */
-  const [subTrack, setSubTrack] = useState<string | null>(null)
-  const subtitlePrefRef = useRef<SubtitlePref>(loadSubtitlePref())
-  const [loadedSub, setLoadedSub] = useState<{
-    lan: string | null
-    cid: number | undefined
-    cues: ipc.SubtitleCue[]
-  } | null>(null)
-  const [subLoadFailed, setSubLoadFailed] = useState(false)
-  const selectSubTrack = (lan: string | null): void => {
-    const nextPref: SubtitlePref = {
-      enabled: lan !== null,
-      lan: lan ?? subtitlePrefRef.current.lan,
-    }
-    subtitlePrefRef.current = nextPref
-    setSubTrack(lan)
-    saveSubtitlePref(nextPref)
-  }
-  /** 搜索面板开着。关掉后台词和搜索词都留着，菜单里的导出还要按搜索词筛。 */
-  const [subSearchOpen, setSubSearchOpen] = useState(false)
-  const [subQuery, setSubQuery] = useState('')
   const [draft, setDraft] = useState('')
   /** 发弹幕的位置；颜色跨视频沿用设置里的偏好。 */
   const [draftMode, setDraftMode] = useState(1)
@@ -986,6 +936,43 @@ export function WatchPlayer({
   })
   const controlsVisible = !playing || controls || overControls || focusedControl || scrub !== null ||
     (menu !== null && (cinema || menu !== 'danmaku'))
+  const {
+    subTrack,
+    selectSubTrack,
+    toggleSubtitles,
+    subCues,
+    subLoadFailed,
+    loadSubCues,
+    cue,
+    subtitleRef,
+    subtitleBounds,
+    protectSubtitle,
+    subSearchOpen,
+    setSubSearchOpen,
+    subQuery,
+    setSubQuery,
+    matchedCues,
+    openSubtitleSearch,
+    primaryTrack,
+    translations,
+    exportBilingual,
+    exportSubtitles,
+  } = useWatchSubtitles({
+    track,
+    cid,
+    currentPage,
+    subtitleTracks,
+    now,
+    switchingPart,
+    danmakuOn,
+    preferDanmaku,
+    controlsVisible,
+    cinema,
+    osFullscreen,
+    frameRef,
+    closeMenu: () => setMenu(null),
+    finishMenuSelection,
+  })
   useEffect(() => {
     // 字幕也使用播放时间，收起控制条时仍要继续换句；搜索面板开着时要标出正在播的那一行。
     if (!controlsVisible && subTrack === null && !subSearchOpen) return
@@ -1043,12 +1030,7 @@ export function WatchPlayer({
   useWatchMouseShortcuts((action) => {
     if (switchingPart) return
     if (action === 'subtitles') {
-      if (subTrack !== null) {
-        selectSubTrack(null)
-      } else {
-        const selected = subtitleTracks.find((t) => t.lan === subtitlePrefRef.current.lan) ?? subtitleTracks[0]
-        if (selected) selectSubTrack(selected.lan)
-      }
+      toggleSubtitles()
       return
     }
     skipBy(action === 'seekBack' ? -5000 : 30_000)
@@ -1090,175 +1072,6 @@ export function WatchPlayer({
       delete (window as unknown as { __ohBilibiliWatch?: WatchProbe }).__ohBilibiliWatch
     }
   }, [now, duration, scrub, playing, ready, error])
-
-  const subCues =
-    loadedSub && loadedSub.cid === cid && loadedSub.lan === subTrack
-      ? loadedSub.cues
-      : null
-
-  // 字幕偏好跨分 P、线路恢复和视频保持：用户开过字幕就沿用其语言，回退时绝不覆盖原偏好语言。
-  useEffect(() => {
-    if (subtitleTracks.length === 0) {
-      setSubTrack(null)
-      return
-    }
-    const pref = subtitlePrefRef.current
-    if (!pref.enabled) {
-      setSubTrack(null)
-      return
-    }
-    const match =
-      (pref.lan ? subtitleTracks.find((t) => t.lan === pref.lan) : undefined) ??
-      subtitleTracks.find((t) => t.lan.startsWith('zh')) ??
-      subtitleTracks[0]
-    if (match) setSubTrack(match.lan)
-  }, [subtitleTracks])
-
-  /** 当前该显示哪句字幕。台词按开始时间升序，取最后一条已经开始的。 */
-  const cue = (() => {
-    // 搜索面板取来的台词也放在 subCues 里，没开字幕时不能顺带显示到画面上。
-    if (subTrack === null || !subCues || subCues.length === 0) return null
-    const at = now
-    let lo = 0
-    let hi = subCues.length - 1
-    let hit: ipc.SubtitleCue | null = null
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      const line = subCues[mid]!
-      if (line.at_ms <= at) {
-        hit = line
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-    // 已经过了这句的结束时间就是空档，不该把上一句一直挂着。
-    return hit && at <= hit.end_ms ? hit : null
-  })()
-
-  const subtitleRef = useRef<HTMLSpanElement>(null)
-  const [subtitleBounds, setSubtitleBounds] = useState<SubtitleBounds | null>(null)
-  const protectSubtitle = !!cue && danmakuOn && !preferDanmaku
-  useLayoutEffect(() => {
-    const frame = frameRef.current
-    const caption = subtitleRef.current
-    if (!protectSubtitle || !frame || !caption) return
-    const measure = () => {
-      const rect = caption.getBoundingClientRect()
-      const origin = frame.getBoundingClientRect()
-      setSubtitleBounds({ left: rect.left - origin.left, right: rect.right - origin.left,
-        top: rect.top - origin.top, bottom: rect.bottom - origin.top })
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(caption)
-    observer.observe(frame)
-    return () => observer.disconnect()
-  }, [protectSubtitle, controlsVisible, cinema, osFullscreen])
-
-  /** 在途的字幕请求编号。换轨、换 P 或再取一次时作废旧响应，迟到的默认轨不能盖掉刚选的轨。 */
-  const subRequest = useRef(0)
-  const loadSubCues = async (lan: string | null): Promise<ipc.SubtitleCue[]> => {
-    const request = ++subRequest.current
-    const requestCid = cid
-    setSubLoadFailed(false)
-    setLoadedSub(null)
-    try {
-      const cues = await ipc.watchSubtitles(track.key, lan, requestCid)
-      if (request === subRequest.current) setLoadedSub({ lan, cid: requestCid, cues })
-      return cues
-    } catch (cause) {
-      if (request === subRequest.current) {
-        setLoadedSub(null)
-        setSubLoadFailed(true)
-      }
-      throw cause
-    }
-  }
-
-  // 打开字幕时取台词；关掉就清空，且仅在当前分 P 存在该轨时发起请求，避免换 P 时发出重复请求。
-  useEffect(() => {
-    if (subTrack === null) {
-      subRequest.current += 1
-      setSubLoadFailed(false)
-      setLoadedSub((current) => (current?.lan === null && current.cid === cid ? current : null))
-      return
-    }
-    if (!subtitleTracks.some((t) => t.lan === subTrack)) return
-    void loadSubCues(subTrack).catch(() => {})
-    // 字幕按 P 分，切 P 必须重取：语言代码通常一样，少了 cid 就会一直挂着上一集。
-  }, [subTrack, subtitleTracks, track.key, cid])
-
-  // 换 P：搜索面板关掉，上一 P 的搜索词不带走。
-  useEffect(() => {
-    setSubSearchOpen(false)
-    setSubQuery('')
-    setSubLoadFailed(false)
-  }, [cid])
-
-  /** 搜索要看台词：没开字幕就按后端默认（中文优先）取一份，没有字幕轨的视频取回来就是空的。 */
-  const openSubtitleSearch = (): void => {
-    if (switchingPart) return
-    setMenu(null)
-    setSubSearchOpen(true)
-    if (subCues === null) void loadSubCues(subTrack).catch(() => {})
-  }
-
-  const primaryTrack = subtitleTracks.find((track) => track.lan === subTrack)
-    ?? subtitleTracks.find((track) => track.lan.startsWith('zh')) ?? subtitleTracks[0]
-  const translations = primaryTrack
-    ? subtitleTracks.filter((track) => subtitleLanguage(track) !== subtitleLanguage(primaryTrack))
-    : []
-  const exportBilingual = async (primary: ipc.SubtitleTrack, secondary: ipc.SubtitleTrack): Promise<void> => {
-    finishMenuSelection()
-    try {
-      const cachedPrimary =
-        loadedSub && loadedSub.cid === cid && loadedSub.lan === primary.lan
-          ? loadedSub.cues
-          : null
-      const [original, translation] = await Promise.all([
-        cachedPrimary ?? ipc.watchSubtitles(track.key, primary.lan, cid),
-        ipc.watchSubtitles(track.key, secondary.lan, cid),
-      ])
-      const empty = original.length === 0 ? primary : translation.length === 0 ? secondary : null
-      if (empty) throw new Error(`「${empty.label || empty.lan}」没有可导出的台词`)
-      const content = toBilingualSrt(original, translation, subQuery)
-      if (!content.trim()) {
-        toastInfo('当前没有可导出的字幕')
-        return
-      }
-      const name = `[${track.key} P${currentPage} ${primary.lan}+${secondary.lan}] ${track.title}`
-      const path = await ipc.saveSubtitleText(name, content, 'srt')
-      toastDone('双语字幕已导出', path)
-    } catch (cause) {
-      toastFailure('导出双语字幕', cause)
-    }
-  }
-
-  const matchedCues = useMemo(() => subCues && subQuery ? filterCues(subCues, subQuery) : null, [subCues, subQuery])
-  const exportSubtitles = async (extension: 'srt' | 'txt'): Promise<void> => {
-    finishMenuSelection()
-    try {
-      const cues = subCues ?? (await loadSubCues(subTrack))
-      const lines = subQuery ? filterCues(cues, subQuery) : cues
-      if (lines.length === 0) {
-        toastInfo('当前没有可导出的字幕')
-        return
-      }
-      const content = extension === 'srt' ? toSrt(lines) : toPlainText(lines)
-      const path = await ipc.saveSubtitleText(`${track.title} [${track.key}]`, content, extension)
-      toastDone('字幕已导出', path)
-    } catch (cause) {
-      toastFailure('导出字幕', cause)
-    }
-  }
-
-  const openSearchRef = useRef(openSubtitleSearch)
-  openSearchRef.current = openSubtitleSearch
-  useEffect(() => {
-    setSubtitleSearchHandler(() => openSearchRef.current())
-    return () => setSubtitleSearchHandler(null)
-  }, [])
 
   const pageTitle = data.pages.find((page) => page.no === currentPage)?.title ?? ''
 
@@ -1590,183 +1403,26 @@ export function WatchPlayer({
 
       {/* 播完的结束卡：B 站先给「即将播放」，三连与重播退到下一层。 */}
       {ended && (!error || forceEnded) ? (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-black/80 px-6 py-5 text-white backdrop-blur-[2px]">
-          {nextUp ? (
-            <div
-              className="w-full max-w-[520px] text-left"
-              onPointerEnter={() => {
-                countdownHovered.current = true
-                setCountdownHover(true)
-              }}
-              onPointerLeave={() => {
-                countdownHovered.current = false
-                setCountdownHover(false)
-              }}
-            >
-              <div className="mb-2 flex items-center justify-between text-[12px] text-white/55">
-                <span>即将播放</span>
-                {autoplay && countdown !== null ? (
-                  <span className="flex items-center gap-1.5">
-                    <span className="relative flex h-6 w-6 items-center justify-center">
-                      <svg viewBox="0 0 24 24" className="absolute inset-0 -rotate-90" aria-hidden>
-                        <circle
-                          cx="12"
-                          cy="12"
-                          r="9"
-                          fill="none"
-                          stroke="rgba(255,255,255,0.16)"
-                          strokeWidth="2"
-                        />
-                        <circle
-                          cx="12"
-                          cy="12"
-                          r="9"
-                          fill="none"
-                          stroke="var(--accent)"
-                          strokeWidth="2"
-                          pathLength={100}
-                          strokeDasharray={100}
-                          strokeDashoffset={100 - (countdown / 5) * 100}
-                        />
-                      </svg>
-                      <span className="num text-[10px] text-white/80">{countdown}</span>
-                    </span>
-                  </span>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                onClick={advance}
-                className="t group flex w-full gap-3 rounded-[6px] border border-white/10 bg-white/[0.04] p-2 text-left hover:border-white/25 hover:bg-white/[0.08]"
-              >
-                <span className="relative aspect-video w-[168px] shrink-0 overflow-hidden rounded-[4px] bg-black">
-                  {nextUp.cover ? (
-                    <img
-                      src={nextUp.cover}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : null}
-                  <span className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-0 transition-opacity group-hover:opacity-100">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white">
-                      <Icon name="play" size={18} />
-                    </span>
-                  </span>
-                  {nextUp.durationMs ? (
-                    <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/70 px-1 text-[10px] leading-4 text-white/85">
-                      {formatTime(nextUp.durationMs)}
-                    </span>
-                  ) : null}
-                  {nextUp.page ? (
-                    <span className="num absolute left-1 top-1 rounded-[2px] bg-black/70 px-1 text-[10px] leading-4 text-white/85">
-                      P{nextUp.page}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="min-w-0 flex-1 py-0.5">
-                  <span className="line-clamp-2 text-[14px] leading-5 text-white/90 group-hover:text-white">
-                    {nextUp.title}
-                  </span>
-                  <span className="mt-1 block truncate text-[12px] text-white/50">
-                    {nextUp.owner}
-                    {nextUp.views !== null ? ` · ${formatCount(nextUp.views)} 播放` : ''}
-                  </span>
-                </span>
-              </button>
-              <div className="mt-2 flex items-center justify-between text-[12px]">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoplay}
-                  aria-label="自动连播"
-                  onClick={() => setAutoplay(!autoplay)}
-                  className="t press flex items-center gap-1.5 text-white/55 hover:text-white"
-                >
-                  自动连播
-                  <span
-                    className={`relative flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-                      autoplay ? 'bg-[var(--accent)]' : 'bg-white/20'
-                    }`}
-                  >
-                    <span
-                      className={`h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${
-                        autoplay ? 'translate-x-3' : 'translate-x-0'
-                      }`}
-                    />
-                  </span>
-                </button>
-                {autoplay && countdown !== null ? (
-                  <button
-                    type="button"
-                    onClick={() => setCountdownCancelled(true)}
-                    className="t press rounded-[4px] px-1.5 py-0.5 text-white/55 hover:bg-white/10 hover:text-white"
-                  >
-                    取消
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : (
-            <div className="text-[13px] text-white/65">播完了</div>
-          )}
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {[
-              {
-                on: liked,
-                label: liked ? '已点赞' : '点赞',
-                run: onLike,
-                icon: <BiliThumb size={16} />,
-              },
-              {
-                on: coins > 0,
-                label: coins >= 2 ? '已投满' : '投币',
-                run: onCoin,
-                icon: <BiliCoin size={16} />,
-                disabled: coins >= 2,
-              },
-              {
-                on: faved,
-                label: faved ? '已收藏' : '收藏',
-                run: onFav,
-                icon: <BiliStar size={16} />,
-              },
-            ].map((action) => (
-              <button
-                key={action.label}
-                type="button"
-                onClick={action.run}
-                disabled={action.disabled}
-                className={`t press flex h-9 items-center gap-1.5 rounded-full border px-4 text-[13px] ${
-                  action.on
-                    ? 'border-[var(--accent)] text-[var(--accent)]'
-                    : 'border-white/30 text-white hover:border-white/70'
-                } disabled:cursor-default disabled:opacity-50`}
-              >
-                {action.icon}
-                {action.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={onReplay}
-              className="t press flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-fill)] px-4 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
-            >
-              <Icon name="refresh" size={15} />
-              重播
-            </button>
-            {nextTitle ? (
-              <button
-                type="button"
-                onClick={advance}
-                className="t press flex h-9 items-center gap-1.5 rounded-full border border-white/30 px-4 text-[13px] text-white hover:border-white/70"
-              >
-                <Icon name="play" size={14} />
-                下一个
-              </button>
-            ) : null}
-          </div>
-        </div>
+        <WatchEndOverlay
+          nextUp={nextUp}
+          nextTitle={nextTitle}
+          autoplay={autoplay}
+          onAutoplayChange={setAutoplay}
+          countdown={countdown}
+          onHoverChange={(hovered) => {
+            countdownHovered.current = hovered
+            setCountdownHover(hovered)
+          }}
+          onCancelCountdown={() => setCountdownCancelled(true)}
+          onAdvance={advance}
+          onReplay={onReplay}
+          liked={liked}
+          coins={coins}
+          faved={faved}
+          onLike={onLike}
+          onCoin={onCoin}
+          onFav={onFav}
+        />
       ) : null}
 
       {sleep ? (

@@ -282,14 +282,7 @@ fn to_comment(raw: RawReply) -> Comment {
                 .emote
                 .unwrap_or_default()
                 .into_iter()
-                .filter_map(|(code, e)| {
-                    let url = e.url.trim();
-                    if url.is_empty() {
-                        None
-                    } else {
-                        Some((code, url.replacen("http://", "https://", 1)))
-                    }
-                })
+                .filter_map(|(code, e)| crate::clean_https_url(&e.url).map(|url| (code, url)))
                 .collect();
             let mentions = c
                 .members
@@ -302,16 +295,7 @@ fn to_comment(raw: RawReply) -> Comment {
                 .pictures
                 .unwrap_or_default()
                 .into_iter()
-                .map(|p| p.img_src.trim().to_string())
-                .filter(|src| !src.is_empty())
-                .map(|src| {
-                    if src.starts_with("//") {
-                        format!("https:{src}")
-                    } else {
-                        // 评论图片接口给的是 http，macOS 的 ATS 会直接拦掉；图床 https 一样能取。
-                        src.replacen("http://", "https://", 1)
-                    }
-                })
+                .filter_map(|p| crate::clean_https_url(&p.img_src))
                 .collect();
             (c.message, emotes, mentions, pictures)
         })
@@ -323,13 +307,7 @@ fn to_comment(raw: RawReply) -> Comment {
         dialog: raw.dialog,
         mid,
         author: raw.member.map(|m| m.uname).unwrap_or_default(),
-        avatar: avatar.map(|a| {
-            if a.starts_with("//") {
-                format!("https:{a}")
-            } else {
-                a
-            }
-        }),
+        avatar: avatar.and_then(|a| crate::clean_https_url(&a)),
         text,
         emotes,
         mentions,

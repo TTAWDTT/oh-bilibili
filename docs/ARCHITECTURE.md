@@ -17,64 +17,76 @@
 ```
 model  ←  bili
        ←  store
-       ←  audio
-       ←  core  ←  apps/desktop/src-tauri
+       ←  core  ←  apps/desktop/src-tauri（同时直接依赖 model）
+audio  ←  core
+bili   ←  core
+store  ←  core
 ```
 
-五个 crate。`lyrics` 与 `download` 不单独成 crate：它们各自只有一个模块，没有需要 crate 边界保护的独立不变量。多一个 crate 就多一处必须同步修改的地方。
+五个 crate（`audio` 与 `model` 均为叶子 crate，互不依赖）。`lyrics` 与 `download` 不单独成 crate：它们各自只有一个模块，没有需要 crate 边界保护的独立不变量。多一个 crate 就多一处必须同步修改的地方。
 
 | crate | 拥有什么 | 绝不做 |
 |---|---|---|
 | `model` | 词汇表与值对象不变量（`TrackKey` 不可拆、`Quality` 闭集有序、`Volume` 构造即夹紧、`Millis`） | 不认识 HTTP、SQL、声卡 |
 | `bili` | wbi 签名、指纹、cookie 罐、限速闸门、风控冷却、搜索清洗与打分、取流候选选择 | 不认识数据库与播放器 |
 | `store` | SQLite schema、迁移、键集分页游标、`reactions` 唯一同步算法 | 不认识 B 站，只存不透明的 `provider_key` |
-| `audio` | symphonia 解码、rubato 重采样、cpal 输出、帧计数时钟 | 不认识 URL。只吃 `MediaBytes = Box<dyn Read + Seek + Send>` |
+| `audio` | symphonia 解码、rubato 重采样、cpal 输出、帧计数时钟 | 不认识 URL。只吃 `Media`（包装 `Read + Seek + Send + Sync + 'static`） |
 | `core` | 四条状态机、队列、编排、歌词、下载、IPC 契约类型 | 不直接拼 B 站 URL，不直接写 SQL 字符串 |
+
+`crates/core/src/engine.rs` 按职责拆成子模块：`watch_gate`、`downloads`、`queue_persist`、`next_page`、`output_route` 均为私有子模块，不扩大对外公开面；`download_space` 向桌面外壳暴露下载目录空间工具。Rust 与 TypeScript 之间的 wire 类型与事件契约由 `crates/core/tests/contract.rs` 双向校对，Tauri 命令注册与前端 mock 完整性由 `scripts/ipc-audit.mjs` 守门。
 
 `audio` 只吃 `Read + Seek` 是有代价的决定：seek 时的 Range 重开发生在解码线程，可能停顿几十毫秒。换来的是「只有 `bili` 知道 B 站长什么样」这条边界不被破坏。
 
 ## 三、队列的身份模型
 
 ```rust
-struct QueueEntry { id: EntryId, key: TrackKey }
+struct QueueEntry {
+    id: EntryId,
+    track: Track,
+    watch_autoplay: Option<WatchAutoplay>,
+    offline: bool,
+}
+struct ShuffleOrder {
+    perm: Vec<EntryId>, // 排列的元素是 EntryId
+    at: usize,
+}
 struct Queue {
     entries: Vec<QueueEntry>,   // 权威顺序
     cursor: Option<EntryId>,    // 身份，不是下标
-    mode: PlayMode,             // 正交的值，不进状态机
-}
-enum PlayOrder {
-    InOrder,
-    Shuffle { perm: Vec<EntryId>, at: usize },  // 排列的元素是 EntryId
+    order: Option<ShuffleOrder>,
+    next_id: u64,
+    generation: u64,            // 每次改动递增，防止迟到的后台补全覆盖用户操作
 }
 ```
 
-用下标做身份会让「重排 + 随机」互相踩，这是两份设计共同踩过的坑。关掉随机必须还原原序，所以排列不能就地打乱。
+用下标做身份会让「重排 + 随机」互相踩，这是两份设计共同踩过的坑。关掉随机必须还原原序，所以排列不能就地打乱。队列条目、光标、离线标记、分 P 与续播位置通过 `queue_snapshot` 表跨重启持久化，启动恢复后在后台补全缺省元数据；循环模式与随机偏好则落在 `settings` 表（`player_repeat`、`player_shuffle`），在重启与队列切换间保持。
 
 ## 四、播放器状态机
 
 ```rust
-// mod state 私有。变体自带该状态的证据字段，因此「播放中却没有音源」写不出来。
+// 变体自带该状态的证据字段，因此「播放中却没有音源」写不出来。
 enum PlayerState {
     Idle,
     Loading { token: LoadToken, track: TrackKey },
-    Ready { token: LoadToken, track: TrackKey, stream: Prepared },
-    Playing { token: LoadToken, track: TrackKey, stream: Prepared,
+    Ready { token: LoadToken, track: TrackKey, prepared: Prepared },
+    Playing { token: LoadToken, track: TrackKey, prepared: Prepared,
               prefetched: Option<Prefetched> },
-    Paused { track: TrackKey, stream: Prepared },
-    Ended { track: TrackKey },
+    Paused { token: LoadToken, track: TrackKey, prepared: Prepared, since: Instant },
+    Ended { token: LoadToken, track: TrackKey, prepared: Prepared },
+    Stopped { track: TrackKey, duration_ms: u64 },
     Faulted { track: TrackKey, fault: Fault },
 }
 ```
 
-两条必须成立的性质，用 TLC 验证过，规格在 `docs/verification/Player.tla`：
+以下四条必须成立的性质用 TLC 验证过，规格在 `docs/verification/Player.tla`：
 
 - `FreshSource`：`playing` 或 `paused` 时手上的音源一定属于当前 `token`。
 - `NoSourceWhenIdle`：空闲态手里没有音源。
 - `PositionNeverRewinds`：进度永不倒退。
 - 无死锁。
 
-有限状态模型共 47 个状态、95 步，三条规则全部成立。模型省略了 seek、音量、循环模式、
-多音轨降级与播放队列。复现命令见 `docs/verification/README.md`。
+有限状态模型共 47 个状态、95 步，上述规则全部成立。模型省略了 seek、音量、循环模式、
+`Stopped` 停播态、多音轨降级与播放队列。复现命令见 `docs/verification/README.md`。
 
 `LoadToken` 单调递增。迟到的取流响应因为 token 不匹配，在类型上无处可落。这是 c-1 与 c-2 争论的那个竞态的答案。
 
@@ -92,14 +104,15 @@ CREATE TABLE reactions (
   attempts    INTEGER NOT NULL DEFAULT 0,
   lease_until INTEGER,
   synced_at   INTEGER,
+  version     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (track_id, mid, kind)
 );
 CREATE INDEX idx_reactions_pending ON reactions(mid, state);
 ```
 
 - 取消喜欢不是「删行」，是 `want = 0`。删行等于丢掉意图。
-- 换号时 `UPDATE reactions SET state = 'stale' WHERE mid <> ?`，一条幂等 UPDATE，不是一堆特例分支。
-- 落盘只存**想要什么**（`want`）和**到哪一步**（`state`）。并发控制目前靠「一次只推 20 条」的串行循环，没有单独的租约机器；这是简化，文档与代码一致。
+- 换号时 `UPDATE reactions SET state = 'stale' WHERE mid <> ? AND state = 'pending'`，一条幂等 UPDATE，不是一堆特例分支。
+- 落盘只存**想要什么**（`want`）和**到哪一步**（`state`），再用递增 `version` 防止旧同步覆盖期间新写入的意图。并发控制目前靠 `pending_reactions_all` 拉出待推条目后串行执行，没有单独的租约机器；这是简化，文档与代码一致。
 
 ## 六、错误只有一个形状
 
@@ -135,5 +148,4 @@ pub enum WireError {
 ## 十、已知缺口
 
 - 登录、点赞、收藏的真机验证需要用户账号。代码路径用 fixture 测，线上成功性不作为已完成项。
-- `cargo public-api` 闸门未接入。依赖方向已由 `crates/core/tests/deps.rs` 用 `cargo metadata` 断言。
-- 播放队列不跨重启恢复，这是 v1 的明确非目标。
+- `cargo public-api` 闸门未接入。依赖方向已由 `crates/core/tests/deps.rs` 用 `cargo metadata` 断言，前后端字段契约已由 `crates/core/tests/contract.rs` 与 `scripts/ipc-audit.mjs` 断言。

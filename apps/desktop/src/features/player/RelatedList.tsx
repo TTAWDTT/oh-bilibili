@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
-import { formatDuration } from '../../shared/lib/format'
+import { formatCount, formatDuration } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { Cover } from '../../shared/ui/Cover'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { useAppStore } from '../../app/appStore'
-
-function formatCount(n: number): string {
-  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`
-  if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
-  return String(n)
-}
 
 /**
  * 相关推荐。放在右栏歌词下面，填掉歌词短时的大片空白。

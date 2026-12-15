@@ -175,10 +175,7 @@ fn message_item_from(entry: &serde_json::Value, kind: MessageKind) -> MessageIte
         kind,
         users,
         title: item["title"].as_str().unwrap_or_default().to_string(),
-        cover: item["image"]
-            .as_str()
-            .filter(|url| !url.is_empty())
-            .map(|url| url.replacen("http://", "https://", 1)),
+        cover: item["image"].as_str().and_then(crate::clean_https_url),
         url,
         bvid,
         quote: item[quote_key].as_str().unwrap_or_default().to_string(),
@@ -211,8 +208,8 @@ fn message_user_from(value: &serde_json::Value) -> MessageUser {
         name: value["nickname"].as_str().unwrap_or_default().to_string(),
         avatar: value["avatar"]
             .as_str()
-            .unwrap_or_default()
-            .replacen("http://", "https://", 1),
+            .and_then(crate::clean_https_url)
+            .unwrap_or_default(),
     }
 }
 
