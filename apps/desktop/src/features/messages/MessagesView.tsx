@@ -2,7 +2,7 @@ import type { WireError } from '../../shared/lib/contract'
 import { PageError } from '../../shared/ui/PageError'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { quoteNodes } from './quoteNodes'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore, type View } from '../../app/appStore'
 import { DirectInbox } from './DirectInbox'
 import { toastFailure } from '../../app/notice'
@@ -24,10 +24,20 @@ const TABS: { kind: ipc.MessageKind | 'direct'; label: string }[] = [
   { kind: 'like', label: '收到的赞' },
 ]
 
+type MessageListMemory = {
+  items: ipc.MessageItem[]
+  page: number
+  cursor: string | null
+  hasMore: boolean
+  top: number
+}
+const messageListMemory = new Map<string, MessageListMemory>()
+
 function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<string, string> }) {
   const navigate = useAppStore((state) => state.navigate)
   const first = item.users[0]
-  const author = (user: { name: string; mid: number }) => navigate({ kind: 'author', name: user.name, mid: user.mid })
+  const author = (user: { name: string; mid: number }, focusId?: string) =>
+    navigate({ kind: 'author', name: user.name, mid: user.mid }, undefined, focusId)
 
   const open = () => {
     if (item.bvid) {
@@ -42,7 +52,7 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
           up_avatar: first?.avatar ?? null,
           up_mid: first?.mid ?? null,
         },
-      })
+      }, undefined, `msg-open:${item.id}`)
     } else {
       void ipc.openExternal(item.url).catch((cause) => toastFailure('打开链接', cause))
     }
@@ -56,7 +66,8 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
             <button
               key={user.mid}
               type="button"
-              onClick={() => author(user)}
+              data-focus-id={`msg-user:${item.id}:${user.mid}`}
+              onClick={() => author(user, `msg-user:${item.id}:${user.mid}`)}
               aria-label={`进入 ${user.name} 的主页`}
               className="t press rounded-full ring-2 ring-[var(--panel)]"
             >
@@ -69,7 +80,8 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
             {first ? (
               <button
                 type="button"
-                onClick={() => author(first)}
+                data-focus-id={`msg-author:${item.id}`}
+                onClick={() => author(first, `msg-author:${item.id}`)}
                 className="max-w-full truncate font-medium text-[var(--text-1)] hover:text-[var(--accent)]"
               >
                 {first.name}
@@ -86,10 +98,10 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
           </time>
           {item.quote && item.kind !== 'like' ? (
             <blockquote className="mt-3 whitespace-pre-wrap break-words border-l-2 border-[var(--line)] pl-3 text-[14px] leading-[22px] text-[var(--text-2)]">
-              {quoteNodes(item.quote, item.mentions, emotes, author)}
+              {quoteNodes(item.quote, item.mentions, emotes, (u) => author(u))}
             </blockquote>
           ) : null}
-          <button type="button" onClick={open} className="group mt-3 flex w-full items-center gap-3 rounded-[6px] bg-[var(--ga0)] p-2 text-left">
+          <button type="button" data-focus-id={`msg-open:${item.id}`} onClick={open} className="group mt-3 flex w-full items-center gap-3 rounded-[6px] bg-[var(--ga0)] p-2 text-left">
             <span className="relative block aspect-video w-28 shrink-0 overflow-hidden rounded-[4px] sm:w-36">
               <Cover cover={item.cover} title={item.title} width={144} className="h-full w-full" />
               {item.bvid ? (
@@ -112,13 +124,17 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
 
 
 
-function MessageList({ kind, emotes }: { kind: ipc.MessageKind; emotes: Map<string, string> }) {
-  const [items, setItems] = useState<ipc.MessageItem[]>([])
-  const [page, setPage] = useState(0)
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [hasMore, setHasMore] = useState(false)
-  const [loading, setLoading] = useState(true)
+function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; accountMid: number | undefined; emotes: Map<string, string> }) {
+  const cacheKey = `${accountMid ?? 'guest'}:${kind}`
+  const cached = messageListMemory.get(cacheKey)
+  const [items, setItems] = useState<ipc.MessageItem[]>(cached?.items ?? [])
+  const [page, setPage] = useState(cached?.page ?? 0)
+  const [cursor, setCursor] = useState<string | null>(cached?.cursor ?? null)
+  const [hasMore, setHasMore] = useState(cached?.hasMore ?? false)
+  const [loading, setLoading] = useState(!cached)
   const [error, setError] = useState<WireError | null>(null)
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const restoredScroll = useRef(false)
   const pending = useRef(false)
   const request = useRef(0)
 
@@ -131,7 +147,11 @@ function MessageList({ kind, emotes }: { kind: ipc.MessageKind; emotes: Map<stri
     try {
       const result = await ipc.messages(kind, nextCursor, next)
       if (sequence !== request.current) return
-      setItems((prev) => next === 1 ? result.items : [...prev, ...result.items])
+      setItems((prev) => {
+        if (next === 1) return result.items
+        const seen = new Set(prev.map((entry) => entry.id))
+        return [...prev, ...result.items.filter((entry) => !seen.has(entry.id))]
+      })
       setPage(result.page)
       setCursor(result.next_cursor)
       setHasMore(result.has_more)
@@ -148,18 +168,40 @@ function MessageList({ kind, emotes }: { kind: ipc.MessageKind; emotes: Map<stri
   }, [kind])
 
   useEffect(() => {
+    if (cached && cached.page > 0) return
     void load(null, 1)
     return () => {
       request.current += 1
       pending.current = false
     }
-  }, [load])
+  }, [load, cached])
+
+  useEffect(() => {
+    if (page === 0) return
+    const current = messageListMemory.get(cacheKey)
+    messageListMemory.set(cacheKey, {
+      items,
+      page,
+      cursor,
+      hasMore,
+      top: current?.top ?? 0,
+    })
+  }, [cacheKey, items, page, cursor, hasMore])
+
+  useLayoutEffect(() => {
+    if (restoredScroll.current || !scrollerRef.current || !cached) return
+    restoredScroll.current = true
+    scrollerRef.current.scrollTop = cached.top
+  }, [cached, items.length])
 
   return (
     <div
+      ref={scrollerRef}
       id="scroll-main"
       onScroll={(event) => {
         const box = event.currentTarget
+        const current = messageListMemory.get(cacheKey)
+        if (current) current.top = box.scrollTop
         if (hasMore && !loading && !error && box.scrollHeight - box.scrollTop - box.clientHeight < 600) {
           void load(cursor, page + 1)
         }
@@ -256,7 +298,7 @@ export function MessagesView({ view }: { view: Extract<View, { kind: 'messages' 
         kind === 'direct' && accountMid
           ? <DirectInbox key={accountMid} me={accountMid} emotes={emotes} selected={sameOwner ? view.peer : undefined}
               onSelect={(peer) => replace(peer ? { kind: 'messages', tab: 'direct', peer, accountMid } : { kind: 'messages', tab: 'direct' })} />
-          : kind !== 'direct' && <MessageList key={`${kind}:${auth.user?.mid}`} kind={kind} emotes={emotes} />
+          : kind !== 'direct' && <MessageList key={`${kind}:${auth.user?.mid}`} kind={kind} accountMid={auth.user?.mid} emotes={emotes} />
       ) : (
         <EmptyState icon="message" mascot="peek" title="登录后查看消息" action={{ label: '登录', onClick: () => setAuthOpen(true) }} />
       )}

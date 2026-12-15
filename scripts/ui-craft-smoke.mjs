@@ -208,6 +208,8 @@ export async function checkUiCraft(page, web, wait, check) {
     .then(([{usePlayerStore}, {CATALOG}]) => usePlayerStore.getState().playContext(CATALOG.slice(0, 2).map(track => track.key), 0))`)
   await click(one('button[aria-label="播放队列"]'))
   const rail = '[role="dialog"][aria-label="播放详情"]'
+  await wait(`${one(rail + ' .bili-eq')}`)
+  check('播放队列均衡器挂有 .bili-eq 动效类名', await page.evaluate(`document.querySelectorAll('${rail} .bili-eq').length === 3`))
   for (const label of ['队列', '歌词']) {
     const tab = named(rail, label)
     await click(tab)

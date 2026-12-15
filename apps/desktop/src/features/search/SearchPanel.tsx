@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone } from '../../app/notice'
+import { reportActionError } from '../../shared/lib/actionError'
 import type { Track, WireError } from '../../shared/lib/contract'
 import type { HotSearchItem } from '../../shared/lib/ipc'
 import { toWireError } from '../../shared/lib/errors'
@@ -59,14 +60,14 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const restoreRef = useRef<SearchMemory | null | undefined>(undefined)
   if (restoreRef.current === undefined) {
     restoreRef.current =
-      searchMemory?.key === bootKey ? searchMemory : null
+      !local && searchMemory?.key === bootKey ? searchMemory : null
   }
   const restored = restoreRef.current
   const [paging, setPaging] = useState({ key: restored?.key ?? '', page: restored?.page ?? 1 })
   const [tracks, setTracks] = useState<Track[]>(restored?.tracks ?? [])
   const [users, setUsers] = useState<ipc.UserHit[]>(restored?.users ?? [])
   const [usersScope, setUsersScope] = useState(
-    restored?.users.length ? [query.trim(), partition].join('\u0000') : '',
+    restored?.users.length ? trimmed : '',
   )
   const [usersPage, setUsersPage] = useState(restored?.usersPage ?? 1)
   const [usersEnded, setUsersEnded] = useState(restored?.usersEnded ?? false)
@@ -131,7 +132,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const seq = useRef(0)
   const usersSeq = useRef(0)
   const snapshot = usePlayerStore((state) => state.snapshot)
-  const userScope = [trimmed, partition].join('\u0000')
+  const userScope = trimmed
   const usersReady = usersScope === userScope
   const loadFollowed = useCallback((list: ipc.UserHit[]): void => {
     if (list.length === 0) return
@@ -147,14 +148,14 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
 
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (!el) return
+    if (!el || local) return
     if (restored) el.scrollTop = restored.scrollTop
     return () => {
       if (!searchMemory) return
       searchMemory.scrollTop = el.scrollTop
       searchMemory.lastRenderedIndex = Number(el.querySelector<HTMLElement>('[data-shown]')?.dataset.shown ?? 1) - 1
     }
-  }, [restored])
+  }, [restored, local])
 
   // 只把属于当前查询的结果写进缓存，避免新关键词挂上旧结果。
   useEffect(() => {
@@ -192,7 +193,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     }
   }, [trimmed, key, status, local, onlineTab, tracks, users, usersReady, usersPage, usersEnded, ended, filtersOpen])
 
-  // UP 主结果按关键词与分区重置；视频翻页、排序和时长筛选不动它。先排队以免被视频预取挡住。
+  // UP 主结果只按关键词重置；分区、视频翻页、排序和时长筛选不动它。
   useEffect(() => {
     if (local) return
     if (usersScope === userScope && users.length > 0) return
@@ -205,29 +206,26 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     setUsersMoreError(false)
     setUsersError(false)
     if (trimmed.length === 0) return
-    const handle = window.setTimeout(() => {
-      void ipc
-        .searchUsers(trimmed, 1)
-        .then((list) => {
-          if (usersSeq.current !== ticket) return
-          setUsers(list)
-          setUsersScope(userScope)
-          setUsersPage(1)
-          setUsersEnded(list.length === 0)
-          setUsersError(false)
-          loadFollowed(list)
-        })
-        .catch(() => {
-          if (usersSeq.current !== ticket) return
-          setUsers([])
-          setUsersScope(userScope)
-          setUsersPage(1)
-          setUsersEnded(false)
-          setUsersError(true)
-        })
-    }, 320)
+    void ipc
+      .searchUsers(trimmed, 1)
+      .then((list) => {
+        if (usersSeq.current !== ticket) return
+        setUsers(list)
+        setUsersScope(userScope)
+        setUsersPage(1)
+        setUsersEnded(list.length === 0)
+        setUsersError(false)
+        loadFollowed(list)
+      })
+      .catch(() => {
+        if (usersSeq.current !== ticket) return
+        setUsers([])
+        setUsersScope(userScope)
+        setUsersPage(1)
+        setUsersEnded(false)
+        setUsersError(true)
+      })
     return () => {
-      window.clearTimeout(handle)
       usersSeq.current += 1
     }
   }, [userScope, usersNonce, loadFollowed, local])
@@ -248,50 +246,45 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       setEnded(false)
       scrollerRef.current?.scrollTo({ top: 0 })
     }
-    const handle = window.setTimeout(() => {
-      ipc
-        .searchPage(
-          trimmed,
-          page,
-          order,
-          (() => {
-            const tid = (PARTITIONS.find((p) => p.label === partition) ?? PARTITIONS[0]!).tid
-            return tid ? [tid] : []
-          })(),
-          duration === 0 ? undefined : duration,
-        )
-        .then((next) => {
-          if (seq.current !== ticket) return
-          if (page === 1) pushHistory(trimmed)
-          loadedPage.current = next.page
-          setEnded(!next.has_more)
-          setTracks((prev) => {
-            if (page === 1) return next.tracks
-            const seen = new Set(prev.map((track) => track.key))
-            return [...prev, ...next.tracks.filter((track) => !seen.has(track.key))]
-          })
-          setRequestStatus('ready')
-          setLoadingMore(false)
-          setMoreError(false)
+    void ipc
+      .searchPage(
+        trimmed,
+        page,
+        order,
+        (() => {
+          const tid = (PARTITIONS.find((p) => p.label === partition) ?? PARTITIONS[0]!).tid
+          return tid ? [tid] : []
+        })(),
+        duration === 0 ? undefined : duration,
+      )
+      .then((next) => {
+        if (seq.current !== ticket) return
+        if (page === 1) pushHistory(trimmed)
+        loadedPage.current = next.page
+        setEnded(!next.has_more)
+        setTracks((prev) => {
+          if (page === 1) return next.tracks
+          const seen = new Set(prev.map((track) => track.key))
+          return [...prev, ...next.tracks.filter((track) => !seen.has(track.key))]
         })
-        .catch((cause: unknown) => {
-          if (seq.current !== ticket) return
-          setLoadingMore(false)
-          if (page === 1) {
-            setError(toWireError(cause))
-            setRequestStatus('error')
-          } else {
-            // 翻页失败就停在已取到的地方，别把整页结果换成错误页。
-            // 但也不能当成「到底」：搜索碰上限流时只是这一分钟没取到，
-            // 留个重试入口，用户点了再要同一页，别把整条结果链掐断。
-            setMoreError(true)
-          }
-        })
-      // 防抖只在第 1 页有意义：用户还在敲字，等他把词打完。
-      // 翻页是明确的动作，再等 320ms 就是白等。
-    }, page === 1 ? 320 : 0)
+        setRequestStatus('ready')
+        setLoadingMore(false)
+        setMoreError(false)
+      })
+      .catch((cause: unknown) => {
+        if (seq.current !== ticket) return
+        setLoadingMore(false)
+        if (page === 1) {
+          setError(toWireError(cause))
+          setRequestStatus('error')
+        } else {
+          // 翻页失败就停在已取到的地方，别把整页结果换成错误页。
+          // 但也不能当成「到底」：搜索碰上限流时只是这一分钟没取到，
+          // 留个重试入口，用户点了再要同一页，别把整条结果链掐断。
+          setMoreError(true)
+        }
+      })
     return () => {
-      window.clearTimeout(handle)
       seq.current += 1
     }
   }, [trimmed, key, page, nonce, order, partition, duration, local])
@@ -470,7 +463,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                               setFollowedMids((prev) => new Set(prev).add(user.mid))
                               toastDone('已关注', user.name)
                             })
-                            .catch(() => toastDone('关注失败', '登录后再试'))
+                            .catch((cause) => reportActionError('关注', cause))
                         }}
                         className={[
                           't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px]',

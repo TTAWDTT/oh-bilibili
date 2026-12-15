@@ -1004,7 +1004,7 @@ function DynamicFeed({ account }: { account: number | null }) {
           <EmptyState icon="biliTv" mascot="peek" title="关注的人还没有新动态" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />
         ) : null}
         {tab === 'inbox' ? <FollowingInbox
-          account={account} items={visible} restored={dynamicReturn?.inboxFilters}
+          account={account} items={visible} restored={returnPosition?.inboxFilters}
           onOpen={(item, event, ordered, filters) => {
             const index = ordered.findIndex((entry) => entry.id === item.id)
             const position = capturePosition(event, index)

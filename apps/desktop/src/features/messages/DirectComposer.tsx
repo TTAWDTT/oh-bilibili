@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DirectPeer } from '../../shared/lib/ipc'
+import { AnchoredPanel, buttonAnchor, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { Icon } from '../../shared/ui/Icon'
 import type { Composer } from './DirectInbox'
 
@@ -12,7 +13,7 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  const [showEmotes, setShowEmotes] = useState(false)
+  const [emoteAnchor, setEmoteAnchor] = useState<Anchor | null>(null)
   const [preview, setPreview] = useState('')
   useEffect(() => {
     const url = value.image ? URL.createObjectURL(value.image) : ''
@@ -30,7 +31,7 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
       onChange({ error: `请选择小于等于 ${limit} MB 的非空图片` })
       return
     }
-    setShowEmotes(false)
+    setEmoteAnchor(null)
     onChange({ image: file, error: null })
   }
 
@@ -39,7 +40,7 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
     if (!field) return
     const start = field.selectionStart
     onChange({ text: value.text.slice(0, start) + code + value.text.slice(field.selectionEnd), error: null })
-    setShowEmotes(false)
+    setEmoteAnchor(null)
     requestAnimationFrame(() => { field.focus(); field.setSelectionRange(start + code.length, start + code.length) })
   }
 
@@ -64,13 +65,20 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
         if (!event.repeat) onSend()
       }} />
     <div className="dm-compose-actions">
-      <button type="button" className="dm-icon" aria-label="选择表情" title="选择表情" aria-expanded={showEmotes}
-        disabled={value.sending} onClick={() => setShowEmotes(!showEmotes)}><Icon name="emoji" size={19} /></button>
-      {showEmotes && <div className="dm-emotes" aria-label="表情">
-        {emotes.size ? [...emotes].map(([code, url]) => <button type="button" key={code} aria-label={code} title={code}
-          onClick={() => insert(code)}><img alt="" src={url} loading="lazy" referrerPolicy="no-referrer" /></button>)
-          : <p>暂时没有可用表情</p>}
-      </div>}
+      <button type="button" className="dm-icon" aria-label="选择表情" title="选择表情" aria-expanded={emoteAnchor !== null}
+        disabled={value.sending} onClick={(event) => {
+          const trigger = event.currentTarget
+          setEmoteAnchor((current) => (current ? null : buttonAnchor(trigger, 244)))
+        }}>
+        <Icon name="emoji" size={19} />
+      </button>
+      <AnchoredPanel anchor={emoteAnchor} onClose={() => setEmoteAnchor(null)} label="表情" width={244}>
+        <div className="dm-emotes" aria-label="表情">
+          {emotes.size ? [...emotes].map(([code, url]) => <button type="button" key={code} aria-label={code} title={code}
+            onClick={() => insert(code)}><img alt="" src={url} loading="lazy" referrerPolicy="no-referrer" /></button>)
+            : <p>暂时没有可用表情</p>}
+        </div>
+      </AnchoredPanel>
       <button type="button" className="dm-icon" aria-label="选择图片" title="选择图片" disabled={value.sending}
         onClick={() => picker.current?.click()}><Icon name="camera" size={19} /></button>
       <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp"

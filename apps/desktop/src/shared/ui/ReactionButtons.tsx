@@ -32,7 +32,7 @@ export function ReactionButtons({ track, size = 16, className }: ReactionButtons
       >
         {/* 同一个按钮不能按状态换形状：未赞是爱心、点完变大拇指，
             用户会以为点到了别的按钮。三连在本产品里就是 B 站的三连。 */}
-        <BiliThumb size={size} />
+        <BiliThumb size={size} filled={liked} />
       </button>
       <button
         type="button"
@@ -48,7 +48,7 @@ export function ReactionButtons({ track, size = 16, className }: ReactionButtons
           faved ? 'text-[var(--coin)]' : 'text-[var(--text-2)] hover:text-[var(--text-1)]',
         ].join(' ')}
       >
-        <BiliStar size={size} />
+        <BiliStar size={size} filled={faved} />
       </button>
     </div>
   )

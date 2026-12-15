@@ -22,12 +22,15 @@ export function WeeklyView() {
   const [issues, setIssues] = useState<ipc.WeeklyIssue[] | null>(null)
   const [number, setNumber] = useState<number | null>(weeklyMemory.number)
   const [page, setPage] = useState<ipc.WeeklyPage | null>(null)
-  const [error, setError] = useState<WireError | null>(null)
+  const [issuesError, setIssuesError] = useState<WireError | null>(null)
+  const [issueError, setIssueError] = useState<WireError | null>(null)
   const [nonce, setNonce] = useState(0)
   const [periodNonce, setPeriodNonce] = useState(0)
   const [picking, setPicking] = useState(false)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const pickerRef = useRef<HTMLDivElement | null>(null)
+  const pickerScrollTop = useRef<number | null>(null)
+  const pickerNumberRef = useRef<number | null>(number)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const restoreFocus = useRef(false)
   const restoreTop = useRef(weeklyMemory.top)
@@ -36,7 +39,7 @@ export function WeeklyView() {
   useEffect(() => {
     let cancelled = false
     setIssues(null)
-    setError(null)
+    setIssuesError(null)
     void ipc
       .weeklyIssues()
       .then((list) => {
@@ -45,19 +48,25 @@ export function WeeklyView() {
         setNumber((current) => current ?? list[0]?.number ?? null)
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause))
+        if (!cancelled) setIssuesError(toWireError(cause))
       })
     return () => {
       cancelled = true
     }
   }, [nonce])
 
-  // 展开期数下拉时，把当前期滚到列表中间；400 多期，落在顶部等于又找一遍。
+  // 展开期数下拉时，同一期恢复上次滚动位置，换期或首次展开把当前期滚到中间。
   useLayoutEffect(() => {
-    if (!picking) return
-    pickerRef.current
-      ?.querySelector('[data-active="true"]')
-      ?.scrollIntoView({ block: 'center' })
+    if (!picking || !pickerRef.current) return
+    if (pickerScrollTop.current !== null && pickerNumberRef.current === number) {
+      pickerRef.current.scrollTop = pickerScrollTop.current
+    } else {
+      pickerNumberRef.current = number
+      pickerRef.current
+        .querySelector('[data-active="true"]')
+        ?.scrollIntoView({ block: 'center' })
+      pickerScrollTop.current = pickerRef.current.scrollTop
+    }
   }, [picking, number])
 
   // 打开下拉就把焦点交给当前期；用键盘选完后焦点回到触发按钮，才能接着换期。
@@ -89,7 +98,7 @@ export function WeeklyView() {
     if (number === null) return
     let cancelled = false
     setPage(null)
-    setError(null)
+    setIssueError(null)
     restoreTop.current = weeklyMemory.top
     void ipc
       .weeklyIssue(number)
@@ -97,7 +106,7 @@ export function WeeklyView() {
         if (!cancelled) setPage(next)
       })
       .catch((cause) => {
-        if (!cancelled) setError(toWireError(cause))
+        if (!cancelled) setIssueError(toWireError(cause))
       })
     return () => {
       cancelled = true
@@ -169,6 +178,10 @@ export function WeeklyView() {
                   ref={pickerRef}
                   role="listbox"
                   aria-label="选择期数"
+                  onScroll={(event) => {
+                    pickerScrollTop.current = event.currentTarget.scrollTop
+                    pickerNumberRef.current = number
+                  }}
                   onBlur={(event) => {
                     const next = event.relatedTarget as Node | null
                     // 点触发器时焦点会先离开弹层；这次点击由按钮自己收起，别在这里抢着关掉再被 click 打开。
@@ -243,8 +256,10 @@ export function WeeklyView() {
       </HotPageHeader>
 
       <div className="px-4 md:px-8">
-      {error ? (
-        <PageError error={error} title="每周必看没取到" retry={() => { setNonce((n) => n + 1); setPeriodNonce((n) => n + 1) }} />
+      {issuesError ? (
+        <PageError error={issuesError} title="每周必看没取到" retry={() => setNonce((n) => n + 1)} />
+      ) : issueError ? (
+        <PageError error={issueError} title="本期内容没取到" retry={() => setPeriodNonce((n) => n + 1)} />
       ) : issues === null || (number !== null && page === null) ? (
         <BiliLoader label="正在取本期…" />
       ) : page && page.tracks.length > 0 ? (

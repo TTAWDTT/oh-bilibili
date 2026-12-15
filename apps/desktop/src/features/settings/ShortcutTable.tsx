@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { toastDone } from '../../app/notice'
+import { toastDone, toastInfo } from '../../app/notice'
 import { isMacOS } from '../../shared/lib/runtime'
 import {
   DEFAULT_BINDINGS,
@@ -53,7 +53,7 @@ export function ShortcutTable() {
       }
       if (isModifierOnly(event.code) || event.isComposing || !event.code) return
       if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-        toastDone('Tab 用于切换焦点，请选其他键')
+        toastInfo('Tab 用于切换焦点，请选其他键')
         return
       }
       const conflict = setBinding(listening, {

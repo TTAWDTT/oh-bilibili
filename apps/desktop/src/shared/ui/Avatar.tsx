@@ -20,8 +20,8 @@ export function Avatar({
   /** 大头像（账号卡）不要那圈细边，否则像贴了个便宜头像框。 */
   bordered?: boolean
 }) {
-  const [failed, setFailed] = useState(false)
-  const showImage = Boolean(src) && !failed
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const showImage = Boolean(src) && failedSrc !== src
 
   return (
     <span
@@ -41,7 +41,7 @@ export function Avatar({
           decoding="async"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover"
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(src)}
         />
       ) : alt && alt !== '未登录' ? (
         <span className="text-[var(--text-2)]" style={{ fontSize: Math.round(size * 0.46) }}>

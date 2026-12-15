@@ -3,6 +3,7 @@ import type { Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
+import { useAuthStore } from '../auth/authStore'
 
 type ReactionMode = 'single' | 'triple'
 
@@ -192,3 +193,17 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     return next
   },
 }))
+
+// 账号切换或退出登录时清空三连缓存，避免旧账号的点赞/收藏/投币状态残留到新账号。
+let lastReactionMid: number | null | undefined = useAuthStore.getState().auth?.user?.mid
+useAuthStore.subscribe((state) => {
+  if (!state.auth) return
+  const nextMid = state.auth.logged_in ? (state.auth.user?.mid ?? null) : null
+  if (lastReactionMid !== undefined && lastReactionMid !== nextMid) {
+    likeRequests.clear()
+    pendingRelationReads.clear()
+    pendingRelationWrites.clear()
+    useReactionStore.setState({ liked: {}, faved: {}, coins: {}, known: {} })
+  }
+  lastReactionMid = nextMid
+})

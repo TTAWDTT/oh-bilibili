@@ -5,6 +5,7 @@ type VirtualListProps<T> = {
   items: readonly T[]
   rowHeight: number
   renderRow: (item: T, index: number) => ReactNode
+  id?: string | undefined
 }
 
 const OVERSCAN = 4
@@ -13,7 +14,7 @@ const OVERSCAN = 4
  * 窗口化列表：只渲染可视区加两侧缓冲，上千行也不会把 DOM 撑爆。
  * 行高固定，滚动时只读事件上的 scrollTop，不在滚动路径里做任何布局读取。
  */
-export function VirtualList<T>({ items, rowHeight, renderRow }: VirtualListProps<T>) {
+export function VirtualList<T>({ items, rowHeight, renderRow, id }: VirtualListProps<T>) {
   const boxRef = useRef<HTMLDivElement | null>(null)
   const [height, setHeight] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -32,6 +33,7 @@ export function VirtualList<T>({ items, rowHeight, renderRow }: VirtualListProps
 
   return (
     <div
+      id={id}
       ref={boxRef}
       className="min-h-0 flex-1 overflow-y-auto"
       onScroll={(event) => {

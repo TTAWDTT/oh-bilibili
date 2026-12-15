@@ -22,9 +22,10 @@ type Props = {
   isFallback: boolean
   loadingMore: boolean
   onNeedMore: () => void
+  onRetry?: () => void
 }
 
-export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, loadingMore, onNeedMore }: Props) {
+export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, loadingMore, onNeedMore, onRetry }: Props) {
   const activeKey = usePlayerStore(state => state.snapshot?.track?.key ?? null)
   const playing = usePlayerStore(state => state.snapshot?.phase === 'playing')
   const focusSearch = useAppStore(state => state.focusSearch)
@@ -68,10 +69,16 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
       {tracks === null ? <BiliLoader label="正在取投稿…" /> : gallery.length === 0 ? (
         <EmptyState icon="biliTv" compact
           title={!mid ? '没找到这个 UP 主' : isFallback ? '空间投稿暂时没取到' : '这个 UP 主还没有公开投稿'}
-          action={mid ? {
-            label: '在 B 站打开空间',
-            onClick: () => void openExternal(`https://space.bilibili.com/${mid}`).catch(cause => toastFailure('打开空间', cause)),
-          } : { label: '回到搜索', onClick: focusSearch }}
+          action={
+            !mid
+              ? { label: '回到搜索', onClick: focusSearch }
+              : isFallback && onRetry
+                ? { label: '重试', onClick: onRetry }
+                : {
+                    label: '在 B 站打开空间',
+                    onClick: () => void openExternal(`https://space.bilibili.com/${mid}`).catch(cause => toastFailure('打开空间', cause)),
+                  }
+          }
         />
       ) : loadingMore ? <BiliLoader compact label="正在取更多投稿…" /> : null}
       {isFallback && gallery.length > 0 && (

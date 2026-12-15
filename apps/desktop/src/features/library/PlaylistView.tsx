@@ -50,10 +50,19 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const activeKey = snapshot?.track?.key ?? null
   const playing = snapshot?.phase === 'playing'
 
+  const virtualized = tracks !== null && tracks.length > 100
+
   return (
     <div className="flex h-full flex-col">
-      <div id="scroll-main" className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-6 md:px-8">
-        <div className="mb-5 flex items-start gap-4">
+      <div
+        id={virtualized ? undefined : 'scroll-main'}
+        className={
+          virtualized
+            ? 'flex min-h-0 flex-1 flex-col overflow-hidden px-4 pb-4 pt-6 md:px-8'
+            : 'min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-6 md:px-8'
+        }
+      >
+        <div className="mb-5 flex shrink-0 items-start gap-4">
           <span className="w-20 shrink-0">
             <PlaylistSleeve name={name} tracks={tracks ?? undefined} />
           </span>
@@ -84,7 +93,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
             </div>
           </div>
         </div>
-        <div className="flex min-h-0 flex-col">
+        <div className={virtualized ? 'flex min-h-0 flex-1 flex-col' : 'flex min-h-0 flex-col'}>
           {tracks === null ? <BiliLoader label="正在取歌单…" /> : null}
 
           {error ? (
@@ -116,6 +125,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
               activeKey={activeKey}
               playing={playing}
               onPlay={(index) => void playContext(keys, index)}
+              scrollId={virtualized ? 'scroll-main' : undefined}
             />
           ) : null}
         </div>

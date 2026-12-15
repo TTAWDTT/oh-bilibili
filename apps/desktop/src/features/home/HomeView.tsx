@@ -206,7 +206,6 @@ export function HomeView() {
   const refreshHero = async (): Promise<void> => {
     if (heroLoading) return
     setHeroLoading(true)
-    scrollerRef.current?.scrollTo({ top: 0 })
     const next = feedMemory.nextFresh++
     try {
       const list = await ipc.homeFeed(next)
