@@ -17,15 +17,7 @@ fn text(value: &Value) -> Option<String> {
 }
 
 pub(crate) fn image(value: &Value) -> Option<String> {
-    text(value).and_then(|url| {
-        if let Some(path) = url.strip_prefix("//") {
-            Some(format!("https://{path}"))
-        } else if url.starts_with("http://") || url.starts_with("https://") {
-            Some(url.replacen("http://", "https://", 1))
-        } else {
-            None
-        }
-    })
+    value.as_str().and_then(crate::clean_https_url)
 }
 
 fn color(value: &Value) -> Option<String> {

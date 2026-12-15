@@ -365,13 +365,7 @@ impl Catalog {
                 web(string(&v["detail_url"])?),
             ),
         };
-        let cover = string(cover).map(|url| {
-            if url.starts_with("//") {
-                format!("https:{url}")
-            } else {
-                url.replacen("http://", "https://", 1)
-            }
-        });
+        let cover = cover.as_str().and_then(crate::clean_https_url);
         Some(CatalogItem {
             title,
             cover,

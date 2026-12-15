@@ -1104,14 +1104,7 @@ impl Client {
             .as_array()
             .map(|list| {
                 list.iter()
-                    .filter_map(|x| x.as_str())
-                    .map(|s| {
-                        if let Some(rest) = s.strip_prefix("//") {
-                            format!("https://{rest}")
-                        } else {
-                            s.to_string()
-                        }
-                    })
+                    .filter_map(|x| x.as_str().and_then(crate::clean_https_url))
                     .collect()
             })
             .unwrap_or_default();
@@ -1157,11 +1150,9 @@ impl Client {
                 list.iter()
                     .filter_map(|s| {
                         let lan = s["lan"].as_str()?.to_string();
-                        // 没挂译文地址的轨点了也放不出来（未登录时 B 站会给空串）。
-                        let url = s["subtitle_url"].as_str().unwrap_or("");
-                        if url.is_empty() {
-                            return None;
-                        }
+                        // 没挂有效译文地址的轨点了也放不出来（未登录时 B 站会给空串）。
+                        let url = s["subtitle_url"].as_str()?;
+                        crate::clean_https_url(url)?;
                         Some(SubtitleTrack {
                             lan,
                             label: s["lan_doc"].as_str().unwrap_or("").to_string(),

@@ -362,7 +362,7 @@ impl Client {
             is_login: data["isLogin"].as_bool().unwrap_or(false),
             mid: data["mid"].as_u64().filter(|m| *m > 0),
             uname: data["uname"].as_str().map(|s| s.to_string()),
-            avatar: data["face"].as_str().map(|s| s.replacen("http://", "https://", 1)),
+            avatar: data["face"].as_str().and_then(crate::clean_https_url),
             level: data["level_info"]["current_level"].as_u64().unwrap_or(0) as u8,
             coins: data["money"].as_f64().unwrap_or(0.0),
         };

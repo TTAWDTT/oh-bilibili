@@ -27,21 +27,43 @@ use crate::error::BiliError;
 use crate::search::Candidate;
 
 /// 把 B 站响应里的 `//`、`http://`、`https://` 地址统一规整为 `https://`。
-/// 空串、纯协议头或非 HTTP(S) 地址返回 `None`，避免把脏串透传给前端或网络层。
+/// 空串、缺主机名、含空白或非 HTTP(S) 地址返回 `None`，避免把脏串透传给前端或网络层。
 pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix("//") {
-        (!rest.is_empty()).then(|| format!("https://{rest}"))
+    let (rest, normalized) = if let Some(rest) = trimmed.strip_prefix("//") {
+        (rest, format!("https://{rest}"))
     } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        (!rest.is_empty()).then(|| format!("https://{rest}"))
+        (rest, format!("https://{rest}"))
     } else if let Some(rest) = trimmed.strip_prefix("https://") {
-        (!rest.is_empty()).then(|| trimmed.to_string())
+        (rest, trimmed.to_string())
     } else {
-        None
-    }
+        return None;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (!host.is_empty()).then_some(normalized)
+}
+
+/// 从字幕列表里筛掉无效地址，并按指定语言 -> 中文优先 -> 首条可用轨挑出 https 地址。
+fn pick_subtitle_url(list: &[serde_json::Value], lan: Option<&str>) -> Option<String> {
+    let usable: Vec<(&serde_json::Value, String)> = list
+        .iter()
+        .filter_map(|s| {
+            let url = s["subtitle_url"].as_str().and_then(clean_https_url)?;
+            Some((s, url))
+        })
+        .collect();
+    let picked = match lan {
+        Some(want) => usable.into_iter().find(|(s, _)| s["lan"].as_str() == Some(want)),
+        None => usable
+            .iter()
+            .find(|(s, _)| s["lan"].as_str().unwrap_or("").starts_with("zh"))
+            .cloned()
+            .or_else(|| usable.into_iter().next()),
+    };
+    picked.map(|(_, url)| url)
 }
 
 /// 把 `MM:SS` 或 `HH:MM:SS` 时长文本解析成毫秒。
@@ -736,23 +758,7 @@ impl Source {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let usable: Vec<&serde_json::Value> = list
-            .iter()
-            .filter(|s| s["subtitle_url"].as_str().is_some_and(|u| !u.is_empty()))
-            .collect();
-        // 没指定语言就先中文（ai-zh / zh-CN 都算），再退第一条。
-        let picked = match lan {
-            Some(want) => usable.iter().find(|s| s["lan"].as_str() == Some(want)),
-            None => usable
-                .iter()
-                .find(|s| s["lan"].as_str().unwrap_or("").starts_with("zh"))
-                .or_else(|| usable.first()),
-        };
-        let Some(track) = picked else {
-            return Ok(Vec::new());
-        };
-        let url = track["subtitle_url"].as_str().unwrap_or("");
-        let Some(absolute) = clean_https_url(url) else {
+        let Some(absolute) = pick_subtitle_url(&list, lan) else {
             return Ok(Vec::new());
         };
         // 正文在 CDN 上，是静态 JSON，不跟 B 站接口挤同一条串行闸门。
@@ -1903,19 +1909,50 @@ mod tests {
         assert_eq!(crate::clean_https_url(""), None);
         assert_eq!(crate::clean_https_url("   "), None);
         assert_eq!(crate::clean_https_url("//"), None);
+        assert_eq!(crate::clean_https_url("///"), None);
+        assert_eq!(crate::clean_https_url("///path"), None);
         assert_eq!(crate::clean_https_url("http://"), None);
+        assert_eq!(crate::clean_https_url("http:///"), None);
         assert_eq!(crate::clean_https_url("https://"), None);
+        assert_eq!(crate::clean_https_url("https:///"), None);
+        assert_eq!(crate::clean_https_url("/bfs/a.jpg"), None);
+        assert_eq!(crate::clean_https_url("http://i0.hdslb.com/a b.jpg"), None);
         assert_eq!(crate::clean_https_url("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn 字幕选轨跳过无效地址并修复协议相对前缀() {
+        let list = vec![
+            serde_json::json!({ "lan": "zh-CN", "subtitle_url": "  //  " }),
+            serde_json::json!({ "lan": "zh-Hans", "subtitle_url": "//aisubtitle.hdslb.com/bfs/zh.json" }),
+            serde_json::json!({ "lan": "en-US", "subtitle_url": "http://aisubtitle.hdslb.com/bfs/en.json" }),
+        ];
+        assert_eq!(
+            crate::pick_subtitle_url(&list, None).as_deref(),
+            Some("https://aisubtitle.hdslb.com/bfs/zh.json")
+        );
+        assert_eq!(
+            crate::pick_subtitle_url(&list, Some("en-US")).as_deref(),
+            Some("https://aisubtitle.hdslb.com/bfs/en.json")
+        );
+        assert_eq!(crate::pick_subtitle_url(&list, Some("zh-CN")), None);
     }
 
     #[test]
     fn 统一时长解析覆盖分秒时分秒与边界() {
         assert_eq!(crate::parse_duration_ms("03:12"), Some(192_000));
         assert_eq!(crate::parse_duration_ms(" 5:17 "), Some(317_000));
+        assert_eq!(crate::parse_duration_ms("120:05"), Some(7_205_000));
         assert_eq!(crate::parse_duration_ms("1:02:33"), Some(3_753_000));
         assert_eq!(crate::parse_duration_ms("00:00"), Some(0));
+        assert_eq!(crate::parse_duration_ms(""), None);
+        assert_eq!(crate::parse_duration_ms("42"), None);
+        assert_eq!(crate::parse_duration_ms("-1:00"), None);
+        assert_eq!(crate::parse_duration_ms("1:"), None);
+        assert_eq!(crate::parse_duration_ms(":30"), None);
         assert_eq!(crate::parse_duration_ms("1:2:3:4"), None);
         assert_eq!(crate::parse_duration_ms("garbage"), None);
+        assert_eq!(crate::parse_duration_ms("333333333333334:00"), None);
         assert_eq!(crate::parse_duration_ms("999999999999999999:00"), None);
     }
 }
