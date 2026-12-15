@@ -47,7 +47,7 @@ export function SeasonFollowsView() {
   return (
     <div
       id="scroll-main"
-      className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
+      className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
       onScroll={(event) => {
         scrollTop.top = event.currentTarget.scrollTop
       }}

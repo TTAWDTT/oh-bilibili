@@ -186,6 +186,23 @@ async function checkThemes(page, web, wait, check) {
     await visit({ kind: 'popular' })
     await contrast('热门', [['[data-hot-page] .text-page-title', 3], ['main [data-wide-card] .text-work-name']])
 
+    await visit({ kind: 'ranking' })
+    await contrast('排行榜前三名', [
+      ['[data-rank="1"] .num'],
+      ['[data-rank="2"] .num'],
+      ['[data-rank="3"] .num'],
+    ])
+
+    await visit({ kind: 'bangumi' })
+    await contrast('番剧前三名角标', [
+      ['#scroll-main > .grid > button:nth-child(1) span.num.left-0.top-0'],
+      ['#scroll-main > .grid > button:nth-child(2) span.num.left-0.top-0'],
+      ['#scroll-main > .grid > button:nth-child(3) span.num.left-0.top-0'],
+    ])
+
+    await visit({ kind: 'following' })
+    await contrast('关注筛选激活计数', [['[data-following-filter="all"] .num']])
+
     await settings()
     await contrast('设置', [[radio(scheme) + ' + span'], ['[role=combobox][aria-label="下一 P 预加载"]']])
     await screenshot('settings-' + scheme)
@@ -224,6 +241,9 @@ async function checkThemes(page, web, wait, check) {
     await click('[data-watch-danmaku-toolbar] [aria-label="弹幕设置"]')
     await contrast('弹幕设置', [['.danmaku-settings-title'], ['.danmaku-setting-choice[aria-pressed=true]']])
     await click('[aria-label="关闭弹幕设置"]')
+    await click('button[aria-label="分享"]')
+    await contrast('分享主按钮', [['[role="dialog"][aria-label="分享"] button[aria-live="polite"]']])
+    await click('[role="dialog"][aria-label="分享"] button[aria-label="关闭"]')
 
     await page.evaluate(`(async () => {
       const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')

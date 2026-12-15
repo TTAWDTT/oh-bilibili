@@ -26,13 +26,15 @@ function readThemePreference(): ThemePreference {
   return isThemePreference(saved) ? saved : 'system'
 }
 
-export const useThemePreference = create<{ preference: ThemePreference }>(() => ({
+export const useThemePreference = create<{ preference: ThemePreference; resolved: ResolvedTheme }>(() => ({
   preference: 'system',
+  resolved: typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
 }))
 
 function applyTheme(preference: ThemePreference, prefersDark: boolean) {
   const resolved: ResolvedTheme = preference === 'system' ? (prefersDark ? 'dark' : 'light') : preference
   document.documentElement.dataset.theme = resolved
+  useThemePreference.setState({ resolved })
 }
 
 export function startTheme() {

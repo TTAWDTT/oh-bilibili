@@ -20,8 +20,8 @@ const rankMemory: { rid: number; top: number } = { rid: -1, top: 0 }
 /** 名次颜色：前三名留一点颜色，其余交给正文灰，数字本身先要清楚。 */
 function rankColor(rank: number): string {
   if (rank === 1) return 'var(--accent-strong)'
-  if (rank === 2) return '#a65300'
-  if (rank === 3) return '#8a6d00'
+  if (rank === 2) return 'var(--warn)'
+  if (rank === 3) return 'var(--coin)'
   return 'var(--text-2)'
 }
 

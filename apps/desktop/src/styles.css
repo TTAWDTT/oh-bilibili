@@ -38,7 +38,7 @@
 
   --canvas: #f6f7f8;
   --panel: #ffffff;
-  --panel-alt: var(--panel);
+  --panel-alt: #f6f7f8;
   --panel-raised: #f1f2f3;
   --panel-hover: #eceef0;
   --hover: var(--panel-hover);

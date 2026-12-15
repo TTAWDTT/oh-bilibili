@@ -133,7 +133,7 @@ export function DownloadsView() {
       {error && !!items?.length && <PageError inline error={error} title="下载列表没取到" retry={load} />}
       <div
         id="scroll-main"
-        className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
+        className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
       >
         <PageTitle
           action={
@@ -173,7 +173,7 @@ export function DownloadsView() {
             <EmptyState
               mascot="coin"
               icon="download"
-              title="还没有下载，离线听要趁早"
+              title="还没有下载"
               action={{ label: '去搜索', onClick: () => focusSearch() }}
             />
           </div>
@@ -216,7 +216,7 @@ export function DownloadsView() {
                         type="button"
                         onClick={() => void copyPath(item.path ?? '')}
                         title="复制文件路径"
-                        className="t mt-1.5 flex max-w-full items-center gap-1 text-left text-[12px] text-[var(--text-2)] hover:text-[var(--text-2)]"
+                        className="t mt-1.5 flex max-w-full items-center gap-1 text-left text-[12px] text-[var(--text-2)] hover:text-[var(--text-1)]"
                       >
                         <Icon name="copy" size={11} className="shrink-0" />
                         <span className="shrink-0">{space?.sizes[item.key] !== undefined ? fileSize(space.sizes[item.key]!) : null}</span>

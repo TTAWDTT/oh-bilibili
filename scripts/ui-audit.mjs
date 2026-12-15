@@ -30,13 +30,13 @@ const ON_IMAGE_PROPS = ['glyphClassName']
 const RULES = [
   {
     name: '深底 + 深字（文字完全不可见）',
-    re: /bg-black\/\d+[^"'`]*text-\[var\(--text-[123]\)\]/,
+    re: /(?<![:\w-])bg-black\/\d+[^"'`]*(?<![:\w-])text-\[var\(--text-[123]\)\]/,
     skipDarkContext: false,
     hint: '深色遮罩上用了深色文字，改用 text-white',
   },
   {
     name: '主题色实心背景 + 固定白字',
-    re: /bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\][^"'`]*text-white\b/,
+    re: /(?<![:\w-])bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\][^"'`]*(?<![:\w-])text-white\b/,
     skipDarkContext: false,
     hint: '强调色使用 --accent-fill 和 --accent-on-fill，语义色使用 --status-on-fill',
   },
@@ -81,6 +81,27 @@ const RULES = [
   },
 ]
 
+const PAIR_RULES = [
+  {
+    name: '深底 + 深字（文字完全不可见）',
+    a: /(?<![:\w-])bg-black\/\d+\b/,
+    b: /(?<![:\w-])text-\[var\(--text-[123]\)\]/,
+    hint: '深色遮罩上用了深色文字，改用 text-white',
+  },
+  {
+    name: '主题色实心背景 + 固定白字',
+    a: /(?<![:\w-])bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\]/,
+    b: /(?<![:\w-])text-white\b/,
+    hint: '强调色使用 --accent-fill 和 --accent-on-fill，语义色使用 --status-on-fill',
+  },
+  {
+    name: '悬停主题色实心背景 + 悬停固定白字',
+    a: /(?<![:\w-])hover:bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\]/,
+    b: /(?<![:\w-])hover:text-white\b/,
+    hint: '悬停强调色使用 hover:bg-[var(--accent-fill)] 和 hover:text-[var(--accent-on-fill)]',
+  },
+]
+
 function walk(dir) {
   const out = []
   for (const name of readdirSync(dir)) {
@@ -91,11 +112,174 @@ function walk(dir) {
   return out
 }
 
+function lineNumberAt(source, index) {
+  let line = 1
+  for (let i = 0; i < index; i += 1) {
+    if (source.charCodeAt(i) === 10) line += 1
+  }
+  return line
+}
+
+/**
+ * 提取 JSX className 属性块（支持单行字符串、多行数组和模板字面量）。
+ * 返回每块内所有字符串片段及它们是否处于无条件（非三元分支）位置。
+ */
+function extractClassNameBlocks(source) {
+  const blocks = []
+  const re = /\bclassName\s*=\s*/g
+  let match
+  while ((match = re.exec(source))) {
+    const start = match.index
+    let i = match.index + match[0].length
+    const opener = source[i]
+    if (opener === '"' || opener === "'") {
+      const end = source.indexOf(opener, i + 1)
+      if (end < 0) continue
+      const text = source.slice(i + 1, end)
+      blocks.push({ start, end: end + 1, raw: source.slice(start, end + 1), segments: [{ text, unconditional: true }] })
+      re.lastIndex = end + 1
+      continue
+    }
+    if (opener !== '{') continue
+    let depth = 0
+    let quote = null
+    let end = -1
+    for (let j = i; j < source.length; j += 1) {
+      const ch = source[j]
+      if (quote) {
+        if (ch === '\\') { j += 1; continue }
+        if (quote === '`' && ch === '$' && source[j + 1] === '{') {
+          quote = null
+          depth += 1
+          j += 1
+          continue
+        }
+        if (ch === quote) quote = null
+        continue
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+      if (ch === '/' && source[j + 1] === '/') {
+        const nl = source.indexOf('\n', j)
+        j = nl < 0 ? source.length : nl
+        continue
+      }
+      if (ch === '/' && source[j + 1] === '*') {
+        const close = source.indexOf('*/', j + 2)
+        j = close < 0 ? source.length : close + 1
+        continue
+      }
+      if (ch === '{') depth += 1
+      else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) { end = j + 1; break }
+      }
+    }
+    if (end < 0) continue
+    const raw = source.slice(start, end)
+    const inner = source.slice(i + 1, end - 1)
+    const segments = parseClassSegments(inner)
+    blocks.push({ start, end, raw, segments })
+    re.lastIndex = end
+  }
+  return blocks
+}
+
+function parseClassSegments(expr) {
+  const trimmed = expr.trim()
+  const segments = []
+  // 模板字面量：外层静态段是无条件类名，${...} 内的字面量可能是条件分支。
+  if (trimmed.startsWith('`') && trimmed.endsWith('`')) {
+    let cur = ''
+    let inExpr = 0
+    let quote = null
+    for (let i = 1; i < trimmed.length - 1; i += 1) {
+      const ch = trimmed[i]
+      if (inExpr === 0) {
+        if (ch === '\\') { cur += ch + (trimmed[i + 1] ?? ''); i += 1; continue }
+        if (ch === '$' && trimmed[i + 1] === '{') {
+          if (cur.trim()) segments.push({ text: cur, unconditional: true })
+          cur = ''
+          inExpr = 1
+          i += 1
+          continue
+        }
+        cur += ch
+      } else {
+        if (quote) {
+          if (ch === '\\') { cur += ch + (trimmed[i + 1] ?? ''); i += 1; continue }
+          if (ch === quote) {
+            if (cur.trim()) segments.push({ text: cur, unconditional: false })
+            cur = ''
+            quote = null
+          } else cur += ch
+          continue
+        }
+        if (ch === '"' || ch === "'") { quote = ch; cur = ''; continue }
+        if (ch === '{') inExpr += 1
+        else if (ch === '}') { inExpr -= 1; if (inExpr === 0) cur = '' }
+      }
+    }
+    if (cur.trim()) segments.push({ text: cur, unconditional: true })
+    return segments
+  }
+  // 其他表达式（如 [base, cond ? a : b].join(' ')）：按顶层逗号拆分，含 ? 或 && 的元素视为条件分支。
+  const parts = []
+  let buf = ''
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let quote = null
+  const body = trimmed.startsWith('[') && /\.join\(/.test(trimmed)
+    ? trimmed.slice(1, trimmed.lastIndexOf(']'))
+    : trimmed
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]
+    if (quote) {
+      buf += ch
+      if (ch === '\\') { buf += body[i + 1] ?? ''; i += 1; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; buf += ch; continue }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket -= 1
+    else if (ch === '{') brace += 1
+    else if (ch === '}') brace -= 1
+    else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+      parts.push(buf)
+      buf = ''
+      continue
+    }
+    buf += ch
+  }
+  if (buf.trim()) parts.push(buf)
+  for (const part of parts) {
+    const conditional = /[?:]|&&|\|\|/.test(part)
+    const litRe = /(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g
+    let m
+    while ((m = litRe.exec(part))) {
+      if (m[2].trim()) segments.push({ text: m[2], unconditional: !conditional })
+    }
+  }
+  return segments
+}
+
 const findings = []
+const seenFinding = new Set()
+const record = (finding) => {
+  const key = `${finding.file}:${finding.line}:${finding.rule}`
+  if (seenFinding.has(key)) return
+  seenFinding.add(key)
+  findings.push(finding)
+}
+
 for (const file of walk(ROOT)) {
   const rel = relative(ROOT, file).split(sep).join('/')
   const darkContext = DARK_CONTEXT_FILES.includes(rel)
-  const lines = readFileSync(file, 'utf8').split('\n')
+  const source = readFileSync(file, 'utf8')
+  const lines = source.split('\n')
   for (const rule of RULES) {
     if (darkContext && rule.skipDarkContext) continue
     lines.forEach((line, i) => {
@@ -107,8 +291,31 @@ for (const file of walk(ROOT)) {
         (i > 0 && lines[i - 1].includes('ui-audit-ok')) ||
         ON_IMAGE_PROPS.some((prop) => line.includes(prop))
       if (marked) return
-      findings.push({ file: rel, line: i + 1, rule: rule.name, hint: rule.hint, snippet: line.trim().slice(0, 96) })
+      record({ file: rel, line: i + 1, rule: rule.name, hint: rule.hint, snippet: line.trim().slice(0, 96) })
     })
+  }
+  if (/\.(tsx|ts)$/.test(file)) {
+    for (const block of extractClassNameBlocks(source)) {
+      const line = lineNumberAt(source, block.start)
+      const prevLine = line > 1 ? lines[line - 2] : ''
+      if (block.raw.includes('ui-audit-ok') || prevLine.includes('ui-audit-ok')) continue
+      for (const rule of PAIR_RULES) {
+        const sameSegHit = block.segments.some((seg) => rule.a.test(seg.text) && rule.b.test(seg.text))
+        const uncondA = block.segments.some((seg) => seg.unconditional && rule.a.test(seg.text))
+        const uncondB = block.segments.some((seg) => seg.unconditional && rule.b.test(seg.text))
+        const anyA = block.segments.some((seg) => rule.a.test(seg.text))
+        const anyB = block.segments.some((seg) => rule.b.test(seg.text))
+        if (sameSegHit || (uncondA && anyB) || (uncondB && anyA)) {
+          record({
+            file: rel,
+            line,
+            rule: rule.name,
+            hint: rule.hint,
+            snippet: lines[line - 1].trim().slice(0, 96),
+          })
+        }
+      }
+    }
   }
 }
 

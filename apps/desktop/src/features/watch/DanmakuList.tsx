@@ -2,12 +2,14 @@ import { useMemo, useState } from 'react'
 import { VirtualList } from '../../shared/ui/VirtualList'
 import { formatTime } from '../../shared/lib/format'
 import { Icon } from '../../shared/ui/Icon'
-import type { DanmakuItem } from '../player/DanmakuField'
+import { isReadableDanmakuColor, type DanmakuItem } from '../player/DanmakuField'
+import { useThemePreference } from '../../shared/lib/theme'
 
 const ROW_HEIGHT = 30
 
 export function DanmakuList({ items, onSeek }: { items: DanmakuItem[]; onSeek: (ms: number) => void }) {
   const [open, setOpen] = useState(false)
+  const darkSurface = useThemePreference((s) => s.resolved === 'dark')
   const sorted = useMemo(() => open ? [...items].sort((a, b) => a.at - b.at) : [], [items, open])
   if (items.length === 0) return null
 
@@ -36,7 +38,7 @@ export function DanmakuList({ items, onSeek }: { items: DanmakuItem[]; onSeek: (
             renderRow={(item) => (
               <button type="button" onClick={() => onSeek(item.at)} title={item.text} className="watch-dm-row">
                 <span className="num text-[var(--text-3)]">{formatTime(item.at)}</span>
-                <span className="truncate" style={isPale(item.color) ? undefined : { color: item.color }}>
+                <span className="truncate" style={isReadableDanmakuColor(item.color, darkSurface) ? { color: item.color } : undefined}>
                   {item.text}
                 </span>
               </button>
@@ -46,14 +48,4 @@ export function DanmakuList({ items, onSeek }: { items: DanmakuItem[]; onSeek: (
       )}
     </section>
   )
-}
-
-/** 判断一条弹幕的颜色在白底上会不会读不出来。阈值取 0.86，纯白和淡黄都会落到这一侧。 */
-function isPale(hex: string): boolean {
-  const nudge = hex.replace('#', '')
-  if (nudge.length !== 6) return true
-  const r = parseInt(nudge.slice(0, 2), 16) / 255
-  const g = parseInt(nudge.slice(2, 4), 16) / 255
-  const b = parseInt(nudge.slice(4, 6), 16) / 255
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.86
 }

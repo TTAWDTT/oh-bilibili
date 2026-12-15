@@ -164,9 +164,9 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
           </span>
         </button>
         {!selecting && <div className="flex gap-0.5 opacity-100 sm:opacity-0 sm:group-hover/post:opacity-100 sm:group-focus-within/post:opacity-100">
-          {!read.has(item.bvid) && <button type="button" aria-label="标为已看" title="标为已看" className="p-1.5" onClick={() => markRead([item])}><Icon name="check" size={16} /></button>}
-          <button type="button" aria-label="稍后再看" title="稍后再看" className="p-1.5" disabled={busy} onClick={() => void addPicked('later', [item])}><Icon name="clock" size={16} /></button>
-          <button type="button" aria-label="加入听视频队列" title="加入听视频队列" className="p-1.5" disabled={busy} onClick={() => void addPicked('queue', [item])}><Icon name="queue" size={16} /></button>
+          {!read.has(item.bvid) && <button type="button" aria-label="标为已看" title="标为已看" className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]" onClick={() => markRead([item])}><Icon name="check" size={16} /></button>}
+          <button type="button" aria-label="稍后再看" title="稍后再看" className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]" disabled={busy} onClick={() => void addPicked('later', [item])}><Icon name="clock" size={16} /></button>
+          <button type="button" aria-label="加入听视频队列" title="加入听视频队列" className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]" disabled={busy} onClick={() => void addPicked('queue', [item])}><Icon name="queue" size={16} /></button>
         </div>}
       </div>)}
     </section>)}

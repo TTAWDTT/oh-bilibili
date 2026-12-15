@@ -250,7 +250,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     <div
       ref={scrollRef}
       id="scroll-main"
-      className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
+      className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
       onScroll={(event) => {
         memory.top = event.currentTarget.scrollTop
       }}

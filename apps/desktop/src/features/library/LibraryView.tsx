@@ -26,7 +26,7 @@ export function LibraryView() {
       {error && !!playlists?.length && <PageError inline error={error} title="歌单列表没取到" retry={load} />}
       <div
         id="scroll-main"
-        className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
+        className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
       >
         <PageTitle
           action={

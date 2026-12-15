@@ -4,7 +4,8 @@ import { readPlayhead } from '../../shared/lib/playhead'
 import { usePlayerStore } from './playerStore'
 import { useDanmakuSettings } from './danmakuSettings'
 import { danmakuPartKey, useSentDanmaku } from './sentDanmaku'
-import { DanmakuField, toDanmakuItems } from './DanmakuField'
+import { DanmakuField, isReadableDanmakuColor, toDanmakuItems } from './DanmakuField'
+import { useThemePreference } from '../../shared/lib/theme'
 import type { PageRef } from '../../shared/lib/contract'
 import type { DanmakuItem } from './DanmakuField'
 import { filterDanmaku } from './danmakuFilter'
@@ -21,6 +22,7 @@ export function useStageDanmaku(trackKey: string | undefined, page: PageRef | nu
   const enabled = useDanmakuSettings((s) => s.enabled)
   const blockWords = useDanmakuSettings((s) => s.blockWords)
   const blockTypes = useDanmakuSettings((s) => s.blockTypes)
+  const darkSurface = useThemePreference((s) => s.resolved === 'dark')
   const cid = page?.cid
   const key = trackKey ? danmakuPartKey(trackKey, page?.no) : ''
   const sent = useSentDanmaku((s) => s.byTrack[key] ?? EMPTY)
@@ -42,8 +44,12 @@ export function useStageDanmaku(trackKey: string | undefined, page: PageRef | nu
   return useMemo(() => {
     if (!enabled || !trackKey) return EMPTY
     const all = withLocalEchoes(items, sent.map((s) => ({ ...s, mode: 1, own: true })))
-    return filterDanmaku(all, blockWords, blockTypes)
-  }, [enabled, trackKey, items, sent, blockWords, blockTypes])
+    return filterDanmaku(all, blockWords, blockTypes).map((item) =>
+      item.color.startsWith('#') && !isReadableDanmakuColor(item.color, darkSurface)
+        ? { ...item, color: 'var(--text-1)' }
+        : item,
+    )
+  }, [enabled, trackKey, items, sent, blockWords, blockTypes, darkSurface])
 }
 
 export function DanmakuLayer({ items }: { items: DanmakuItem[] }) {

@@ -67,8 +67,8 @@ function AuthorMarks({ user }: { user: Followed }) {
       {user.official != null ? (
         <span
           title={user.official === 1 ? '机构认证' : '个人认证'}
-          className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-white"
-          style={{ background: user.official === 1 ? 'var(--accent)' : '#ffb027' }}
+          className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+          style={{ background: user.official === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
         >
           <Icon name="check" size={9} />
         </span>
@@ -237,7 +237,7 @@ export function FollowingView() {
       <EmptyState
         icon="user" mascot="peek"
         title="还没有关注任何人"
-        detail="在观看页点 UP 主名字进主页，那里可以关注。"
+        detail="进入任意 UP 主主页即可关注。"
         action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }}
       />
     )
@@ -341,7 +341,7 @@ export function FollowingView() {
         if (selectedMid != null && !wide) followingMemory.detailTop = box.scrollTop
         else followingMemory.listTop = box.scrollTop
       }}
-      className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
+      className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
     >
       <PageTitle
         extra={index.total > 0 ? formatCount(index.total) : undefined}
@@ -409,7 +409,7 @@ export function FollowingView() {
                 }`}
               >
                 {item.label}
-                <span className={`num ml-1 text-[11px] ${active ? 'text-white' : 'text-[var(--text-3)]'}`}>
+                <span className={`num ml-1 text-[11px] ${active ? 'opacity-85' : 'text-[var(--text-3)]'}`}>
                   {formatCount(counts[item.key])}
                   {partial ? '+' : ''}
                 </span>

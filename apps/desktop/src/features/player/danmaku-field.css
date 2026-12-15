@@ -12,6 +12,13 @@
     0 2px 3px rgb(0 0 0 / 55%);
 }
 
+:root:not([data-theme="dark"]) :is(.stage-danmaku, [data-danmaku-fullscreen]) :is(.danmaku, .danmaku-pinned) {
+  text-shadow:
+    -1px 0 rgb(255 255 255 / 88%), 1px 0 rgb(255 255 255 / 88%),
+    0 -1px rgb(255 255 255 / 88%), 0 1px rgb(255 255 255 / 88%),
+    0 1px 2px rgb(0 0 0 / 16%);
+}
+
 .video-danmaku .danmaku-pinned {
   max-width: calc(100% - 12px);
   overflow: hidden;

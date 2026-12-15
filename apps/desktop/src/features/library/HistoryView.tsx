@@ -267,7 +267,7 @@ export function HistoryView() {
           mascot="heart"
           icon="clock"
           title="还没有播放记录"
-          detail="播过的歌会自动出现在这里，下次一定。"
+          detail="播过的视频和歌曲会自动记在这里。"
           action={null}
         />
       </div>
@@ -288,7 +288,7 @@ export function HistoryView() {
         // 焦点停在「加载更早记录」这类控件上时，保留上一行的锚点。
         if (key) historyMemory.focusKey = key
       }}
-      className="bili-canvas min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
+      className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
     >
       <div className="mb-4 flex items-center justify-between">
         <PageTitle>{PERSONAL_NAV.history.label}</PageTitle>

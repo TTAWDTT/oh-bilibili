@@ -128,7 +128,7 @@ export function LiveView() {
       ref={boxRef}
       id="scroll-main"
       onScroll={more}
-      className="bili-canvas min-h-0 flex-1 overflow-y-auto pb-10"
+      className="min-h-0 flex-1 overflow-y-auto pb-10"
     >
       <nav className="mb-4 bg-[var(--panel)] px-4 py-4 md:px-8">
         <div className="flex items-center justify-between gap-3">

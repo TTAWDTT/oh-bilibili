@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { DanmakuItem } from './DanmakuField'
+import { isReadableDanmakuColor, type DanmakuItem } from './DanmakuField'
 import { formatTime } from '../../shared/lib/format'
 import './danmaku-beats.css'
 
@@ -252,7 +252,7 @@ export function DanmakuBeats({
               <span
                 key={`${line.text}-${i}`}
                 className="truncate text-[12px] leading-5"
-                style={{ color: line.color }}
+                style={isReadableDanmakuColor(line.color, true) ? { color: line.color } : undefined}
               >
                 {line.text}
               </span>

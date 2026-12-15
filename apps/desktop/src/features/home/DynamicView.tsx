@@ -291,7 +291,7 @@ function DynamicLive({ item, onOpen }: { item: ipc.DynamicItem; onOpen: OpenDyna
         </span>
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="line-clamp-2 text-[14px] leading-[21px] text-[var(--text-1)] transition-colors group-hover/live:text-[var(--accent-strong-hover)]">
+        <span className="line-clamp-2 text-work-name text-[var(--text-1)] transition-colors group-hover/live:text-[var(--accent-strong-hover)]">
           {item.title}
         </span>
         <span className="mt-1 truncate text-[12px] text-[var(--text-2)]">{item.live_area}</span>
@@ -554,7 +554,8 @@ function DynamicCard({
             {item.official != null ? (
               <span
                 title={item.official === 1 ? '机构认证' : '个人认证'}
-                className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full bg-[var(--accent-fill)] text-[var(--accent-on-fill)]"
+                className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+                style={{ backgroundColor: item.official === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
               >
                 <Icon name="check" size={9} />
               </span>
@@ -595,7 +596,7 @@ function DynamicCard({
         )}
         {item.attachment && <Attachment card={item.attachment} />}
       </div>
-      <footer className="mt-3 sm:ml-[60px] flex items-center gap-6 text-[12px] leading-[16px] text-[var(--text-3)]">
+      <footer className="num mt-3 sm:ml-[60px] flex items-center gap-6 text-[12px] leading-[16px] text-[var(--text-3)]">
         <span className="flex items-center gap-1.5" title={`转发 ${formatCount(item.forwards)}`}>
           <Icon name="share" size={15} />
           {formatCount(item.forwards)}
@@ -998,7 +999,7 @@ function DynamicFeed({ account }: { account: number | null }) {
           navigate({ kind: 'author', name: user.name, mid: user.mid })
         }}
       />
-      <div className={`${FEED} pt-4 xl:grid xl:max-w-[980px] xl:grid-cols-[minmax(0,1fr)_200px] xl:items-start xl:gap-6`}>
+      <div className={`${FEED} pt-4 xl:grid xl:max-w-[980px] xl:grid-cols-[minmax(0,1fr)_200px] xl:items-start xl:gap-6 xl:px-8`}>
         <div className="flex min-w-0 flex-col gap-3">
         {tab !== 'inbox' && loaded && items.length === 0 ? (
           <EmptyState icon="biliTv" mascot="peek" title="关注的人还没有新动态" action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }} />
