@@ -206,6 +206,11 @@ impl Source {
         (Self::with_client(client), origin)
     }
 
+    #[cfg(feature = "test-fixtures")]
+    pub fn unreachable_fixture() -> Self {
+        Self::with_client(client::Client::unreachable_client())
+    }
+
     pub fn is_logged_in(&self) -> bool {
         self.client.is_logged_in()
     }

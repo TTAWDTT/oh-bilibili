@@ -133,8 +133,12 @@ pub struct Client {
 
 impl Client {
     pub fn new() -> Result<Client, BiliError> {
+        Self::build(false, None)
+    }
+
+    fn build(no_proxy: bool, fixed_proxy: Option<&str>) -> Result<Client, BiliError> {
         let redirects = reqwest::redirect::Policy::default();
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .user_agent(UA)
             .timeout(Duration::from_secs(20))
             // DNS 被断网/坏解析器拖住时，20 秒的整请求超时到不了；连接阶段单独兜底，
@@ -151,7 +155,16 @@ impl Client {
                     return attempt.stop();
                 }
                 redirects.redirect(attempt)
-            }))
+            }));
+        if no_proxy {
+            builder = builder.no_proxy();
+        }
+        if let Some(proxy_url) = fixed_proxy {
+            let proxy = reqwest::Proxy::all(proxy_url)
+                .map_err(|e| BiliError::Network(e.to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+        let http = builder
             .build()
             .map_err(|e| BiliError::Network(e.to_string()))?;
         Ok(Client {
@@ -775,6 +788,13 @@ impl Client {
         let mut guard = self.cooldown.lock().await;
         *guard = Some(Instant::now() + dur);
     }
+    #[cfg(feature = "test-fixtures")]
+    pub(crate) fn unreachable_client() -> Client {
+        // 即使某些接口直接拼了远端域名而不是走 self.endpoint，也会被本机不可达代理立刻拦截。
+        let mut client = Client::build(true, Some("http://127.0.0.1:1")).unwrap();
+        client.test_origin = Some("http://127.0.0.1:1".into());
+        client
+    }
 }
 
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -791,7 +811,7 @@ pub(crate) mod http_tests {
         mut respond: impl FnMut(&str, &str, &str) -> (u16, Vec<&'static str>, String) + Send + 'static,
     ) -> Client {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut client = Client::new().unwrap();
+        let mut client = Client::build(true, None).unwrap();
         client.test_origin = Some(format!("http://{}", listener.local_addr().unwrap()));
         tokio::spawn(async move {
             loop {

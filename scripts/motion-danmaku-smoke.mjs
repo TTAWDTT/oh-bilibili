@@ -98,7 +98,7 @@ try {
       if (event.propertyName === 'opacity') window.coverFade.add(event.target)
     }, true);
   ` })
-  await navigate()
+  await navigate('?realCovers=1')
   await check('未收到图片时封面等待淡入', `${cover} && !${cover}.complete && getComputedStyle(${cover}).opacity === '0'`)
   releaseImages()
   await check('封面触发 150ms 淡入，加载后可见', `${cover}.naturalWidth > 0 && window.coverFade?.has(${cover}) &&

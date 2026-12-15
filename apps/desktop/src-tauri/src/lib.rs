@@ -1659,6 +1659,14 @@ struct ProfileLock {
     _file: std::fs::File,
 }
 
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // 显式释放 flock：并发子进程刚 fork/posix_spawn 时可能短暂复制了 fd 引用，
+        // 只靠 File::drop 关句柄未必立刻放锁。
+        let _ = fs2::FileExt::unlock(&self._file);
+    }
+}
+
 fn lock_profile(dir: &std::path::Path) -> std::io::Result<ProfileLock> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -1945,17 +1953,77 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{lock_profile, screenshot_stem};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    struct TempProfileDir(std::path::PathBuf);
+
+    impl TempProfileDir {
+        fn new(tag: &str) -> std::io::Result<Self> {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "oh-bilibili-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+
+    impl Drop for TempProfileDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn 同一个资料目录只能打开一个实例() -> std::io::Result<()> {
-        let dir = std::env::temp_dir().join(format!("oh-bilibili-profile-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let lock = lock_profile(&dir)?;
-        let second = lock_profile(&dir);
+        let dir = TempProfileDir::new("profile-lock")?;
+        let lock = lock_profile(&dir.0)?;
+        let second = lock_profile(&dir.0);
         assert!(matches!(second, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
         drop(lock);
-        drop(lock_profile(&dir)?);
-        std::fs::remove_dir_all(dir)?;
+        drop(lock_profile(&dir.0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn 同一个资料目录解锁时不受并发子进程影响() -> std::io::Result<()> {
+        struct SpawnerGuard {
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for SpawnerGuard {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+
+        let dir = TempProfileDir::new("profile-lock-spawn")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let _spawner = SpawnerGuard {
+            stop,
+            handle: Some(std::thread::spawn(move || {
+                while !worker_stop.load(Ordering::Relaxed) {
+                    #[cfg(windows)]
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "exit", "0"])
+                        .status();
+                    #[cfg(not(windows))]
+                    let _ = std::process::Command::new("true").status();
+                }
+            })),
+        };
+        for _ in 0..50 {
+            let lock = lock_profile(&dir.0)?;
+            drop(lock);
+        }
         Ok(())
     }
 

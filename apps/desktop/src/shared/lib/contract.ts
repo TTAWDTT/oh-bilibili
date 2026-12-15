@@ -185,6 +185,7 @@ export type SeasonView = {
 }
 
 export type SeasonEpisodeView = {
+  published_at?: number | null
   /** 视频的 key（bvid）。 */
   key: string
   title: string

@@ -1,8 +1,7 @@
 import type { DownloadView, QrStatus, Track, WatchContinuation, WatchProgress, WireError } from './contract'
 import type { HistoryEntry, LocalSearchCatalog, SearchGroup } from './ipc'
 import { DISCOVERY_REGIONS } from './discoveryRegions'
-import { CATALOG, avatarArt, buildLyrics, findTrack, registerTrack } from './mockCatalog'
-import { REAL_COVERS } from './realCovers'
+import { CATALOG, avatarArt, buildLyrics, findTrack, registerTrack, trackByTitle } from './mockCatalog'
 import { bool, num, sleep, str } from './mockArgs'
 import { emit, ensureClock, fail, playlistOf, previewPages, saveMockWatchProgress, setDuration, snapshot, state, trackOf } from './mockEngine'
 import { playerCommand } from './mockPlayer'
@@ -1472,7 +1471,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
           pictures:
             i === 0
               ? ['七里香', '晴天', '起风了', '江南']
-                  .map((name) => REAL_COVERS[name])
+                  .map((name) => trackByTitle(name)?.cover)
                   .filter((src): src is string => Boolean(src))
               : [],
           level: seed.level,

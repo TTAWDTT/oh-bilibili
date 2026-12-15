@@ -26,10 +26,11 @@ case ":$PATH:" in
 esac
 
 # 直接看 cargo 的退出码：解析输出容易漏（"0 failed" 里也有 failed）
-step "Rust 测试" cargo test --workspace --quiet
+step "Rust 测试" cargo test --workspace --locked --quiet
 step "TypeScript 类型" npm run typecheck --silent
-step "浅色主题一致性" node scripts/ui-audit.mjs
+step "主题与样式审计" node scripts/ui-audit.mjs
 step "IPC 命令注册" node scripts/ipc-audit.mjs
+step "前端单元测试" npm run test:unit --silent
 
 printf '\n'
 if [ "$fail" -eq 0 ]; then

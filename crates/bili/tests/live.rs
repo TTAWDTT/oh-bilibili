@@ -236,8 +236,6 @@ async fn 按播放量排序确实改变结果顺序() {
     println!("播放量首条播放量：{:?}", by_click.first().and_then(|t| t.views));
 
     assert!(!by_click.is_empty(), "按播放量排序应该有结果");
-    let dv = default.first().and_then(|t| t.views).unwrap_or(0);
-    let cv = by_click.first().and_then(|t| t.views).unwrap_or(0);
     let dv_list: Vec<u64> = default.iter().filter_map(|t| t.views).collect();
     let cv_list: Vec<u64> = by_click.iter().filter_map(|t| t.views).collect();
     let same_order = dv_list == cv_list;
@@ -917,7 +915,7 @@ async fn 有字幕的视频能取到台词() {
 /// 才退回第一 P——这条约定坏了，多 P 视频的每一集都会显示第一集的台词。
 #[tokio::test]
 #[ignore = "真实网络，需要 BILIMUSIC_LIVE_COOKIES"]
-async fn 字幕按传入的cid取而不是总拿第一P() {
+async fn 字幕按传入的cid取而不是总拿第一分集() {
     let source = source_with_live_cookies().await;
 
     let key = bilimusic_model::TrackKey::from_provider("BV1vs411n7TH");
@@ -943,7 +941,7 @@ async fn 字幕按传入的cid取而不是总拿第一P() {
 /// 后弹幕条数会跟着变，靠的就是这条。
 #[tokio::test]
 #[ignore = "真实网络，核对按 P 取弹幕"]
-async fn 弹幕按传入的cid取而不是总拿第一P() {
+async fn 弹幕按传入的cid取而不是总拿第一分集() {
     let source = Source::new().expect("Source");
     let key = bilimusic_model::TrackKey::from_provider("BV1vs411n7TH");
     let detail = source.detail(&key).await.expect("详情");
