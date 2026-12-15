@@ -24,6 +24,28 @@ struct Jobs {
     children: HashMap<u64, GroupChild>,
     active_by_key: HashMap<String, u64>,
     cancelled: HashSet<u64>,
+    killing: HashSet<u64>,
+}
+
+/// 在释放外层锁之后终止并回收被取消的子进程；
+/// 持有期间 `killing` 与 `active` 阻止 worker 提前删暂存目录，也阻止 `shutdown` 提前返回。
+pub struct CancelledChild<'a> {
+    jobs: &'a DownloadJobs,
+    job_id: u64,
+    child: Option<GroupChild>,
+}
+
+impl Drop for CancelledChild<'_> {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let mut state = super::engine::lock(&self.jobs.state);
+        state.killing.remove(&self.job_id);
+        state.active -= 1;
+        self.jobs.finished.notify_all();
+    }
 }
 
 struct Job<'a> {
@@ -45,45 +67,50 @@ impl Drop for Job<'_> {
 }
 
 impl DownloadJobs {
-    pub fn begin(&self, key: &str) -> u64 {
-        let superseded = {
-            let mut state = super::engine::lock(&self.state);
-            state.next_id += 1;
-            let id = state.next_id;
-            let prev_child = state.active_by_key.insert(key.to_string(), id).and_then(|prev| {
-                state.cancelled.insert(prev);
-                self.finished.notify_all();
-                state.children.remove(&prev)
-            });
-            (id, prev_child)
-        };
-        if let Some(mut child) = superseded.1 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        superseded.0
+    pub fn begin(&self, key: &str) -> (u64, Option<CancelledChild<'_>>) {
+        let mut state = super::engine::lock(&self.state);
+        state.next_id += 1;
+        let id = state.next_id;
+        let superseded = state.active_by_key.insert(key.to_string(), id).and_then(|prev| {
+            state.cancelled.insert(prev);
+            self.finished.notify_all();
+            let child = state.children.remove(&prev)?;
+            state.killing.insert(prev);
+            state.active += 1;
+            Some(CancelledChild {
+                jobs: self,
+                job_id: prev,
+                child: Some(child),
+            })
+        });
+        (id, superseded)
     }
 
-    /// 标记取消并取出子进程句柄（非阻塞），调用方在释放外层锁后再终止并回收子进程。
-    pub fn cancel_key_detached(&self, key: &str) -> Option<Option<GroupChild>> {
+    /// 标记取消并取出子进程句柄（非阻塞），调用方在释放外层锁后 drop 返回值完成终止与回收。
+    pub fn cancel_key_detached(&self, key: &str) -> Option<CancelledChild<'_>> {
         let mut state = super::engine::lock(&self.state);
         let job_id = state.active_by_key.remove(key)?;
         state.cancelled.insert(job_id);
-        let child = state.children.remove(&job_id);
         self.finished.notify_all();
-        Some(child)
+        let child = state.children.remove(&job_id)?;
+        state.killing.insert(job_id);
+        state.active += 1;
+        Some(CancelledChild {
+            jobs: self,
+            job_id,
+            child: Some(child),
+        })
     }
 
     #[cfg(test)]
     pub fn cancel_key(&self, key: &str) -> bool {
-        let Some(child) = self.cancel_key_detached(key) else {
-            return false;
+        let existed = {
+            let state = super::engine::lock(&self.state);
+            state.active_by_key.contains_key(key)
         };
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        true
+        let guard = self.cancel_key_detached(key);
+        drop(guard);
+        existed
     }
 
     pub fn is_cancelled(&self, job_id: u64) -> bool {
@@ -142,14 +169,25 @@ impl DownloadJobs {
 
         loop {
             if state.closing || state.cancelled.contains(&job_id) {
-                if let Some(mut child) = state.children.remove(&job_id) {
+                let owned = state.children.remove(&job_id);
+                let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
+                if let Some(mut child) = owned {
+                    drop(state);
                     let _ = child.kill();
                     let _ = child.wait();
+                } else {
+                    // 子进程已交给 CancelledChild 在锁外终止：等它真正退出后再返回，
+                    // 避免外层 worker 提前删除暂存目录或让 shutdown 提前放行。
+                    while state.killing.contains(&job_id) {
+                        state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
+                    }
                 }
-                let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
                 return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
             }
             let Some(child) = state.children.get_mut(&job_id) else {
+                while state.killing.contains(&job_id) {
+                    state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
+                }
                 let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
                 return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
             };
@@ -163,9 +201,10 @@ impl DownloadJobs {
                     return Ok(status);
                 }
                 Err(error) => {
+                    let mut child = state.children.remove(&job_id).unwrap();
+                    drop(state);
                     let _ = child.kill();
                     let _ = child.wait();
-                    state.children.remove(&job_id);
                     return Err(error);
                 }
             }
@@ -313,7 +352,7 @@ mod helper_tests {
             "printf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '%s\\n' '\"晴天 [BV1xx411c7mD].m4a\"'",
         );
         let jobs = DownloadJobs::default();
-        let job_id = jobs.begin("BV1xx411c7mD");
+        let (job_id, _) = jobs.begin("BV1xx411c7mD");
         let path = audio(&jobs, job_id, &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap();
         assert_eq!(
             path.file_name().and_then(|n| n.to_str()),
@@ -331,7 +370,7 @@ mod helper_tests {
             "printf '%s\\n' \"$@\" > args.txt\nprintf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '%s\\n' '\"晴天 [BV1xx411c7mD].m4a\"'",
         );
         let jobs = DownloadJobs::default();
-        let job_id = jobs.begin("BV1xx411c7mD");
+        let (job_id, _) = jobs.begin("BV1xx411c7mD");
         let _ = audio(&jobs, job_id, &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap();
         let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
         assert!(
@@ -346,7 +385,7 @@ mod helper_tests {
         let dir = temp_dir("fail");
         let helper = fake_helper(&dir, "echo 'HTTP 403' >&2\nexit 1");
         let jobs = DownloadJobs::default();
-        let job_id = jobs.begin("BV1xx411c7mD");
+        let (job_id, _) = jobs.begin("BV1xx411c7mD");
         let err = audio(&jobs, job_id, &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("HTTP 403"), "失败原因要可读：{message}");
@@ -358,7 +397,7 @@ mod helper_tests {
         let dir = temp_dir("cancel");
         let helper = fake_helper(&dir, "printf 'partial' > started.part\nsleep 30");
         let jobs = std::sync::Arc::new(DownloadJobs::default());
-        let job_id = jobs.begin("BV1CANCEL01");
+        let (job_id, _) = jobs.begin("BV1CANCEL01");
         let jobs_bg = jobs.clone();
         let dir_bg = dir.clone();
         let helper_bg = helper.clone();

@@ -25,6 +25,10 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState(name)
   const [deleting, setDeleting] = useState(false)
+  const playlists = useLibraryStore((state) => state.playlists)
+  const live = playlists?.find((item) => item.id === id)
+  const missing = playlists !== null && !live
+  const displayName = live?.name ?? name
   const revision = useLibraryStore((state) => state.revision)
   const renamePlaylist = useLibraryStore((state) => state.rename)
   const deletePlaylist = useLibraryStore((state) => state.remove)
@@ -38,10 +42,15 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const loadedId = useRef<number | null>(null)
 
   useEffect(() => {
-    setRenameText(name)
-  }, [name])
+    if (missing) replace({ kind: 'library' })
+  }, [missing, replace])
 
   useEffect(() => {
+    setRenameText(displayName)
+  }, [displayName])
+
+  useEffect(() => {
+    if (missing) return
     let cancelled = false
     if (loadedId.current !== id) {
       loadedId.current = id
@@ -55,13 +64,14 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
       })
       .catch((cause: unknown) => {
         if (cancelled) return
-        setTracks([])
         setError(toWireError(cause).message)
       })
     return () => {
       cancelled = true
     }
-  }, [id, revision, nonce])
+  }, [id, revision, nonce, missing])
+
+  if (missing) return null
 
   const submitRename = async (): Promise<void> => {
     const updated = await renamePlaylist(id, renameText)
@@ -108,11 +118,11 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
       >
         <div className="mb-5 flex shrink-0 items-start gap-4">
           <span className="w-20 shrink-0">
-            <PlaylistSleeve name={name} tracks={tracks ?? undefined} />
+            <PlaylistSleeve name={displayName} tracks={tracks ?? undefined} />
           </span>
           <div className="min-w-0 flex-1 pt-0.5">
             <h2 className="break-words text-[22px] font-semibold leading-[1.3] text-[var(--text-1)]">
-              {name}
+              {displayName}
             </h2>
             <p className="num mt-1 min-h-[18px] text-[12px] text-[var(--text-3)]">
               {tracks ? `${tracks.length} 首 · ${formatSpan(total)}` : null}
@@ -137,7 +147,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
               <button
                 type="button"
                 onClick={() => {
-                  setRenameText(name)
+                  setRenameText(displayName)
                   setRenaming(true)
                 }}
                 className="t press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
@@ -156,7 +166,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
           </div>
         </div>
         <div className={virtualized ? 'flex min-h-0 flex-1 flex-col' : 'flex min-h-0 flex-col'}>
-          {tracks === null ? <BiliLoader label="正在取歌单…" /> : null}
+          {tracks === null && !error ? <BiliLoader label="正在取歌单…" /> : null}
 
           {error ? (
             <div className="pt-6">
@@ -164,7 +174,13 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
                 icon="alert"
                 title={error}
                 detail="歌单读取失败了，稍后再试一次。"
-                action={{ label: '重试', onClick: () => setNonce((current) => current + 1) }}
+                action={{
+                  label: '重试',
+                  onClick: () => {
+                    setTracks(null)
+                    setNonce((current) => current + 1)
+                  },
+                }}
               />
             </div>
           ) : null}
@@ -181,7 +197,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
             </div>
           ) : null}
 
-          {tracks !== null && tracks.length > 0 ? (
+          {tracks !== null && !error && tracks.length > 0 ? (
             <TrackList
               tracks={tracks}
               activeKey={activeKey}
@@ -223,7 +239,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
 
       <Modal open={deleting} title="删除歌单？" description={null} onClose={() => setDeleting(false)} width="max-w-sm">
         <p className="text-[14px] leading-relaxed text-[var(--text-1)]">
-          将删除本地歌单《{name}》，不会删除本地已下载的音频文件。
+          将删除本地歌单《{displayName}》，不会删除本地已下载的音频文件。
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <button

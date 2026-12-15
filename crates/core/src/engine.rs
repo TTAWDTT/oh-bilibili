@@ -785,6 +785,76 @@ wait "$downloader"
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn 取消下载终止进程组清理暂存且保护已完成与重试路径() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let helper = root.join("yt-dlp");
+        fs::write(&helper, r#"#!/bin/sh
+printf incomplete > fragment.part
+/bin/sleep 30 &
+downloader=$!
+printf '%s\n%s\n' "$$" "$downloader" > "$(dirname "$0")/pids"
+wait "$downloader"
+"#).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let db = root.join("library.sqlite");
+        let engine = Engine::open(&db).unwrap();
+
+        // 1. 取消进行中的首次下载：终止子进程组、删掉记录、清理暂存目录
+        engine
+            .enqueue_download_with(&track("BV1CANCELRUN"), helper.clone(), root.to_path_buf(), "https://example.com".into())
+            .unwrap();
+        let pid_file = root.join("pids");
+        wait_for(|| fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
+        let pids = fs::read_to_string(&pid_file).unwrap();
+        let alive = |pid: &str| {
+            let ps = Command::new("ps").args(["-p", pid, "-o", "stat="]).output().unwrap();
+            ps.status.success() && !String::from_utf8_lossy(&ps.stdout).trim().starts_with('Z')
+        };
+        assert!(pids.lines().all(alive));
+
+        let after_cancel = engine.download_cancel("BV1CANCELRUN").unwrap();
+        assert!(after_cancel.is_empty(), "取消未完成下载后列表应移除该记录");
+        assert!(!pids.lines().any(alive), "取消后下载子进程组必须退出");
+        wait_for(|| fs::read_dir(root.join(".oh-bilibili-downloads")).is_ok_and(|mut it| it.next().is_none())).await;
+        assert!(engine.library.downloads().unwrap().is_empty());
+
+        // 2. 对已完成记录调用取消：不删文件也不删记录
+        let done_path = root.join("done.m4a");
+        fs::write(&done_path, audio_fixture()).unwrap();
+        let done_track = track("BV1DONEKEEP");
+        engine.library.save_download(&done_track, done_path.to_str(), "done", None).unwrap();
+        engine.restore_downloads_in(root);
+        let after_done = engine.download_cancel("BV1DONEKEEP").unwrap();
+        assert_eq!(after_done.len(), 1);
+        assert_eq!(after_done[0].state, "done");
+        assert!(done_path.is_file(), "已完成文件不能被取消操作删除");
+
+        // 3. 取消失败重试：保留原有 retry_path 并退回 failed，避免孤立坏文件阻塞后续重试
+        let broken = root.join("broken [BV1RETRYCANCEL].m4a");
+        fs::write(&broken, b"broken").unwrap();
+        let retry_track = track("BV1RETRYCANCEL");
+        engine.library.save_download(&retry_track, broken.to_str(), "failed", Some("旧错误")).unwrap();
+        engine.restore_downloads_in(root);
+        let _ = fs::remove_file(&pid_file);
+        engine
+            .enqueue_download_with(&retry_track, helper, root.to_path_buf(), "https://example.com".into())
+            .unwrap();
+        wait_for(|| fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
+        let after_retry_cancel = engine.download_cancel("BV1RETRYCANCEL").unwrap();
+        let restored = after_retry_cancel.iter().find(|d| d.key == "BV1RETRYCANCEL").expect("重试取消应保留失败记录");
+        assert_eq!(restored.state, "failed");
+        assert_eq!(restored.path.as_deref(), broken.to_str());
+        assert_eq!(restored.error.as_deref(), Some("下载已取消"));
+        engine.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn 重试下载生成新文件名后移除原来的坏文件() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
@@ -1887,6 +1957,10 @@ mod queue_restore_tests {
         let snap = reopened.snapshot();
         assert_eq!(snap.repeat, "one", "单曲循环应在重启后保留");
         assert!(snap.shuffle, "随机播放应在重启后保留");
+        reopened.queue_clear().unwrap();
+        assert!(reopened.snapshot().shuffle, "清空队列后随机偏好仍应保持");
+        reopened.queue_undo_clear().unwrap();
+        assert!(reopened.snapshot().shuffle, "撤销清空后随机状态仍应保持");
         reopened.shutdown();
     }
 
@@ -2431,6 +2505,7 @@ pub struct Engine {
     /// 必须换成用户正在看的那一 P，否则每一集放的都是 P1 的声音。
     page: Mutex<Option<(TrackKey, PageRef)>>,
     repeat: Mutex<String>,
+    shuffle_pref: Mutex<bool>,
     sleep: Mutex<Option<SleepTimer>>,
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
@@ -2523,6 +2598,7 @@ impl Engine {
             listen_bookmark: Mutex::new(None),
             page: Mutex::new(None),
             repeat: Mutex::new(initial_repeat.into()),
+            shuffle_pref: Mutex::new(initial_shuffle),
             sleep: Mutex::new(None),
             events,
             http: reqwest::Client::builder()
@@ -3894,6 +3970,9 @@ impl Engine {
         {
             let mut q = lock(&self.queue);
             q.replace_from_tracks(&tracks, start);
+            if *lock(&self.shuffle_pref) {
+                q.set_shuffle(true);
+            }
         }
         self.persist_queue();
         self.play_queue_track(&key, resume).await
@@ -3913,6 +3992,9 @@ impl Engine {
         {
             let mut queue = lock(&self.queue);
             queue.replace_from_tracks(&tracks, start);
+            if *lock(&self.shuffle_pref) {
+                queue.set_shuffle(true);
+            }
             queue.set_offline(true);
         }
         self.persist_queue();
@@ -4285,6 +4367,7 @@ impl Engine {
     }
 
     pub fn set_shuffle(&self, on: bool) -> PlayerSnapshot {
+        *lock(&self.shuffle_pref) = on;
         lock(&self.queue).set_shuffle(on);
         let _ = self.library.set_setting("player_shuffle", if on { "1" } else { "0" });
         self.snapshot()
@@ -4362,7 +4445,14 @@ impl Engine {
             normalize: profile.normalize,
             voice: profile.voice,
             repeat: lock(&self.repeat).clone(),
-            shuffle: lock(&self.queue).shuffle(),
+            shuffle: {
+                let q = lock(&self.queue);
+                if q.is_empty() {
+                    *lock(&self.shuffle_pref)
+                } else {
+                    q.shuffle()
+                }
+            },
             quality_kbps: quality,
             mode: *lock(&self.mode),
             sleep: *lock(&self.sleep),
@@ -5038,6 +5128,7 @@ impl Engine {
         let saved = lock(&self.queue).take_clear_snapshot();
         *lock(&self.cleared_queue) = saved;
         self.persist_queue();
+        self.emit_state();
         Ok(QueueView {
             items: Vec::new(),
             index: None,
@@ -5050,8 +5141,14 @@ impl Engine {
         let Some(saved) = saved else {
             return Err(WireError::input("queue", "没有可撤销的清空"));
         };
-        lock(&self.queue).restore_from_snapshot(saved);
+        {
+            let mut q = lock(&self.queue);
+            q.restore_from_snapshot(saved);
+            let pref = *lock(&self.shuffle_pref);
+            q.set_shuffle(pref);
+        }
         self.persist_queue();
+        self.emit_state();
         Ok(self.queue_view())
     }
 
@@ -5209,12 +5306,24 @@ impl Engine {
         Ok(self.library.history_positions(keys)?)
     }
 
+    fn map_playlist_error(err: bilimusic_store::StoreError) -> WireError {
+        match err {
+            bilimusic_store::StoreError::Invalid(message) => WireError::input("playlist", message),
+            other => WireError::from(other),
+        }
+    }
+
     pub fn playlists(&self) -> Result<Vec<bilimusic_store::Playlist>, WireError> {
         Ok(self.library.playlists()?)
     }
 
     pub fn create_playlist(&self, name: &str) -> Result<bilimusic_store::Playlist, WireError> {
-        Ok(self.library.create_playlist(name)?)
+        let playlist = self
+            .library
+            .create_playlist(name)
+            .map_err(Self::map_playlist_error)?;
+        self.emit(AppEvent::LibraryChanged);
+        Ok(playlist)
     }
 
     pub fn add_to_playlist(&self, playlist_id: i64, key: &TrackKey) -> Result<(), WireError> {
@@ -5234,7 +5343,10 @@ impl Engine {
     }
 
     pub fn rename_playlist(&self, playlist_id: i64, name: &str) -> Result<bilimusic_store::Playlist, WireError> {
-        let playlist = self.library.rename_playlist(playlist_id, name)?;
+        let playlist = self
+            .library
+            .rename_playlist(playlist_id, name)
+            .map_err(Self::map_playlist_error)?;
         self.emit(AppEvent::LibraryChanged);
         Ok(playlist)
     }
@@ -5268,7 +5380,9 @@ impl Engine {
                     .ok_or_else(|| WireError::input("before_key", "目标项不在这个歌单里"))
             })
             .transpose()?;
-        self.library.reorder_playlist(playlist_id, track_id, before_id)?;
+        self.library
+            .reorder_playlist(playlist_id, track_id, before_id)
+            .map_err(Self::map_playlist_error)?;
         self.emit(AppEvent::LibraryChanged);
         self.playlist_tracks(playlist_id)
     }
@@ -6144,10 +6258,10 @@ impl Engine {
         self.remove_download(key, false)
     }
 
-    /// 取消排队中或下载中的任务：中止子进程、清理临时目录并移除这条未完成记录。
-    /// 已完成的音频不受影响，避免误删本地文件。
+    /// 取消排队中或下载中的任务：先更新库状态再中止子进程、清理暂存目录。
+    /// 已完成的音频不受影响；如果是失败重试且旧文件仍在，退回 failed 保留 retry_path。
     pub fn download_cancel(&self, key: &str) -> Result<Vec<DownloadView>, WireError> {
-        let child = {
+        let cancelled = {
             let mut list = lock(&self.downloads);
             let active = list
                 .iter()
@@ -6157,15 +6271,29 @@ impl Engine {
                 drop(list);
                 return Ok(self.downloads());
             }
-            let child = self.download_jobs.cancel_key_detached(key).flatten();
-            self.library.delete_download(key)?;
-            list.retain(|d| d.key != key);
-            child
+            let retry_path = self
+                .library
+                .downloads()?
+                .into_iter()
+                .find(|record| record.key.as_opaque() == key)
+                .and_then(|record| record.path);
+            if let Some(path) = retry_path {
+                self.library
+                    .update_download(key, Some(&path), "failed", Some("下载已取消"))?;
+                if let Some(item) = list.iter_mut().find(|d| d.key == key) {
+                    item.state = "failed".into();
+                    item.progress = 0.0;
+                    item.path = Some(path);
+                    item.error = Some("下载已取消".into());
+                }
+            } else {
+                self.library.delete_download(key)?;
+                list.retain(|d| d.key != key);
+            }
+            self.download_jobs.cancel_key_detached(key)
         };
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(cancelled);
+        self.emit(AppEvent::DownloadsChanged);
         Ok(self.downloads())
     }
 
@@ -6196,12 +6324,15 @@ impl Engine {
                 }
             }
         }
-        self.library.delete_download(key)?;
-        {
+        let cancelled = {
             let mut list = lock(&self.downloads);
+            self.library.delete_download(key)?;
             list.retain(|d| d.key != key);
-        }
-        Ok(lock(&self.downloads).clone())
+            self.download_jobs.cancel_key_detached(key)
+        };
+        drop(cancelled);
+        self.emit(AppEvent::DownloadsChanged);
+        Ok(self.downloads())
     }
 
     /// 发一条弹幕，落在 `progress_ms` 这一刻。
@@ -6333,7 +6464,7 @@ impl Engine {
             path: None,
             error: None,
         };
-        let (retry_path, available, job_id) = {
+        let (retry_path, available, job_id, superseded) = {
             let mut list = lock(&self.downloads);
             let existing = list.iter().find(|d| d.key == view.key);
             if let Some(existing) = existing {
@@ -6351,9 +6482,10 @@ impl Engine {
             self.library.save_download(track, retry_path.as_deref(), "running", None)?;
             list.retain(|d| d.key != view.key);
             list.push(view.clone());
-            let job_id = self.download_jobs.begin(&view.key);
-            (retry_path, available, job_id)
+            let (job_id, superseded) = self.download_jobs.begin(&view.key);
+            (retry_path, available, job_id, superseded)
         };
+        drop(superseded);
         self.emit(AppEvent::Download { view: view.clone() });
 
         let engine = self.clone();

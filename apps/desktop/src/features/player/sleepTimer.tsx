@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import * as ipc from '../../shared/lib/ipc'
 import type { SleepTimer } from '../../shared/lib/contract'
 import { usePlayerStore } from './playerStore'
@@ -141,9 +142,12 @@ export function SleepTimerButton({ className = '' }: { className?: string }) {
           <span className="num text-[11px]">{formatSleepRemaining(remaining * 1000)}</span>
         ) : null}
       </button>
-      <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="睡眠定时" width={width}>
-        <SleepTimerMenu onPick={() => setAnchor(null)} />
-      </AnchoredPanel>
+      {createPortal(
+        <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="睡眠定时" width={width}>
+          <SleepTimerMenu onPick={() => setAnchor(null)} />
+        </AnchoredPanel>,
+        document.body,
+      )}
     </>
   )
 }

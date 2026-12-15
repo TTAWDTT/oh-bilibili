@@ -26,6 +26,8 @@ type TrackRowProps = {
   afterNextKey?: string | null | undefined
 }
 
+const PLAYLIST_DRAG_MIME = 'application/x-bilimusic-playlist-track'
+
 export function TrackRow({
   track,
   index,
@@ -40,7 +42,8 @@ export function TrackRow({
 }: TrackRowProps) {
   const navigate = useAppStore((state) => state.navigate)
   const [adding, setAdding] = useState(false)
-  const [edge, setEdge] = useState<'above' | 'below' | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [edge, setEdge] = useState<'before' | 'after' | null>(null)
   const reorderable = Boolean(onMove)
 
   const menuItems = [
@@ -56,34 +59,40 @@ export function TrackRow({
     <div
       aria-current={active ? 'true' : undefined}
       draggable={reorderable}
+      data-queue-dragging={dragging || undefined}
+      data-drop-edge={edge ?? undefined}
       onDragStart={reorderable ? (event) => {
-        event.dataTransfer.setData('text/plain', track.key)
+        event.dataTransfer.setData(PLAYLIST_DRAG_MIME, track.key)
         event.dataTransfer.effectAllowed = 'move'
+        setDragging(true)
       } : undefined}
       onDragOver={reorderable ? (event) => {
+        if (!event.dataTransfer.types.includes(PLAYLIST_DRAG_MIME) || dragging) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
         const rect = event.currentTarget.getBoundingClientRect()
-        setEdge(event.clientY < rect.top + rect.height / 2 ? 'above' : 'below')
+        setEdge(event.clientY < rect.top + rect.height / 2 ? 'before' : 'after')
       } : undefined}
-      onDragLeave={reorderable ? () => setEdge(null) : undefined}
-      onDragEnd={reorderable ? () => setEdge(null) : undefined}
+      onDragLeave={reorderable ? (event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+          setEdge(null)
+        }
+      } : undefined}
+      onDragEnd={reorderable ? () => {
+        setDragging(false)
+        setEdge(null)
+      } : undefined}
       onDrop={reorderable && onMove ? (event) => {
+        if (!event.dataTransfer.types.includes(PLAYLIST_DRAG_MIME)) return
         event.preventDefault()
-        const from = event.dataTransfer.getData('text/plain')
+        const from = event.dataTransfer.getData(PLAYLIST_DRAG_MIME)
         const rect = event.currentTarget.getBoundingClientRect()
         const before = event.clientY < rect.top + rect.height / 2 ? track.key : afterKey
         setEdge(null)
         if (from && from !== track.key && from !== before) onMove(from, before)
       } : undefined}
-      style={{
-        height: TRACK_ROW_HEIGHT,
-        borderTopColor: edge === 'above' ? 'var(--accent)' : undefined,
-        borderBottomColor: edge === 'below' ? 'var(--accent)' : undefined,
-      }}
-      className={`group flex items-center gap-2 border-b border-hairline px-4 ${
-        edge === 'above' ? 'border-t-2' : ''
-      } ${edge === 'below' ? 'border-b-2' : ''}`}
+      style={{ height: TRACK_ROW_HEIGHT }}
+      className="group flex items-center gap-2 border-b border-hairline px-4"
       data-row="track"
       data-track-key={track.key}
       onContextMenu={event => showContextMenu(event, menuItems)}

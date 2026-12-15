@@ -1905,15 +1905,18 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const beforeKey = typeof args.before_key === 'string' ? args.before_key : null
       const from = playlist.keys.indexOf(key)
       if (from < 0) throw fail('input', '要移动的项不在这个歌单里')
-      playlist.keys.splice(from, 1)
-      if (beforeKey === null) {
-        playlist.keys.push(key)
-      } else {
-        const to = playlist.keys.indexOf(beforeKey)
-        if (to < 0) throw fail('input', '目标项不在这个歌单里')
-        playlist.keys.splice(to, 0, key)
+      if (beforeKey !== null && !playlist.keys.includes(beforeKey)) {
+        throw fail('input', '目标项不在这个歌单里')
       }
-      emit({ type: 'library_changed' })
+      if (beforeKey !== key) {
+        playlist.keys.splice(from, 1)
+        if (beforeKey === null) {
+          playlist.keys.push(key)
+        } else {
+          playlist.keys.splice(playlist.keys.indexOf(beforeKey), 0, key)
+        }
+        emit({ type: 'library_changed' })
+      }
       return playlist.keys.flatMap((k) => {
         const track = findTrack(k)
         return track ? [track] : []
@@ -2039,6 +2042,7 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const existing = state.downloads.find((d) => d.key === key)
       if (existing && (existing.state === 'queued' || existing.state === 'running')) {
         state.downloads = state.downloads.filter((d) => d.key !== key)
+        emit({ type: 'downloads_changed' })
       }
       return state.downloads.map((item) => ({ ...item }))
     }

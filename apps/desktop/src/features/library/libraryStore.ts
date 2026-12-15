@@ -43,7 +43,6 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
       const playlist = await ipc.libraryCreate(trimmed)
       set((state) => ({
         playlists: state.playlists === null ? [playlist] : [...state.playlists, playlist],
-        revision: state.revision + 1,
       }))
       toastDone('歌单已创建', `《${playlist.name}》`)
       return playlist
@@ -62,7 +61,6 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
       const updated = await ipc.libraryRename(id, trimmed)
       set((state) => ({
         playlists: state.playlists?.map((item) => (item.id === id ? updated : item)) ?? null,
-        revision: state.revision + 1,
       }))
       toastDone('歌单已重命名', `《${updated.name}》`)
       return updated
@@ -76,7 +74,6 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
       await ipc.libraryDelete(id)
       set((state) => ({
         playlists: state.playlists?.filter((item) => item.id !== id) ?? null,
-        revision: state.revision + 1,
       }))
       toastDone('歌单已删除')
       return true
@@ -88,7 +85,6 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   add: async (playlist, key) => {
     try {
       await ipc.libraryAdd(playlist.id, key)
-      set((state) => ({ revision: state.revision + 1 }))
       toastDone('已加入歌单', `《${playlist.name}》`)
       return true
     } catch (cause) {
@@ -99,7 +95,6 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   removeTrack: async (playlistId, key) => {
     try {
       await ipc.libraryRemoveTrack(playlistId, key)
-      set((state) => ({ revision: state.revision + 1 }))
       toastDone('已从歌单移除')
       return true
     } catch (cause) {
@@ -109,9 +104,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   },
   reorderTrack: async (playlistId, key, beforeKey) => {
     try {
-      const tracks = await ipc.libraryReorder(playlistId, key, beforeKey)
-      set((state) => ({ revision: state.revision + 1 }))
-      return tracks
+      return await ipc.libraryReorder(playlistId, key, beforeKey)
     } catch (cause) {
       toastFailure('调整歌单顺序', cause)
       return null

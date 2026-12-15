@@ -14,7 +14,6 @@ export function AudioEffectsButton({ labeled = false }: { labeled?: boolean }) {
         aria-label="声音设置"
         aria-haspopup="dialog"
         aria-expanded={!!anchor}
-        aria-pressed={active}
         title="声音设置"
         onClick={(event) => setAnchor(anchor ? null : buttonAnchor(event.currentTarget, 176))}
         className={`t press flex h-8 shrink-0 items-center justify-center rounded-[4px] ${

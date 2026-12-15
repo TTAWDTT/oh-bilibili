@@ -137,10 +137,11 @@ export async function checkPageFlows(page, web, wait, check) {
   // 大歌单（>100 首）启用窗口化虚拟列表，DOM 仅挂载可视区附近行。
   await click('button[aria-label="退出舞台"]')
   await page.evaluate(`(async () => {
-    const [{ state }, { CATALOG, registerTrack }, { useAppStore }] = await Promise.all([
+    const [{ state }, { CATALOG, registerTrack }, { useAppStore }, { useLibraryStore }] = await Promise.all([
       import('/src/shared/lib/mockEngine.ts'),
       import('/src/shared/lib/mockCatalog.ts'),
       import('/src/app/appStore.ts'),
+      import('/src/features/library/libraryStore.ts'),
     ])
     const bigKeys = Array.from({ length: 120 }, (_, i) => {
       const base = CATALOG[i % CATALOG.length]
@@ -150,6 +151,7 @@ export async function checkPageFlows(page, web, wait, check) {
     })
     const bigId = 999
     state.playlists.push({ id: bigId, name: '百首长歌单', keys: bigKeys })
+    await useLibraryStore.getState().load()
     useAppStore.getState().navigate({ kind: 'playlist', id: bigId, name: '百首长歌单' })
   })()`)
   await wait(`document.querySelectorAll('[data-row="track"]').length > 0`)
@@ -160,23 +162,32 @@ export async function checkPageFlows(page, web, wait, check) {
   const renderedAfterScroll = await page.evaluate(`document.querySelectorAll('[data-row="track"]').length`)
   check('百首长歌单向下滚动后切换挂载后段曲目并保持窗口化', scrolledMounted && renderedAfterScroll > 0 && renderedAfterScroll < 60)
 
-  // 舞台倍速与睡眠定时入口 + 播放栏直达看视频
+  // 舞台倍速与睡眠定时入口 + 播放栏 1024px 不遮挡且直达看视频
   await click('button[aria-label="打开播放舞台"]')
   check('播放舞台包含倍速与睡眠定时入口', await wait(`!!document.querySelector('.stage button[aria-label^="播放倍速"]') && !!document.querySelector('.stage button[aria-label="睡眠定时"]')`))
   await click('button[aria-label="退出舞台"]')
   await wait(`!document.querySelector('.stage')`)
+  await page.viewport(1024, 780)
+  check('1024px 下播放栏「看视频」与中间控制区不重叠', await page.evaluate(`(() => {
+    const transport = document.querySelector('.listening-transport')?.getBoundingClientRect()
+    const watchBtn = document.querySelector('.listening-bar button[aria-label="看视频"]')?.getBoundingClientRect()
+    return !!transport && !!watchBtn && watchBtn.width > 0 && watchBtn.left >= transport.right - 1
+  })()`))
+  await page.viewport(1320, 780)
   await click('.listening-bar button[aria-label="看视频"]')
   check('底部播放栏「看视频」可直达观看页', await wait(`!!document.querySelector('[data-watch-player]')`))
 
   // 本地歌单完整操作：重命名、排序、移出曲目、删除歌单
   await page.evaluate(`(async () => {
-    const [{ state }, { CATALOG }, { useAppStore }] = await Promise.all([
+    const [{ state }, { CATALOG }, { useAppStore }, { useLibraryStore }] = await Promise.all([
       import('/src/shared/lib/mockEngine.ts'),
       import('/src/shared/lib/mockCatalog.ts'),
       import('/src/app/appStore.ts'),
+      import('/src/features/library/libraryStore.ts'),
     ])
     const editId = 998
     state.playlists.push({ id: editId, name: '待整理歌单', keys: [CATALOG[0].key, CATALOG[1].key] })
+    await useLibraryStore.getState().load()
     useAppStore.getState().navigate({ kind: 'playlist', id: editId, name: '待整理歌单' })
   })()`)
   await wait(`document.querySelectorAll('[data-row="track"]').length === 2`)
@@ -205,7 +216,7 @@ export async function checkPageFlows(page, web, wait, check) {
   await page.evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent.trim() === '删除歌单').click()`)
   check('删除歌单后返回曲库且该歌单不再出现', await wait(`document.querySelector('main .text-page-title')?.textContent.trim() === '曲库' && !document.querySelector('[data-playlist-name="整理后的歌单"]')`))
 
-  // 下载页：取消进行中下载 + 分 P 下载项打开对应视频页
+  // 下载页：取消进行中下载 + 分 P 下载项打开对应 P2 视频页
   await page.evaluate(`(async () => {
     const [{ useAppStore }, { useDownloadsStore }] = await Promise.all([
       import('/src/app/appStore.ts'),
@@ -213,22 +224,42 @@ export async function checkPageFlows(page, web, wait, check) {
     ])
     const { state } = await import('/src/shared/lib/mockEngine.ts')
     const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
-    state.downloads.push({
-      key: CATALOG[0].key + '_p2',
-      title: CATALOG[0].title + ' · P2',
-      cover: CATALOG[0].cover,
-      state: 'running',
-      progress: 0.35,
-      path: null,
-      error: null,
-    })
+    if (!state.downloads.some((item) => item.state === 'running' || item.state === 'queued')) {
+      state.downloads.push({
+        key: CATALOG[1].key,
+        title: CATALOG[1].title,
+        cover: CATALOG[1].cover,
+        state: 'running',
+        progress: 0.35,
+        path: null,
+        error: null,
+      })
+    }
+    const p2Key = CATALOG[0].key + '_p2'
+    if (!state.downloads.some((item) => item.key === p2Key)) {
+      state.downloads.push({
+        key: p2Key,
+        title: CATALOG[0].title + ' · P2',
+        cover: CATALOG[0].cover,
+        state: 'done',
+        progress: 1,
+        path: '/mock/part2.m4a',
+        error: null,
+      })
+    }
     await useDownloadsStore.getState().load()
     useAppStore.getState().navigate({ kind: 'downloads' })
   })()`)
   await wait(`!!document.querySelector('button[title="取消下载"]')`)
   await click('button[title="取消下载"]')
   check('下载页可取消进行中的任务并移除记录', await wait(`!document.querySelector('button[title="取消下载"]')`))
-  await wait(`!!document.querySelector('main button[title="看视频"]')`)
-  await click('main button[title="看视频"]')
-  check('已下载条目可直接打开视频观看页', await wait(`!!document.querySelector('[data-watch-player]')`))
+  await wait(`!!document.querySelector('main button[aria-label*="· P2"][title="看视频"]')`)
+  await click('main button[aria-label*="· P2"][title="看视频"]')
+  check('已下载的分 P 条目可直接打开对应分 P 观看页', await wait(`(() => {
+    if (!document.querySelector('[data-watch-player]')) return false
+    return import('/src/app/appStore.ts').then(({ useAppStore }) => {
+      const view = useAppStore.getState().view
+      return view.kind === 'watch' && view.page === 2
+    })
+  })()`))
 }

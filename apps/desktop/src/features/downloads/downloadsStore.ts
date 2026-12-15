@@ -55,12 +55,22 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     enqueue: (key) => start(key, '已加入下载队列'),
     retry: (key) => start(key, '已重新加入下载队列'),
     cancel: async (key) => {
+      if (get().pending.has(key)) return
+      const hadActive = get().items?.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running')) ?? false
+      set((state) => ({ pending: new Set(state.pending).add(key) }))
       try {
         const items = await ipc.downloadCancel(key)
         set({ items })
-        toastDone('已取消下载')
+        const stillActive = items.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running'))
+        if (hadActive && !stillActive) toastDone('已取消下载')
       } catch (cause) {
         toastFailure('取消下载', cause)
+      } finally {
+        set((state) => {
+          const pending = new Set(state.pending)
+          pending.delete(key)
+          return { pending }
+        })
       }
     },
     upsert: (view) => {

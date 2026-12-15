@@ -1454,11 +1454,14 @@ fn download_remove_record(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn download_cancel(
+async fn download_cancel(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<Vec<DownloadView>, WireError> {
-    engine.download_cancel(&key)
+    let engine = engine.inner().clone();
+    tokio::task::spawn_blocking(move || engine.download_cancel(&key))
+        .await
+        .map_err(|error| WireError::internal(format!("取消下载任务中断：{error}")))?
 }
 
 /// 删文件是单独的意图：界面只有在用户确认删除音频后才调用它。

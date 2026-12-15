@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AnchoredPanel, buttonAnchor, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { useAppStore } from '../../app/appStore'
 import { AddToPlaylistModal } from '../library/AddToPlaylist'
@@ -158,19 +159,22 @@ export function SpeedButton() {
       >
         {speed}x
       </button>
-      <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="播放倍速" width={116}>
-        {PLAYBACK_SPEEDS.map((rate) => (
-          <button key={rate} type="button" aria-pressed={rate === speed}
-            className="num flex w-full items-center justify-between px-3 py-1.5 text-[13px] hover:bg-[var(--hover)] aria-pressed:text-[var(--accent)]"
-            onClick={() => {
-              void setSpeed(rate)
-              setAnchor(null)
-              anchor?.trigger?.focus({ preventScroll: true })
-            }}>
-            {rate}x {rate === speed && <Icon name="check" size={14} />}
-          </button>
-        ))}
-      </AnchoredPanel>
+      {createPortal(
+        <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="播放倍速" width={116}>
+          {PLAYBACK_SPEEDS.map((rate) => (
+            <button key={rate} type="button" aria-pressed={rate === speed}
+              className="num flex w-full items-center justify-between px-3 py-1.5 text-[13px] hover:bg-[var(--hover)] aria-pressed:text-[var(--accent)]"
+              onClick={() => {
+                void setSpeed(rate)
+                setAnchor(null)
+                anchor?.trigger?.focus({ preventScroll: true })
+              }}>
+              {rate}x {rate === speed && <Icon name="check" size={14} />}
+            </button>
+          ))}
+        </AnchoredPanel>,
+        document.body,
+      )}
     </>
   )
 }
@@ -220,10 +224,10 @@ export function PlayerBar() {
               atMs: snapshot?.phase === 'ended' ? 0 : Math.round(readPlayhead()),
               audioPaused: snapshot?.phase === 'paused' || snapshot?.phase === 'stopped',
             })}
-            className="t press hidden h-8 shrink-0 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] lg:inline-flex"
+            className="t press hidden h-8 w-8 shrink-0 items-center justify-center gap-1 rounded-[4px] border border-[var(--line)] text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] lg:inline-flex xl:w-auto xl:px-2"
           >
             <Icon name="play" size={12} />
-            看视频
+            <span className="hidden xl:inline">看视频</span>
           </button>
         ) : null}
         <span className="hidden items-center gap-2 md:flex">
