@@ -1,8 +1,16 @@
-// 一次启动 Vite，依次跑完所有无头 Chrome 冒烟套件（watch-smoke 全部模块化子套件 + 独立冒烟脚本）。
+// 一次启动 Vite，依次跑完所有无头 Chrome 冒烟套件（watch-smoke 核心与全部模块化子套件 + 独立冒烟脚本）。
 // 支持按套件名过滤：node scripts/run-all-smokes.mjs browse-layout typography
 import { spawn } from 'node:child_process'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const DESKTOP_DIR = fileURLToPath(new URL('../apps/desktop', import.meta.url))
+const VITE_BIN = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url))
 
 const MODULAR_FLAGS = [
   '--watch-interactions-only',
@@ -62,6 +70,7 @@ const STANDALONE_SCRIPTS = [
 ]
 
 const SUITES = [
+  { name: 'watch-core', script: 'scripts/watch-smoke.mjs', args: [] },
   ...MODULAR_FLAGS.map((flag) => ({
     name: flag.replace(/^--/, ''),
     script: 'scripts/watch-smoke.mjs',
@@ -86,9 +95,17 @@ function freePort() {
   })
 }
 
+let vite = null
+let viteExited = null
+let viteStderr = ''
+let activeChild = null
+
 async function waitForWeb(url) {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
+    if (viteExited) {
+      throw new Error(`Vite 提前退出（${viteExited}）：${viteStderr.trim() || '无错误输出'}`)
+    }
     try {
       const res = await fetch(url)
       if (res.ok) return
@@ -104,6 +121,7 @@ function runSuite(suite, webUrl, cdpPort) {
   return new Promise((resolve) => {
     const started = Date.now()
     const child = spawn(process.execPath, [suite.script, ...suite.args], {
+      cwd: REPO_ROOT,
       env: {
         ...process.env,
         SMOKE_WEB: webUrl,
@@ -111,11 +129,29 @@ function runSuite(suite, webUrl, cdpPort) {
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    activeChild = child
     let output = ''
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      if (activeChild === child) activeChild = null
+      resolve(result)
+    }
     child.stdout.on('data', (chunk) => { output += chunk.toString() })
     child.stderr.on('data', (chunk) => { output += chunk.toString() })
-    child.on('exit', (code, signal) => {
-      resolve({
+    child.on('error', (error) => {
+      finish({
+        suite,
+        ok: false,
+        code: null,
+        signal: null,
+        ms: Date.now() - started,
+        output: `${output}\n${error.message}`.trim(),
+      })
+    })
+    child.on('close', (code, signal) => {
+      finish({
         suite,
         ok: code === 0 && !signal,
         code,
@@ -137,18 +173,23 @@ if (!selected.length) {
   process.exit(1)
 }
 
-let vite = null
 let webUrl = process.env.SMOKE_WEB
 if (!webUrl) {
   const webPort = await freePort()
   webUrl = `http://127.0.0.1:${webPort}/`
-  vite = spawn('npx', ['vite', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {
-    cwd: 'apps/desktop',
-    stdio: 'ignore',
+  vite = spawn(process.execPath, [VITE_BIN, '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {
+    cwd: DESKTOP_DIR,
+    stdio: ['ignore', 'ignore', 'pipe'],
   })
+  vite.stderr.on('data', (chunk) => { viteStderr += chunk.toString() })
+  vite.on('error', (error) => { viteExited = `error: ${error.message}` })
+  vite.on('exit', (code, signal) => { viteExited = `code=${code ?? signal}` })
 }
 
 const cleanup = () => {
+  if (activeChild && !activeChild.killed) {
+    activeChild.kill('SIGTERM')
+  }
   if (vite && !vite.killed) {
     vite.kill('SIGTERM')
   }
@@ -162,7 +203,18 @@ try {
   console.log(`准备运行 ${selected.length} 组冒烟（${webUrl}）`)
   for (const [index, suite] of selected.entries()) {
     const cdpPort = await freePort()
-    const result = await runSuite(suite, webUrl, cdpPort)
+    const profileDir =
+      suite.script === 'scripts/watch-smoke.mjs'
+        ? join(tmpdir(), `oh-bilibili-smoke-${cdpPort}`)
+        : null
+    let result
+    try {
+      result = await runSuite(suite, webUrl, cdpPort)
+    } finally {
+      if (profileDir) {
+        await rm(profileDir, { recursive: true, force: true }).catch(() => {})
+      }
+    }
     const secs = (result.ms / 1000).toFixed(1)
     if (result.ok) {
       console.log(`✓ [${index + 1}/${selected.length}] ${suite.name} (${secs}s)`)

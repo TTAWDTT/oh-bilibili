@@ -1991,25 +1991,39 @@ mod tests {
 
     #[test]
     fn 同一个资料目录解锁时不受并发子进程影响() -> std::io::Result<()> {
+        struct SpawnerGuard {
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for SpawnerGuard {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+
         let dir = TempProfileDir::new("profile-lock-spawn")?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
-        let spawner = std::thread::spawn(move || {
-            while !worker_stop.load(Ordering::Relaxed) {
-                #[cfg(windows)]
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "exit", "0"])
-                    .status();
-                #[cfg(not(windows))]
-                let _ = std::process::Command::new("true").status();
-            }
-        });
+        let _spawner = SpawnerGuard {
+            stop,
+            handle: Some(std::thread::spawn(move || {
+                while !worker_stop.load(Ordering::Relaxed) {
+                    #[cfg(windows)]
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "exit", "0"])
+                        .status();
+                    #[cfg(not(windows))]
+                    let _ = std::process::Command::new("true").status();
+                }
+            })),
+        };
         for _ in 0..50 {
             let lock = lock_profile(&dir.0)?;
             drop(lock);
         }
-        stop.store(true, Ordering::Relaxed);
-        let _ = spawner.join();
         Ok(())
     }
 

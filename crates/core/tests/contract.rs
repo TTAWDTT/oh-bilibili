@@ -3,7 +3,7 @@
 //! Rust 侧改了字段名而 TS 没跟上，编译器和类型检查都不会报错，只会在运行时静默变成
 //! undefined。这个测试把两边双向钉在一起：Rust 序列化出来的顶层键集与 TS 声明的键集完全一致。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bilimusic_bili::PageRef;
@@ -20,21 +20,16 @@ fn contract() -> String {
     std::fs::read_to_string(path).expect("读不到 contract.ts，测试要在 workspace 根跑")
 }
 
-/// 抽出 `export type TypeName = { ... }` 的顶层字段名，按花括号深度跳过嵌套对象类型与注释。
-fn ts_fields(ts: &str, type_name: &str) -> BTreeSet<String> {
-    let anchor = format!("export type {type_name} = {{");
-    let start = ts
-        .find(&anchor)
-        .unwrap_or_else(|| panic!("contract.ts 里找不到 {type_name}"));
-    let body_start = start + anchor.len();
-    let rest = &ts[body_start..];
+/// 剥离 `{ ... }` 对象字面量里的注释与嵌套花括号，返回仅含顶层成员文本以及闭合位置偏移。
+fn extract_object_body(rest_after_open_brace: &str, label: &str) -> (String, usize) {
     let mut depth = 1usize;
     let mut top_level = String::new();
-    let mut chars = rest.chars().peekable();
+    let mut chars = rest_after_open_brace.char_indices().peekable();
     let mut in_block_comment = false;
     let mut in_line_comment = false;
+    let mut quote: Option<char> = None;
 
-    while let Some(ch) = chars.next() {
+    while let Some((idx, ch)) = chars.next() {
         if in_line_comment {
             if ch == '\n' {
                 in_line_comment = false;
@@ -45,40 +40,67 @@ fn ts_fields(ts: &str, type_name: &str) -> BTreeSet<String> {
             continue;
         }
         if in_block_comment {
-            if ch == '*' && chars.peek() == Some(&'/') {
+            if ch == '*' && chars.peek().is_some_and(|(_, next)| *next == '/') {
                 chars.next();
                 in_block_comment = false;
             }
             continue;
         }
-        if ch == '/' && chars.peek() == Some(&'/') {
+        if let Some(q) = quote {
+            if ch == '\\' {
+                if depth == 1 {
+                    top_level.push(ch);
+                }
+                if let Some((_, escaped)) = chars.next() {
+                    if depth == 1 {
+                        top_level.push(escaped);
+                    }
+                }
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+            if depth == 1 {
+                top_level.push(ch);
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek().is_some_and(|(_, next)| *next == '/') {
             chars.next();
             in_line_comment = true;
             continue;
         }
-        if ch == '/' && chars.peek() == Some(&'*') {
+        if ch == '/' && chars.peek().is_some_and(|(_, next)| *next == '*') {
             chars.next();
             in_block_comment = true;
             continue;
         }
-        match ch {
-            '{' => {
-                depth += 1;
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            if depth == 1 {
+                top_level.push(ch);
             }
+            continue;
+        }
+        match ch {
+            '{' => depth += 1,
             '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    break;
+                    return (top_level, idx + ch.len_utf8());
                 }
             }
             _ if depth == 1 => top_level.push(ch),
             _ => {}
         }
     }
-    assert_eq!(depth, 0, "contract.ts 里 {type_name} 的类型声明没有闭合");
+    panic!("contract.ts 里 {label} 的对象类型声明没有闭合");
+}
 
+fn parse_top_level_fields(top_level: &str) -> BTreeSet<String> {
     let mut fields = BTreeSet::new();
-    for segment in top_level.split(['\n', ';']) {
+    for segment in top_level.split(['\n', ';', ',']) {
         let trimmed = segment.trim();
         let Some((left, _)) = trimmed.split_once(':') else {
             continue;
@@ -94,6 +116,58 @@ fn ts_fields(ts: &str, type_name: &str) -> BTreeSet<String> {
         }
     }
     fields
+}
+
+/// 抽出 `export type TypeName = { ... }` 的顶层字段名。
+fn ts_fields(ts: &str, type_name: &str) -> BTreeSet<String> {
+    let anchor = format!("export type {type_name} = {{");
+    let start = ts
+        .find(&anchor)
+        .unwrap_or_else(|| panic!("contract.ts 里找不到 {type_name}"));
+    let (body, _) = extract_object_body(&ts[start + anchor.len()..], type_name);
+    parse_top_level_fields(&body)
+}
+
+/// 解析 `export type AppEvent = ...` 联合里的每个对象分支：`tag -> 顶层字段名集合`。
+fn ts_app_event_variants(ts: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let anchor = "export type AppEvent =";
+    let start = ts
+        .find(anchor)
+        .expect("contract.ts 里找不到 export type AppEvent =");
+    let after = &ts[start + anchor.len()..];
+    let section = after
+        .find("\nexport ")
+        .map(|end| &after[..end])
+        .unwrap_or(after);
+
+    let mut out = BTreeMap::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = section[cursor..].find('{') {
+        let open_after = cursor + rel + 1;
+        let (body, consumed) = extract_object_body(&section[open_after..], "AppEvent 分支");
+        cursor = open_after + consumed;
+
+        let fields = parse_top_level_fields(&body);
+        let tag = body
+            .split(['\n', ';', ','])
+            .find_map(|segment| {
+                let (left, right) = segment.trim().split_once(':')?;
+                if left.trim() != "type" {
+                    return None;
+                }
+                let val = right.trim();
+                val.strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| val.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| panic!("AppEvent 分支缺少字面量 type 标签：{body:?}"));
+        assert!(
+            out.insert(tag.clone(), fields).is_none(),
+            "contract.ts 的 AppEvent 重复声明了分支 `{tag}`"
+        );
+    }
+    out
 }
 
 fn assert_exact_fields<T: serde::Serialize>(ts: &str, ts_name: &str, sample: &T) {
@@ -350,12 +424,9 @@ fn 核心视图字段两边双向完全一致() {
 }
 
 #[test]
-fn 全部事件类型标签与载荷字段_ts_联合里有() {
+fn 全部事件类型标签与载荷字段双向完全一致() {
     let ts = contract();
-    let app_event_section = ts
-        .split("export type AppEvent =")
-        .nth(1)
-        .expect("contract.ts 里找不到 AppEvent");
+    let ts_variants = ts_app_event_variants(&ts);
     let events = [
         AppEvent::State {
             snapshot: sample_snapshot(),
@@ -394,24 +465,58 @@ fn 全部事件类型标签与载荷字段_ts_联合里有() {
         AppEvent::DownloadsChanged,
         AppEvent::LibraryChanged,
     ];
-    assert_eq!(events.len(), 11, "新增 AppEvent 变体时同步补齐此处");
-    for event in events {
-        let value = serde_json::to_value(&event).expect("可序列化");
+
+    let mut rust_variants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for event in &events {
+        // 穷举匹配：Rust 新增 AppEvent 变体时此处编译报错，避免静默漏检。
+        let variant_name = match event {
+            AppEvent::State { .. } => "State",
+            AppEvent::Progress { .. } => "Progress",
+            AppEvent::NowPlaying { .. } => "NowPlaying",
+            AppEvent::Buffering { .. } => "Buffering",
+            AppEvent::WatchAudioRecovered { .. } => "WatchAudioRecovered",
+            AppEvent::Stopped => "Stopped",
+            AppEvent::AuthChanged { .. } => "AuthChanged",
+            AppEvent::Notice { .. } => "Notice",
+            AppEvent::Download { .. } => "Download",
+            AppEvent::DownloadsChanged => "DownloadsChanged",
+            AppEvent::LibraryChanged => "LibraryChanged",
+        };
+        let value = serde_json::to_value(event).expect("可序列化");
         let obj = value.as_object().expect("事件必须是对象");
-        let tag = obj["type"].as_str().expect("事件必须有 type 标签");
-        let marker = format!("type: '{tag}'");
-        let branch_start = app_event_section
-            .find(&marker)
-            .unwrap_or_else(|| panic!("Rust 发出事件 `{tag}`，但 contract.ts 的 AppEvent 联合里没有"));
-        let branch_tail = &app_event_section[branch_start..];
-        let branch_end = branch_tail.find('}').expect("事件分支闭合");
-        let branch = &branch_tail[..branch_end];
-        for key in obj.keys() {
-            assert!(
-                branch.contains(&format!("{key}:")) || branch.contains(&format!("{key}?:")),
-                "事件 `{tag}` 的字段 `{key}` 在 contract.ts 对应分支里缺失"
-            );
-        }
+        let tag = obj["type"].as_str().expect("事件必须有 type 标签").to_string();
+        let keys: BTreeSet<String> = obj.keys().cloned().collect();
+        assert!(
+            rust_variants.insert(tag.clone(), keys).is_none(),
+            "重复的 Rust 事件样例 {variant_name} ({tag})"
+        );
+    }
+
+    let rust_tags: BTreeSet<&String> = rust_variants.keys().collect();
+    let ts_tags: BTreeSet<&String> = ts_variants.keys().collect();
+    let missing_tags: Vec<&&String> = rust_tags.difference(&ts_tags).collect();
+    let extra_tags: Vec<&&String> = ts_tags.difference(&rust_tags).collect();
+    assert!(
+        missing_tags.is_empty(),
+        "Rust 发出事件但 contract.ts 的 AppEvent 联合里缺失：{missing_tags:?}"
+    );
+    assert!(
+        extra_tags.is_empty(),
+        "contract.ts 声明了 Rust 从不发的 AppEvent 变体：{extra_tags:?}"
+    );
+
+    for (tag, rust_keys) in &rust_variants {
+        let ts_keys = &ts_variants[tag];
+        let missing: Vec<&String> = rust_keys.difference(ts_keys).collect();
+        let extra: Vec<&String> = ts_keys.difference(rust_keys).collect();
+        assert!(
+            missing.is_empty(),
+            "事件 `{tag}`: Rust 发这些字段但 TS 没声明：{missing:?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "事件 `{tag}`: TS 声明这些字段但 Rust 从不发：{extra:?}"
+        );
     }
 }
 

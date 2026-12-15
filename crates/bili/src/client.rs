@@ -133,10 +133,10 @@ pub struct Client {
 
 impl Client {
     pub fn new() -> Result<Client, BiliError> {
-        Self::build(false)
+        Self::build(false, None)
     }
 
-    fn build(no_proxy: bool) -> Result<Client, BiliError> {
+    fn build(no_proxy: bool, fixed_proxy: Option<&str>) -> Result<Client, BiliError> {
         let redirects = reqwest::redirect::Policy::default();
         let mut builder = reqwest::Client::builder()
             .user_agent(UA)
@@ -158,6 +158,11 @@ impl Client {
             }));
         if no_proxy {
             builder = builder.no_proxy();
+        }
+        if let Some(proxy_url) = fixed_proxy {
+            let proxy = reqwest::Proxy::all(proxy_url)
+                .map_err(|e| BiliError::Network(e.to_string()))?;
+            builder = builder.proxy(proxy);
         }
         let http = builder
             .build()
@@ -783,9 +788,10 @@ impl Client {
         let mut guard = self.cooldown.lock().await;
         *guard = Some(Instant::now() + dur);
     }
-    #[cfg(any(test, feature = "test-fixtures"))]
+    #[cfg(feature = "test-fixtures")]
     pub(crate) fn unreachable_client() -> Client {
-        let mut client = Client::build(true).unwrap();
+        // 即使某些接口直接拼了远端域名而不是走 self.endpoint，也会被本机不可达代理立刻拦截。
+        let mut client = Client::build(true, Some("http://127.0.0.1:1")).unwrap();
         client.test_origin = Some("http://127.0.0.1:1".into());
         client
     }
@@ -805,7 +811,7 @@ pub(crate) mod http_tests {
         mut respond: impl FnMut(&str, &str, &str) -> (u16, Vec<&'static str>, String) + Send + 'static,
     ) -> Client {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut client = Client::build(true).unwrap();
+        let mut client = Client::build(true, None).unwrap();
         client.test_origin = Some(format!("http://{}", listener.local_addr().unwrap()));
         tokio::spawn(async move {
             loop {

@@ -6919,7 +6919,8 @@ mod offline_boot_tests {
     #[test]
     fn 持久化歌单和历史读出后能直接组队列() {
         let db = temp_db();
-        let engine = Engine::new(&db).expect("离线引擎");
+        let engine = Engine::new_with_source(&db, bilimusic_bili::Source::unreachable_fixture())
+            .expect("离线引擎");
         let playlist = engine.create_playlist("离线歌单").expect("本地写入应该可用");
         let track = Track {
             key: TrackKey::from_provider("BV1COLD"),

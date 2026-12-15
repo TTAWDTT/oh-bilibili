@@ -103,7 +103,10 @@ const MID_BY_ARTIST = new Map<string, number>(
 
 /** 预览冒烟专用：让所有曲目都没有封面，验证舞台过渡不飞兜底图。 */
 const SEARCH_PARAMS =
-  import.meta.env.DEV && typeof window !== 'undefined'
+  typeof import.meta.env !== 'undefined' &&
+  import.meta.env.DEV &&
+  typeof window !== 'undefined' &&
+  typeof window.location?.search === 'string'
     ? new URLSearchParams(window.location.search)
     : null
 const STAGE_NO_COVER = SEARCH_PARAMS?.has('stageNoCover') ?? false
