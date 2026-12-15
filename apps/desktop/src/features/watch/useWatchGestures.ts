@@ -7,10 +7,12 @@ import { setWatchSeekKeyHandler } from './watchActions'
 export function useWatchGestures(
   videoRef: RefObject<HTMLVideoElement | null>, pageKey: string,
   onPlay: () => void, onCinema: () => void, onSeek: (delta: number) => void,
+  shouldSuppressPointer?: () => boolean,
 ) {
   const play = useEffectEvent(onPlay)
   const cinema = useEffectEvent(onCinema)
   const seek = useEffectEvent(onSeek)
+  const suppressPointer = useEffectEvent(() => shouldSuppressPointer?.() ?? false)
 
   useEffect(() => {
     const video = videoRef.current
@@ -45,6 +47,10 @@ export function useWatchGestures(
     const down = (event: PointerEvent) => {
       if (!event.isPrimary || event.button !== 0) return
       clearTimeout(clickTimer)
+      if (suppressPointer()) {
+        skipClick = true
+        return
+      }
       skipClick = false
       start('pointer')
     }

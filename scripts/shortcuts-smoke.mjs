@@ -150,6 +150,29 @@ export async function checkShortcuts(page, web, wait, check) {
   await keyEvent('d', 'KeyD', 68)
   check('恢复默认后按 D 重新切弹幕', (await danmakuEnabled()) === !danmakuReset)
 
+  // 非文本输入（checkbox/range）聚焦时不应拦截 M/D 等单键快捷键；ARIA switch 聚焦时空格不抢全局播放。
+  const probeInputCheck = await page.evaluate(`(() => {
+    const cb = document.createElement('input')
+    cb.type = 'checkbox'
+    cb.id = 'shortcut-probe-cb'
+    document.body.appendChild(cb)
+    cb.focus()
+    return document.activeElement === cb
+  })()`)
+  const dmOnCb = await danmakuEnabled()
+  await keyEvent('d', 'KeyD', 68)
+  check('复选框聚焦时单字母快捷键 D 仍生效', probeInputCheck && (await danmakuEnabled()) === !dmOnCb)
+  await page.evaluate(`document.getElementById('shortcut-probe-cb')?.remove()`)
+
+  // OS 全屏状态下按 W 退回网页全屏（cinema 保持 true，osFullscreen 变 false）。
+  await page.evaluate(`import('/src/app/appStore.ts').then((m) => { m.useAppStore.getState().setCinema(true); m.useAppStore.getState().setOsFullscreen(true) })`)
+  await keyEvent('w', 'KeyW', 87)
+  const stageAfterW = await page.evaluate(`import('/src/app/appStore.ts').then((m) => ({ cinema: m.useAppStore.getState().cinema, os: m.useAppStore.getState().osFullscreen }))`)
+  check('系统全屏下按 W 切回网页全屏而非失效', stageAfterW.cinema === true && stageAfterW.os === false)
+  await keyEvent('w', 'KeyW', 87)
+  const stageExitW = await page.evaluate(`import('/src/app/appStore.ts').then((m) => ({ cinema: m.useAppStore.getState().cinema, os: m.useAppStore.getState().osFullscreen }))`)
+  check('再按 W 退出网页全屏', stageExitW.cinema === false && stageExitW.os === false)
+
   // 冒烟共用一个 Chrome profile，弹幕开关和音量会留给后面跑的套件，收尾还原。
   await setDanmakuEnabled(enabledBefore)
   if (volumeBefore !== null) await setVolume(volumeBefore)

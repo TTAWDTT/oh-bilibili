@@ -11,6 +11,8 @@ import { filterCues, splitMatches } from './subtitleTools'
 export function SubtitleSearchModal({
   open,
   cues,
+  failed = false,
+  onRetry,
   query,
   now,
   onQuery,
@@ -20,6 +22,8 @@ export function SubtitleSearchModal({
   open: boolean
   /** 当前 P 的台词；null 表示还在取。 */
   cues: SubtitleCue[] | null
+  failed?: boolean
+  onRetry?: () => void
   query: string
   /** 当前播放位置，用来标出正在播的那一行。 */
   now: number
@@ -50,7 +54,18 @@ export function SubtitleSearchModal({
         className="t w-full rounded-[4px] border border-[var(--line)] bg-[var(--ga1)] px-3 py-2 text-[13px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-2)] focus:border-[var(--accent)]"
       />
       {cues === null ? (
-        <p className="mt-3 text-[12px] text-[var(--text-3)]">正在取字幕</p>
+        failed ? (
+          <div className="mt-3 flex items-center gap-2 text-[12px] text-[var(--text-3)]">
+            <span>字幕加载失败</span>
+            {onRetry ? (
+              <button type="button" onClick={onRetry} className="t text-[var(--accent)] hover:underline">
+                重试
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="mt-3 text-[12px] text-[var(--text-3)]">正在取字幕</p>
+        )
       ) : cues.length === 0 ? (
         <p className="mt-3 text-[12px] text-[var(--text-3)]">这条视频没有字幕</p>
       ) : (

@@ -72,6 +72,20 @@ export async function checkTimelineZoom(page, web, wait, check) {
   await page.evaluate(`${slider}.scrollIntoView({ block: 'center' })`)
   await wheel(beat, -100)
   await wait(reset)
+  // 放大在 0:00–2:30 区间内时，点击外部时间码（3:20）应自动恢复全片时间轴。
+  await page.evaluate(`document.querySelector('#watch-comments')?.scrollIntoView({ block: 'start' })`)
+  await wait(`[...document.querySelectorAll('#watch-comments button')].some(b => b.textContent.trim() === 'P1 03:20')`)
+  await page.evaluate(`[...document.querySelectorAll('#watch-comments button')].find(b => b.textContent.trim() === 'P1 03:20')?.click()`)
+  await wait(`!${reset} && Math.abs(${probe}.lastSeek - 200000) < 500`)
+  check('外部时间码跳出放大区间时自动恢复全片时间轴', true)
+
+  await page.evaluate(`${slider}.scrollIntoView({ block: 'center' })`)
+  const freshBox = await page.evaluate(`(() => {
+    const b = ${slider}.getBoundingClientRect()
+    return { x: Math.round(b.left + b.width * (15_400 / 300_000)), y: Math.round(b.top + b.height / 2) }
+  })()`)
+  await wheel(freshBox, -100)
+  await wait(reset)
   const p2 = 'document.querySelector("[data-watch-pages] li:nth-child(2) button")'
   await wait(p2)
   await page.evaluate(`${p2}.click()`)

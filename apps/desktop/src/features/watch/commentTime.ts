@@ -46,7 +46,10 @@ export function findCommentTimes(text: string, pages: readonly NotePage[], track
         if (link) claimed.push(link.page)
         const pageNo = claimed.at(-1) ?? group ?? (pages.length === 1 ? pages[0]!.no : null)
         const page = pages.find((entry) => entry.no === pageNo)
-        const invalid = pages.length === 0 || new Set(claimed).size > 1 || (pageNo !== null && (!page || ms > page.duration_ms))
+        const invalid =
+          pages.length === 0 ||
+          new Set(claimed).size > 1 ||
+          (pageNo !== null && (!page || (page.duration_ms > 0 && ms > page.duration_ms)))
         const start = !marker ? tokenStart : tokenStart - declaration.length + marker.index + (marker[1] ?? '').length
         out.push({
           start: offset + start,

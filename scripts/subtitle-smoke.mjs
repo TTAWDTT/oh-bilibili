@@ -170,6 +170,35 @@ export async function checkSubtitles(page, web, wait, check) {
   await click(subtitleButton)
   await click(element('[data-watch-menu] summary'))
   check('选英语字幕后导出顺序反过来', await page.evaluate(`!!${byText('英语 + 中文（中国）')}`))
+  await escape()
+
+  // 切回同一多语视频，验证字幕偏好（英语）已持久化并在重新打开时恢复。
+  await openVideo('seasonNone=1&bilingualSubtitles=1')
+  await wait(subtitleButton)
+  await wait(`document.querySelector('[data-watch-player] button[aria-label="字幕"]')?.className.includes('text-[var(--accent)]')`)
+  await click(subtitleButton)
+  await wait(element('[data-watch-menu] summary'))
+  await click(element('[data-watch-menu] summary'))
+  check('重新打开视频时保持上次选中的英语字幕', await page.evaluate(`!!${byText('英语 + 中文（中国）')}`))
+  await escape()
+
+  // 搜不存在的词后点导出：应提示没有可导出的字幕，不写出空文件。
+  await keyEvent({ key: '/', code: 'Slash', windowsVirtualKeyCode: 191 })
+  await wait(`!!${dialog}`)
+  await page.evaluate(`(() => {
+    const input = ${searchInput}
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '不存在的台词关键字')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await wait(`${rows}.length === 0`)
+  await escape()
+  const beforeEmptyExport = await savedCount()
+  await click(subtitleButton)
+  await click(byTextPrefix('导出 SRT'))
+  await wait(`[...document.querySelectorAll('[role="status"]')].some((node) => node.textContent.includes('当前没有可导出的字幕'))`)
+  check('空匹配结果不写出空白字幕文件', (await savedCount()) === beforeEmptyExport)
+
+  await page.evaluate(`localStorage.removeItem('oh-bilibili:subtitle-pref')`)
 
   await openVideo('seasonNone=1&noSubtitles=1')
   // 字幕按钮要等 watch_meta 回来才决定出不出现，章节列表来自同一次响应，拿它当「已经回来」的信号。

@@ -12,6 +12,11 @@ assert.deepEqual(
   ['P2 1:00 第二'],
   '其他分 P 的书签不能混进当前列表',
 )
+assert.deepEqual(
+  parseBookmarks(note, null, 2).map((item) => item.label),
+  ['P1 0:10 第一', 'P1 0:30 第三', 'P2 1:00 第二'],
+  '笔记编辑器传入 null 时保留全部跨分 P 书签',
+)
 assert.equal(parseBookmarks('[00:10] 单 P', 1, 1)[0].label, '0:10 单 P', '单 P 不加前缀')
 assert.equal(parseBookmarks('[00:10] 旧稿', 2, 2).length, 0, '多 P 旧时间码不能猜分 P')
 assert.equal(parseBookmarks('[00:10] 旧稿', 1, 2).length, 0, '多 P 的 P1 也不能把旧时间码当成当前页')

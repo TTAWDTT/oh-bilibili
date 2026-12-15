@@ -50,9 +50,10 @@ export function DownloadButton({ trackKey, size = 16, variant = 'icon', onInvoke
       type="button"
       aria-label={label}
       title={label}
+      disabled={busy || done}
       onClick={onClick}
       className={[
-        't press flex h-6 w-6 items-center justify-center rounded-[4px]',
+        't press flex h-6 w-6 items-center justify-center rounded-[4px] disabled:cursor-default',
         done
           ? 'text-[var(--ok)]'
           : busy

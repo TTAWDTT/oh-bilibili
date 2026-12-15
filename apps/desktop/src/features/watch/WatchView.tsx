@@ -84,6 +84,24 @@ export function WatchView({
   const replace = useAppStore((s) => s.replace)
   const cinema = useAppStore((s) => s.cinema)
   const osFullscreen = useAppStore((s) => s.osFullscreen)
+  const [wideRail, setWideRail] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1280px)').matches
+      : true,
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(min-width: 1280px)')
+    const sync = (): void => {
+      setWideRail(query.matches)
+      if (query.matches) setPickingPage(false)
+    }
+    sync()
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
+  const osFullscreenRef = useRef(osFullscreen)
+  osFullscreenRef.current = osFullscreen
   const fullscreenSynced = useRef(false)
   useEffect(() => {
     // 首次挂载不要把用户自己开的窗口全屏关掉。
@@ -100,8 +118,11 @@ export function WatchView({
 
   useEffect(() => {
     return () => {
+      if (useAppStore.getState().view.kind === 'watch') return
+      const shouldExitOs = osFullscreenRef.current || useAppStore.getState().osFullscreen
       useAppStore.getState().setCinema(false)
       useAppStore.getState().setOsFullscreen(false)
+      if (!shouldExitOs) return
       try {
         void getCurrentWindow().setFullscreen(false).catch(() => {})
       } catch {
@@ -184,6 +205,7 @@ export function WatchView({
 
   /** 换 P 是另一条播放位置：先存走这一 P 的进度，再取下一 P 自己的。 */
   const changePage = (no: number, resumeAtMs?: number, commentPaused?: boolean): void => {
+    if (data) saveRecentPosition(data.current_page, Math.round(readPlayhead()))
     setResume(null)
     setSeekSignal(null)
     pageLoading.current = true
@@ -266,7 +288,7 @@ export function WatchView({
   const previousPhase = useRef(playerPhase)
   useEffect(() => {
     if (previousPhase.current === 'playing' && playerPhase === 'paused' && data) {
-      saveRecentPosition(data.current_page, usePlayerStore.getState().progress.position_ms)
+      saveRecentPosition(data.current_page, Math.round(readPlayhead()))
     }
     previousPhase.current = playerPhase
   }, [playerPhase, track.key, data])
@@ -580,7 +602,7 @@ export function WatchView({
       watchSessionId.current = ''
       const current = dataRef.current
       if (current) {
-        recentSaveRef.current(current.current_page, usePlayerStore.getState().progress.position_ms)
+        recentSaveRef.current(current.current_page, Math.round(readPlayhead()))
       }
       if (useAppStore.getState().view.kind !== 'watch') {
         const snapshot = usePlayerStore.getState().snapshot
@@ -931,8 +953,8 @@ export function WatchView({
               {!error && <span role="status" className="relative rounded bg-black/65 px-2 py-1 text-[13px]">正在打开视频…</span>}
             </div>
           )}
-          {!cinema && data && hasDirectory ? (
-            <div className="border-b border-hairline xl:hidden">
+          {!cinema && !wideRail && data && hasDirectory ? (
+            <div className="border-b border-hairline">
               {recentVisible.length > 0 ? (
                 <button
                   type="button"
@@ -997,26 +1019,28 @@ export function WatchView({
               onSeek={seekTo}
               onSeekPage={openTimeMark}
               ownerRow={
-                <div className="xl:hidden">
-                  <OwnerCard
-                    data={data}
-                    card={card}
-                    followed={followed}
-                    fansDelta={fansDelta}
-                    onFollow={toggleFollow}
-                    inline
-                  />
-                </div>
+                !wideRail ? (
+                  <div>
+                    <OwnerCard
+                      data={data}
+                      card={card}
+                      followed={followed}
+                      fansDelta={fansDelta}
+                      onFollow={toggleFollow}
+                      inline
+                    />
+                  </div>
+                ) : null
               }
             />
           ) : null}
-          {!cinema && danmaku.length > 0 ? (
-            <div className="border-t border-hairline xl:hidden">
+          {!cinema && !wideRail && danmaku.length > 0 ? (
+            <div className="border-t border-hairline">
               <DanmakuList items={danmaku} onSeek={seekTo} />
             </div>
           ) : null}
-          {!cinema && data ? (
-            <div className="border-t border-hairline xl:hidden">
+          {!cinema && !wideRail && data ? (
+            <div className="border-t border-hairline">
               <ChapterList
                 desc={data.desc}
                 chapters={chapters}
@@ -1026,8 +1050,8 @@ export function WatchView({
             </div>
           ) : null}
           {/* 右栏在窄屏收起，推荐改到评论区上方，否则手机上看完这条就没有下一个可点。 */}
-          {!cinema ? (
-            <div data-watch-inline className="border-t border-hairline xl:hidden">
+          {!cinema && !wideRail ? (
+            <div data-watch-inline className="border-t border-hairline">
               <RelatedAside items={related} inline />
             </div>
           ) : null}
@@ -1046,10 +1070,10 @@ export function WatchView({
           </div>
         </div>
 
-        {!cinema ? (
+        {!cinema && wideRail ? (
           <aside
             data-watch-rail
-            className="hidden min-h-0 w-[var(--rail-w)] shrink-0 overflow-y-auto border-l border-hairline xl:block"
+            className="min-h-0 w-[var(--rail-w)] shrink-0 overflow-y-auto border-l border-hairline"
           >
             {/* 正在读的笔记贴在最上面：宽窗读评论时它一直留在右栏，
                 不用跟着评论区滚走（#263）。 */}

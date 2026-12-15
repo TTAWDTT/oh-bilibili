@@ -544,6 +544,40 @@ export async function checkWatchInteractions(page, web, wait, check) {
       `${locatePart(2)}?.getAttribute('aria-pressed') === 'true' && watchFixture.loads.at(-1)?.startTime === 200`,
     ))
 
+    // 无页码评论时间点（03:20（分 P 未注明））只需 2 次点击即可跳转到目标分 P。
+    await click(button('03:20（分 P 未注明）', '#watch-comments [data-comment-id="1"]'))
+    await click(button('P1', '#watch-comments [data-comment-id="1"]'))
+    await wait(`${locatePart(1)}?.getAttribute('aria-pressed') === 'true' && watchFixture.loads.at(-1)?.startTime === 200`)
+    check('分 P 未注明的时间码 2 次点击直达目标分 P', true)
+
+    // 右键菜单支持键盘 (0,0) 居中定位、Esc 捕获关闭、及点击视频关闭菜单不误触暂停。
+    await page.evaluate(`document.querySelector('[data-watch-player]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 }))`)
+    await wait(`!!document.querySelector('[data-shot-menu]')`)
+    check('键盘触发右键菜单时坐标钳制在画面内', await page.evaluate(`(() => {
+      const m = document.querySelector('[data-shot-menu]')
+      return parseFloat(m.style.left) >= 8 && parseFloat(m.style.top) >= 8
+    })()`))
+    await press('Escape', 'Escape', 27)
+    await wait(`!document.querySelector('[data-shot-menu]')`)
+    check('Esc 关闭右键菜单', true)
+
+    // 未先加载到内存的 localStorage 笔记在 append 时不能被清空覆盖。
+    const appendPreserved = await run(async () => {
+      const { useVideoNoteStore } = await import('/src/features/watch/videoNoteStore.ts')
+      const key = 'BV1UNHYDRATED'
+      localStorage.setItem('oh-bilibili:watch-note:' + key, 'P1 [00:10] 原有笔记')
+      useVideoNoteStore.setState((s) => {
+        const next = { ...s.notes }
+        delete next[key]
+        return { notes: next }
+      })
+      useVideoNoteStore.getState().append(key, 30_000, 2, 2)
+      const saved = localStorage.getItem('oh-bilibili:watch-note:' + key) ?? ''
+      localStorage.removeItem('oh-bilibili:watch-note:' + key)
+      return saved.includes('原有笔记') && saved.includes('P2 [0:30]')
+    })
+    check('未水合的本地笔记追加书签时保留原有内容', appendPreserved)
+
     await route(1, 20_000)
     await wait('watchFixture.loads.at(-1)?.startTime === 20')
     const loaded = await page.evaluate('watchFixture.loads.length')

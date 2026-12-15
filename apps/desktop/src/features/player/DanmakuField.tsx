@@ -90,7 +90,7 @@ export function DanmakuField({
       sampledAt = sampled
       const advance = now - previous
       const expected = playing ? elapsed * Math.max(1, playbackRate) : 0
-      const seek = advance < -SEEK_TOLERANCE_MS || advance > expected + SEEK_TOLERANCE_MS
+      const seek = (!playing && Math.abs(advance) > 1) || advance < -SEEK_TOLERANCE_MS || advance > expected + SEEK_TOLERANCE_MS
       if (advance <= 0 && !seek) return
       previous = now
       setFrame((frame) => ({ now, epoch: frame.epoch + Number(seek) }))

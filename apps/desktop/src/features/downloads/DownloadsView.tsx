@@ -1,9 +1,10 @@
 import { PageError } from '../../shared/ui/PageError'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import type { DownloadState, DownloadView } from '../../shared/lib/contract'
 import { copyText } from '../../shared/lib/clipboard'
 import { useAppStore } from '../../app/appStore'
+import { usePlayerStore } from '../player/playerStore'
 import * as ipc from '../../shared/lib/ipc'
 import { toastDone, toastFailure } from '../../app/notice'
 import { Cover } from '../../shared/ui/Cover'
@@ -40,15 +41,22 @@ export function DownloadsView() {
   const [deleting, setDeleting] = useState<DownloadView | null>(null)
 
   const [space, setSpace] = useState<ipc.DownloadSpace | null>(null)
+  const [spaceNonce, setSpaceNonce] = useState(0)
   const [sort, setSort] = useState('added')
   const [renaming, setRenaming] = useState<DownloadView | null>(null)
   const [filename, setFilename] = useState('')
+  const spaceKey = useMemo(
+    () => items === null ? null : items.map((item) => `${item.key}:${item.state}:${item.path ?? ''}`).join('|'),
+    [items],
+  )
   useEffect(() => {
     let closed = false
-    if (items) void ipc.downloadSpace().then(data => { if (!closed) setSpace(data) })
-      .catch(cause => { if (!closed) reportActionError('读取下载空间', cause) })
+    if (spaceKey !== null) {
+      void ipc.downloadSpace().then((data) => { if (!closed) setSpace(data) })
+        .catch((cause) => { if (!closed) reportActionError('读取下载空间', cause) })
+    }
     return () => { closed = true }
-  }, [items])
+  }, [spaceKey, spaceNonce])
   const ordered = items && space && sort !== 'added' ? [...items].sort((a, b) =>
     ((space.sizes[b.key] ?? 0) - (space.sizes[a.key] ?? 0)) * (sort === 'large' ? 1 : -1)) : items
   const rename = async (): Promise<void> => {
@@ -66,12 +74,14 @@ export function DownloadsView() {
   }, [])
 
   const playLocal = async (key: string): Promise<void> => {
-    try {
-      await ipc.playerPlayLocal(key)
-    } catch (e) {
-      reportActionError('播放本地音频', e)
-      await useDownloadsStore.getState().load()
-    }
+    const playable = (ordered ?? items ?? []).filter((item) => item.state === 'done' && item.path)
+    const index = playable.findIndex((item) => item.key === key)
+    if (index < 0) return
+    const ok = await usePlayerStore.getState().playLocalContext(
+      playable.map((item) => item.key),
+      index,
+    )
+    if (!ok) await useDownloadsStore.getState().load()
   }
 
   const reveal = async (key: string): Promise<void> => {
@@ -143,7 +153,17 @@ export function DownloadsView() {
         >
           已下载
         </PageTitle>
-        {space && <DownloadSpaceTools space={space} sort={sort} onSort={setSort} onRefresh={useDownloadsStore.getState().load} />}
+        {space && (
+          <DownloadSpaceTools
+            space={space}
+            sort={sort}
+            onSort={setSort}
+            onRefresh={async () => {
+              await useDownloadsStore.getState().load()
+              setSpaceNonce((n) => n + 1)
+            }}
+          />
+        )}
         {error && !items?.length ? (
           <PageError error={error} title="下载列表没取到" retry={load} />
         ) : items === null ? (

@@ -12,19 +12,64 @@ import {
 } from '../features/settings/shortcutSettings'
 import { useAppStore } from './appStore'
 
-const TEXT_ENTRY = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
-const NATIVE_ACTIVATION = new Set(['BUTTON', 'A'])
+const TEXT_INPUT_TYPES = new Set([
+  '',
+  'text',
+  'search',
+  'url',
+  'tel',
+  'email',
+  'password',
+  'number',
+  'date',
+  'time',
+  'datetime-local',
+  'month',
+  'week',
+])
+const ACTIVATION_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset'])
+const NATIVE_ACTIVATION = new Set(['BUTTON', 'A', 'SUMMARY'])
+const ACTIVATION_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'option',
+  'radio',
+  'switch',
+  'tab',
+  'checkbox',
+])
 
 /**
- * 焦点元素自己会不会用空格：输入类往里打空格，按钮/链接由空格原生激活。
- * 只在入口分一次类，后面的全局快捷键按它决定让不让。
+ * 焦点元素自己会不会用空格或字母键：输入类往里打字，按钮/链接/ARIA 控件由空格/回车原生激活。
+ * 非文本 input（如 range/checkbox）不拦截 M/D/F/W 等单键快捷键。
  */
-function keyTarget(element: Element | null): 'text' | 'activation' | 'other' {
+function keyTarget(element: Element | null): 'text' | 'activation' | 'range' | 'other' {
   if (!(element instanceof HTMLElement)) return 'other'
-  if (TEXT_ENTRY.has(element.tagName) || element.isContentEditable || element.getAttribute('role') === 'textbox') {
+  if (element instanceof HTMLInputElement) {
+    const type = (element.type || 'text').toLowerCase()
+    if (type === 'range') return 'range'
+    if (TEXT_INPUT_TYPES.has(type)) return element.readOnly || element.disabled ? 'other' : 'text'
+    if (ACTIVATION_INPUT_TYPES.has(type)) return 'activation'
+    return 'other'
+  }
+  if (element instanceof HTMLTextAreaElement) {
+    return element.readOnly || element.disabled ? 'other' : 'text'
+  }
+  if (
+    element.tagName === 'SELECT' ||
+    element.isContentEditable ||
+    element.getAttribute('role') === 'textbox'
+  ) {
     return 'text'
   }
-  return NATIVE_ACTIVATION.has(element.tagName) ? 'activation' : 'other'
+  const role = element.getAttribute('role')
+  if (NATIVE_ACTIVATION.has(element.tagName) || (role !== null && ACTIVATION_ROLES.has(role))) {
+    return 'activation'
+  }
+  return 'other'
 }
 
 /** 静音前的音量：按 M 恢复时用它，避免恢复成 0。 */
@@ -48,8 +93,11 @@ export function useShortcuts(): void {
       if (event.defaultPrevented || event.isComposing) return
       const target = keyTarget(document.activeElement)
       const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey
-      if (plainKey && (event.code === 'Tab' || (target === 'activation' &&
-        (event.code === 'Space' || event.key === 'Enter')))) return
+      if (plainKey && (
+        event.code === 'Tab' ||
+        (target === 'activation' && (event.code === 'Space' || event.key === 'Enter')) ||
+        (target === 'range' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))
+      )) return
 
       // 只看真正显示出来的弹窗：移动端右栏一直挂在 DOM 里（md:hidden），
       // 按 querySelector 算的话，只要在播放（右栏存在）快捷键就全废。
@@ -172,10 +220,8 @@ export function useShortcuts(): void {
               app.setCinema(true)
               app.setOsFullscreen(true)
             }
-          } else if (app.cinema && !app.osFullscreen) {
-            app.setCinema(false)
-          } else if (!app.cinema) {
-            app.setCinema(true)
+          } else {
+            app.toggleWebFullscreen()
           }
           return
         }
