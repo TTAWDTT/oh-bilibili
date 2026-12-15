@@ -84,7 +84,7 @@ fn 始终缺失的条目只移除记录() {
     let audio = fixture.dir.join("始终缺失 [BV1aa411c7m1].m4a");
     fixture.seed("BV1aa411c7m1", &audio);
 
-    let engine = Engine::new(&fixture.db()).expect("引擎");
+    let engine = Engine::open_offline(&fixture.db(), fixture.dir.clone()).expect("引擎");
     let item = engine.downloads().into_iter().next().expect("有一条记录");
     assert_eq!(item.state, "missing");
     assert!(!audio.exists());
@@ -103,7 +103,7 @@ fn 原文件被放回后只移除记录保留文件() {
     let audio = fixture.dir.join("放回 [BV1bb411c7m2].m4a");
     fixture.seed("BV1bb411c7m2", &audio);
 
-    let engine = Engine::new(&fixture.db()).expect("引擎");
+    let engine = Engine::open_offline(&fixture.db(), fixture.dir.clone()).expect("引擎");
     let item = engine.downloads().into_iter().next().expect("有一条记录");
     assert_eq!(item.state, "missing");
 
@@ -127,7 +127,7 @@ fn 同名文件替换后只移除记录保留文件() {
     let audio = fixture.dir.join("替换 [BV1cc411c7m3].m4a");
     fixture.seed("BV1cc411c7m3", &audio);
 
-    let engine = Engine::new(&fixture.db()).expect("引擎");
+    let engine = Engine::open_offline(&fixture.db(), fixture.dir.clone()).expect("引擎");
     let item = engine.downloads().into_iter().next().expect("有一条记录");
     assert_eq!(item.state, "missing");
 
@@ -153,7 +153,7 @@ fn 确认删除音频才删掉文件() {
     fixture.seed("BV1dd411c7m4", &present);
     fixture.seed("BV1ee411c7m5", &absent);
 
-    let engine = Engine::new(&fixture.db()).expect("引擎");
+    let engine = Engine::open_offline(&fixture.db(), fixture.dir.clone()).expect("引擎");
     assert_eq!(engine.downloads().len(), 2);
 
     engine

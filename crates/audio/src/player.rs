@@ -52,6 +52,7 @@ enum Cmd {
     },
     Play,
     Seek(u64, Option<SeekReceipt>),
+    SeekResume(u64),
     /// 播放倍速，0.5..=2.0。
     SetSpeed(PlaybackSpeed),
     Stop,
@@ -353,6 +354,10 @@ impl Player {
     }
     pub fn seek(&self, position_ms: u64) {
         self.send(Cmd::Seek(position_ms, None));
+    }
+    /// 续播定位：若目标落在真实时长最后 1 秒以内，则忽略定位从头播放。
+    pub fn seek_resume(&self, position_ms: u64) {
+        self.send(Cmd::SeekResume(position_ms));
     }
     pub fn seek_with_receipt(&self, position_ms: u64) -> Receiver<Result<(), AudioError>> {
         let (done, finished) = channel();
@@ -656,12 +661,13 @@ type SeekReceipt = Sender<Result<(), AudioError>>;
 enum DecodeCommand {
     Read,
     Seek(u64),
+    SeekResume(u64),
 }
 
 enum DecodeEvent {
     Opened { sample_rate: u32, duration_ms: u64 },
     Pcm(Option<PcmChunk>),
-    Seeked(Result<(), AudioError>),
+    Seeked(Result<u64, AudioError>),
 }
 
 struct DecodeSource {
@@ -749,8 +755,19 @@ fn run_decoder(
                 .read_pcm()
                 .map(DecodeEvent::Pcm)
                 .map_err(|error| AudioError::Decode(error.to_string())),
-            DecodeCommand::Seek(position_ms) => {
-                Ok(DecodeEvent::Seeked(session.seek(position_ms).map(|_| ())))
+            DecodeCommand::Seek(position_ms) => Ok(DecodeEvent::Seeked(
+                session.seek(position_ms).map(|_| position_ms),
+            )),
+            DecodeCommand::SeekResume(position_ms) => {
+                if session.duration_ms > 0
+                    && position_ms >= session.duration_ms.saturating_sub(1_000)
+                {
+                    Ok(DecodeEvent::Seeked(Ok(0)))
+                } else {
+                    Ok(DecodeEvent::Seeked(
+                        session.seek(position_ms).map(|_| position_ms),
+                    ))
+                }
             }
         };
         if !send(event) {
@@ -800,6 +817,16 @@ impl Track {
         }
     }
 
+    fn seek_resume(&mut self, position_ms: u64) {
+        if self
+            .commands
+            .send(DecodeCommand::SeekResume(position_ms))
+            .is_ok()
+        {
+            self.pending_seeks.push_back((position_ms, None));
+        }
+    }
+
     fn receive(
         &mut self,
         mut output: Option<&mut Output>,
@@ -841,20 +868,24 @@ impl Track {
                     }
                 }
                 DecodeEvent::Seeked(result) => {
-                    let (position_ms, done) = self
+                    let (_, done) = self
                         .pending_seeks
                         .pop_front()
                         .expect("requested decoder seek");
                     let playback = self.playback.as_mut().expect("decoder already opened");
                     lifecycle.clear_eof();
-                    if result.is_ok() {
-                        clock.seek_to_ms(position_ms);
-                        playback.reset(clock.position_ns(), speed);
-                        clock.set_playing(!lifecycle.is_paused());
-                    } else {
-                        playback.rewind(clock.position_ns(), speed);
+                    match result {
+                        Ok(actual_ms) => {
+                            clock.seek_to_ms(actual_ms);
+                            playback.reset(clock.position_ns(), speed);
+                            clock.set_playing(!lifecycle.is_paused());
+                            report_seek(done, Ok(()));
+                        }
+                        Err(error) => {
+                            playback.rewind(clock.position_ns(), speed);
+                            report_seek(done, Err(error));
+                        }
                     }
-                    report_seek(done, result);
                 }
             }
         }
@@ -915,8 +946,10 @@ fn run_engine(
 
     loop {
         while let Ok(cmd) = rx.try_recv() {
-            let flush = matches!(cmd, Cmd::Load { .. } | Cmd::Seek(..) | Cmd::Stop)
-                || matches!(cmd, Cmd::SetSpeed(next) if next != speed);
+            let flush = matches!(
+                cmd,
+                Cmd::Load { .. } | Cmd::Seek(..) | Cmd::SeekResume(..) | Cmd::Stop
+            ) || matches!(cmd, Cmd::SetSpeed(next) if next != speed);
             if flush {
                 if let Some(output) = &output {
                     output.flush();
@@ -1034,6 +1067,11 @@ fn run_engine(
                         track.seek(ms, done);
                     } else {
                         report_seek(done, Err(AudioError::NoTrack));
+                    }
+                }
+                Cmd::SeekResume(ms) => {
+                    if let Some(track) = &mut track {
+                        track.seek_resume(ms);
                     }
                 }
                 Cmd::Stop => {
@@ -1662,6 +1700,41 @@ mod output_tests {
         assert_eq!(player.volume(), 0.35);
         assert_eq!(player.clock().position_ms(), 0);
         assert!(!player.clock().is_playing());
+    }
+
+    #[test]
+    fn 续播定位接近片尾时回到开头_中段则正常定位() {
+        let drive_resume = |target_ms: u64| -> (u64, u64) {
+            let controls = OutputControls {
+                clock: Arc::default(),
+                volume: Arc::new(AtomicU32::new(0.7f32.to_bits())),
+                effects: Arc::default(),
+                lifecycle: Arc::default(),
+            };
+            let mut track = Track::open(fixture(), true).unwrap();
+            track.seek_resume(target_ms);
+            wait_until(Duration::from_secs(5), || {
+                track
+                    .receive(None, &controls, PlaybackSpeed::new(1.0))
+                    .unwrap();
+                controls.lifecycle.duration_ms.load(Ordering::Acquire) > 0
+                    && track.pending_seeks.is_empty()
+            });
+            (
+                controls.lifecycle.duration_ms.load(Ordering::Acquire),
+                controls.clock.position_ms(),
+            )
+        };
+
+        let (duration_ms, mid_pos) = drive_resume(1_500);
+        assert!(duration_ms >= 3_000, "fixture 时长应大于 3 秒，实际 {duration_ms}");
+        assert_eq!(mid_pos, 1_500, "中段续播应保留定位");
+
+        let (_, near_end_pos) = drive_resume(duration_ms.saturating_sub(200));
+        assert_eq!(near_end_pos, 0, "接近片尾的续播必须回到 0ms 从头重播");
+
+        let (_, past_end_pos) = drive_resume(duration_ms + 5_000);
+        assert_eq!(past_end_pos, 0, "超过片尾的续播必须回到 0ms 从头重播");
     }
 
     #[test]

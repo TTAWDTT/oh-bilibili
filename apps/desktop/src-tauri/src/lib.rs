@@ -1543,6 +1543,7 @@ async fn run_system_action(
 /// 把截图写到系统图片目录的 `oh-bilibili` 文件夹。文件名只接受安全字符，
 /// 前端传来的标题不能决定落盘路径的目录部分。
 fn screenshot_stem(name: &str) -> String {
+    const MAX_CHARS: usize = 80;
     let cleaned: String = name
         .chars()
         .map(|c| match c {
@@ -1551,7 +1552,20 @@ fn screenshot_stem(name: &str) -> String {
         })
         .collect();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    let mut cleaned: String = cleaned.chars().take(80).collect();
+    let mut cleaned = if cleaned.chars().count() <= MAX_CHARS {
+        cleaned.to_string()
+    } else if let Some((prefix, suffix)) = preserve_suffix(cleaned) {
+        let suffix_len = suffix.chars().count();
+        if suffix_len >= MAX_CHARS {
+            suffix.chars().take(MAX_CHARS).collect()
+        } else {
+            let head: String = prefix.chars().take(MAX_CHARS - suffix_len).collect();
+            let head = head.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+            format!("{head}{suffix}")
+        }
+    } else {
+        cleaned.chars().take(MAX_CHARS).collect()
+    };
     if cfg!(windows) && windows_device_name(&cleaned) {
         cleaned.insert(0, '_');
     }
@@ -1560,6 +1574,42 @@ fn screenshot_stem(name: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn preserve_suffix(s: &str) -> Option<(&str, &str)> {
+    // 保留尾部 ` [BV...]` 等标识，避免长标题截断后导出文件重名互相覆盖。
+    if let Some(open) = s.rfind(" [") {
+        let suffix = &s[open..];
+        if let Some(id) = suffix.strip_prefix(" [").and_then(|rest| rest.strip_suffix(']')) {
+            if !id.is_empty() && id.len() <= 32 && !id.chars().any(char::is_whitespace) {
+                return Some((&s[..open], suffix));
+            }
+        }
+    }
+    // 保留尾部 `-mm-ss` 或 `-h-mm-ss` 时间戳后缀，避免长标题视频不同时间点截图重名覆盖。
+    let bytes = s.as_bytes();
+    let mut match_pos = None;
+    let mut cursor = bytes.len();
+    for part in 1..=3 {
+        let seg_end = cursor;
+        while cursor > 0 && bytes[cursor - 1].is_ascii_digit() {
+            cursor -= 1;
+        }
+        let seg_len = seg_end - cursor;
+        let valid_len = match part {
+            1 => seg_len == 2,
+            2 => (1..=2).contains(&seg_len),
+            _ => (1..=3).contains(&seg_len),
+        };
+        if !valid_len || cursor == 0 || bytes[cursor - 1] != b'-' {
+            break;
+        }
+        cursor -= 1;
+        if part >= 2 {
+            match_pos = Some(cursor);
+        }
+    }
+    match_pos.map(|pos| (&s[..pos], &s[pos..]))
 }
 
 fn windows_device_name(name: &str) -> bool {
@@ -2034,6 +2084,22 @@ mod tests {
         assert_eq!(screenshot_stem("a/b:c*?\"<>|"), "a-b-c------");
         assert_eq!(screenshot_stem("a\0\nb"), "a--b");
         assert_eq!(screenshot_stem("  ..  "), "截图");
+    }
+
+    #[test]
+    fn 长标题截断时保留编号与时间戳后缀() {
+        let long = "这是一段非常非常长的视频标题".repeat(10);
+        let note = screenshot_stem(&format!("{long} [BV1xx411c7mD]"));
+        assert!(note.chars().count() <= 80);
+        assert!(note.ends_with(" [BV1xx411c7mD]"), "实际: {note}");
+
+        let shot_a = screenshot_stem(&format!("{long}-03:45"));
+        let shot_b = screenshot_stem(&format!("{long}-1:05:12"));
+        assert!(shot_a.chars().count() <= 80);
+        assert!(shot_b.chars().count() <= 80);
+        assert!(shot_a.ends_with("-03-45"), "实际: {shot_a}");
+        assert!(shot_b.ends_with("-1-05-12"), "实际: {shot_b}");
+        assert_ne!(shot_a, shot_b);
     }
 
     #[cfg(windows)]

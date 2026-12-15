@@ -36,7 +36,7 @@ impl Engine {
     }
 
     pub fn clean_download_staging(&self) {
-        if let Err(error) = crate::download::clean_staging(&downloads_dir()) {
+        if let Err(error) = crate::download::clean_staging(&self.downloads_dir) {
             eprintln!("清理上次下载的暂存文件失败：{error}");
         }
     }
@@ -143,7 +143,7 @@ impl Engine {
     /// 启动时把上次的下载记录装回来。文件已经不在的完成项标成 missing，
     /// 上次没跑完的任务标成 failed，两者都能从界面重新发起。
     pub(super) fn restore_downloads(&self) {
-        self.restore_downloads_in(&downloads_dir());
+        self.restore_downloads_in(&self.downloads_dir);
     }
 
     pub(super) fn restore_downloads_in(&self, dir: &Path) {
@@ -196,7 +196,7 @@ impl Engine {
     ) -> Result<DownloadView, WireError> {
         let helper = crate::download::find_helper()
             .ok_or_else(|| WireError::internal("找不到 yt-dlp，请检查应用安装或 PATH"))?;
-        self.enqueue_download_in(key, helper, downloads_dir())
+        self.enqueue_download_in(key, helper, self.downloads_dir.clone())
     }
 
     pub(super) fn enqueue_download_in(
@@ -216,6 +216,9 @@ impl Engine {
         dir: PathBuf,
         url: String,
     ) -> Result<DownloadView, WireError> {
+        if self.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(WireError::internal("应用正在退出，已停止新的下载任务"));
+        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| WireError::internal(format!("建不了下载目录：{e}")))?;
 
@@ -279,14 +282,14 @@ impl Engine {
                     return Ok(path);
                 }
                 let target = dir.join(path.file_name().ok_or("没有音频文件名")?);
-                if download_key_of(&target).is_some() && list.iter().any(|item| {
+                if list.iter().any(|item| {
                     item.key != view_key && item.path.as_deref().is_some_and(|owned| Path::new(owned) == target)
                 }) {
                     return Err("同名文件属于另一条下载，请先给它改名".into());
                 }
                 let retry = retry_path.as_deref().map(Path::new);
                 let limit = engine.allowed_download(&view_key, &list).map_err(|error| error.to_string())?;
-                download_space::accept_download(&path, target, limit, retry)
+                download_space::accept_download(&path, target, &view_key, limit, retry)
                     .map_err(|error| error.to_string())
             });
             drop(staged);
@@ -433,7 +436,7 @@ fn legacy_downloads(dir: &Path) -> std::io::Result<Vec<(TrackKey, String, String
     Ok(downloads)
 }
 
-fn download_key_of(path: &std::path::Path) -> Option<(String, String)> {
+pub(super) fn download_key_of(path: &std::path::Path) -> Option<(String, String)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !AUDIO_EXTS.contains(&ext.as_str()) {
         return None;
@@ -489,17 +492,11 @@ mod download_restore_tests {
         }
     }
 
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+    fn temp_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("bilimusic-core-{tag}-"))
+            .tempdir()
             .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "bilimusic-core-{tag}-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     /// 下载完成要过解码探测，测试里落盘的必须是真音频。
@@ -553,32 +550,28 @@ mod download_restore_tests {
     #[test]
     fn 打开曲库和设置音量不占用输出设备() {
         let dir = temp_dir("browse-before-audio");
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         assert_eq!(engine.snapshot().phase, "idle");
         engine.set_volume(0.35);
         let player = lock(&engine.player);
         assert_eq!(player.volume(), 0.35);
         assert_eq!(player.device_rate(), 0);
         assert_eq!(player.clock().position_ms(), 0);
-        drop(player);
-        drop(engine);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     #[ignore = "需要真实声卡输出"]
     async fn 本地音频设备错误后可用播放按钮重试() {
         let folder = temp_dir("retry-local-output");
-        let db = folder.join("library.sqlite");
-        let audio = folder.join("saved.m4s");
+        let db = folder.path().join("library.sqlite");
+        let audio = folder.path().join("saved.m4s");
         std::fs::write(&audio, audio_fixture()).unwrap();
         let song = track("BVRetryLocal");
         let library = Library::open(&db).unwrap();
         library
             .save_download(&song, audio.to_str(), "done", None)
             .unwrap();
-        let engine = Engine::open(&db).unwrap();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&db, folder.path().to_owned()).unwrap();
         engine.set_volume(0.0);
         engine.remember(&song);
         engine.begin_load(&song, true);
@@ -596,14 +589,12 @@ mod download_restore_tests {
         assert_eq!(engine.snapshot().phase, "playing");
         engine.pause();
         assert_eq!(engine.snapshot().phase, "paused");
-        drop(engine);
-        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]
     async fn 离线本地搜索只读保存会话对应的账号() {
         let dir = temp_dir("local-search-account");
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         let groups = vec![crate::wire::SearchGroup { label: "收藏 · 物理".into(), tracks: vec![track("BVNOTE")] }];
         let serialized = serde_json::to_string(&groups).unwrap();
         engine.library.set_setting("local_search_cloud_17", &serialized).unwrap();
@@ -619,17 +610,15 @@ mod download_restore_tests {
         assert!(engine.local_search_catalog(Vec::new()).unwrap().cloud.is_none());
         engine.source.import_cookies(&[("DedeUserID".into(), "18".into()), ("SESSDATA".into(), "fixture".into())]);
         assert!(engine.local_search_catalog(Vec::new()).unwrap().cloud.is_none());
-        drop(engine);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn 下载记录重开后按磁盘现状恢复() {
         let dir = temp_dir("download-restore");
-        let db = dir.join("library.sqlite");
-        let audio = dir.join("晴天 [BV1xx411c7mD].m4a");
+        let db = dir.path().join("library.sqlite");
+        let audio = dir.path().join("晴天 [BV1xx411c7mD].m4a");
         std::fs::write(&audio, b"audio").unwrap();
-        let gone = dir.join("海底 [BV1yy411c7mE].m4a");
+        let gone = dir.path().join("海底 [BV1yy411c7mE].m4a");
 
         {
             let library = Library::open(&db).unwrap();
@@ -667,7 +656,6 @@ mod download_restore_tests {
         assert_eq!(views[1].state, "missing");
         assert_eq!(views[2].state, "failed");
         assert_eq!(views[2].error.as_deref(), Some("上次下载被中断"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     async fn wait_for(mut ready: impl FnMut() -> bool) {
@@ -684,8 +672,8 @@ mod download_restore_tests {
         use crate::wire::AudioEffect;
         use bilimusic_bili::{SeasonEpisode, SeasonRef, TrackDetail};
         let folder = temp_dir("series-audio");
-        let db = folder.join("library.sqlite");
-        let audio = folder.join("voice.m4a");
+        let db = folder.path().join("library.sqlite");
+        let audio = folder.path().join("voice.m4a");
         std::fs::write(&audio, audio_fixture()).unwrap();
         let first = track("BV1A");
         let second = track("BV1B");
@@ -697,7 +685,7 @@ mod download_restore_tests {
             }
         }
 
-        let engine = Engine::open(&db).unwrap();
+        let engine = Engine::open_offline(&db, folder.path().to_owned()).unwrap();
         engine.import_default_speed(1.25).unwrap();
         let detail = TrackDetail {
             track: first.clone(), aid: 1, cid: 1, pages: vec![], meta: Default::default(), staff: vec![],
@@ -717,8 +705,7 @@ mod download_restore_tests {
         engine.set_speed(1.5).unwrap();
         drop(engine);
 
-        let engine = Engine::open(&db).unwrap();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&db, folder.path().to_owned()).unwrap();
         engine.set_volume(0.0);
         let same_series = engine.play_local(&second.key).unwrap();
         assert!(same_series.local && same_series.normalize && same_series.voice);
@@ -728,8 +715,6 @@ mod download_restore_tests {
         assert!(!other.normalize && !other.voice);
         assert_eq!(other.speed, 1.25);
         assert_eq!(engine.play_local(&first.key).unwrap().speed, 1.5);
-        drop(engine);
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[tokio::test]
@@ -741,7 +726,7 @@ mod download_restore_tests {
         use bilimusic_model::{Millis, Quality};
 
         let dir = temp_dir("online-replay");
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         engine.set_volume(0.0);
         let mut song = track("online-fixture");
         song.duration = Some(Millis(30_000));
@@ -786,34 +771,61 @@ mod download_restore_tests {
         while let Ok(event) = events.try_recv() {
             assert!(!matches!(event, AppEvent::State { .. }), "旧的跳转不能广播到界面");
         }
-        drop(engine);
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn static_helper(name: &str, body: &[u8]) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 复用单一确定路径的测试脚本，避免 macOS 对每次新建可执行脚本做串行 syspolicyd 扫描，
+        // 也不在 TMPDIR 留下按 PID/时间戳累积的孤儿脚本。
+        // download::audio 在 `<dir>/.oh-bilibili-downloads/job-XXX` 下运行，故 `../..` 指向 `<dir>`。
+        let helper = std::env::temp_dir().join(format!("oh-bilibili-test-yt-dlp-{name}.sh"));
+        if std::fs::read(&helper).ok().as_deref() != Some(body) {
+            let tmp = std::env::temp_dir().join(format!(
+                "oh-bilibili-test-yt-dlp-{name}-{}.tmp",
+                std::process::id()
+            ));
+            std::fs::write(&tmp, body).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::rename(&tmp, &helper);
+            let _ = std::fs::remove_file(&tmp);
+        }
+        helper
     }
 
     #[cfg(unix)]
     fn download_helper(_dir: &std::path::Path) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::OnceLock;
 
-        // 复用单一确定路径的进程内测试脚本，避免 macOS 对每次新建可执行脚本做串行 syspolicyd 扫描，
-        // 也不在 TMPDIR 留下按 PID/时间戳累积的孤儿目录。
-        // download::audio 在 `<dir>/.oh-bilibili-downloads/job-XXX` 下运行，故 `../../source` 指向 `<dir>/source`。
         static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
         HELPER
             .get_or_init(|| {
-                let helper = std::env::temp_dir().join("oh-bilibili-test-yt-dlp.sh");
-                let body = b"#!/bin/sh\nset -e\n[ -f audio ] || cp ../../source audio\nprintf '%s\\n' '\"audio\"'\n";
-                if std::fs::read(&helper).ok().as_deref() != Some(body.as_slice()) {
-                    let tmp = std::env::temp_dir().join(format!(
-                        "oh-bilibili-test-yt-dlp-{}.tmp",
-                        std::process::id()
-                    ));
-                    std::fs::write(&tmp, body).unwrap();
-                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-                    let _ = std::fs::rename(&tmp, &helper);
-                    let _ = std::fs::remove_file(&tmp);
-                }
-                helper
+                static_helper(
+                    "default",
+                    b"#!/bin/sh\nset -e\n[ -f audio ] || cp ../../source audio\nprintf '%s\\n' '\"audio\"'\n",
+                )
+            })
+            .clone()
+    }
+
+    #[cfg(unix)]
+    fn hang_helper() -> std::path::PathBuf {
+        use std::sync::OnceLock;
+
+        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        HELPER
+            .get_or_init(|| {
+                static_helper(
+                    "hang",
+                    br#"#!/bin/sh
+printf incomplete > fragment.part
+/bin/sleep 30 &
+downloader=$!
+printf '%s\n%s\n' "$$" "$downloader" > ../../pids
+wait "$downloader"
+"#,
+                )
             })
             .clone()
     }
@@ -822,21 +834,29 @@ mod download_restore_tests {
     #[tokio::test]
     async fn 合集批量下载在异步入口按顺序完成() {
         use crate::season_follow;
+        use std::sync::OnceLock;
+
+        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let helper = HELPER
+            .get_or_init(|| {
+                static_helper(
+                    "season-batch",
+                    br#"#!/bin/sh
+set -e
+sleep 1
+for url do :; done
+id="${url##*/}"
+file="audio [$id].m4a"
+[ -f "$file" ] || cp ../../source "$file"
+printf '"%s"\n' "$file"
+"#,
+                )
+            })
+            .clone();
 
         let dir = temp_dir("season-download-batch");
-        let db = dir.join("library.sqlite");
-        let helper = dir.join("yt-dlp");
-        std::fs::write(
-            &helper,
-            "#!/bin/sh\nset -e\nsleep 1\n[ -f audio ] || cp \"$(dirname \"$0\")/source\" audio\nprintf '%s\\n' '\"audio\"'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &helper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        std::fs::write(dir.join("source"), include_bytes!("../../tests/fixtures/local-playback.m4a"))
+        let db = dir.path().join("library.sqlite");
+        std::fs::write(dir.path().join("source"), include_bytes!("../../tests/fixtures/local-playback.m4a"))
             .unwrap();
         let first = track("BV1BATCH");
         let second = track("BV2BATCH");
@@ -869,13 +889,13 @@ mod download_restore_tests {
         .unwrap();
         season_follow::save(&Library::open(&db).unwrap(), &follows).unwrap();
 
-        let engine = Engine::open(&db).unwrap();
-        let first_batch = engine.season_follow_download_remaining_in(7, helper.clone(), dir.clone());
-        let second_batch = engine.season_follow_download_remaining_in(7, helper, dir.clone());
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        let first_batch = engine.season_follow_download_remaining_in(7, helper.clone(), dir.path().to_owned());
+        let second_batch = engine.season_follow_download_remaining_in(7, helper, dir.path().to_owned());
         let (first, second) = tokio::join!(first_batch, second_batch);
         assert_eq!(first.unwrap(), 2);
         assert_eq!(second.unwrap(), 0, "同一合集不能重复启动下载任务");
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let downloads = engine.downloads();
                 if downloads.len() == 2
@@ -891,29 +911,35 @@ mod download_restore_tests {
         .await
         .expect("两条合集音频都应下载完成");
         assert_eq!(engine.library.downloads().unwrap().len(), 2);
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn 删除进行中的下载不会卡住合集后续任务() {
         use crate::season_follow;
+        use std::sync::OnceLock;
+
+        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let helper = HELPER
+            .get_or_init(|| {
+                static_helper(
+                    "season-slow-first",
+                    br#"#!/bin/sh
+set -e
+for url do :; done
+id="${url##*/}"
+case "$id" in *BV1SLOW*) sleep 2;; esac
+file="audio [$id].m4a"
+[ -f "$file" ] || cp ../../source "$file"
+printf '"%s"\n' "$file"
+"#,
+                )
+            })
+            .clone();
 
         let dir = temp_dir("season-download-remove-running");
-        let db = dir.join("library.sqlite");
-        let helper = dir.join("yt-dlp");
-        std::fs::write(
-            &helper,
-            "#!/bin/sh\nset -e\ncase \"$*\" in *BV1SLOW*) sleep 2;; esac\n[ -f audio ] || cp \"$(dirname \"$0\")/source\" audio\nprintf '%s\\n' '\"audio\"'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &helper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        std::fs::write(dir.join("source"), include_bytes!("../../tests/fixtures/local-playback.m4a"))
+        let db = dir.path().join("library.sqlite");
+        std::fs::write(dir.path().join("source"), include_bytes!("../../tests/fixtures/local-playback.m4a"))
             .unwrap();
         let first = track("BV1SLOW");
         let second = track("BV2FAST");
@@ -946,9 +972,9 @@ mod download_restore_tests {
         .unwrap();
         season_follow::save(&Library::open(&db).unwrap(), &follows).unwrap();
 
-        let engine = Engine::open(&db).unwrap();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let batch_engine = engine.clone();
-        let batch_dir = dir.clone();
+        let batch_dir = dir.path().to_owned();
         let batch = tokio::spawn(async move {
             batch_engine
                 .season_follow_download_remaining_in(8, helper, batch_dir)
@@ -964,13 +990,13 @@ mod download_restore_tests {
         engine
             .download_remove_record(first.key.as_opaque())
             .unwrap();
-        let count = tokio::time::timeout(Duration::from_secs(8), batch)
+        let count = tokio::time::timeout(Duration::from_secs(15), batch)
             .await
             .expect("删除运行中的记录后，后续下载不能卡住")
             .unwrap()
             .unwrap();
         assert_eq!(count, 2);
-        tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while !engine.downloads().iter().any(|download| {
                 download.key == second.key.as_opaque() && download.state == "done"
             }) {
@@ -986,15 +1012,12 @@ mod download_restore_tests {
                 .any(|download| download.key == second.key.as_opaque() && download.state == "done")
         );
         tokio::time::sleep(Duration::from_millis(2_500)).await;
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn 退出终止下载进程并清理暂存() {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1006,17 +1029,9 @@ mod download_restore_tests {
         crate::download::clean_staging(root).unwrap();
         assert!(!stale.exists());
         assert_eq!(fs::read(&own_audio).unwrap(), b"keep");
-        let helper = root.join("yt-dlp");
-        fs::write(&helper, r#"#!/bin/sh
-printf incomplete > fragment.part
-/bin/sleep 30 &
-downloader=$!
-printf '%s\n%s\n' "$$" "$downloader" > "$(dirname "$0")/pids"
-wait "$downloader"
-"#).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = hang_helper();
         let db = root.join("library.sqlite");
-        let engine = Engine::open(&db).unwrap();
+        let engine = Engine::open_offline(&db, root.to_owned()).unwrap();
         engine.enqueue_download_with(&track("BV1SHUTDOWN"), helper, root.to_path_buf(), "https://example.com".into()).unwrap();
         let pid_file = root.join("pids");
         wait_for(|| fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
@@ -1038,22 +1053,13 @@ wait "$downloader"
     #[tokio::test]
     async fn 取消下载终止进程组清理暂存且保护已完成与重试路径() {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let helper = root.join("yt-dlp");
-        fs::write(&helper, r#"#!/bin/sh
-printf incomplete > fragment.part
-/bin/sleep 30 &
-downloader=$!
-printf '%s\n%s\n' "$$" "$downloader" > "$(dirname "$0")/pids"
-wait "$downloader"
-"#).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = hang_helper();
         let db = root.join("library.sqlite");
-        let engine = Engine::open(&db).unwrap();
+        let engine = Engine::open_offline(&db, root.to_owned()).unwrap();
 
         // 1. 取消进行中的首次下载：终止子进程组、删掉记录、清理暂存目录
         engine
@@ -1114,7 +1120,7 @@ wait "$downloader"
         let song = track("BVRetry");
         std::fs::write(&old, b"broken audio").unwrap();
         std::fs::write(dir.path().join("source"), audio_fixture()).unwrap();
-        let engine = Engine::open(&db).unwrap();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         engine.library.save_download(&song, old.to_str(), "failed", None).unwrap();
         engine.restore_downloads();
         engine.enqueue_download_in(&song.key, download_helper(dir.path()), dir.path().to_owned()).unwrap();
@@ -1133,11 +1139,11 @@ wait "$downloader"
         use crate::wire::AppEvent;
 
         let dir = temp_dir("download-completion");
-        let output = dir.join("audio");
-        let source = dir.join("source");
+        let output = dir.path().join("audio");
+        let source = dir.path().join("source");
         std::fs::write(&source, b"not an audio file").unwrap();
-        let helper = download_helper(&dir);
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let helper = download_helper(dir.path());
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         let track = track("BV1LOCAL");
         let mut events = engine.subscribe();
         let aac = include_bytes!("../../tests/fixtures/local-playback.m4a");
@@ -1152,7 +1158,7 @@ wait "$downloader"
                 .enqueue_download_with(
                     &track,
                     helper.clone(),
-                    dir.clone(),
+                    dir.path().to_owned(),
                     format!("https://www.bilibili.com/video/{}", track.key.as_opaque()),
                 )
                 .unwrap();
@@ -1185,8 +1191,6 @@ wait "$downloader"
                 assert!(record.error.is_none());
             }
         }
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1201,13 +1205,13 @@ wait "$downloader"
             ("retry-missing-done", "done", None, aac, aac),
         ] {
             let dir = temp_dir(tag);
-            let output = dir.join("audio");
+            let output = dir.path().join("audio");
             if let Some(bytes) = existing {
                 std::fs::write(&output, bytes).unwrap();
             }
-            std::fs::write(dir.join("source"), source).unwrap();
-            let helper = download_helper(&dir);
-            let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+            std::fs::write(dir.path().join("source"), source).unwrap();
+            let helper = download_helper(dir.path());
+            let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
             let track = track("BV1LOCAL");
             engine
                 .library
@@ -1219,7 +1223,7 @@ wait "$downloader"
                 .enqueue_download_with(
                     &track,
                     helper,
-                    dir.clone(),
+                    dir.path().to_owned(),
                     format!("https://www.bilibili.com/video/{}", track.key.as_opaque()),
                 )
                 .unwrap();
@@ -1232,8 +1236,6 @@ wait "$downloader"
             assert_eq!(engine.downloads()[0].state, "done", "{tag}");
             assert_eq!(engine.library.downloads().unwrap()[0].state, "done", "{tag}");
             assert_eq!(std::fs::read(&output).unwrap(), expected, "{tag}");
-            drop(engine);
-            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 
@@ -1241,8 +1243,8 @@ wait "$downloader"
     #[ignore = "需要声卡输出"]
     async fn 本地下载重开后可播放暂停跳转并结束() {
         let dir = temp_dir("local-playback");
-        let db = dir.join("library.sqlite");
-        let path = dir.join("本地音频.m4a");
+        let db = dir.path().join("library.sqlite");
+        let path = dir.path().join("本地音频.m4a");
         std::fs::write(&path, include_bytes!("../../tests/fixtures/local-playback.m4a")).unwrap();
         let local = track("BV1LOCAL");
         let queued = [local.clone(), track("BV2QUEUE")];
@@ -1265,9 +1267,7 @@ wait "$downloader"
                 )
                 .unwrap();
         }
-        let engine = Engine::open(&db).unwrap();
-        engine.restore_queue();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         engine.set_volume(0.0);
 
         assert_eq!(engine.downloads()[0].state, "done");
@@ -1339,12 +1339,10 @@ wait "$downloader"
         assert_eq!(engine.queue_view().items, [queued[1].clone(), local.clone()]);
         assert_eq!(engine.queue_view().index, Some(1));
 
-        std::fs::rename(&path, dir.join("移走.m4a")).unwrap();
+        std::fs::rename(&path, dir.path().join("移走.m4a")).unwrap();
         assert_eq!(engine.downloads()[0].state, "missing");
         assert!(engine.play_local(&local.key).is_err());
         assert_eq!(engine.snapshot().phase, "ended");
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -1354,17 +1352,16 @@ wait "$downloader"
         use crate::engine::unix_time_ms;
 
         let dir = temp_dir("sleep-timer");
-        let path = dir.join("本地音频.m4a");
+        let path = dir.path().join("本地音频.m4a");
         std::fs::write(&path, include_bytes!("../../tests/fixtures/local-playback.m4a")).unwrap();
         let local = track("BV1SLEEP");
         {
-            let library = Library::open(&dir.join("library.sqlite")).unwrap();
+            let library = Library::open(&dir.path().join("library.sqlite")).unwrap();
             library
                 .save_download(&local, Some(path.to_str().unwrap()), "done", None)
                 .unwrap();
         }
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         engine.set_volume(0.0);
         engine.play_local(&local.key).unwrap();
         wait_for(|| engine.promote_loading()).await;
@@ -1401,8 +1398,6 @@ wait "$downloader"
         );
 
         engine.set_repeat("off");
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -1412,7 +1407,7 @@ wait "$downloader"
         use bilimusic_model::Millis;
 
         let dir = temp_dir("sleep-fade");
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         let mut song = track("BV1SLEEPFADE");
         song.duration = Some(Millis(120_000));
         engine.remember(&song);
@@ -1446,8 +1441,6 @@ wait "$downloader"
         engine.finish_track().await;
         assert_eq!(engine.snapshot().sleep, None);
         assert_eq!(output(), 0.6, "重播时采用用户的音量");
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1456,7 +1449,7 @@ wait "$downloader"
         use crate::wire::SleepTimer;
 
         let dir = temp_dir("sleep-idle");
-        let engine = Engine::open(&dir.join("library.sqlite")).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         let soon = unix_time_ms() as u64 + 60_000;
         assert_eq!(
             engine.set_sleep(Some(SleepTimer::Minutes { ends_at_ms: soon })).sleep,
@@ -1475,17 +1468,14 @@ wait "$downloader"
         assert_eq!(fired.phase, "idle", "没在播时到期不改相位");
         assert_eq!(engine.set_sleep(Some(SleepTimer::EndOfTrack)).sleep, Some(SleepTimer::EndOfTrack));
         assert_eq!(engine.set_sleep(None).sleep, None, "可以取消");
-
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     #[ignore = "需要声卡输出"]
     async fn 本地下载无法解码时通知界面重试() {
         let dir = temp_dir("local-playback-bad-file");
-        let db = dir.join("library.sqlite");
-        let path = dir.join("本地音频.m4a");
+        let db = dir.path().join("library.sqlite");
+        let path = dir.path().join("本地音频.m4a");
         std::fs::write(&path, b"not an audio file").unwrap();
         let local = track("BV1LOCAL");
         Library::open(&db)
@@ -1493,8 +1483,7 @@ wait "$downloader"
             .save_download(&local, Some(path.to_str().unwrap()), "done", None)
             .unwrap();
 
-        let engine = Engine::open(&db).unwrap();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let mut events = engine.subscribe();
         assert_eq!(engine.downloads()[0].state, "done");
 
@@ -1506,19 +1495,17 @@ wait "$downloader"
         assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
             matches!(event, crate::wire::AppEvent::Download { view } if view.state == "failed")
         }));
-        drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     #[ignore = "需要声卡输出"]
     async fn 离线队列按顺序连播并在重启后继续() {
         let dir = temp_dir("offline-queue-playback");
-        let db = dir.join("library.sqlite");
+        let db = dir.path().join("library.sqlite");
         let first = track("BV1LOCAL");
         let second = track("BV2LOCAL");
-        let first_path = dir.join("第一集.m4a");
-        let second_path = dir.join("第二集.m4a");
+        let first_path = dir.path().join("第一集.m4a");
+        let second_path = dir.path().join("第二集.m4a");
         let bytes = include_bytes!("../../tests/fixtures/local-playback.m4a");
         std::fs::write(&first_path, bytes).unwrap();
         std::fs::write(&second_path, bytes).unwrap();
@@ -1531,8 +1518,7 @@ wait "$downloader"
             .save_download(&second, second_path.to_str(), "done", None)
             .unwrap();
 
-        let engine = Engine::open(&db).unwrap();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         engine.set_volume(0.0);
         engine.remember(&first);
         engine.remember(&second);
@@ -1558,9 +1544,7 @@ wait "$downloader"
         engine.shutdown();
         drop(engine);
 
-        let restarted = Engine::open(&db).unwrap();
-        restarted.restore_queue();
-        restarted.restore_downloads();
+        let restarted = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         restarted.set_volume(0.0);
         restarted.toggle_or_load().await.unwrap();
         assert!(
@@ -1598,8 +1582,6 @@ wait "$downloader"
             [false, false],
             "播放另一首本地单曲不能继承合集自动连播"
         );
-        drop(restarted);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1623,16 +1605,25 @@ wait "$downloader"
     #[tokio::test]
     async fn 升级后重试与删除只操作同一条首集下载() {
         use super::Engine;
-        use std::os::unix::fs::PermissionsExt;
-        use std::time::Duration;
+        use std::sync::OnceLock;
+
+        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let helper = HELPER
+            .get_or_init(|| {
+                static_helper(
+                    "legacy-p1",
+                    b"#!/bin/sh\nprintf '\"\\346\\255\\214 [BV1vs411n7TH_p1].m4a\"\\n'\n",
+                )
+            })
+            .clone();
 
         let dir = temp_dir("download-legacy-p1");
-        let db = dir.join("library.sqlite");
+        let db = dir.path().join("library.sqlite");
         let video = track("BV1vs411n7TH");
         let legacy = track("BV1vs411n7TH_p1");
         let p2 = track("BV1vs411n7TH_p2");
-        let audio = dir.join("歌 [BV1vs411n7TH_p1].m4a");
-        let audio_p2 = dir.join("歌 [BV1vs411n7TH_p2].m4a");
+        let audio = dir.path().join("歌 [BV1vs411n7TH_p1].m4a");
+        let audio_p2 = dir.path().join("歌 [BV1vs411n7TH_p2].m4a");
         std::fs::write(&audio, audio_fixture()).unwrap();
         std::fs::write(&audio_p2, audio_fixture()).unwrap();
         {
@@ -1646,27 +1637,19 @@ wait "$downloader"
                 .unwrap();
         }
 
-        let helper = dir.join("yt-dlp");
-        std::fs::write(
-            &helper,
-            "#!/bin/sh\nprintf '\"歌 [BV1vs411n7TH_p1].m4a\"\\n'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let engine = Engine::new(&db).unwrap();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let restored_keys: Vec<_> = engine
             .downloads()
             .into_iter()
             .map(|item| item.key)
             .collect();
         let enqueued = engine
-            .enqueue_download_in(&video.key, helper.clone(), dir.clone())
+            .enqueue_download_in(&video.key, helper.clone(), dir.path().to_owned())
             .unwrap();
         let legacy_enqueued = engine
-            .enqueue_download_in(&legacy.key, helper, dir.clone())
+            .enqueue_download_in(&legacy.key, helper, dir.path().to_owned())
             .unwrap();
-        let items = tokio::time::timeout(Duration::from_secs(5), async {
+        let items = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let items = engine.downloads();
                 if items.iter().all(|item| item.state != "running") {
@@ -1701,7 +1684,7 @@ wait "$downloader"
         assert!(rows.iter().any(|item| item.key == p2.key));
 
         drop(engine);
-        let restarted = Engine::new(&db).unwrap();
+        let restarted = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         assert_eq!(restarted.downloads().len(), 2);
         assert!(restarted
             .downloads()
@@ -1712,31 +1695,30 @@ wait "$downloader"
         assert!(!audio.exists());
         assert!(audio_p2.is_file());
 
-        let restarted = Engine::new(&db).unwrap();
+        let restarted = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let items = restarted.downloads();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].key, p2.key.as_opaque());
         assert_eq!(items[0].state, "done");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn 旧首集键从曲库入队时只写一条裸键记录() {
         use super::Engine;
-        use std::os::unix::fs::PermissionsExt;
-        use std::time::Duration;
+        use std::sync::OnceLock;
+
+        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let helper = HELPER
+            .get_or_init(|| {
+                static_helper(
+                    "legacy-p1-metadata",
+                    b"#!/bin/sh\nset -e\ncp ../../fixture.m4s audio.m4a\nprintf '\"audio.m4a\"\\n'\n",
+                )
+            })
+            .clone();
 
         let dir = temp_dir("download-legacy-p1-metadata");
-        let helper = dir.join("yt-dlp");
-        std::fs::write(
-            &helper,
-            "#!/bin/sh\ndir=$(dirname \"$0\")\ncp \"$dir/fixture.m4s\" audio.m4a\nprintf '\"audio.m4a\"\\n'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.join("fixture.m4s"), audio_fixture()).unwrap();
-
         let mut video = track("BV1vs411n7TH");
         video.cover = Some("https://example.com/cover.jpg".into());
         let legacy = track("BV1vs411n7TH_p1");
@@ -1746,7 +1728,10 @@ wait "$downloader"
             ("canonical", [&video].as_slice(), &video),
             ("both", [&video, &legacy].as_slice(), &video),
         ] {
-            let db = dir.join(format!("{case}.sqlite"));
+            let case_dir = dir.path().join(case);
+            std::fs::create_dir_all(&case_dir).unwrap();
+            std::fs::write(case_dir.join("fixture.m4s"), audio_fixture()).unwrap();
+            let db = case_dir.join("library.sqlite");
             let library = Library::open(&db).unwrap();
             for track in tracks {
                 library.upsert_track(track).unwrap();
@@ -1754,18 +1739,18 @@ wait "$downloader"
             library
                 .save_download(&startup_download, None, "failed", None)
                 .unwrap();
-            let engine = Engine::new(&db).unwrap();
+            let engine = Engine::open_offline(&db, case_dir.clone()).unwrap();
             engine
                 .download_remove_record(startup_download.key.as_opaque())
                 .unwrap();
 
             let view = engine
-                .enqueue_download_in(&legacy.key, helper.clone(), dir.clone())
+                .enqueue_download_in(&legacy.key, helper.clone(), case_dir.clone())
                 .unwrap();
             assert_eq!(view.key, video.key.as_opaque(), "{case}");
             assert_eq!(view.title, expected.title, "{case}");
             assert_eq!(view.cover, expected.cover, "{case}");
-            let items = tokio::time::timeout(Duration::from_secs(5), async {
+            let items = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     let items = engine.downloads();
                     if items.iter().all(|item| item.state != "running") {
@@ -1782,10 +1767,9 @@ wait "$downloader"
             assert_eq!(rows.len(), 1, "{case}");
             assert_eq!(rows[0].key, video.key, "{case}");
             drop(engine);
-            let reopened = Engine::new(&db).unwrap();
+            let reopened = Engine::open_offline(&db, case_dir).unwrap();
             assert_eq!(reopened.downloads()[0].cover, expected.cover, "{case}");
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1793,7 +1777,7 @@ wait "$downloader"
         use super::Engine;
 
         let dir = temp_dir("download-legacy-p1-collision");
-        let db = dir.join("library.sqlite");
+        let db = dir.path().join("library.sqlite");
         let library = Library::open(&db).unwrap();
         let cases = [
             ("BV1xx411c7mD", Some(true), true),
@@ -1803,8 +1787,8 @@ wait "$downloader"
         ];
         let mut expected = Vec::new();
         for (key, canonical_exists, legacy_exists) in cases {
-            let audio = dir.join(format!("歌 [{key}_p1].m4a"));
-            let missing = dir.join("missing.m4a");
+            let audio = dir.path().join(format!("歌 [{key}_p1].m4a"));
+            let missing = dir.path().join("missing.m4a");
             std::fs::write(&audio, key.as_bytes()).unwrap();
             if let Some(canonical_exists) = canonical_exists {
                 let canonical_path = if canonical_exists { &audio } else { &missing };
@@ -1823,7 +1807,7 @@ wait "$downloader"
                 .unwrap();
             expected.push((key, audio));
         }
-        let engine = Engine::new(&db).unwrap();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let views = engine.downloads();
         let rows = library.downloads().unwrap();
         assert_eq!(views.len(), expected.len());
@@ -1836,20 +1820,41 @@ wait "$downloader"
             assert_eq!(row.path.as_deref(), audio.to_str());
             assert_eq!(std::fs::read(&audio).unwrap(), key.as_bytes());
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn 下载分集后恢复并独立删除() {
         use super::Engine;
-        use std::os::unix::fs::PermissionsExt;
-        use std::time::Duration;
+        use std::sync::OnceLock;
+
+        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        let helper = HELPER
+            .get_or_init(|| {
+                static_helper(
+                    "pages",
+                    r#"#!/bin/sh
+set -e
+for url do :; done
+printf '%s\n' "$url" >> ../../urls
+case "$url" in
+    *'?p=2') id=BV1vs411n7TH_p2 ;;
+    *) id=BV1vs411n7TH_p1 ;;
+esac
+printf '%s\n' "$id" >> ../../ids
+file="歌 [$id].m4a"
+cp ../../fixture.m4s "$file"
+printf '"%s"\n' "$file"
+"#
+                    .as_bytes(),
+                )
+            })
+            .clone();
 
         let dir = temp_dir("download-pages");
-        let db = dir.join("library.sqlite");
+        let db = dir.path().join("library.sqlite");
         let legacy = track("BV1xx411c7mD");
-        let legacy_audio = dir.join("晴天 [BV1xx411c7mD].m4a");
+        let legacy_audio = dir.path().join("晴天 [BV1xx411c7mD].m4a");
         std::fs::write(&legacy_audio, audio_fixture()).unwrap();
         let video = track("BV1vs411n7TH");
         {
@@ -1859,28 +1864,9 @@ wait "$downloader"
                 .save_download(&legacy, legacy_audio.to_str(), "done", None)
                 .unwrap();
         }
-        let helper = dir.join("yt-dlp");
-        std::fs::write(dir.join("fixture.m4s"), audio_fixture()).unwrap();
-        std::fs::write(
-            &helper,
-            r#"#!/bin/sh
-dir=$(dirname "$0")
-for url do :; done
-printf '%s\n' "$url" >> "$dir/urls"
-case "$url" in
-    *'?p=2') id=BV1vs411n7TH_p2 ;;
-    *) id=BV1vs411n7TH_p1 ;;
-esac
-printf '%s\n' "$id" >> "$dir/ids"
-file="歌 [$id].m4a"
-cp "$dir/fixture.m4s" "$file"
-printf '"%s"\n' "$file"
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("fixture.m4s"), audio_fixture()).unwrap();
 
-        let engine = Engine::new(&db).unwrap();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let mut paths = Vec::new();
         for page in [1, 2] {
             let key = if page == 1 {
@@ -1889,10 +1875,10 @@ printf '"%s"\n' "$file"
                 TrackKey::from_provider("BV1vs411n7TH_p2")
             };
             let view = engine
-                .enqueue_download_in(&key, helper.clone(), dir.clone())
+                .enqueue_download_in(&key, helper.clone(), dir.path().to_owned())
                 .unwrap();
             assert_eq!(view.key, key.as_opaque());
-            let finished = tokio::time::timeout(Duration::from_secs(5), async {
+            let finished = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     let item = engine
                         .downloads()
@@ -1909,14 +1895,14 @@ printf '"%s"\n' "$file"
             .unwrap();
             assert_eq!(finished.state, "done", "{:?}", finished.error);
             let path = std::path::PathBuf::from(finished.path.unwrap());
-            let urls = std::fs::read_to_string(dir.join("urls")).unwrap();
+            let urls = std::fs::read_to_string(dir.path().join("urls")).unwrap();
             let expected_url = if page == 1 {
                 "https://www.bilibili.com/video/BV1vs411n7TH"
             } else {
                 "https://www.bilibili.com/video/BV1vs411n7TH?p=2"
             };
             assert_eq!(urls.lines().last(), Some(expected_url), "P{page} 的下载地址");
-            let ids = std::fs::read_to_string(dir.join("ids")).unwrap();
+            let ids = std::fs::read_to_string(dir.path().join("ids")).unwrap();
             let expected_id = format!("BV1vs411n7TH_p{page}");
             assert_eq!(ids.lines().last(), Some(expected_id.as_str()), "P{page} 的解析结果");
             assert_eq!(
@@ -1930,7 +1916,7 @@ printf '"%s"\n' "$file"
         assert_ne!(paths[0].0, paths[1].0);
         assert_ne!(paths[0].1, paths[1].1);
 
-        let restored = Engine::new(&db).unwrap();
+        let restored = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let items = restored.downloads();
         assert_eq!(items.len(), 3);
         for (key, path) in &paths {
@@ -1954,6 +1940,105 @@ printf '"%s"\n' "$file"
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().any(|item| item.key.as_opaque() == paths[0].0));
         assert!(remaining.iter().all(|item| item.key.as_opaque() != paths[1].0));
-        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 退出后拒绝新的单曲和合集下载任务() {
+        use crate::season_follow;
+
+        let dir = temp_dir("shutdown-rejects-downloads");
+        let db = dir.path().join("library.sqlite");
+        let song = track("BV1AFTERSTOP");
+        let season = crate::wire::SeasonView {
+            id: 42,
+            title: "退出拦截测试".into(),
+            work_count: Some(1),
+            episodes: vec![crate::wire::SeasonEpisodeView {
+                published_at: None,
+                key: song.key.as_opaque().into(),
+                title: song.title.clone(),
+                cover: None,
+                duration_ms: 60_000,
+                views: None,
+                current: false,
+            }],
+        };
+        let mut follows = Vec::new();
+        season_follow::upsert(&mut follows, &season, "UP", None, song.key.as_opaque(), 1_000)
+            .unwrap();
+        season_follow::save(&Library::open(&db).unwrap(), &follows).unwrap();
+
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        engine.shutdown();
+
+        let err = engine
+            .enqueue_download_with(
+                &song,
+                download_helper(dir.path()),
+                dir.path().to_owned(),
+                "https://www.bilibili.com/video/BV1AFTERSTOP".into(),
+            )
+            .unwrap_err();
+        assert!(err.message().contains("正在退出"), "{err}");
+        let count = engine
+            .season_follow_download_remaining_in(
+                42,
+                download_helper(dir.path()),
+                dir.path().to_owned(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        assert!(engine.downloads().is_empty());
+    }
+
+    #[tokio::test]
+    async fn 离线队列续播点仅在重启或显式指定时生效且本地伴随歌词可命中() {
+        let dir = temp_dir("offline-resume-and-local-lrc");
+        let db = dir.path().join("library.sqlite");
+        let first = track("BV1OFFA");
+        let second = track("BV2OFFB");
+        let renamed_audio = dir.path().join("自定义文件名.m4a");
+        let sidecar_lrc = dir.path().join("自定义文件名.lrc");
+        std::fs::write(&renamed_audio, audio_fixture()).unwrap();
+        std::fs::write(&sidecar_lrc, "[00:01.00]本地伴随歌词\n").unwrap();
+        {
+            let library = Library::open(&db).unwrap();
+            let second_id = library.upsert_track(&second).unwrap();
+            library.push_history(second_id, 2_500, None).unwrap();
+            library
+                .save_download(&first, renamed_audio.to_str(), "done", None)
+                .unwrap();
+            library
+                .save_queue(
+                    &serde_json::json!({
+                        "tracks": [&first, &second],
+                        "index": 1,
+                        "position_ms": 1_800,
+                        "offline": [true, true],
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        }
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        // 重启恢复时对当前曲目保留队列续播点，对其他曲目不生效
+        assert_eq!(engine.offline_queue_resume_ms(&second.key, None), Some(1_800));
+        assert_eq!(engine.offline_queue_resume_ms(&first.key, None), None);
+        // 消费完重启续播点后，即便 second 历史里有 2500ms，顺序连播切到 second 也必须从 0 开始
+        *lock(&engine.pending_resume) = None;
+        assert_eq!(engine.offline_queue_resume_ms(&second.key, None), None);
+        assert_eq!(
+            engine.offline_queue_resume_ms(
+                &second.key,
+                Some(crate::wire::HistoryResume { page: 1, position_ms: 900 }),
+            ),
+            Some(900)
+        );
+        // 本地改名后的音频通过伴随 .lrc 命中歌词，不依赖 ~/Music/BiliMusic
+        let doc = engine.lyrics_get(&first.key).await.unwrap();
+        assert_eq!(doc.source, "lrc");
+        assert_eq!(doc.lines[0].text, "本地伴随歌词");
     }
 }

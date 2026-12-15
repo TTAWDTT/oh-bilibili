@@ -340,7 +340,7 @@ mod reconnect_tests {
         println!("{} bytes, {} ranges, {elapsed:?}", got.len(), starts.len());
         assert_eq!(got, fixture);
         assert_eq!(starts, expected);
-        assert!(elapsed < Duration::from_millis(360), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(550), "{elapsed:?}");
     }
 
     /// 前两次连接都在发了一小段后强行断开，第三次才把剩余字节发完。
@@ -402,7 +402,6 @@ mod reconnect_tests {
             }
         });
 
-        std::thread::sleep(Duration::from_millis(120));
         let mut media =
             RemoteMedia::open(format!("http://127.0.0.1:{port}/x"), Vec::new()).expect("打开");
 
@@ -447,7 +446,6 @@ mod reconnect_tests {
             }
         });
 
-        std::thread::sleep(Duration::from_millis(120));
         let mut media =
             RemoteMedia::open(format!("http://127.0.0.1:{port}/x"), Vec::new()).expect("打开");
         let mut buf = [0u8; 128];

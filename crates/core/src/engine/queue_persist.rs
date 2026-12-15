@@ -194,28 +194,39 @@ impl Engine {
             // 补全期间用户可能清空、重排、切歌或换了新队列。记下开始时的
             // 队列代数，回来时只要变过就不覆盖。
             let generation = lock(&self.queue).generation();
-            let engine = self.clone();
+            let weak = Arc::downgrade(self);
             std::thread::spawn(move || {
                 let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                     Ok(rt) => rt,
                     Err(_) => return,
                 };
                 let total = keys.len();
-                *lock(&engine.restoring) = Some((already, total));
+                {
+                    let Some(engine) = weak.upgrade() else { return };
+                    *lock(&engine.restoring) = Some((already, total));
+                }
                 rt.block_on(async {
                     let mut done = already;
                     for key in &keys {
+                        let Some(engine) = weak.upgrade() else { return };
+                        if engine.stopped.load(std::sync::atomic::Ordering::Acquire) {
+                            *lock(&engine.restoring) = None;
+                            return;
+                        }
                         if !lock(&engine.known).contains_key(key) {
                             let track_key = TrackKey::from_provider(key.clone());
                             if let Ok(detail) = engine.source.detail(&track_key).await {
                                 engine.remember(&detail.track);
                             }
+                            drop(engine);
                             // 限速队列本身会排队，这里只需要给彼此留点间隔。
                             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                         }
+                        let Some(engine) = weak.upgrade() else { return };
                         done += 1;
                         *lock(&engine.restoring) = Some((done, total));
                     }
+                    let Some(engine) = weak.upgrade() else { return };
                     let filled = engine.tracks_for(&keys);
                     replace_queue_if_untouched(
                         &mut lock(&engine.queue),
@@ -564,7 +575,7 @@ mod queue_restore_tests {
         let next = track("BV2");
         let last = track("BV3");
         let saved = SavedQueue::new(std::slice::from_ref(&current));
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         engine.set_shuffle(true);
         let queue = engine.queue_append(vec![next.clone(), current.clone(), next.clone(), last.clone()]);
         assert_eq!(queue.items, [current.clone(), next.clone(), last]);
@@ -573,7 +584,7 @@ mod queue_restore_tests {
         assert!(engine.snapshot().shuffle);
         assert_eq!(engine.snapshot().phase, "idle");
         drop(engine);
-        let restored = Engine::new(&saved.db()).unwrap();
+        let restored = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         assert_eq!(restored.queue_view().items, queue.items);
         assert_eq!(restored.snapshot().track, Some(current));
         assert_eq!(restored.snapshot().position_ms, 65_000);
@@ -586,7 +597,7 @@ mod queue_restore_tests {
         let a = track("BV1");
         let b = track("BV2");
         let saved = SavedQueue::new(&[a.clone(), b.clone()]);
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         let snap = engine.set_repeat("one");
         assert_eq!(snap.repeat, "one");
         let snap = engine.set_shuffle(true);
@@ -594,7 +605,7 @@ mod queue_restore_tests {
         engine.shutdown();
         drop(engine);
 
-        let reopened = Engine::new(&saved.db()).unwrap();
+        let reopened = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         let snap = reopened.snapshot();
         assert_eq!(snap.repeat, "one", "单曲循环应在重启后保留");
         assert!(snap.shuffle, "随机播放应在重启后保留");
@@ -613,7 +624,7 @@ mod queue_restore_tests {
         let saved = SavedQueue::new(&[a.clone(), b.clone(), c.clone()]);
         let db = saved.db();
 
-        let engine = Engine::new(&db).unwrap();
+        let engine = Engine::open_offline(&db, saved.0.clone()).unwrap();
         let before = engine.snapshot();
         let reordered = engine
             .queue_move(c.key.as_opaque(), Some(b.key.as_opaque()))
@@ -621,7 +632,7 @@ mod queue_restore_tests {
         let after = engine.snapshot();
         let persisted = saved.persisted();
         drop(engine);
-        let restarted = Engine::new(&db).unwrap().snapshot();
+        let restarted = Engine::open_offline(&db, saved.0.clone()).unwrap().snapshot();
 
         assert_eq!(before.phase, "idle");
         assert_eq!(reordered.items, [a.clone(), c, b]);
@@ -643,14 +654,14 @@ mod queue_restore_tests {
         let third = track("BV3");
         let saved = SavedQueue::new(&[first.clone(), second.clone(), third.clone()]);
         let db = saved.db();
-        let engine = Engine::new(&db).unwrap();
+        let engine = Engine::open_offline(&db, saved.0.clone()).unwrap();
 
         let reordered = engine.queue_move(first.key.as_opaque(), None).unwrap();
         assert_eq!(reordered.items, [second, third, first.clone()]);
         assert_eq!(reordered.index, Some(2));
         drop(engine);
 
-        let restarted = Engine::new(&db).unwrap().snapshot();
+        let restarted = Engine::open_offline(&db, saved.0.clone()).unwrap().snapshot();
         assert_eq!(restarted.track, Some(first));
         assert_eq!(restarted.position_ms, 65_000);
     }
@@ -662,7 +673,7 @@ mod queue_restore_tests {
         let a = track("BV1OFFLINE");
         let b = track("BV2ONLINE");
         let saved = SavedQueue::new(&[a.clone(), b.clone()]);
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         lock(&engine.queue).set_offline(true);
         engine.persist_queue();
 
@@ -671,7 +682,7 @@ mod queue_restore_tests {
         assert_eq!(snapshot["offline"], serde_json::json!([true, true]));
 
         drop(engine);
-        let restarted = Engine::new(&saved.db()).unwrap();
+        let restarted = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         restarted.restore_queue();
         assert_eq!(lock(&restarted.queue).offline_flags(), [true, true]);
 
@@ -713,16 +724,8 @@ mod queue_restore_tests {
     async fn 追更列表读取真实历史_取消后保留历史和下载() {
         use crate::season_follow;
         use super::lock;
-        let dir = std::env::temp_dir().join(format!(
-            "bilimusic-season-follow-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("library.sqlite");
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
         let first = track("BV1FOLLOW");
         let second = track("BV2FOLLOW");
         let season = crate::wire::SeasonView {
@@ -762,7 +765,7 @@ mod queue_restore_tests {
         .unwrap();
         let library = Library::open(&db).unwrap();
         season_follow::save(&library, &follows).unwrap();
-        let audio = dir.join("保留音频.m4a");
+        let audio = dir.path().join("保留音频.m4a");
         std::fs::write(&audio, b"audio").unwrap();
         let first_id = library.upsert_track(&first).unwrap();
         let second_id = library.upsert_track(&second).unwrap();
@@ -773,8 +776,7 @@ mod queue_restore_tests {
             .unwrap();
 
         drop(library);
-        let engine = Engine::open(&db).unwrap();
-        engine.restore_downloads();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let mut rich = first.clone();
         rich.pages = Some(3);
         engine.remember(&rich);
@@ -799,7 +801,6 @@ mod queue_restore_tests {
         );
         assert_eq!(engine.downloads()[0].state, "done");
         drop(engine);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -807,7 +808,7 @@ mod queue_restore_tests {
         let a = track("BV1");
         let b = track("BV2");
         let saved = SavedQueue::new(&[a.clone(), b.clone()]);
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
         assert_eq!(engine.snapshot().position_ms, 65_000);
 
         let queue = engine.queue_remove(a.key.as_opaque()).unwrap();
@@ -860,7 +861,7 @@ mod queue_restore_tests {
     fn 撤销清空恢复待续播位置() {
         let a = track("BV1");
         let saved = SavedQueue::new(std::slice::from_ref(&a));
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
 
         let cleared = engine.queue_clear().unwrap();
         assert!(cleared.items.is_empty());
@@ -885,14 +886,14 @@ mod queue_restore_tests {
     fn 播放前跳转更新待续播位置() {
         let a = track("BV1");
         let saved = SavedQueue::new(std::slice::from_ref(&a));
-        let engine = Engine::new(&saved.db()).unwrap();
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
 
         assert_eq!(engine.seek(18_000).position_ms, 18_000);
         assert_eq!(saved.persisted()["position_ms"], 18_000);
         assert_eq!(engine.seek(0).position_ms, 0);
         assert_eq!(saved.persisted()["position_ms"], 0);
 
-        let restarted = Engine::new(&saved.db()).unwrap().snapshot();
+        let restarted = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap().snapshot();
         assert_eq!(restarted.track, Some(a));
         assert_eq!(restarted.position_ms, 0);
     }

@@ -83,14 +83,7 @@ fn apply(controls: &mut MediaControls, snapshot: Option<&PlayerSnapshot>, cover_
 }
 
 fn cover_file_url(path: &std::path::Path) -> Option<String> {
-    #[cfg(not(windows))]
-    {
-        reqwest::Url::from_file_path(path).ok().map(String::from)
-    }
-    #[cfg(windows)]
-    {
-        Some(format!("file://{}", path.to_str()?))
-    }
+    reqwest::Url::from_file_path(path).ok().map(String::from)
 }
 
 async fn follow_playback(

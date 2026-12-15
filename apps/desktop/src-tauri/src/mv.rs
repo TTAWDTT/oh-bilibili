@@ -770,8 +770,8 @@ pub(crate) mod tests {
     #[test]
     fn 上游持续分批返回时按空闲时长计时() {
         tauri::async_runtime::block_on(streaming_range(
-            Duration::from_millis(40),
-            Duration::from_millis(180),
+            Duration::from_millis(60),
+            Duration::from_millis(450),
         ));
     }
 

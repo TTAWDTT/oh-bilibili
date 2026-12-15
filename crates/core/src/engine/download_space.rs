@@ -213,13 +213,14 @@ impl Engine {
 pub(super) fn accept_download(
     path: &Path,
     target: PathBuf,
+    view_key: &str,
     available: Option<u64>,
     retry_path: Option<&Path>,
 ) -> std::io::Result<PathBuf> {
-    if target.exists() && retry_path != Some(&target) {
-        if available.is_none() && retry_path.is_none() {
-            return Ok(target);
-        }
+    let same_key_file = super::downloads::download_key_of(&target)
+        .is_some_and(|(key, _)| key == view_key);
+    let can_overwrite = retry_path == Some(target.as_path()) || same_key_file;
+    if target.exists() && !can_overwrite {
         return Err(std::io::Error::other("下载目录已有同名文件"));
     }
     let bytes = path.metadata()?.len();
