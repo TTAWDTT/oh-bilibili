@@ -213,6 +213,30 @@ export function libraryAdd(playlistId: number, key: string): Promise<null> {
   return call<null>('library_add', { playlist_id: playlistId, key })
 }
 
+export function libraryRename(playlistId: number, name: string): Promise<Playlist> {
+  return call<Playlist>('library_rename', { playlist_id: playlistId, name })
+}
+
+export function libraryDelete(playlistId: number): Promise<null> {
+  return call<null>('library_delete', { playlist_id: playlistId })
+}
+
+export function libraryRemoveTrack(playlistId: number, key: string): Promise<null> {
+  return call<null>('library_remove_track', { playlist_id: playlistId, key })
+}
+
+export function libraryReorder(
+  playlistId: number,
+  key: string,
+  beforeKey: string | null,
+): Promise<Track[]> {
+  return call<Track[]>('library_reorder', {
+    playlist_id: playlistId,
+    key,
+    before_key: beforeKey,
+  })
+}
+
 export type SearchGroup = { label: string; tracks: Track[] }
 export type LocalSearchCatalog = {
   library: { track: Track; in_history: boolean; page: number | null; position_ms: number; downloaded: boolean }[]
@@ -590,6 +614,11 @@ export function unfavFrom(key: string, folderId: number): Promise<null> {
 /** 只移除下载记录，不碰磁盘。 */
 export function downloadRemoveRecord(key: string): Promise<DownloadView[]> {
   return call<DownloadView[]>('download_remove_record', { key })
+}
+
+/** 取消排队中或下载中的任务，并清理临时文件。 */
+export function downloadCancel(key: string): Promise<DownloadView[]> {
+  return call<DownloadView[]>('download_cancel', { key })
 }
 
 /** 用户确认后删除本地音频文件，并移除记录。 */

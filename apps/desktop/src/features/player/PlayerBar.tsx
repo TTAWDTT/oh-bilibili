@@ -10,6 +10,7 @@ import type { Track } from '../../shared/lib/contract'
 import { PlaybackProgress } from './PlaybackProgress'
 import { PLAYBACK_SPEEDS, playbackSubtitle, useIsListening, useHasSession, usePlayerStore } from './playerStore'
 import { rememberStageOrigin } from './stageCoverMorph'
+import { readPlayhead } from '../../shared/lib/playhead'
 import { Transport } from './Transport'
 import { VolumeControl } from './VolumeControl'
 import { AudioEffectsButton } from './AudioEffectsButton'
@@ -134,7 +135,7 @@ function TrackInfo({ track, quality }: { track: Track | null; quality: number | 
   )
 }
 
-function SpeedButton() {
+export function SpeedButton() {
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const speed = usePlayerStore((state) => state.snapshot?.speed ?? 1)
   const setSpeed = usePlayerStore((state) => state.setSpeed)
@@ -182,9 +183,11 @@ export function PlayerBar() {
   const listening = useIsListening()
   const hasSession = useHasSession()
   const rail = useAppStore((state) => state.rail)
+  const navigate = useAppStore((state) => state.navigate)
   const [adding, setAdding] = useState(false)
   const queued = usePlayerStore((state) => state.queue?.items.length ?? 0)
   const track = snapshot?.track ?? null
+  const canWatch = Boolean(track && !snapshot?.local && /^BV[0-9A-Za-z]+$/.test(track.key))
   // 提前 return 必须放在所有 hook 之后：从「隐藏」切到「显示」时，
   // 少调用的 hook 会让 React 抛 #310，整页白屏。看视频起播正好会触发这个切换。
   if (!listening || !hasSession) return null
@@ -205,6 +208,24 @@ export function PlayerBar() {
 
       <div className="listening-tools flex min-w-0 shrink-0 items-center justify-end gap-0.5 md:gap-1.5">
         {track ? <ReactionButtons track={track} size={15} className="hidden 2xl:flex" /> : null}
+        {canWatch && track ? (
+          <button
+            type="button"
+            aria-label="看视频"
+            title="看视频"
+            onClick={() => navigate({
+              kind: 'watch',
+              track,
+              page: snapshot?.page?.no ?? 1,
+              atMs: snapshot?.phase === 'ended' ? 0 : Math.round(readPlayhead()),
+              audioPaused: snapshot?.phase === 'paused' || snapshot?.phase === 'stopped',
+            })}
+            className="t press hidden h-8 shrink-0 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] lg:inline-flex"
+          >
+            <Icon name="play" size={12} />
+            看视频
+          </button>
+        ) : null}
         <span className="hidden items-center gap-2 md:flex">
           <SpeedButton />
         </span>

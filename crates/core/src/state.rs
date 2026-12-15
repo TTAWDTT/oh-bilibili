@@ -367,9 +367,14 @@ impl Queue {
     }
 
     /// 整队替换时保持代数单调，后台补全不会把新队列误认成旧队列。
+    /// 非空替换保留当前随机开关，空替换（清空队列）回到顺序态。
     pub fn replace_from_tracks(&mut self, tracks: &[Track], start_at: usize) {
+        let was_shuffled = self.shuffle();
         let generation = self.generation + 1;
         *self = Queue::from_tracks(tracks, start_at);
+        if was_shuffled && !tracks.is_empty() {
+            self.set_shuffle(true);
+        }
         self.generation = generation;
     }
 

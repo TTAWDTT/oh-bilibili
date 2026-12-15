@@ -973,6 +973,44 @@ fn library_tracks(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn library_rename(
+    engine: tauri::State<'_, Arc<Engine>>,
+    playlist_id: i64,
+    name: String,
+) -> Result<PlaylistView, WireError> {
+    let p = engine.rename_playlist(playlist_id, &name)?;
+    Ok(PlaylistView { id: p.id, name: p.name })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn library_delete(
+    engine: tauri::State<'_, Arc<Engine>>,
+    playlist_id: i64,
+) -> Result<(), WireError> {
+    engine.delete_playlist(playlist_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn library_remove_track(
+    engine: tauri::State<'_, Arc<Engine>>,
+    playlist_id: i64,
+    key: String,
+) -> Result<(), WireError> {
+    engine.remove_from_playlist(playlist_id, &TrackKey::from_provider(key))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn library_reorder(
+    engine: tauri::State<'_, Arc<Engine>>,
+    playlist_id: i64,
+    key: String,
+    before_key: Option<String>,
+) -> Result<Vec<Track>, WireError> {
+    let before = before_key.map(TrackKey::from_provider);
+    engine.reorder_playlist(playlist_id, &TrackKey::from_provider(key), before.as_ref())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn like_set(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
@@ -1415,6 +1453,14 @@ fn download_remove_record(
     engine.download_remove_record(&key)
 }
 
+#[tauri::command(rename_all = "snake_case")]
+fn download_cancel(
+    engine: tauri::State<'_, Arc<Engine>>,
+    key: String,
+) -> Result<Vec<DownloadView>, WireError> {
+    engine.download_cancel(&key)
+}
+
 /// 删文件是单独的意图：界面只有在用户确认删除音频后才调用它。
 #[tauri::command]
 fn download_space(engine: tauri::State<'_, Arc<Engine>>) -> Result<DownloadSpace, WireError> {
@@ -1828,6 +1874,10 @@ pub fn run() {
             library_create,
             library_add,
             library_tracks,
+            library_rename,
+            library_delete,
+            library_remove_track,
+            library_reorder,
             like_set,
             coin_set,
             relation_states,
@@ -1877,6 +1927,7 @@ pub fn run() {
             download_rename,
             danmaku_send,
             download_remove_record,
+            download_cancel,
             download_delete_audio,
             download_reveal,
             download_open_dir,

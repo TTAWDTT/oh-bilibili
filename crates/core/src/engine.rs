@@ -1866,6 +1866,28 @@ mod queue_restore_tests {
         assert_eq!(restored.queue_view().items, queue.items);
         assert_eq!(restored.snapshot().track, Some(current));
         assert_eq!(restored.snapshot().position_ms, 65_000);
+        assert!(restored.snapshot().shuffle, "重启后应保持随机播放开关");
+        restored.shutdown();
+    }
+
+    #[test]
+    fn 循环与随机偏好重启后保持() {
+        let a = track("BV1");
+        let b = track("BV2");
+        let saved = SavedQueue::new(&[a.clone(), b.clone()]);
+        let engine = Engine::new(&saved.db()).unwrap();
+        let snap = engine.set_repeat("one");
+        assert_eq!(snap.repeat, "one");
+        let snap = engine.set_shuffle(true);
+        assert!(snap.shuffle);
+        engine.shutdown();
+        drop(engine);
+
+        let reopened = Engine::new(&saved.db()).unwrap();
+        let snap = reopened.snapshot();
+        assert_eq!(snap.repeat, "one", "单曲循环应在重启后保留");
+        assert!(snap.shuffle, "随机播放应在重启后保留");
+        reopened.shutdown();
     }
 
     #[test]
@@ -2466,6 +2488,16 @@ impl Engine {
     fn open_with_source(db_path: &Path, source: Source) -> Result<Arc<Engine>, WireError> {
         let (library, database_backup) = Library::open_recovering(db_path)?;
         let audio_profiles = SeriesAudio::load(&library)?;
+        let initial_repeat = match library.get_setting("player_repeat")?.as_deref() {
+            Some("all") => "all",
+            Some("one") => "one",
+            _ => "off",
+        };
+        let initial_shuffle = library.get_setting("player_shuffle")?.as_deref() == Some("1");
+        let mut initial_queue = Queue::default();
+        if initial_shuffle {
+            initial_queue.set_shuffle(true);
+        }
         let cookie_file = db_path.with_file_name("cookies.json");
         load_cookies(&source, &cookie_file);
         let (events, _) = tokio::sync::broadcast::channel(256);
@@ -2475,7 +2507,7 @@ impl Engine {
             library,
             database_backup,
             player: Mutex::new(Player::default()),
-            queue: Mutex::new(Queue::default()),
+            queue: Mutex::new(initial_queue),
             state: Mutex::new(PlayerState::Idle),
             local_track: Mutex::new(None),
             known: Mutex::new(HashMap::new()),
@@ -2490,7 +2522,7 @@ impl Engine {
             stopped_resume: Mutex::new(None),
             listen_bookmark: Mutex::new(None),
             page: Mutex::new(None),
-            repeat: Mutex::new("off".into()),
+            repeat: Mutex::new(initial_repeat.into()),
             sleep: Mutex::new(None),
             events,
             http: reqwest::Client::builder()
@@ -4248,11 +4280,13 @@ impl Engine {
             _ => "off",
         };
         *lock(&self.repeat) = normalized.to_string();
+        let _ = self.library.set_setting("player_repeat", normalized);
         self.snapshot()
     }
 
     pub fn set_shuffle(&self, on: bool) -> PlayerSnapshot {
         lock(&self.queue).set_shuffle(on);
+        let _ = self.library.set_setting("player_shuffle", if on { "1" } else { "0" });
         self.snapshot()
     }
 
@@ -5199,6 +5233,46 @@ impl Engine {
         Ok(tracks)
     }
 
+    pub fn rename_playlist(&self, playlist_id: i64, name: &str) -> Result<bilimusic_store::Playlist, WireError> {
+        let playlist = self.library.rename_playlist(playlist_id, name)?;
+        self.emit(AppEvent::LibraryChanged);
+        Ok(playlist)
+    }
+
+    pub fn delete_playlist(&self, playlist_id: i64) -> Result<(), WireError> {
+        self.library.delete_playlist(playlist_id)?;
+        self.emit(AppEvent::LibraryChanged);
+        Ok(())
+    }
+
+    pub fn remove_from_playlist(&self, playlist_id: i64, key: &TrackKey) -> Result<(), WireError> {
+        self.library.remove_from_playlist(playlist_id, key)?;
+        self.emit(AppEvent::LibraryChanged);
+        Ok(())
+    }
+
+    pub fn reorder_playlist(
+        &self,
+        playlist_id: i64,
+        key: &TrackKey,
+        before_key: Option<&TrackKey>,
+    ) -> Result<Vec<Track>, WireError> {
+        let track_id = self
+            .library
+            .track_id_by_key(key)?
+            .ok_or_else(|| WireError::input("key", "要移动的项不在这个歌单里"))?;
+        let before_id = before_key
+            .map(|target| {
+                self.library
+                    .track_id_by_key(target)?
+                    .ok_or_else(|| WireError::input("before_key", "目标项不在这个歌单里"))
+            })
+            .transpose()?;
+        self.library.reorder_playlist(playlist_id, track_id, before_id)?;
+        self.emit(AppEvent::LibraryChanged);
+        self.playlist_tracks(playlist_id)
+    }
+
     fn record_pending_reaction(
         &self,
         key: &TrackKey,
@@ -6070,6 +6144,31 @@ impl Engine {
         self.remove_download(key, false)
     }
 
+    /// 取消排队中或下载中的任务：中止子进程、清理临时目录并移除这条未完成记录。
+    /// 已完成的音频不受影响，避免误删本地文件。
+    pub fn download_cancel(&self, key: &str) -> Result<Vec<DownloadView>, WireError> {
+        let child = {
+            let mut list = lock(&self.downloads);
+            let active = list
+                .iter()
+                .find(|d| d.key == key)
+                .is_some_and(|d| matches!(d.state.as_str(), "queued" | "running"));
+            if !active {
+                drop(list);
+                return Ok(self.downloads());
+            }
+            let child = self.download_jobs.cancel_key_detached(key).flatten();
+            self.library.delete_download(key)?;
+            list.retain(|d| d.key != key);
+            child
+        };
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        Ok(self.downloads())
+    }
+
     /// 确认删除音频：先删文件，再删记录。
     ///
     /// 文件已经被用户手动删掉时仍然把列表项去掉——用户点了删除，列表就不该再留着。
@@ -6234,7 +6333,7 @@ impl Engine {
             path: None,
             error: None,
         };
-        let (retry_path, available) = {
+        let (retry_path, available, job_id) = {
             let mut list = lock(&self.downloads);
             let existing = list.iter().find(|d| d.key == view.key);
             if let Some(existing) = existing {
@@ -6252,14 +6351,15 @@ impl Engine {
             self.library.save_download(track, retry_path.as_deref(), "running", None)?;
             list.retain(|d| d.key != view.key);
             list.push(view.clone());
-            (retry_path, available)
+            let job_id = self.download_jobs.begin(&view.key);
+            (retry_path, available, job_id)
         };
         self.emit(AppEvent::Download { view: view.clone() });
 
         let engine = self.clone();
         let view_key = view.key.clone();
 
-        tokio::task::spawn_blocking(move || engine.download_jobs.run(|| {
+        tokio::task::spawn_blocking(move || engine.download_jobs.run_job(view_key.clone(), job_id, || {
             let staged = crate::download::prepare_staging(&dir);
             let result = if let Some(path) = retry_path.as_deref().filter(|path| {
                 open_download_file(Some(path)).is_some_and(|file| probe_audio(Media::new(file)).is_ok())
@@ -6267,12 +6367,17 @@ impl Engine {
                 Ok((PathBuf::from(path), false))
             } else {
                 staged.as_ref().map_err(|error| error.to_string()).and_then(|staging| {
-                    crate::download::audio(&engine.download_jobs, &helper, staging.path(), &url, available)
+                    crate::download::audio(&engine.download_jobs, job_id, &helper, staging.path(), &url, available)
                         .map(|path| (path, true))
                         .map_err(|error| error.to_string())
                 })
             };
             let mut list = lock(&engine.downloads);
+            if engine.download_jobs.is_cancelled(job_id) {
+                drop(list);
+                drop(staged);
+                return;
+            }
             let result = result.and_then(|(path, staged)| {
                 if !staged {
                     return Ok(path);
@@ -7113,6 +7218,80 @@ mod offline_boot_tests {
             assert_eq!(cached.views, Some(123), "持久化旧值覆盖了已知详情");
             assert_eq!(cached.tname.as_deref(), Some("音乐"), "持久化旧值覆盖了分区");
         }
+
+        drop(engine);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+    }
+
+    #[test]
+    fn 空队列时循环与随机偏好重启后同样保持() {
+        let db = temp_db();
+        let first = Engine::open(&db).unwrap();
+        first.set_repeat("all");
+        first.set_shuffle(true);
+        drop(first);
+
+        let second = Engine::open(&db).unwrap();
+        assert_eq!(second.snapshot().repeat, "all");
+        assert!(second.snapshot().shuffle);
+        drop(second);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+    }
+
+    #[test]
+    fn 本地歌单支持重命名排序移除和删除() {
+        let db = temp_db();
+        let engine = Engine::open(&db).unwrap();
+        let make = |key: &str| Track {
+            key: TrackKey::from_provider(key),
+            title: format!("曲目 {key}"),
+            artist: "作者".into(),
+            duration: Some(Millis(120_000)),
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        let a = make("BV1A");
+        let b = make("BV1B");
+        engine.remember(&a);
+        engine.remember(&b);
+
+        let playlist = engine.create_playlist("原名").unwrap();
+        engine.add_to_playlist(playlist.id, &a.key).unwrap();
+        engine.add_to_playlist(playlist.id, &b.key).unwrap();
+
+        let renamed = engine.rename_playlist(playlist.id, "新名字").unwrap();
+        assert_eq!(renamed.name, "新名字");
+
+        let reordered: Vec<_> = engine
+            .reorder_playlist(playlist.id, &b.key, Some(&a.key))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        assert_eq!(reordered, vec!["BV1B", "BV1A"]);
+
+        engine.remove_from_playlist(playlist.id, &b.key).unwrap();
+        let left: Vec<_> = engine
+            .playlist_tracks(playlist.id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        assert_eq!(left, vec!["BV1A"]);
+
+        engine.delete_playlist(playlist.id).unwrap();
+        assert!(engine.playlists().unwrap().is_empty());
 
         drop(engine);
         for suffix in ["", "-wal", "-shm"] {

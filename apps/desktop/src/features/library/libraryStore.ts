@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { toWireError } from '../../shared/lib/errors'
-import type { Playlist, WireError } from '../../shared/lib/contract'
+import type { Playlist, Track, WireError } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { toastDone, toastFailure } from '../../app/notice'
 
@@ -11,7 +11,11 @@ type LibraryStore = {
   load: () => Promise<void>
   refresh: () => void
   create: (name: string) => Promise<Playlist | null>
+  rename: (id: number, name: string) => Promise<Playlist | null>
+  remove: (id: number) => Promise<boolean>
   add: (playlist: Playlist, key: string) => Promise<boolean>
+  removeTrack: (playlistId: number, key: string) => Promise<boolean>
+  reorderTrack: (playlistId: number, key: string, beforeKey: string | null) => Promise<Track[] | null>
 }
 
 export const useLibraryStore = create<LibraryStore>()((set, get) => ({
@@ -48,6 +52,39 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
       return null
     }
   },
+  rename: async (id, name) => {
+    const trimmed = name.trim()
+    if (trimmed.length === 0) {
+      toastFailure('重命名歌单', { class: 'input', message: '歌单名不能为空' })
+      return null
+    }
+    try {
+      const updated = await ipc.libraryRename(id, trimmed)
+      set((state) => ({
+        playlists: state.playlists?.map((item) => (item.id === id ? updated : item)) ?? null,
+        revision: state.revision + 1,
+      }))
+      toastDone('歌单已重命名', `《${updated.name}》`)
+      return updated
+    } catch (cause) {
+      toastFailure('重命名歌单', cause)
+      return null
+    }
+  },
+  remove: async (id) => {
+    try {
+      await ipc.libraryDelete(id)
+      set((state) => ({
+        playlists: state.playlists?.filter((item) => item.id !== id) ?? null,
+        revision: state.revision + 1,
+      }))
+      toastDone('歌单已删除')
+      return true
+    } catch (cause) {
+      toastFailure('删除歌单', cause)
+      return false
+    }
+  },
   add: async (playlist, key) => {
     try {
       await ipc.libraryAdd(playlist.id, key)
@@ -57,6 +94,27 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
     } catch (cause) {
       toastFailure('加入歌单', cause)
       return false
+    }
+  },
+  removeTrack: async (playlistId, key) => {
+    try {
+      await ipc.libraryRemoveTrack(playlistId, key)
+      set((state) => ({ revision: state.revision + 1 }))
+      toastDone('已从歌单移除')
+      return true
+    } catch (cause) {
+      toastFailure('移出歌单', cause)
+      return false
+    }
+  },
+  reorderTrack: async (playlistId, key, beforeKey) => {
+    try {
+      const tracks = await ipc.libraryReorder(playlistId, key, beforeKey)
+      set((state) => ({ revision: state.revision + 1 }))
+      return tracks
+    } catch (cause) {
+      toastFailure('调整歌单顺序', cause)
+      return null
     }
   },
 }))

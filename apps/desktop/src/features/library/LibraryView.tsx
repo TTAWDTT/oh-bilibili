@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import type { Playlist, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
+import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
+import { Modal } from '../../shared/ui/Modal'
 import { PageError } from '../../shared/ui/PageError'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -18,8 +20,25 @@ export function LibraryView() {
   const playlists = useLibraryStore((state) => state.playlists)
   const error = useLibraryStore((state) => state.error)
   const load = useLibraryStore((state) => state.load)
+  const renamePlaylist = useLibraryStore((state) => state.rename)
+  const deletePlaylist = useLibraryStore((state) => state.remove)
   const revision = useLibraryStore((state) => state.revision)
   const [creating, setCreating] = useState(false)
+  const [renaming, setRenaming] = useState<Playlist | null>(null)
+  const [renameText, setRenameText] = useState('')
+  const [deleting, setDeleting] = useState<Playlist | null>(null)
+
+  const submitRename = async (): Promise<void> => {
+    if (!renaming) return
+    const updated = await renamePlaylist(renaming.id, renameText)
+    if (updated) setRenaming(null)
+  }
+
+  const confirmDelete = async (): Promise<void> => {
+    if (!deleting) return
+    const ok = await deletePlaylist(deleting.id)
+    if (ok) setDeleting(null)
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -62,18 +81,83 @@ export function LibraryView() {
         ) : (
           <section ref={gridRef} className="mt-6 grid max-w-[1120px] grid-cols-(--card-tracks) gap-x-4 gap-y-7">
             {playlists.map((playlist) => (
-              <PlaylistCard key={playlist.id} playlist={playlist} revision={revision} />
+              <PlaylistCard
+                key={playlist.id}
+                playlist={playlist}
+                revision={revision}
+                onRename={() => {
+                  setRenaming(playlist)
+                  setRenameText(playlist.name)
+                }}
+                onDelete={() => setDeleting(playlist)}
+              />
             ))}
           </section>
         )}
 
         <CreatePlaylistModal open={creating} onClose={() => setCreating(false)} />
+        <Modal open={renaming !== null} title="重命名歌单" description={null} onClose={() => setRenaming(null)} width="max-w-sm">
+          <form
+            className="flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitRename()
+            }}
+          >
+            <input
+              aria-label="新歌单名"
+              autoFocus
+              required
+              value={renameText}
+              onChange={(event) => setRenameText(event.target.value)}
+              className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
+            />
+            <button
+              type="submit"
+              disabled={!renameText.trim()}
+              className="t press rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
+            >
+              保存
+            </button>
+          </form>
+        </Modal>
+        <Modal open={deleting !== null} title="删除歌单？" description={null} onClose={() => setDeleting(null)} width="max-w-sm">
+          <p className="text-[14px] leading-relaxed text-[var(--text-1)]">
+            将删除本地歌单《{deleting?.name}》，不会删除本地已下载的音频文件。
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleting(null)}
+              className="t press rounded-[6px] border border-[var(--line)] px-3 py-1.5 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void confirmDelete()}
+              className="t press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
+            >
+              删除歌单
+            </button>
+          </div>
+        </Modal>
       </div>
     </div>
   )
 }
 
-function PlaylistCard({ playlist, revision }: { playlist: Playlist; revision: number }) {
+function PlaylistCard({
+  playlist,
+  revision,
+  onRename,
+  onDelete,
+}: {
+  playlist: Playlist
+  revision: number
+  onRename: () => void
+  onDelete: () => void
+}) {
   const { id, name } = playlist
   const navigate = useAppStore((state) => state.navigate)
   const playContext = usePlayerStore((state) => state.playContext)
@@ -109,6 +193,11 @@ function PlaylistCard({ playlist, revision }: { playlist: Playlist; revision: nu
   return (
     <article
       data-playlist-name={name}
+      onContextMenu={(event) => showContextMenu(event, [
+        { label: '播放全部', run: () => void playPlaylist() },
+        { label: '重命名歌单', run: onRename },
+        { label: '删除歌单', run: onDelete },
+      ])}
       className="bili-playlist-card bili-card-enter group relative min-w-0"
     >
       <button

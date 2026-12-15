@@ -203,6 +203,18 @@ impl Library {
         })
     }
 
+    pub fn track_id_by_key(&self, key: &TrackKey) -> Result<Option<TrackId>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT id FROM tracks WHERE provider_key = ?1",
+                params![key.as_opaque()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|id| id.map(TrackId))
+        })
+    }
+
     pub fn track_by_key(&self, key: &TrackKey) -> Result<Option<Track>> {
         self.with(|conn| {
             conn.query_row(
@@ -278,6 +290,70 @@ impl Library {
                 })
             })?;
             rows.collect()
+        })
+    }
+
+    pub fn rename_playlist(&self, playlist_id: i64, name: &str) -> Result<Playlist> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::Invalid("歌单名不能为空".into()));
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let duplicate: bool = tx
+            .query_row(
+                "SELECT 1 FROM playlists WHERE name = ?1 AND id != ?2 LIMIT 1",
+                params![name, playlist_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if duplicate {
+            return Err(StoreError::Invalid("已经有同名歌单了".into()));
+        }
+        let changed = tx.execute(
+            "UPDATE playlists SET name = ?1, updated_at = unixepoch() * 1000 WHERE id = ?2",
+            params![name, playlist_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Invalid("歌单不存在".into()));
+        }
+        let playlist = tx.query_row(
+            "SELECT id, name, sort_key FROM playlists WHERE id = ?1",
+            params![playlist_id],
+            |r| {
+                Ok(Playlist {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    sort_key: r.get(2)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(playlist)
+    }
+
+    pub fn delete_playlist(&self, playlist_id: i64) -> Result<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        tx.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_from_playlist(&self, playlist_id: i64, key: &TrackKey) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "DELETE FROM playlist_tracks
+                 WHERE playlist_id = ?1
+                   AND track_id IN (SELECT id FROM tracks WHERE provider_key = ?2)",
+                params![playlist_id, key.as_opaque()],
+            )?;
+            Ok(())
         })
     }
 
@@ -1985,5 +2061,49 @@ mod tests {
         l.push_history(b, 0, None).unwrap();
         let h = l.history(10).unwrap();
         assert_eq!(h[0].title, "歌 2");
+    }
+
+    #[test]
+    fn 歌单支持重命名移除曲目与删除() {
+        let l = lib();
+        let p1 = l.create_playlist("第一张").unwrap();
+        let p2 = l.create_playlist("第二张").unwrap();
+        let a = l.upsert_track(&track("A")).unwrap();
+        let b = l.upsert_track(&track("B")).unwrap();
+        l.add_to_playlist(p1.id, a).unwrap();
+        l.add_to_playlist(p1.id, b).unwrap();
+
+        let renamed = l.rename_playlist(p1.id, "  夜听  ").unwrap();
+        assert_eq!(renamed.name, "夜听");
+        assert!(l.rename_playlist(p1.id, "   ").is_err(), "空歌单名应被拒绝");
+        assert!(l.rename_playlist(p1.id, &p2.name).is_err(), "重名歌单应被拒绝");
+        assert!(l.rename_playlist(999_999, "不存在").is_err(), "不存在的歌单应报错");
+
+        assert_eq!(l.track_id_by_key(&TrackKey::from_provider("BVA")).unwrap(), Some(a));
+        assert_eq!(l.track_id_by_key(&TrackKey::from_provider("BVNONE")).unwrap(), None);
+
+        l.reorder_playlist(p1.id, b, Some(a)).unwrap();
+        let ordered: Vec<_> = l
+            .playlist_tracks(p1.id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        assert_eq!(ordered, vec!["BVB", "BVA"]);
+
+        l.remove_from_playlist(p1.id, &TrackKey::from_provider("BVB")).unwrap();
+        let remaining: Vec<_> = l
+            .playlist_tracks(p1.id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        assert_eq!(remaining, vec!["BVA"]);
+
+        l.delete_playlist(p1.id).unwrap();
+        let list = l.playlists().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, p2.id);
+        assert!(l.playlist_tracks(p1.id).unwrap().is_empty());
     }
 }

@@ -1875,6 +1875,50 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       emit({ type: 'library_changed' })
       return null
     }
+    case 'library_rename': {
+      const playlist = playlistOf(Math.trunc(num(args, 'playlist_id')))
+      const name = str(args, 'name').trim()
+      if (name.length === 0) throw fail('input', '歌单名不能为空')
+      if (state.playlists.some((item) => item.id !== playlist.id && item.name === name)) {
+        throw fail('input', '已经有同名歌单了')
+      }
+      playlist.name = name
+      emit({ type: 'library_changed' })
+      return { id: playlist.id, name: playlist.name }
+    }
+    case 'library_delete': {
+      const id = Math.trunc(num(args, 'playlist_id'))
+      state.playlists = state.playlists.filter((item) => item.id !== id)
+      emit({ type: 'library_changed' })
+      return null
+    }
+    case 'library_remove_track': {
+      const playlist = playlistOf(Math.trunc(num(args, 'playlist_id')))
+      const key = str(args, 'key')
+      playlist.keys = playlist.keys.filter((item) => item !== key)
+      emit({ type: 'library_changed' })
+      return null
+    }
+    case 'library_reorder': {
+      const playlist = playlistOf(Math.trunc(num(args, 'playlist_id')))
+      const key = str(args, 'key')
+      const beforeKey = typeof args.before_key === 'string' ? args.before_key : null
+      const from = playlist.keys.indexOf(key)
+      if (from < 0) throw fail('input', '要移动的项不在这个歌单里')
+      playlist.keys.splice(from, 1)
+      if (beforeKey === null) {
+        playlist.keys.push(key)
+      } else {
+        const to = playlist.keys.indexOf(beforeKey)
+        if (to < 0) throw fail('input', '目标项不在这个歌单里')
+        playlist.keys.splice(to, 0, key)
+      }
+      emit({ type: 'library_changed' })
+      return playlist.keys.flatMap((k) => {
+        const track = findTrack(k)
+        return track ? [track] : []
+      })
+    }
     case 'library_tracks': {
       const playlist = playlistOf(Math.trunc(num(args, 'playlist_id')))
       const failing = libraryPartial && playlist.id === 2 && !libraryPartialRecovered
@@ -1989,6 +2033,14 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       const key = str(args, 'key')
       state.downloads = state.downloads.filter((d) => d.key !== key)
       return state.downloads
+    }
+    case 'download_cancel': {
+      const key = str(args, 'key')
+      const existing = state.downloads.find((d) => d.key === key)
+      if (existing && (existing.state === 'queued' || existing.state === 'running')) {
+        state.downloads = state.downloads.filter((d) => d.key !== key)
+      }
+      return state.downloads.map((item) => ({ ...item }))
     }
     case 'download_delete_audio': {
       const key = str(args, 'key')
