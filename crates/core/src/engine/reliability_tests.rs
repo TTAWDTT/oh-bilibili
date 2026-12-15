@@ -803,14 +803,17 @@ async fn 离线或超时点赞收藏写入待办并在恢复后由_sync_now_推�
     .unwrap();
     engine.remember(&track);
 
-    // 临时失败（如断网/风控拦截）时，意图必须先落为 pending，再向前端报错。
+    // 临时失败（如断网/风控拦截）时，点赞与默认收藏夹意图必须先落为 pending，再向前端报错；
+    // 指定自定义收藏夹的操作不应错写入默认收藏夹待办。
     assert!(engine.like_set(&track.key, true).await.is_err());
-    assert!(engine.fav_set(&track.key, true, Some(77)).await.is_err());
+    assert!(engine.fav_set(&track.key, true, None).await.is_err());
+    assert!(engine.fav_set(&track.key, false, Some(999)).await.is_err());
     let pending = engine.library.pending_reactions_all(4242).unwrap();
-    assert_eq!(pending.len(), 2, "点赞与收藏都应写入待办队列：{pending:?}");
+    assert_eq!(pending.len(), 2, "点赞与默认收藏夹意图都应写入待办队列：{pending:?}");
+    assert!(pending.iter().all(|r| r.want), "自定义收藏夹取消不应覆盖默认夹待办");
     drop(engine);
 
-    // 网络恢复后，sync_now 应把两条待办全部推完。
+    // 网络恢复后，无需先手动 refresh_session，sync_now 也应按本地会话推完两条待办并标脏云端搜索缓存。
     let (recovered_source, _) = Source::local_fixture({
         let like_counter = like_hits.clone();
         let fav_counter = fav_hits.clone();
@@ -865,9 +868,16 @@ async fn 离线或超时点赞收藏写入待办并在恢复后由_sync_now_推�
     ]);
     let recovered =
         Engine::open_with_source(&folder.path().join("library.sqlite"), recovered_source).unwrap();
-    recovered.refresh_session().await.unwrap();
     let outcome = recovered.sync_now().await.unwrap();
     assert!(recovered.library.pending_reactions_all(4242).unwrap().is_empty());
+    assert_eq!(
+        recovered
+            .library
+            .get_setting("local_search_dirty_4242")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
     assert_eq!(outcome.synced, 2);
     assert_eq!(outcome.deferred, 0);
     assert_eq!(outcome.rejected, 0);

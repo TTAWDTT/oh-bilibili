@@ -958,18 +958,23 @@ fn run_engine(
                     };
                 }
                 Cmd::Replace { audio, paused, done } => {
-                    if output.is_none() || output.as_ref().is_some_and(Output::failed) {
-                        let _ = rebuild_output(
+                    let rebuild_error = if output.is_none() || output.as_ref().is_some_and(Output::failed) {
+                        rebuild_output(
                             &mut output,
                             &controls,
                             &available,
                             default_output,
                             None,
                             speed,
-                        );
-                    }
+                        )
+                        .err()
+                    } else {
+                        None
+                    };
                     let result = output.as_mut().filter(|output| !output.failed())
-                        .ok_or_else(|| AudioError::Device("声卡输出不可用".into()))
+                        .ok_or_else(|| {
+                            rebuild_error.unwrap_or_else(|| AudioError::Device("声卡输出不可用".into()))
+                        })
                         .and_then(|output| {
                             let PreparedAudio { session, first, position_ms, cancelled } = audio;
                             let sample_rate = session.sample_rate;

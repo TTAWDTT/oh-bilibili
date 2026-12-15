@@ -544,18 +544,24 @@ mod download_restore_tests {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::OnceLock;
 
-        // 复用同一份进程内测试脚本，避免 macOS 并发执行十几个新落盘可执行脚本时被 syspolicyd 串行扫描拖慢。
+        // 复用单一确定路径的进程内测试脚本，避免 macOS 对每次新建可执行脚本做串行 syspolicyd 扫描，
+        // 也不在 TMPDIR 留下按 PID/时间戳累积的孤儿目录。
+        // download::audio 在 `<dir>/.oh-bilibili-downloads/job-XXX` 下运行，故 `../../source` 指向 `<dir>/source`。
         static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
         HELPER
             .get_or_init(|| {
-                let dir = temp_dir("shared-yt-dlp");
-                let helper = dir.join("yt-dlp");
-                std::fs::write(
-                    &helper,
-                    "#!/bin/sh\nset -e\n[ -f audio ] || cp ../../source audio\nprintf '%s\\n' '\"audio\"'\n",
-                )
-                .unwrap();
-                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let helper = std::env::temp_dir().join("oh-bilibili-test-yt-dlp.sh");
+                let body = b"#!/bin/sh\nset -e\n[ -f audio ] || cp ../../source audio\nprintf '%s\\n' '\"audio\"'\n";
+                if std::fs::read(&helper).ok().as_deref() != Some(body.as_slice()) {
+                    let tmp = std::env::temp_dir().join(format!(
+                        "oh-bilibili-test-yt-dlp-{}.tmp",
+                        std::process::id()
+                    ));
+                    std::fs::write(&tmp, body).unwrap();
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    let _ = std::fs::rename(&tmp, &helper);
+                    let _ = std::fs::remove_file(&tmp);
+                }
                 helper
             })
             .clone()
@@ -3100,7 +3106,6 @@ impl Engine {
         if !opening.is_current() {
             return Err(WireError::internal("打开已过期，用户已经切走"));
         }
-        let audio_quality = Some(audio.quality.kbps());
         let prepared = if continuing.is_none() {
             let quality = audio.quality;
             let media = self.open_online_audio(audio, prefix, options.backup_line).await?;
@@ -3120,25 +3125,44 @@ impl Engine {
 
         let resume_ms = prepared.as_ref().map_or(resume_ms, |(audio, _)| audio.position_ms());
         let origin = proxy_origin.trim_end_matches('/');
-        let manifest_url = opening.commit(|| {
+        let (manifest_url, audio_quality) = opening.commit(|| {
             let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
             let mut state = lock(&self.state);
-            let audio = if let Some((audio, prepared)) = prepared {
-                // 先按当前作品切好系列音效/倍速档案再替换准备好的音轨，避免首帧用上一部作品的配置播放。
-                self.select_online_audio(&detail);
-                lock(&self.audio_profiles).current().apply(&lock(&self.player));
-                lock(&self.player).load_prepared(audio, options.paused)
-                    .map_err(|error| WireError::internal(error.to_string()))?;
-                Some(prepared)
+            let (audio, audio_quality) = if let Some((audio, prepared)) = prepared {
+                // 先预览并应用目标作品的声音档案再替换音轨，失败时回滚到旧档案，不污染 audio_profiles。
+                let (prev_profile, next_profile) = {
+                    let profiles = lock(&self.audio_profiles);
+                    (
+                        profiles.current(),
+                        profiles.profile_for(
+                            detail.track.key.as_opaque(),
+                            detail.pages.len(),
+                            detail.season.as_ref(),
+                        ),
+                    )
+                };
+                let player = lock(&self.player);
+                next_profile.apply(&player);
+                if let Err(error) = player.load_prepared(audio, options.paused) {
+                    prev_profile.apply(&player);
+                    return Err(WireError::internal(error.to_string()));
+                }
+                drop(player);
+                let kbps = Some(prepared.quality.kbps());
+                (Some(prepared), kbps)
             } else {
                 if state.token() != continuing
                     || !matches!(*state, PlayerState::Loading { .. } | PlayerState::Playing { .. } | PlayerState::Paused { .. })
                 {
                     return Err(WireError::internal("原音轨已停止，请重试"));
                 }
-                self.select_online_audio(&detail);
-                None
+                let kbps = state
+                    .prepared()
+                    .filter(|_| lock(&self.local_track).is_none())
+                    .map(|p| p.quality.kbps());
+                (None, kbps)
             };
+            self.select_online_audio(&detail);
             if options.refresh_media {
                 self.discard_preloaded_page(key, cid);
             }
@@ -3168,7 +3192,7 @@ impl Engine {
             let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
                 local(crate::tickets::Payload::Url(url.to_owned()))
             });
-            Ok(local(crate::tickets::Payload::Doc(mpd)))
+            Ok((local(crate::tickets::Payload::Doc(mpd)), audio_quality))
         })?;
 
         self.emit_state();
@@ -3803,24 +3827,20 @@ impl Engine {
     }
 
     fn resolve_context_tracks(&self, keys: &[String], index: usize) -> Result<(Vec<Track>, usize), WireError> {
-        let target_key = keys.get(index).map(String::as_str);
         let mut tracks = Vec::with_capacity(keys.len());
-        for raw in keys {
-            let track = lock(&self.known).get(raw).cloned();
-            let track = match track {
-                Some(t) => Some(t),
-                None => self.find_track(&TrackKey::from_provider(raw.clone()))?,
-            };
-            if let Some(t) = track {
-                tracks.push(t);
+        let mut matched_start = None;
+        for (i, raw) in keys.iter().enumerate() {
+            if let Some(track) = self.find_track(&TrackKey::from_provider(raw.clone()))? {
+                if i == index {
+                    matched_start = Some(tracks.len());
+                }
+                tracks.push(track);
             }
         }
         if tracks.is_empty() {
             return Ok((tracks, 0));
         }
-        let start = target_key
-            .and_then(|wanted| tracks.iter().position(|t| t.key.as_opaque() == wanted))
-            .unwrap_or_else(|| index.min(tracks.len() - 1));
+        let start = matched_start.unwrap_or_else(|| index.min(tracks.len() - 1));
         Ok((tracks, start))
     }
 
@@ -5551,7 +5571,12 @@ impl Engine {
         faved: bool,
         folder: Option<i64>,
     ) -> Result<(), WireError> {
-        let pending = self.record_pending_reaction(key, ReactionKind::Fav, faved)?;
+        // reactions 表只记录默认收藏夹意图；指定自定义收藏夹时不写入默认夹待办，避免离线恢复后错改默认夹。
+        let pending = if folder.is_none() {
+            self.record_pending_reaction(key, ReactionKind::Fav, faved)?
+        } else {
+            None
+        };
         let result = self.source.set_favorite(key, faved, folder).await;
         if result.is_ok() {
             self.mark_search_cloud_changed();
@@ -6341,7 +6366,7 @@ impl Engine {
         }
     }
 
-    /// 把待推的意图推到 B 站（点赞与收藏）。
+    /// 把待推的意图推到 B 站（点赞与默认收藏夹）。
     pub async fn sync_now(self: &Arc<Self>) -> Result<SyncOutcome, WireError> {
         let Some(mid) = self
             .source
@@ -6358,11 +6383,14 @@ impl Engine {
                     .set_like(&track.key, reaction.want)
                     .await
                     .map_err(WireError::from),
-                // 离线重试时不知道当初选的是哪个夹子，退回默认收藏夹
-                ReactionKind::Fav => source
-                    .set_favorite(&track.key, reaction.want, None)
-                    .await
-                    .map_err(WireError::from),
+                ReactionKind::Fav => {
+                    source
+                        .set_favorite(&track.key, reaction.want, None)
+                        .await
+                        .map_err(WireError::from)?;
+                    self.mark_search_cloud_changed();
+                    Ok(())
+                }
             }
         })
         .await

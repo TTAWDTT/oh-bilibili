@@ -69,6 +69,7 @@ impl Output {
             channels,
         };
         let stream_config = config.config();
+        let scratch_len = (rate as usize * channels / 10).max(channels);
         let stream = match sample_format {
             SampleFormat::F32 => {
                 let cb_failed = failed.clone();
@@ -85,9 +86,17 @@ impl Output {
                     )
                     .map_err(|error| AudioError::Device(error.to_string()))?
             }
-            SampleFormat::I16 => build_converted_stream::<i16>(&device, stream_config, runner, failed.clone())?,
-            SampleFormat::U16 => build_converted_stream::<u16>(&device, stream_config, runner, failed.clone())?,
-            SampleFormat::I32 => build_converted_stream::<i32>(&device, stream_config, runner, failed.clone())?,
+            SampleFormat::I8 => build_converted_stream::<i8>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U8 => build_converted_stream::<u8>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I16 => build_converted_stream::<i16>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U16 => build_converted_stream::<u16>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I24 => build_converted_stream::<cpal::I24>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U24 => build_converted_stream::<cpal::U24>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I32 => build_converted_stream::<i32>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U32 => build_converted_stream::<u32>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::I64 => build_converted_stream::<i64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::U64 => build_converted_stream::<u64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::F64 => build_converted_stream::<f64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
             other => {
                 return Err(AudioError::Device(format!(
                     "不支持的输出采样格式：{other:?}"
@@ -178,11 +187,12 @@ fn build_converted_stream<T>(
     config: cpal::StreamConfig,
     mut runner: StreamRunner,
     failed: Arc<AtomicBool>,
+    initial_capacity: usize,
 ) -> Result<cpal::Stream, AudioError>
 where
     T: SizedSample + FromSample<f32>,
 {
-    let mut scratch = Vec::new();
+    let mut scratch = vec![0.0; initial_capacity];
     device
         .build_output_stream(
             config,

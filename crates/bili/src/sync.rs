@@ -483,9 +483,14 @@ impl Client {
     /// 走 web 端的 `created/list`（`list-all` 不带封面）：一次请求就能给每个夹子配一张图，
     /// 列表页不用先给用户看一片灰格子。四宫格拼图由 `fav_covers` 在后台补。
     pub async fn fav_folders(&self, all: bool) -> Result<Vec<FavFolder>, BiliError> {
-        let mid = self
-            .logged_in_mid()
-            .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?;
+        let mid = match self.logged_in_mid() {
+            Some(mid) => mid,
+            None => self
+                .refresh_nav()
+                .await?
+                .mid
+                .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?,
+        };
         let url = if all {
             self.endpoint(API, &format!("/x/v3/fav/folder/created/list-all?up_mid={mid}&rid=0"))
         } else {

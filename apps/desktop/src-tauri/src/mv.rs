@@ -177,10 +177,12 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
     }
 
     async fn status_with_headers(&mut self, status: StatusCode, extra: &str) -> io::Result<()> {
-        let head = format!(
-            "{}{extra}content-length: 0\r\n\r\n",
-            response_head(status)
-        );
+        let len_header = if status == StatusCode::NO_CONTENT || status.is_informational() {
+            ""
+        } else {
+            "content-length: 0\r\n"
+        };
+        let head = format!("{}{extra}{len_header}\r\n", response_head(status));
         self.write(head.as_bytes()).await
     }
 
@@ -744,6 +746,7 @@ pub(crate) mod tests {
 
             let opt = send_raw(format!("OPTIONS /m/{ticket} HTTP/1.1\r\n\r\n")).await;
             assert!(opt.starts_with("HTTP/1.1 204 No Content"), "{opt}");
+            assert!(!opt.contains("\r\ncontent-length:"), "204 不应带 content-length：{opt}");
             assert!(opt.contains("access-control-allow-methods: GET, HEAD, OPTIONS"));
             assert!(opt.contains("access-control-expose-headers: content-length, content-range, accept-ranges"));
 
