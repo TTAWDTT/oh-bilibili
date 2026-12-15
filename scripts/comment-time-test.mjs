@@ -56,5 +56,9 @@ check('文字页号与链接页号冲突时不可跳', findCommentTimes(`P1 ${ow
 check('夹有表情、提及的分组使用同一个完整原文', findCommentTimes('P2\n[笑] @老师 00:10', shortPages)[0].page === 2)
 check('单 P 无页码标记可直接定位', findCommentTimes('00:10', shortPages.slice(0, 1))[0].page === 1)
 
+const unknownDurationPages = [{ no: 1, duration_ms: 0 }, { no: 2, duration_ms: 0 }]
+const unknownDuration = findCommentTimes('P2 03:20', unknownDurationPages)
+check('分 P 时长尚未就绪（0ms）时不误判为无效时间码', unknownDuration.length === 1 && unknownDuration[0].page === 2 && !unknownDuration[0].invalid)
+
 if (failed > 0) process.exit(1)
 console.log('comment time ok')

@@ -251,8 +251,7 @@ export function WatchInfo({
   const [coinAt, setCoinAt] = useState<{ left: number; top: number; anchorTop: number } | null>(null)
   const [shareAt, setShareAt] = useState<{ left: number; top: number; anchorTop: number } | null>(null)
   const [noteOpen, setNoteOpen] = useState(false)
-  const note = useVideoNoteStore((state) => state.notes[track.key] ?? '')
-  const setNote = useVideoNoteStore((state) => state.set)
+  const [noteDraft, setNoteDraft] = useState('')
   const noteRef = useRef<HTMLTextAreaElement | null>(null)
   const downloadKey = currentPage > 1 ? `${track.key}_p${currentPage}` : track.key
   const downloadPending = useDownloadsStore((state) => state.pending.has(downloadKey))
@@ -373,34 +372,38 @@ export function WatchInfo({
     setHolding(false)
   }
 
-  const noteTimes = parseBookmarks(note, currentPage, data.pages.length)
+  const noteTimes = parseBookmarks(noteDraft, null, data.pages.length, data.pages.length)
   const openNote = (): void => {
     useVideoNoteStore.getState().load(track.key)
+    setNoteDraft(useVideoNoteStore.getState().notes[track.key] ?? '')
     setNoteOpen(true)
   }
   const insertNoteTime = (): void => {
     const prefix = data.pages.length > 1 ? `P${currentPage} ` : ''
     const stamp = `${prefix}[${formatTime(readPlayhead())}] `
     const el = noteRef.current
-    const start = el?.selectionStart ?? note.length
+    const start = el?.selectionStart ?? noteDraft.length
     const end = el?.selectionEnd ?? start
-    const next = note.slice(0, start) + stamp + note.slice(end)
-    setNote(track.key, next)
+    const next = noteDraft.slice(0, start) + stamp + noteDraft.slice(end)
+    setNoteDraft(next)
     window.requestAnimationFrame(() => {
       el?.focus()
       el?.setSelectionRange(start + stamp.length, start + stamp.length)
     })
   }
   const saveNote = (): void => {
+    const store = useVideoNoteStore.getState()
+    const previous = store.notes[track.key] ?? ''
+    store.set(track.key, noteDraft)
     if (useVideoNoteStore.getState().save(track.key)) {
       setNoteOpen(false)
-      toastDone(note.trim() ? '笔记已保存' : '笔记已清空')
+      toastDone(noteDraft.trim() ? '笔记已保存' : '笔记已清空')
     } else {
+      store.set(track.key, previous)
       toastFailure('保存笔记', new Error('本地存储不可用'))
     }
   }
   const closeNote = (): void => {
-    useVideoNoteStore.getState().load(track.key)
     setNoteOpen(false)
   }
 
@@ -611,8 +614,8 @@ export function WatchInfo({
       >
         <textarea
           ref={noteRef}
-          value={note}
-          onChange={(event) => setNote(track.key, event.target.value)}
+          value={noteDraft}
+          onChange={(event) => setNoteDraft(event.target.value)}
           rows={10}
           aria-label="视频笔记"
           placeholder="点「插入当前时间」，把想法和播放位置一起记下来"

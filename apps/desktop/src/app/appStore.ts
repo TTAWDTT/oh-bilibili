@@ -147,6 +147,7 @@ type AppStore = SearchFilters & {
   setStage: (open: boolean) => void
   setCinema: (on: boolean) => void
   setOsFullscreen: (on: boolean) => void
+  toggleWebFullscreen: () => void
   pushToast: (tone: ToastTone, title: string, detail: string | null) => void
   dismissToast: (id: number) => void
 }
@@ -202,12 +203,15 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       }
     }),
   replace: (view) =>
-    set({
-      view,
-      returnFocus: null,
-      dynamicReturn: undefined,
-      cinema: false,
-      osFullscreen: false,
+    set((state) => {
+      const keepStage = state.view.kind === 'watch' && view.kind === 'watch'
+      return {
+        view,
+        returnFocus: null,
+        dynamicReturn: undefined,
+        cinema: keepStage ? state.cinema : false,
+        osFullscreen: keepStage ? state.osFullscreen : false,
+      }
     }),
   goBack: () => set((state) => restoreHistory(state, state.history.length - 1)),
   returnAfterListening: () =>
@@ -234,6 +238,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   setStage: (open) => set({ stage: open }),
   setCinema: (on) => set({ cinema: on }),
   setOsFullscreen: (on) => set({ osFullscreen: on }),
+  toggleWebFullscreen: () =>
+    set((state) => ({
+      cinema: !state.cinema || state.osFullscreen,
+      osFullscreen: false,
+    })),
   pushToast: (tone, title, detail) => {
     toastSeq += 1
     const toast: Toast = { id: toastSeq, tone, title, detail }

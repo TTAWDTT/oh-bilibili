@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
-import { toastDone, toastFailure } from '../../app/notice'
+import { toastDone, toastFailure, toastInfo } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
 import * as ipc from '../../shared/lib/ipc'
 import type { QualityOption, Track, WatchView as WatchData } from '../../shared/lib/contract'
@@ -63,6 +63,30 @@ const DRIFT_ALIGNED_MS = 40
 const DRIFT_LAG_SEEK_MS = 1500
 /** 追偏差时最多把画面速度改这么多，再多就看得出来变速了。 */
 const NUDGE_RATIO = 0.06
+const SUBTITLE_PREF_KEY = 'oh-bilibili:subtitle-pref'
+type SubtitlePref = { enabled: boolean; lan: string | null }
+
+function loadSubtitlePref(): SubtitlePref {
+  try {
+    const raw = localStorage.getItem(SUBTITLE_PREF_KEY)
+    if (!raw) return { enabled: false, lan: null }
+    const parsed = JSON.parse(raw) as Partial<SubtitlePref>
+    return {
+      enabled: parsed.enabled === true,
+      lan: typeof parsed.lan === 'string' && parsed.lan.length > 0 ? parsed.lan : null,
+    }
+  } catch {
+    return { enabled: false, lan: null }
+  }
+}
+
+function saveSubtitlePref(pref: SubtitlePref): void {
+  try {
+    localStorage.setItem(SUBTITLE_PREF_KEY, JSON.stringify(pref))
+  } catch {
+    /* 无痕或受限环境 */
+  }
+}
 
 type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed' | 'sleep' | 'settings'
 
@@ -327,8 +351,22 @@ export function WatchPlayer({
    * 不在每次进视频都白拉一份 JSON——多数字幕轨是 AI 生成的长列表。
    */
   const [subTrack, setSubTrack] = useState<string | null>(null)
-  const lastSubtitleLanguage = useRef<string | null>(null)
-  const [subCues, setSubCues] = useState<ipc.SubtitleCue[] | null>(null)
+  const subtitlePrefRef = useRef<SubtitlePref>(loadSubtitlePref())
+  const [loadedSub, setLoadedSub] = useState<{
+    lan: string | null
+    cid: number | undefined
+    cues: ipc.SubtitleCue[]
+  } | null>(null)
+  const [subLoadFailed, setSubLoadFailed] = useState(false)
+  const selectSubTrack = (lan: string | null): void => {
+    const nextPref: SubtitlePref = {
+      enabled: lan !== null,
+      lan: lan ?? subtitlePrefRef.current.lan,
+    }
+    subtitlePrefRef.current = nextPref
+    setSubTrack(lan)
+    saveSubtitlePref(nextPref)
+  }
   /** 搜索面板开着。关掉后台词和搜索词都留着，菜单里的导出还要按搜索词筛。 */
   const [subSearchOpen, setSubSearchOpen] = useState(false)
   const [subQuery, setSubQuery] = useState('')
@@ -340,6 +378,8 @@ export function WatchPlayer({
   const setCinema = useAppStore((state) => state.setCinema)
   const osFullscreen = useAppStore((state) => state.osFullscreen)
   const setOsFullscreen = useAppStore((state) => state.setOsFullscreen)
+  const toggleWebFullscreenStore = useAppStore((state) => state.toggleWebFullscreen)
+  const dismissedMenuTarget = useRef<EventTarget | null>(null)
   const [playing, setPlaying] = useState(false)
   const audioLoading = usePlayerStore((state) => state.snapshot?.track?.key === track.key && state.snapshot.phase === 'loading')
   /** 播到结尾就掀开三连面板。 */
@@ -405,13 +445,21 @@ export function WatchPlayer({
       menuButton.current?.focus()
     }
     const onPointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof Element && !event.target.closest('[data-watch-menu]')) setMenu(null)
+      if (event.target instanceof Element && !event.target.closest('[data-watch-menu]')) {
+        if (event.isPrimary && event.button === 0 && event.target === videoRef.current) {
+          dismissedMenuTarget.current = event.target
+          queueMicrotask(() => {
+            if (dismissedMenuTarget.current === event.target) dismissedMenuTarget.current = null
+          })
+        }
+        setMenu(null)
+      }
     }
     document.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
       document.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [menu])
 
@@ -556,10 +604,17 @@ export function WatchPlayer({
     }
   }, [])
 
+  const timelineWindowRef = useRef<{ zoomed: boolean; start: number; end: number; reset: () => void } | null>(null)
+  const resetZoomIfOutside = useCallback((at: number): void => {
+    const win = timelineWindowRef.current
+    if (win && win.zoomed && (at < win.start || at > win.end)) win.reset()
+  }, [])
+
   const seekTo = async (ratio: number): Promise<boolean> => {
     const duration = data.duration_ms || track.duration_ms || 0
     if (switchingPart || !duration) return false
     const at = Math.round(Math.min(Math.max(ratio, 0), 1) * duration)
+    resetZoomIfOutside(at)
     lastSeek.current = at
     seekVideo(at)
     poke()
@@ -585,6 +640,10 @@ export function WatchPlayer({
     setMenu(null)
     setCinema(web)
     setOsFullscreen(os)
+  }
+  const toggleWebFullscreen = (): void => {
+    setMenu(null)
+    toggleWebFullscreenStore()
   }
 
   /** 当前这一 P 的 cid：弹幕、字幕、预览图都按它取。 */
@@ -687,9 +746,6 @@ export function WatchPlayer({
     setFinished(false)
     audioAnchor.current = null
     audioLive.current = false
-    // 字幕属于上一条：换片就该关掉，别把上一部的台词挂在新画面上。
-    setSubTrack(null)
-    lastSubtitleLanguage.current = null
     setMenu(null)
     setNow(data.resume_ms)
     setResumeNotice(null)
@@ -868,9 +924,11 @@ export function WatchPlayer({
 
   useEffect(() => {
     if (!seekSignal || switchingPart) return
+    resetZoomIfOutside(seekSignal.at)
+    lastSeek.current = seekSignal.at
     seekVideo(seekSignal.at)
     void seekAudio(seekSignal.at)
-  }, [seekAudio, seekSignal, seekVideo, switchingPart])
+  }, [resetZoomIfOutside, seekAudio, seekSignal, seekVideo, switchingPart])
 
   // 换档。shaka 按变体轨道的高度匹配，B 站的画质 id 不直接出现在变体上。
   // 1080P 与 1080P+ 同高，只能再按码率找最近的一条；只按高度会永远选到高码率那档。
@@ -970,17 +1028,33 @@ export function WatchPlayer({
     announceStep(delta)
     void seekTo((localPlayhead() + delta) / duration)
   }
-  useWatchGestures(videoRef, `${track.key}/${currentPage}`, togglePlay, () => setStageMode(!cinema, false), skipBy)
+  useWatchGestures(
+    videoRef,
+    `${track.key}/${currentPage}`,
+    togglePlay,
+    toggleWebFullscreen,
+    skipBy,
+    () => {
+      const dismissed = dismissedMenuTarget.current
+      dismissedMenuTarget.current = null
+      return dismissed !== null && dismissed === videoRef.current
+    },
+  )
   useWatchMouseShortcuts((action) => {
     if (switchingPart) return
     if (action === 'subtitles') {
-      const selected = subtitleTracks.find((track) => track.lan === lastSubtitleLanguage.current) ?? subtitleTracks[0]
-      if (selected) setSubTrack((current) => current === null ? selected.lan : null)
+      if (subTrack !== null) {
+        selectSubTrack(null)
+      } else {
+        const selected = subtitleTracks.find((t) => t.lan === subtitlePrefRef.current.lan) ?? subtitleTracks[0]
+        if (selected) selectSubTrack(selected.lan)
+      }
       return
     }
     skipBy(action === 'seekBack' ? -5000 : 30_000)
   })
   const timeline = useTimelineZoom(duration, `${track.key}/${data.current_page}`, scrub !== null)
+  timelineWindowRef.current = { zoomed: timeline.zoomed, start: timeline.start, end: timeline.end, reset: timeline.reset }
   const scrubOrigin = useRef(0)
   const dragged = useRef(false)
   const pointerRatio = (x: number, box: DOMRect, allowSnap: boolean): number => {
@@ -1016,6 +1090,29 @@ export function WatchPlayer({
       delete (window as unknown as { __ohBilibiliWatch?: WatchProbe }).__ohBilibiliWatch
     }
   }, [now, duration, scrub, playing, ready, error])
+
+  const subCues =
+    loadedSub && loadedSub.cid === cid && loadedSub.lan === subTrack
+      ? loadedSub.cues
+      : null
+
+  // 字幕偏好跨分 P、线路恢复和视频保持：用户开过字幕就沿用其语言，回退时绝不覆盖原偏好语言。
+  useEffect(() => {
+    if (subtitleTracks.length === 0) {
+      setSubTrack(null)
+      return
+    }
+    const pref = subtitlePrefRef.current
+    if (!pref.enabled) {
+      setSubTrack(null)
+      return
+    }
+    const match =
+      (pref.lan ? subtitleTracks.find((t) => t.lan === pref.lan) : undefined) ??
+      subtitleTracks.find((t) => t.lan.startsWith('zh')) ??
+      subtitleTracks[0]
+    if (match) setSubTrack(match.lan)
+  }, [subtitleTracks])
 
   /** 当前该显示哪句字幕。台词按开始时间升序，取最后一条已经开始的。 */
   const cue = (() => {
@@ -1063,32 +1160,40 @@ export function WatchPlayer({
   const subRequest = useRef(0)
   const loadSubCues = async (lan: string | null): Promise<ipc.SubtitleCue[]> => {
     const request = ++subRequest.current
-    setSubCues(null)
+    const requestCid = cid
+    setSubLoadFailed(false)
+    setLoadedSub(null)
     try {
-      const cues = await ipc.watchSubtitles(track.key, lan, cid)
-      if (request === subRequest.current) setSubCues(cues)
+      const cues = await ipc.watchSubtitles(track.key, lan, requestCid)
+      if (request === subRequest.current) setLoadedSub({ lan, cid: requestCid, cues })
       return cues
     } catch (cause) {
-      if (request === subRequest.current) setSubCues([])
+      if (request === subRequest.current) {
+        setLoadedSub(null)
+        setSubLoadFailed(true)
+      }
       throw cause
     }
   }
 
-  // 打开字幕时取台词；关掉就清空，避免下次换轨还显示旧的一轨。
+  // 打开字幕时取台词；关掉就清空，且仅在当前分 P 存在该轨时发起请求，避免换 P 时发出重复请求。
   useEffect(() => {
     if (subTrack === null) {
       subRequest.current += 1
-      setSubCues(null)
+      setSubLoadFailed(false)
+      setLoadedSub((current) => (current?.lan === null && current.cid === cid ? current : null))
       return
     }
+    if (!subtitleTracks.some((t) => t.lan === subTrack)) return
     void loadSubCues(subTrack).catch(() => {})
     // 字幕按 P 分，切 P 必须重取：语言代码通常一样，少了 cid 就会一直挂着上一集。
-  }, [subTrack, track.key, cid])
+  }, [subTrack, subtitleTracks, track.key, cid])
 
   // 换 P：搜索面板关掉，上一 P 的搜索词不带走。
   useEffect(() => {
     setSubSearchOpen(false)
     setSubQuery('')
+    setSubLoadFailed(false)
   }, [cid])
 
   /** 搜索要看台词：没开字幕就按后端默认（中文优先）取一份，没有字幕轨的视频取回来就是空的。 */
@@ -1107,13 +1212,21 @@ export function WatchPlayer({
   const exportBilingual = async (primary: ipc.SubtitleTrack, secondary: ipc.SubtitleTrack): Promise<void> => {
     finishMenuSelection()
     try {
+      const cachedPrimary =
+        loadedSub && loadedSub.cid === cid && loadedSub.lan === primary.lan
+          ? loadedSub.cues
+          : null
       const [original, translation] = await Promise.all([
-        subCues ?? ipc.watchSubtitles(track.key, primary.lan, cid),
+        cachedPrimary ?? ipc.watchSubtitles(track.key, primary.lan, cid),
         ipc.watchSubtitles(track.key, secondary.lan, cid),
       ])
       const empty = original.length === 0 ? primary : translation.length === 0 ? secondary : null
       if (empty) throw new Error(`「${empty.label || empty.lan}」没有可导出的台词`)
       const content = toBilingualSrt(original, translation, subQuery)
+      if (!content.trim()) {
+        toastInfo('当前没有可导出的字幕')
+        return
+      }
       const name = `[${track.key} P${currentPage} ${primary.lan}+${secondary.lan}] ${track.title}`
       const path = await ipc.saveSubtitleText(name, content, 'srt')
       toastDone('双语字幕已导出', path)
@@ -1128,6 +1241,10 @@ export function WatchPlayer({
     try {
       const cues = subCues ?? (await loadSubCues(subTrack))
       const lines = subQuery ? filterCues(cues, subQuery) : cues
+      if (lines.length === 0) {
+        toastInfo('当前没有可导出的字幕')
+        return
+      }
       const content = extension === 'srt' ? toSrt(lines) : toPlainText(lines)
       const path = await ipc.saveSubtitleText(`${track.title} [${track.key}]`, content, extension)
       toastDone('字幕已导出', path)
@@ -1167,13 +1284,36 @@ export function WatchPlayer({
   const [statsOn, setStatsOn] = useState(false)
   useEffect(() => {
     if (!shotMenu) return
-    const close = (event: MouseEvent): void => {
+    const onPointerDown = (event: PointerEvent): void => {
       const target = event.target
       if (target instanceof Element && target.closest('[data-shot-menu]')) return
+      if (event.isPrimary && event.button === 0 && target === videoRef.current) {
+        dismissedMenuTarget.current = target
+        queueMicrotask(() => {
+          if (dismissedMenuTarget.current === target) dismissedMenuTarget.current = null
+        })
+      }
       setShotMenu(null)
     }
-    document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      dismissedMenuTarget.current = null
+      setShotMenu(null)
+    }
+    const onBlur = (): void => {
+      dismissedMenuTarget.current = null
+      setShotMenu(null)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [shotMenu])
 
   const localAudio = usePlayerStore((state) => state.snapshot?.track?.key === track.key && state.snapshot.local)
@@ -1329,9 +1469,14 @@ export function WatchPlayer({
         if (target instanceof Element && target.closest('input, textarea')) return
         event.preventDefault()
         const box = event.currentTarget.getBoundingClientRect()
+        const menuWidth = 180
+        const menuHeight = 320
+        const keyboard = event.clientX === 0 && event.clientY === 0
+        const rawX = keyboard ? (box.width - menuWidth) / 2 : event.clientX - box.left
+        const rawY = keyboard ? (box.height - menuHeight) / 2 : event.clientY - box.top
         setShotMenu({
-          x: Math.min(event.clientX - box.left, Math.max(8, box.width - 180)),
-          y: Math.min(event.clientY - box.top, Math.max(8, box.height - 300)),
+          x: Math.max(8, Math.min(rawX, Math.max(8, box.width - menuWidth))),
+          y: Math.max(8, Math.min(rawY, Math.max(8, box.height - menuHeight))),
         })
         poke()
       }}
@@ -1702,12 +1847,13 @@ export function WatchPlayer({
             type="button"
             onClick={() => {
               setShotMenu(null)
-              setStageMode(!cinema, false)
+              toggleWebFullscreen()
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             网页全屏
             <span className="text-[11px] text-white/35">
+              {cinema && !osFullscreen ? '✓ ' : ''}
               {bindingLabel(shortcutBindings.webFullscreen, isMacOS)}
             </span>
           </button>
@@ -1722,6 +1868,7 @@ export function WatchPlayer({
           >
             全屏
             <span className="text-[11px] text-white/35">
+              {cinema && osFullscreen ? '✓ ' : ''}
               {bindingLabel(shortcutBindings.fullscreen, isMacOS)}
             </span>
           </button>
@@ -1831,6 +1978,8 @@ export function WatchPlayer({
       <SubtitleSearchModal
         open={subSearchOpen}
         cues={subCues}
+        failed={subLoadFailed}
+        onRetry={() => void loadSubCues(subTrack).catch(() => {})}
         query={subQuery}
         now={now}
         onQuery={setSubQuery}
@@ -2031,7 +2180,7 @@ export function WatchPlayer({
                   <button
                     type="button"
                     onClick={() => {
-                      setSubTrack(null)
+                      selectSubTrack(null)
                       finishMenuSelection()
                     }}
                     className={`t press px-3 py-1 text-left text-[12px] ${
@@ -2045,8 +2194,7 @@ export function WatchPlayer({
                       key={t.lan}
                       type="button"
                       onClick={() => {
-                        lastSubtitleLanguage.current = t.lan
-                        setSubTrack(t.lan)
+                        selectSubTrack(t.lan)
                         finishMenuSelection()
                       }}
                       className={`t press px-3 py-1 text-left text-[12px] ${
@@ -2232,7 +2380,7 @@ export function WatchPlayer({
               title="播放倍速"
               aria-label={`播放倍速 ${speed}x`}
               className={`t press num flex h-7 items-center rounded-[4px] px-2 text-[12px] ${
-                menu === 'speed' ? 'text-[var(--accent)]' : 'hover:bg-white/15'
+                menu === 'speed' || speed !== 1 ? 'text-[var(--accent)]' : 'hover:bg-white/15'
               }`}
             >
               {speed}x
@@ -2283,7 +2431,7 @@ export function WatchPlayer({
               桌面端也保留这个层次：前者只铺满窗口，后者再进系统全屏。 */}
           <button
             type="button"
-            onClick={() => setStageMode(!cinema || osFullscreen, false)}
+            onClick={toggleWebFullscreen}
             aria-label={cinema && !osFullscreen ? '退出网页全屏' : '网页全屏'}
             title={`网页全屏（${bindingLabel(shortcutBindings.webFullscreen, isMacOS)}）`}
             className={`hidden h-[22px] w-9 shrink-0 items-center justify-center rounded-[4px] md:flex ${

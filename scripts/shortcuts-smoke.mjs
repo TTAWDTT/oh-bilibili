@@ -150,6 +150,79 @@ export async function checkShortcuts(page, web, wait, check) {
   await keyEvent('d', 'KeyD', 68)
   check('恢复默认后按 D 重新切弹幕', (await danmakuEnabled()) === !danmakuReset)
 
+  // 非文本输入（checkbox/radio/range）聚焦时保留原生行为且不拦截单字母快捷键；readOnly 输入框与 ARIA switch 也不被误劫持。
+  const probeInputCheck = await page.evaluate(`(() => {
+    const cb = document.createElement('input')
+    cb.type = 'checkbox'
+    cb.id = 'shortcut-probe-cb'
+    document.body.appendChild(cb)
+    cb.focus()
+    return document.activeElement === cb
+  })()`)
+  const dmOnCb = await danmakuEnabled()
+  await keyEvent('d', 'KeyD', 68)
+  check('复选框聚焦时单字母快捷键 D 仍生效', probeInputCheck && (await danmakuEnabled()) === !dmOnCb)
+  await page.evaluate(`document.getElementById('shortcut-probe-cb')?.remove()`)
+
+  const radioArrowAllowed = await page.evaluate(`(() => {
+    const radio = document.createElement('input')
+    radio.type = 'radio'
+    radio.name = 'shortcut-probe-radio'
+    document.body.appendChild(radio)
+    radio.focus()
+    const allowed = radio.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
+    }))
+    radio.remove()
+    return allowed
+  })()`)
+  check('单选框聚焦时方向键不被全局快进劫持', radioArrowAllowed)
+
+  const rangeAndSwitch = await page.evaluate(`(() => {
+    const range = document.createElement('input')
+    range.type = 'range'
+    document.body.appendChild(range)
+    range.focus()
+    const rangeAllowed = range.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true, cancelable: true,
+    }))
+    range.remove()
+
+    const sw = document.createElement('div')
+    sw.setAttribute('role', 'switch')
+    sw.tabIndex = 0
+    document.body.appendChild(sw)
+    sw.focus()
+    const switchSpaceAllowed = sw.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ' ', code: 'Space', bubbles: true, cancelable: true,
+    }))
+    sw.remove()
+
+    const ro = document.createElement('input')
+    ro.type = 'text'
+    ro.readOnly = true
+    document.body.appendChild(ro)
+    ro.focus()
+    const roAllowed = ro.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'd', code: 'KeyD', bubbles: true, cancelable: true,
+    }))
+    ro.remove()
+    return { rangeAllowed, switchSpaceAllowed, roAllowed }
+  })()`)
+  check(
+    '滑块方向键、ARIA 开关空格和只读输入框按键均不被全局快捷键吞掉',
+    rangeAndSwitch.rangeAllowed && rangeAndSwitch.switchSpaceAllowed && rangeAndSwitch.roAllowed,
+  )
+
+  // OS 全屏状态下按 W 退回网页全屏（cinema 保持 true，osFullscreen 变 false）。
+  await page.evaluate(`import('/src/app/appStore.ts').then((m) => { m.useAppStore.getState().setCinema(true); m.useAppStore.getState().setOsFullscreen(true) })`)
+  await keyEvent('w', 'KeyW', 87)
+  const stageAfterW = await page.evaluate(`import('/src/app/appStore.ts').then((m) => ({ cinema: m.useAppStore.getState().cinema, os: m.useAppStore.getState().osFullscreen }))`)
+  check('系统全屏下按 W 切回网页全屏而非失效', stageAfterW.cinema === true && stageAfterW.os === false)
+  await keyEvent('w', 'KeyW', 87)
+  const stageExitW = await page.evaluate(`import('/src/app/appStore.ts').then((m) => ({ cinema: m.useAppStore.getState().cinema, os: m.useAppStore.getState().osFullscreen }))`)
+  check('再按 W 退出网页全屏', stageExitW.cinema === false && stageExitW.os === false)
+
   // 冒烟共用一个 Chrome profile，弹幕开关和音量会留给后面跑的套件，收尾还原。
   await setDanmakuEnabled(enabledBefore)
   if (volumeBefore !== null) await setVolume(volumeBefore)

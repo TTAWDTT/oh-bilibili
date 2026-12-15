@@ -37,19 +37,29 @@ export function StageLyrics({
     if (scroller.current) scroller.current.scrollTop = 0
   }, [trackKey])
 
-  const followActive = (): void => {
-    const root = scroller.current
-    const row = rows.current[active]
-    if (!root || !row) return
-    root.scrollTo({
-      top: row.offsetTop - root.clientHeight * 0.38 + row.offsetHeight / 2,
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-    })
-  }
-
   useEffect(() => {
-    if (following && synced) followActive()
-  }, [active, following, synced])
+    const root = scroller.current
+    if (!root || !following || !synced) return
+    let frame = 0
+    const recalc = (): void => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const row = rows.current[active]
+        if (!row) return
+        root.scrollTo({
+          top: row.offsetTop - root.clientHeight * 0.38 + row.offsetHeight / 2,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        })
+      })
+    }
+    recalc()
+    const observer = new ResizeObserver(recalc)
+    observer.observe(root)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [active, following, synced, lines])
 
   if (loading) {
     return <div className="grid min-h-[220px] place-items-center text-[14px] text-[var(--text-2)]">正在取歌词…</div>

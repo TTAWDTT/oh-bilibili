@@ -21,6 +21,13 @@ export async function checkDownloadSpace(page, web, wait, check) {
   await wait(`${labels}.length===3 && document.body.innerText.includes('已用')`)
   await click(buttons('大文件优先'))
   check('按实际大小从大到小排列，三条文件都有容量',await wait(`${labels}.join(',')==='文件改名 动画,文件改名 教程,文件改名 访谈' && document.body.innerText.includes('10.6 MiB')`))
+  await click("document.querySelector('button[aria-label=\"播放本地音频 教程\"]')")
+  check('点击本地播放以当前下载列表建立离线播放队列', await wait(`(() => {
+    return import('/src/features/player/playerStore.ts').then(m => {
+      const q = m.usePlayerStore.getState().queue
+      return q?.items.length === 3 && q.index === 1 && q.items[1]?.key === 'BVSPACE1'
+    })
+  })()`))
   await click("document.querySelector('button[aria-label=\"文件改名 教程\"]')")
   const filename = "document.querySelector('input[aria-label^=文件名]')"
   await fill(filename, '新课名')

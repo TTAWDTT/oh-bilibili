@@ -21,14 +21,18 @@ export function savedVideoNotes(): Record<string, string> {
   return notes
 }
 
+function readStoredNote(key: string): string {
+  try {
+    return localStorage.getItem(noteKey(key)) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 export const useVideoNoteStore = create<VideoNoteStore>()((set, get) => ({
   notes: {},
   load: (key) => {
-    try {
-      set((state) => ({ notes: { ...state.notes, [key]: localStorage.getItem(noteKey(key)) ?? '' } }))
-    } catch {
-      set((state) => ({ notes: { ...state.notes, [key]: '' } }))
-    }
+    set((state) => ({ notes: { ...state.notes, [key]: readStoredNote(key) } }))
   },
   set: (key, note) => set((state) => ({ notes: { ...state.notes, [key]: note } })),
   save: (key) => {
@@ -42,11 +46,12 @@ export const useVideoNoteStore = create<VideoNoteStore>()((set, get) => ({
     }
   },
   append: (key, at, page, pageCount) => {
-    const previous = get().notes[key] ?? ''
+    const state = get()
+    const previous = key in state.notes ? state.notes[key]! : readStoredNote(key)
     const next = appendBookmark(previous, at, page, pageCount)
-    set((state) => ({ notes: { ...state.notes, [key]: next } }))
+    set((current) => ({ notes: { ...current.notes, [key]: next } }))
     if (get().save(key)) return true
-    set((state) => ({ notes: { ...state.notes, [key]: previous } }))
+    set((current) => ({ notes: { ...current.notes, [key]: previous } }))
     return false
   },
 }))

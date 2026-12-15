@@ -191,7 +191,18 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
     }
     case 'queue_remove': {
       const key = str(args, 'key')
-      state.keys = state.keys.filter((k) => k !== key)
+      const removed = state.keys.indexOf(key)
+      if (removed >= 0) {
+        state.keys.splice(removed, 1)
+        if (state.keys.length === 0) {
+          state.index = null
+        } else if (state.index !== null) {
+          if (removed < state.index) state.index -= 1
+          else if (removed === state.index && state.index >= state.keys.length) {
+            state.index = state.keys.length - 1
+          }
+        }
+      }
       return queueView()
     }
     case 'queue_clear':

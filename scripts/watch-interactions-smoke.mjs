@@ -544,6 +544,88 @@ export async function checkWatchInteractions(page, web, wait, check) {
       `${locatePart(2)}?.getAttribute('aria-pressed') === 'true' && watchFixture.loads.at(-1)?.startTime === 200`,
     ))
 
+    // 无页码评论时间点（03:20（分 P 未注明））只需 2 次点击即可跳转到目标分 P。
+    await click(button('03:20（分 P 未注明）', '#watch-comments [data-comment-id="1"]'))
+    await click(button('P1', '#watch-comments [data-comment-id="1"]'))
+    await wait(`${locatePart(1)}?.getAttribute('aria-pressed') === 'true' && watchFixture.loads.at(-1)?.startTime === 200`)
+    check('分 P 未注明的时间码 2 次点击直达目标分 P', true)
+
+    // 右键菜单支持键盘 (0,0) 居中定位、Esc 捕获关闭、及点击视频关闭菜单不误触暂停。
+    await page.evaluate(`document.querySelector('[data-watch-player]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 }))`)
+    await wait(`!!document.querySelector('[data-shot-menu]')`)
+    check('键盘触发右键菜单时坐标钳制在画面内', await page.evaluate(`(() => {
+      const m = document.querySelector('[data-shot-menu]')
+      return parseFloat(m.style.left) >= 8 && parseFloat(m.style.top) >= 8
+    })()`))
+    await press('Escape', 'Escape', 27)
+    await wait(`!document.querySelector('[data-shot-menu]')`)
+    check('Esc 关闭右键菜单', true)
+
+    // 左键点击画面收起已打开的右键菜单时，不触发播放/暂停切换；右键重开再 Esc 后，下次左键仍正常触发切换。
+    const toggleBeforeDismiss = await page.evaluate(toggleCount)
+    await page.evaluate(`(() => {
+      const video = document.querySelector('[data-watch-player] video')
+      const box = video.getBoundingClientRect()
+      const cx = box.left + box.width / 2
+      const cy = box.top + box.height / 2
+      video.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }))
+    })()`)
+    await wait(`!!document.querySelector('[data-shot-menu]')`)
+    await page.evaluate(`(() => {
+      const video = document.querySelector('[data-watch-player] video')
+      const box = video.getBoundingClientRect()
+      const cx = box.left + box.width / 2
+      const cy = box.top + box.height / 2
+      video.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary: true, button: 0, clientX: cx, clientY: cy }))
+      video.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, isPrimary: true, button: 0, clientX: cx, clientY: cy }))
+      video.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: cx, clientY: cy }))
+    })()`)
+    await wait(`!document.querySelector('[data-shot-menu]')`)
+    await pause(550)
+    check('点击画面收起右键菜单时不误触播放/暂停', (await page.evaluate(toggleCount)) === toggleBeforeDismiss)
+
+    // 右键重开菜单后用 Esc 关闭，再左键点击画面应正常触发播放/暂停。
+    await page.evaluate(`(() => {
+      const video = document.querySelector('[data-watch-player] video')
+      const box = video.getBoundingClientRect()
+      const cx = box.left + box.width / 2
+      const cy = box.top + box.height / 2
+      video.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }))
+      video.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary: true, button: 2, clientX: cx, clientY: cy }))
+      video.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: cx + 10, clientY: cy + 10 }))
+    })()`)
+    await wait(`!!document.querySelector('[data-shot-menu]')`)
+    await press('Escape', 'Escape', 27)
+    await wait(`!document.querySelector('[data-shot-menu]')`)
+    await page.evaluate(`(() => {
+      const video = document.querySelector('[data-watch-player] video')
+      const box = video.getBoundingClientRect()
+      const cx = box.left + box.width / 2
+      const cy = box.top + box.height / 2
+      video.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary: true, button: 0, clientX: cx, clientY: cy }))
+      video.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, isPrimary: true, button: 0, clientX: cx, clientY: cy }))
+      video.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: cx, clientY: cy }))
+    })()`)
+    await wait(`${toggleCount} === ${toggleBeforeDismiss + 1}`)
+    check('右键菜单重新打开并由 Esc 收起后，下一次左键点击画面正常切换播放', true)
+
+    // 未先加载到内存的 localStorage 笔记在 append 时不能被清空覆盖。
+    const appendPreserved = await run(async () => {
+      const { useVideoNoteStore } = await import('/src/features/watch/videoNoteStore.ts')
+      const key = 'BV1UNHYDRATED'
+      localStorage.setItem('oh-bilibili:watch-note:' + key, 'P1 [00:10] 原有笔记')
+      useVideoNoteStore.setState((s) => {
+        const next = { ...s.notes }
+        delete next[key]
+        return { notes: next }
+      })
+      useVideoNoteStore.getState().append(key, 30_000, 2, 2)
+      const saved = localStorage.getItem('oh-bilibili:watch-note:' + key) ?? ''
+      localStorage.removeItem('oh-bilibili:watch-note:' + key)
+      return saved.includes('原有笔记') && saved.includes('P2 [0:30]')
+    })
+    check('未水合的本地笔记追加书签时保留原有内容', appendPreserved)
+
     await route(1, 20_000)
     await wait('watchFixture.loads.at(-1)?.startTime === 20')
     const loaded = await page.evaluate('watchFixture.loads.length')

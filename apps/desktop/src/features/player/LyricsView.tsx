@@ -91,11 +91,13 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
      * 真机上见过右栏空 8 秒以上。兜底 12 秒：超时就当没歌词，给出重试，
      * 不让一个可选的右栏拖住整个播放界面。
      */
+    let timeoutId = 0
     const timeout = new Promise<'timeout' | 'ok'>((resolve) => {
-      window.setTimeout(() => resolve('timeout'), 12000)
+      timeoutId = window.setTimeout(() => resolve('timeout'), 12000)
     })
     Promise.race([ipc.lyricsGet(key).then((next) => ['ok', next] as const), timeout.then((t) => [t, null] as const)])
       .then(([state, next]) => {
+        window.clearTimeout(timeoutId)
         if (cancelled) return
         setLoading(false)
         if (state === 'ok' && next) {
@@ -108,6 +110,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
         if (state === 'timeout') setFailed('歌词加载超时')
       })
       .catch((cause: unknown) => {
+        window.clearTimeout(timeoutId)
         if (cancelled) return
         loadedTarget.current = null
         setLoading(false)
@@ -117,6 +120,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
       })
     return () => {
       cancelled = true
+      window.clearTimeout(timeoutId)
     }
   }, [key, cid, nonce, visible])
 

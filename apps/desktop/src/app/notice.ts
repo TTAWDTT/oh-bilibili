@@ -27,3 +27,7 @@ export function toastDone(title: string, detail: string | null = null): void {
 export function toastWarn(title: string, detail: string): void {
   useAppStore.getState().pushToast('warn', title, detail)
 }
+
+export function toastInfo(title: string, detail: string | null = null): void {
+  useAppStore.getState().pushToast('info', title, detail)
+}

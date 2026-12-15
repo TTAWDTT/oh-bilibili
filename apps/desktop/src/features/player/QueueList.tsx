@@ -38,22 +38,12 @@ function QueueRow({
   const [dragging, setDragging] = useState(false)
   const [edge, setEdge] = useState<'before' | 'after' | null>(null)
   return (
-    // 用 div 而不是 button 来承载拖拽：WebKit 对 <button draggable> 起拖不可靠，
-    // 实测按住拖不动。键盘可达性用 role + tabIndex + Enter/Space 补回来。
+    // 外层 div 负责拖拽（WebKit 对 <button draggable> 起拖不可靠），播放和移除作为兄弟 <button> 避免嵌套交互控件。
     <div
-      role="button"
-      tabIndex={0}
-      onClick={onPlay}
       onContextMenu={event => showContextMenu(event, [
         { label: '播放', run: onPlay },
         { label: '从队列移除', run: () => onRemove(true) },
       ])}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          onPlay()
-        }
-      }}
       aria-current={active ? 'true' : undefined}
       title="拖动可以调整顺序"
       style={{ height: QUEUE_ROW_HEIGHT }}
@@ -85,35 +75,50 @@ function QueueRow({
       }}
       className="t group flex w-full cursor-grab items-center gap-2.5 border-b border-hairline px-4 py-2.5 text-left active:cursor-grabbing"
     >
-      <span className="flex w-4 shrink-0 items-center justify-center">
-        {active ? (
-          <Equalizer size="sm" />
-        ) : (
-          <>
-            <span className="num font-mono text-[12px] text-[var(--text-2)] group-hover:hidden">{index + 1}</span>
-            <span className="hidden cursor-grab text-[var(--text-3)] group-hover:block" aria-hidden>
-              <Icon name="grip" size={12} />
-            </span>
-          </>
-        )}
-      </span>
-      <Cover
-        cover={track.cover}
-        title={track.title}
-        className="h-[30px] w-[48px] shrink-0 rounded-[3px] border border-hairline"
-      />
-      <span className="min-w-0 flex-1">
-        <span
-          className={['block truncate text-[14px] leading-[1.5]', active ? 'text-[var(--accent)]' : 'text-[var(--text-2)] group-hover:text-[var(--text-1)]'].join(' ')}
+      <div
+        role="button"
+        tabIndex={0}
+        title="拖动可以调整顺序"
+        aria-current={active ? 'true' : undefined}
+        onClick={onPlay}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onPlay()
+          }
+        }}
+        className="flex min-w-0 flex-1 cursor-grab items-center gap-2.5 text-left active:cursor-grabbing"
+      >
+        <span className="flex w-4 shrink-0 items-center justify-center">
+          {active ? (
+            <Equalizer size="sm" />
+          ) : (
+            <>
+              <span className="num font-mono text-[12px] text-[var(--text-2)] group-hover:hidden">{index + 1}</span>
+              <span className="hidden cursor-grab text-[var(--text-3)] group-hover:block" aria-hidden>
+                <Icon name="grip" size={12} />
+              </span>
+            </>
+          )}
+        </span>
+        <Cover
+          cover={track.cover}
           title={track.title}
-        >
-          {track.title}
+          className="h-[30px] w-[48px] shrink-0 rounded-[3px] border border-hairline"
+        />
+        <span className="min-w-0 flex-1">
+          <span
+            className={['block truncate text-[14px] leading-[1.5]', active ? 'text-[var(--accent)]' : 'text-[var(--text-2)] group-hover:text-[var(--text-1)]'].join(' ')}
+            title={track.title}
+          >
+            {track.title}
+          </span>
+          <span className="mt-[3px] block truncate text-[12px] leading-[1.45] text-[var(--text-2)] group-hover:text-[var(--text-2)]" title={track.artist}>
+            {track.artist}
+          </span>
         </span>
-        <span className="mt-[3px] block truncate text-[12px] leading-[1.45] text-[var(--text-2)] group-hover:text-[var(--text-2)]" title={track.artist}>
-          {track.artist}
-        </span>
-      </span>
-      <span className="num shrink-0 font-mono text-[12px] text-[var(--text-2)]">{formatDuration(track.duration_ms)}</span>
+        <span className="num shrink-0 font-mono text-[12px] text-[var(--text-2)]">{formatDuration(track.duration_ms)}</span>
+      </div>
       <button
         type="button"
         data-queue-remove={track.key}
@@ -123,9 +128,6 @@ function QueueRow({
           event.stopPropagation()
           // 键盘触发的 click detail 为 0，鼠标为 1；只有键盘移除后搬焦点。
           onRemove(event.detail === 0)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
         }}
         className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[3px] border-0 bg-transparent p-0 text-[var(--text-3)] opacity-0 transition-opacity hover:bg-[var(--hover)] hover:text-[var(--text-1)] focus:opacity-100 focus-visible:opacity-100 group-hover:opacity-100"
       >
@@ -146,6 +148,8 @@ export function QueueList() {
   const [restore, setRestore] = useState<[number, number] | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const emptyRef = useRef<HTMLDivElement | null>(null)
+  const focusTimer = useRef(0)
+  useEffect(() => () => window.clearTimeout(focusTimer.current), [])
   const removeAndFocus = async (key: string, index: number, focusNext: boolean): Promise<void> => {
     const items = usePlayerStore.getState().queue?.items ?? []
     const nextKey = items[index + 1]?.key ?? items[index - 1]?.key
@@ -153,7 +157,8 @@ export function QueueList() {
     if (!focusNext) return
     // 不能挂在 requestAnimationFrame 上：窗口被遮住时它会被节流到不触发，
     // 键盘删除后焦点就丢了。这里只是等 React 提交，宏任务足够。
-    window.setTimeout(() => {
+    window.clearTimeout(focusTimer.current)
+    focusTimer.current = window.setTimeout(() => {
       if (!nextKey) {
         emptyRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
         return
@@ -166,15 +171,24 @@ export function QueueList() {
     }, 0)
   }
 
-  // 队列在后台补齐时每两秒问一次进度，补完就停。
+  // 队列在后台补齐时每两秒问一次进度，补完就停，并在进度推进或完成时刷新队列。
   useEffect(() => {
     let alive = true
+    let timer = 0
+    let lastDone: number | null = null
     const tick = async (): Promise<void> => {
       try {
         const p = await ipc.queueRestoreProgress()
         if (!alive) return
         setRestore(p)
-        if (p) window.setTimeout(() => void tick(), 2000)
+        if (p) {
+          if (lastDone !== null && p[0] !== lastDone) void usePlayerStore.getState().refreshQueue()
+          lastDone = p[0]
+          timer = window.setTimeout(() => void tick(), 2000)
+        } else if (lastDone !== null) {
+          lastDone = null
+          void usePlayerStore.getState().refreshQueue()
+        }
       } catch {
         // 拿不到就不显示，不值得打断
       }
@@ -182,6 +196,7 @@ export function QueueList() {
     void tick()
     return () => {
       alive = false
+      window.clearTimeout(timer)
     }
   }, [])
   const focusSearch = useAppStore((state) => state.focusSearch)
