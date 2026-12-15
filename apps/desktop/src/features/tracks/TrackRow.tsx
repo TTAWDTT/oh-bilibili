@@ -33,7 +33,7 @@ export function TrackRow({ track, index, active, playing, onPlay }: TrackRowProp
       data-row="track"
       onContextMenu={event => showContextMenu(event, [
         { label: '播放', run: onPlay },
-        { label: '观看视频', run: () => navigate({ kind: 'watch', track }) },
+        { label: '观看视频', run: () => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`) },
         { label: '加入歌单', run: () => setAdding(true) },
       ])}
     >

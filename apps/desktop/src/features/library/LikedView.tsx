@@ -1,6 +1,7 @@
 import { PageError } from '../../shared/ui/PageError'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
+import { useAuthStore } from '../auth/authStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
@@ -11,26 +12,40 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { ContentGrid } from '../tracks/ContentGrid'
 import { usePlayerStore } from '../player/playerStore'
 
-/** 从观看页回来时保留查找词与滚动位置；这里存的是账号视频，不是本地歌单。 */
-const memory = { query: '', top: 0 }
+/** 从观看页回来时保留查找词与滚动位置；按账号隔离，切账号不串状态。 */
+const likedMemory = new Map<number | 'guest', { query: string; top: number }>()
+
+function memoryFor(accountKey: number | 'guest'): { query: string; top: number } {
+  let entry = likedMemory.get(accountKey)
+  if (!entry) {
+    entry = { query: '', top: 0 }
+    likedMemory.set(accountKey, entry)
+  }
+  return entry
+}
 
 /**
  * 赞过的视频。读的是 B 站账号里「赞过的视频」，不是本地临时列表——
  * 上一版只记本次会话点过的赞，重启就空，和账号里的记录对不上。
  */
 export function LikedView() {
+  const accountKey = useAuthStore((state) => state.auth?.user?.mid ?? 'guest')
+  return <LikedContent key={accountKey} accountKey={accountKey} />
+}
+
+function LikedContent({ accountKey }: { accountKey: number | 'guest' }) {
   const [tracks, setTracks] = useState<Track[] | null>(null)
   const [error, setError] = useState<WireError | null>(null)
   const [nonce, setNonce] = useState(0)
-  const [query, setQuery] = useState(memory.query)
+  const [query, setQuery] = useState(() => memoryFor(accountKey).query)
   const scroller = useRef<HTMLDivElement | null>(null)
   const navigate = useAppStore((state) => state.navigate)
   const snapshot = usePlayerStore((state) => state.snapshot)
   const playContext = usePlayerStore((state) => state.playContext)
 
   useEffect(() => {
-    memory.query = query
-  }, [query])
+    memoryFor(accountKey).query = query
+  }, [accountKey, query])
 
   useEffect(() => {
     let cancelled = false
@@ -50,10 +65,11 @@ export function LikedView() {
   }, [nonce])
 
   // 数据晚到，滚动位置要等列表渲染出来再恢复。
-  useEffect(() => {
-    if (tracks === null || !scroller.current || memory.top === 0) return
-    scroller.current.scrollTop = memory.top
-  }, [tracks])
+  useLayoutEffect(() => {
+    const top = memoryFor(accountKey).top
+    if (tracks === null || !scroller.current || top === 0) return
+    scroller.current.scrollTop = top
+  }, [tracks, accountKey])
 
   if (error) {
     return <PageError title={error.class === 'needs_login' ? '登录后才能读到赞过的视频' : '赞过的视频没取到'} loginDetail="这份记录在 B 站账号里，本机没有副本。" error={error} retry={() => setNonce(n => n + 1)} />
@@ -94,7 +110,7 @@ export function LikedView() {
       id="scroll-main"
       ref={scroller}
       onScroll={(event) => {
-        memory.top = event.currentTarget.scrollTop
+        memoryFor(accountKey).top = event.currentTarget.scrollTop
       }}
       className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
     >

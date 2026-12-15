@@ -10,9 +10,10 @@ type TrackListProps = {
   activeKey: string | null
   playing: boolean
   onPlay: (index: number) => void
+  scrollId?: string | undefined
 }
 
-export function TrackList({ tracks, activeKey, playing, onPlay }: TrackListProps) {
+export function TrackList({ tracks, activeKey, playing, onPlay, scrollId }: TrackListProps) {
   const row = (track: Track, index: number) => (
     <TrackRow
       key={track.key}
@@ -25,7 +26,7 @@ export function TrackList({ tracks, activeKey, playing, onPlay }: TrackListProps
   )
 
   if (tracks.length > VIRTUAL_THRESHOLD) {
-    return <VirtualList items={tracks} rowHeight={TRACK_ROW_HEIGHT} renderRow={row} />
+    return <VirtualList id={scrollId} items={tracks} rowHeight={TRACK_ROW_HEIGHT} renderRow={row} />
   }
 
   return <div className="flex flex-col">{tracks.map((track, index) => row(track, index))}</div>

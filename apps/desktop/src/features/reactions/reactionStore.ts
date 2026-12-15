@@ -1,8 +1,9 @@
 import { create } from 'zustand'
-import type { Track } from '../../shared/lib/contract'
+import type { AuthSnapshot, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
+import { useAuthStore } from '../auth/authStore'
 
 type ReactionMode = 'single' | 'triple'
 
@@ -18,8 +19,16 @@ type RelationField = (typeof relationFields)[number]
 const likeRequests = new Map<string, LikeRequests>()
 const pendingRelationReads = new Set<Map<string, Set<RelationField>>>()
 const pendingRelationWrites = new Map<string, Record<RelationField, number>>()
+/** 账号切换时递增，作废切换前已发出的异步读/写，防止旧账号状态污染新账号。 */
+let reactionEpoch = 0
+
+function accountMidOf(auth: AuthSnapshot | null): number | null | undefined {
+  if (!auth) return undefined
+  return auth.logged_in ? (auth.user?.mid ?? null) : null
+}
 
 function beginRelationWrite(key: string, ...fields: RelationField[]): () => void {
+  const epoch = reactionEpoch
   for (const read of pendingRelationReads) {
     const readable = read.get(key)
     for (const field of fields) readable?.delete(field)
@@ -29,6 +38,7 @@ function beginRelationWrite(key: string, ...fields: RelationField[]): () => void
   for (const field of fields) writes[field] += 1
   pendingRelationWrites.set(key, writes)
   return () => {
+    if (epoch !== reactionEpoch) return
     for (const field of fields) writes[field] -= 1
     if (relationFields.every((field) => writes[field] === 0)) pendingRelationWrites.delete(key)
   }
@@ -67,6 +77,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     await get().refresh(fresh)
   },
   refresh: async (keys) => {
+    const epoch = reactionEpoch
     const readable = new Map(keys.map((key) => {
       const writes = pendingRelationWrites.get(key)
       return [key, new Set(relationFields.filter((field) => !writes?.[field]))]
@@ -78,6 +89,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     } finally {
       pendingRelationReads.delete(readable)
     }
+    if (epoch !== reactionEpoch) return
     set((state) => {
       const liked = { ...state.liked }
       const faved = { ...state.faved }
@@ -97,6 +109,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
   toggleLike: ({ key }) => get().setLike(key, !get().liked[key], 'single'),
   hasConfirmedLike: (key) => !likeRequests.has(key) && get().liked[key] === true,
   setLike: (key, next, mode) => {
+    const epoch = reactionEpoch
     const previous = get().liked[key] ?? false
     const requests = likeRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
     const sequence = ++requests.latest
@@ -106,18 +119,20 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
 
     const pending = requests.pending.then(async () => {
       try {
+        if (epoch !== reactionEpoch) return null
         if (mode === 'triple' && requests.confirmed === next) return next
         await ipc.likeSet(key, next)
+        if (epoch !== reactionEpoch) return null
         requests.confirmed = next
         return next
       } catch (cause) {
-        if (requests.latest === sequence) {
+        if (epoch === reactionEpoch && requests.latest === sequence) {
           set((state) => ({ liked: { ...state.liked, [key]: requests.confirmed } }))
           if (mode === 'single') toastFailure(next ? '点赞' : '取消点赞', cause)
         }
         return null
       } finally {
-        if (requests.latest === sequence) likeRequests.delete(key)
+        if (epoch === reactionEpoch && requests.latest === sequence) likeRequests.delete(key)
         finishWrite()
       }
     })
@@ -125,6 +140,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     return pending
   },
   addCoin: async (track, count, alsoLike = true, mode = 'single') => {
+    const epoch = reactionEpoch
     const { key } = track
     const previous = get().coins[key] ?? 0
     const next = Math.min(2, previous + count)
@@ -136,6 +152,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     }
     try {
       await ipc.coinAdd(key, count, alsoLike)
+      if (epoch !== reactionEpoch) return false
       if (mode === 'single') {
         set((state) => ({
           coins: { ...state.coins, [key]: next },
@@ -144,10 +161,12 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
       }
       return true
     } catch (cause) {
-      if (mode === 'triple') {
-        set((state) => ({ coins: { ...state.coins, [key]: previous } }))
-      } else {
-        reportActionError('投币', cause)
+      if (epoch === reactionEpoch) {
+        if (mode === 'triple') {
+          set((state) => ({ coins: { ...state.coins, [key]: previous } }))
+        } else {
+          reportActionError('投币', cause)
+        }
       }
       return false
     } finally {
@@ -155,18 +174,21 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     }
   },
   favTo: async (track, folderId) => {
+    const epoch = reactionEpoch
     const finishWrite = beginRelationWrite(track.key, 'faved')
     try {
       await ipc.favSet(track.key, true, folderId)
+      if (epoch !== reactionEpoch) return
       set((state) => ({ faved: { ...state.faved, [track.key]: true } }))
     } catch (cause) {
-      reportActionError('收藏', cause)
+      if (epoch === reactionEpoch) reportActionError('收藏', cause)
       throw cause
     } finally {
       finishWrite()
     }
   },
   toggleFav: async (track, mode = 'single') => {
+    const epoch = reactionEpoch
     const { key } = track
     const previous = get().faved[key] ?? false
     const next = !previous
@@ -177,18 +199,36 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     try {
       await ipc.favSet(key, next)
     } catch (cause) {
-      if (mode === 'triple') {
-        set((state) => ({ faved: { ...state.faved, [key]: previous } }))
-      } else {
-        toastFailure(next ? '收藏' : '取消收藏', cause)
+      if (epoch === reactionEpoch) {
+        if (mode === 'triple') {
+          set((state) => ({ faved: { ...state.faved, [key]: previous } }))
+        } else {
+          toastFailure(next ? '收藏' : '取消收藏', cause)
+        }
       }
       return null
     } finally {
       finishWrite()
     }
+    if (epoch !== reactionEpoch) return null
     if (mode === 'single') {
       set((state) => ({ faved: { ...state.faved, [key]: next } }))
     }
     return next
   },
 }))
+
+// 账号切换或退出登录时递增 epoch 并清空三连缓存，避免旧账号的进行中请求污染新账号。
+let lastReactionMid: number | null | undefined = accountMidOf(useAuthStore.getState().auth)
+useAuthStore.subscribe((state) => {
+  const nextMid = accountMidOf(state.auth)
+  if (nextMid === undefined) return
+  if (lastReactionMid !== undefined && lastReactionMid !== nextMid) {
+    reactionEpoch += 1
+    likeRequests.clear()
+    pendingRelationReads.clear()
+    pendingRelationWrites.clear()
+    useReactionStore.setState({ liked: {}, faved: {}, coins: {}, known: {} })
+  }
+  lastReactionMid = nextMid
+})

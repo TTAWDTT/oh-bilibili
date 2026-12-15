@@ -1130,24 +1130,25 @@ select:focus-visible {
   background: var(--ga1);
 }
 
-/* 播放中的卡片：三根跳动的小柱 */
+/* 播放中的卡片：三根跳动的小柱，颜色和尺寸由组件类决定，不覆盖主题色 */
 .bili-eq {
   display: block;
-  width: 2px;
-  height: 8px;
-  border-radius: 1px;
-  background: #fff;
+  transform-origin: bottom;
   animation: bili-bar-jump 0.9s ease-in-out infinite;
 }
 
 .bili-eq:nth-child(2) {
   animation-delay: 0.15s;
-  height: 11px;
 }
 
 .bili-eq:nth-child(3) {
   animation-delay: 0.3s;
-  height: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bili-eq {
+    animation: none;
+  }
 }
 
 

@@ -164,6 +164,7 @@ export function FollowingView() {
   const selected = index.items.find((user) => user.mid === selectedMid) ?? null
   const selectedVisible = selectedMid == null || filtered.some((user) => user.mid === selectedMid)
   const firstMatch = filtered[0] ?? null
+  const rovingMid = selectedMid != null && selectedVisible ? selectedMid : firstMatch?.mid ?? null
 
   useEffect(() => {
     if (selectedMid != null && !selectedVisible) {
@@ -453,11 +454,10 @@ export function FollowingView() {
                   <li key={user.mid} className="min-w-0">
                     <button
                       type="button"
+                      tabIndex={user.mid === rovingMid ? 0 : -1}
                       data-following-author={user.mid}
                       data-focus-id={`following:${user.mid}`}
                       aria-current={active ? 'true' : undefined}
-                      onFocus={(event) => hover.show(user, event.currentTarget)}
-                      onBlur={hover.hide}
                       onClick={() => { hover.hide(); pick(user.mid) }}
                       onKeyDown={(event) => onRowKeyDown(event, at)}
                       className={[

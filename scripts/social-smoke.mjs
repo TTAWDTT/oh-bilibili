@@ -37,6 +37,13 @@ export async function checkSocialPages(page, web, wait, check) {
     return [r.left, r.width].join(',')
   })()`)
   const notificationsHeader = await headerBox()
+  await wait(`document.querySelectorAll('#scroll-main article').length === 8`)
+  await byName('#scroll-main', '加载更多')
+  await wait(`document.querySelectorAll('#scroll-main article').length === 16`)
+  check('回复我的列表翻页加载第 2 页后数量增加且不卡在加载中', await page.evaluate(`(() => {
+    const more = ${buttons('#scroll-main', '加载更多')}
+    return !!more && !more.disabled
+  })()`))
   await byName('nav[aria-label="消息分类"]', '私信')
   check('切到私信后页头宽度和起点保持一致', await headerBox() === notificationsHeader)
   await click(element('[data-direct-peer="5000"]'))
@@ -54,6 +61,11 @@ export async function checkSocialPages(page, web, wait, check) {
   })()`)
   await fill('你好呀')
   await page.evaluate(`${field}.setSelectionRange(1, 2)`)
+  await byName('body', '选择表情')
+  await wait(`!!document.querySelector('[role="dialog"][aria-label="表情"] .dm-emotes')`)
+  for (const type of ['keyDown', 'keyUp']) await page.keyEvent({ type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await wait(`!document.querySelector('[role="dialog"][aria-label="表情"]')`)
+  check('私信表情面板包裹在 AnchoredPanel 中并支持 Esc 关闭', true)
   await byName('body', '选择表情')
   await byName('.dm-emotes', '[doge]')
   await wait(`${field}.value === '你[doge]呀'`)

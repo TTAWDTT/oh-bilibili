@@ -221,8 +221,8 @@ function DirectThread({ peer, me, emotes, composer, onChange, onSend, onBack, on
   return <section className="dm-thread" aria-label={`与${peer.name}的私信`}>
     <div className="dm-bar">
       <button type="button" aria-label="返回联系人" className="dm-back dm-icon" onClick={onBack}><Icon name="chevronLeft" size={18} /></button>
-      <button type="button" className="dm-person" aria-label={`进入 ${peer.name} 的空间`}
-        onClick={() => navigate({ kind: 'author', name: peer.name, mid: peer.mid })}>
+      <button type="button" className="dm-person" data-focus-id={`direct-peer:${peer.mid}`} aria-label={`进入 ${peer.name} 的空间`}
+        onClick={() => navigate({ kind: 'author', name: peer.name, mid: peer.mid }, undefined, `direct-peer:${peer.mid}`)}>
         <Avatar src={peer.avatar} alt="" size={28} /><span className="truncate">{peer.name}</span>
       </button>
       <button type="button" className="dm-icon ml-auto" aria-label="刷新私信" title="刷新私信" disabled={history.busy}

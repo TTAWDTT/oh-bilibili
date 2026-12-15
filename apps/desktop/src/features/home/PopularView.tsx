@@ -43,12 +43,21 @@ export function PopularView() {
       const notes = Object.fromEntries(
         next.items.filter((item) => item.note).map((item) => [item.track.key, item.note]),
       )
+      const previous = list?.tracks ?? []
+      const seen = new Set(previous.map((track) => track.key))
+      const fresh = next.items
+        .map((item) => item.track)
+        .filter((track) => {
+          if (seen.has(track.key)) return false
+          seen.add(track.key)
+          return true
+        })
       const merged: PopularList = {
-        tracks: [...(list?.tracks ?? []), ...next.items.map((item) => item.track)],
+        tracks: [...previous, ...fresh],
         notes: { ...list?.notes, ...notes },
         nextPage: page + 1,
-        // 接口有时到末页返回空列表，却还给 no_more: false。
-        noMore: next.no_more || next.items.length === 0,
+        // 接口有时到末页返回空列表或全是已展示项，却还给 no_more: false。
+        noMore: next.no_more || next.items.length === 0 || fresh.length === 0,
       }
       memory.list = merged
       setList(merged)

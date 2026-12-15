@@ -66,6 +66,8 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   const [managing, setManaging] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [picking, setPicking] = useState(false)
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const [confirm, setConfirm] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [history, setHistory] = useState(new Map<string, number>())
@@ -112,8 +114,12 @@ function WatchLaterList({ account }: { account: number | undefined }) {
       toastDone(`已从稍后再看移除 ${removed.size} 个`)
     }
     if (groups.some((entry) => entry.keys.some((key) => removed.has(key)))) {
-      const remaining = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
-      saveGroups(remaining)
+      const remaining = groups
+        .map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
+        .filter((entry) => entry.keys.length > 0)
+      if (saveGroups(remaining) && group && !remaining.some((entry) => entry.name === group)) {
+        setGroup('')
+      }
     }
   }
 
@@ -129,16 +135,42 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   }
 
   const moveSelected = (name: string | null): void => {
-    const next = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !selected.includes(key)) }))
+    const stripped = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !selected.includes(key)) }))
     if (name !== null) {
-      const target = next.find((entry) => entry.name === name)
+      const target = stripped.find((entry) => entry.name === name)
       if (target) target.keys.push(...selected)
-      else next.push({ name, keys: selected })
+      else stripped.push({ name, keys: [...selected] })
     }
+    const next = stripped.filter((entry) => entry.keys.length > 0)
     if (saveGroups(next)) {
+      if (group && !next.some((entry) => entry.name === group)) setGroup('')
       setPicking(false)
       setSelected([])
       toastDone(name === null ? '已移出分组' : `已分到「${name}」`)
+    }
+  }
+
+  const renameActiveGroup = (): void => {
+    const trimmed = renameDraft.trim()
+    if (!renamingGroup || !trimmed) return
+    if (trimmed !== renamingGroup && groups.some((entry) => entry.name === trimmed)) {
+      toastWarn('清单名已存在', `「${trimmed}」已经用过了`)
+      return
+    }
+    const next = groups.map((entry) => (entry.name === renamingGroup ? { ...entry, name: trimmed } : entry))
+    if (saveGroups(next)) {
+      if (group === renamingGroup) setGroup(trimmed)
+      setRenamingGroup(null)
+      toastDone(`已改名为「${trimmed}」`)
+    }
+  }
+
+  const deleteActiveGroup = (name: string): void => {
+    const next = groups.filter((entry) => entry.name !== name)
+    if (saveGroups(next)) {
+      if (group === name) setGroup('')
+      setSelected([])
+      toastDone(`已删除本机清单「${name}」`)
     }
   }
 
@@ -273,6 +305,29 @@ function WatchLaterList({ account }: { account: number | undefined }) {
           <Select label="待看清单" value={group} disabled={busy} onChange={value => { setGroup(value); setSelected([]) }}
             options={[{ value: '', label: '全部清单' }, ...groups.map(({ name }) => ({ value: name, label: name }))]} />
         )}
+        {group && (
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              className={toolbarControl}
+              onClick={() => {
+                setRenamingGroup(group)
+                setRenameDraft(group)
+              }}
+            >
+              改名
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className={toolbarControl}
+              onClick={() => deleteActiveGroup(group)}
+            >
+              删除清单
+            </button>
+          </>
+        )}
         <Select label="稍后再看排序" value={sort} onChange={setSort}
           options={[{ value: 'added', label: '添加顺序' }, { value: 'up', label: '按 UP 主' },
             { value: 'short', label: '时长从短到长' }, { value: 'long', label: '时长从长到短' }]} />
@@ -291,6 +346,37 @@ function WatchLaterList({ account }: { account: number | undefined }) {
         </>}
       </div>
       {picking && <WatchLaterGroupPicker groups={groups} onMove={moveSelected} onClose={() => setPicking(false)} />}
+      <Modal
+        open={renamingGroup !== null}
+        onClose={() => setRenamingGroup(null)}
+        title="修改清单名称"
+        description={null}
+        width="max-w-sm"
+      >
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            renameActiveGroup()
+          }}
+        >
+          <input
+            autoFocus
+            aria-label="清单名称"
+            value={renameDraft}
+            maxLength={32}
+            onChange={(event) => setRenameDraft(event.target.value)}
+            className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-3 py-2 text-[14px]"
+          />
+          <button
+            type="submit"
+            disabled={!renameDraft.trim()}
+            className="rounded bg-[var(--accent-fill)] px-3 py-1 text-[13px] text-[var(--accent-on-fill)] disabled:opacity-40"
+          >
+            保存
+          </button>
+        </form>
+      </Modal>
       <Modal open={confirm !== null} onClose={() => setConfirm(null)} title={`从稍后再看移除 ${confirm?.length ?? 0} 个视频？`}
         description="此操作会同步到 B 站账号。" width="max-w-sm">
         <div className="flex justify-end gap-2">

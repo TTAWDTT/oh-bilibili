@@ -11,7 +11,7 @@ export function useCardGrid(minCardWidth: number) {
       const gap = parseFloat(style.columnGap)
       const navWidth = sidebar?.getBoundingClientRect().width ?? 0
       const fullWidth = navWidth ? parseFloat(style.getPropertyValue('--sidebar-full')) : 0
-      const limit = parseFloat(style.getPropertyValue('--page-max-width')) || Infinity
+      const limit = parseFloat(style.getPropertyValue('--page-max-width')) || parseFloat(style.getPropertyValue('--browse-max')) || Infinity
       const available = workspace.clientWidth
       const extra = Math.min(available - navWidth, limit) - Math.min(available - fullWidth, limit)
 

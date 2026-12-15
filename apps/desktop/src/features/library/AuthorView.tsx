@@ -65,6 +65,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const profile = useSpaceProfile(mid)
   const [order, setOrder] = useState(session.order)
   const [uploads, setUploads] = useState(() => session.uploads.get(order) ?? null)
+  const [uploadsAttempt, setUploadsAttempt] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const loadEpoch = useRef(0)
   const loadingRef = useRef(false)
@@ -170,6 +171,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     if (cached) {
       setUploads(cached)
     } else {
+      setUploads(null)
       void fetchUploads(name, mid, order).then((page) => {
         if (loadEpoch.current !== epoch) return
         if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
@@ -177,7 +179,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
       })
     }
     return () => { loadEpoch.current += 1 }
-  }, [name, mid, order, session])
+  }, [name, mid, order, session, uploadsAttempt])
 
   const loadMore = async (): Promise<void> => {
     if (!mid || !uploads || uploads.order !== order || uploads.fallback ||
@@ -188,8 +190,14 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     try {
       const [list] = await ipc.spaceVideos(mid, uploads.page + 1, order)
       if (loadEpoch.current !== epoch) return
+      const seen = new Set(uploads.tracks.map((track) => track.key))
+      const fresh = list.filter((track) => {
+        if (seen.has(track.key)) return false
+        seen.add(track.key)
+        return true
+      })
       const page = list.length > 0
-        ? { ...uploads, tracks: [...uploads.tracks, ...list], page: uploads.page + 1 }
+        ? { ...uploads, tracks: [...uploads.tracks, ...fresh], page: uploads.page + 1 }
         : { ...uploads, total: uploads.tracks.length }
       session.uploads.set(order, page)
       setUploads(page)
@@ -350,7 +358,11 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
             ) : <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
           ) : (
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
-              isFallback={isFallback} loadingMore={loadingMore} onNeedMore={loadMore} />
+              isFallback={isFallback} loadingMore={loadingMore} onNeedMore={loadMore}
+              onRetry={() => {
+                session.uploads.delete(order)
+                setUploadsAttempt((n) => n + 1)
+              }} />
           )}
         </div>
       </div>

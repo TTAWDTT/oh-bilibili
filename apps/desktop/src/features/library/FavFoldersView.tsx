@@ -2,7 +2,8 @@ import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toastDone, toastWarn } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
-import { useAppStore, type View } from '../../app/appStore'
+import { useAppStore } from '../../app/appStore'
+import { useAuthStore } from '../auth/authStore'
 import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
@@ -28,11 +29,13 @@ type FolderSnapshot = {
   lastRenderedIndex: number
 }
 
-const visits = new WeakMap<View, {
+type AccountFavVisit = {
   pickedId: number | null
   folders: Map<number, FolderSnapshot>
   directoryTop: number
-}>()
+}
+
+const visitsByAccount = new Map<number | 'guest', AccountFavVisit>()
 
 /**
  * B 站收藏夹。读的是你账号里真实存在的收藏夹，不是本地伪造的歌单。
@@ -41,8 +44,13 @@ const visits = new WeakMap<View, {
  * 未登录时明确提示需要登录——收藏夹在 B 站那边，本机没有副本。
  */
 export function FavFoldersView() {
+  const accountKey = useAuthStore((state) => state.auth?.user?.mid ?? 'guest')
+  return <FavFoldersContent key={accountKey} accountKey={accountKey} />
+}
+
+function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const visit = useRef(useAppStore.getState().view).current
-  const savedVisit = visits.get(visit)
+  const savedVisit = visitsByAccount.get(accountKey)
   const [folders, setFolders] = useState<FavFolder[] | null>(null)
   const [error, setError] = useState<WireError | null>(null)
   const [pickedId, setPickedId] = useState<number | null>(null)
@@ -70,7 +78,9 @@ export function FavFoldersView() {
   const backRef = useRef<HTMLButtonElement>(null)
   /** 切回某个夹子时，等列表渲染出来再落位。 */
   const restoreTop = useRef<number | null>(null)
+  const pendingPickedId = useRef<number | null>(savedVisit?.pickedId ?? null)
   const memory = useRef(savedVisit?.folders ?? new Map<number, FolderSnapshot>())
+  const savedOnLeave = useRef(false)
   const [attempt, setAttempt] = useState(0)
   const navigate = useAppStore((state) => state.navigate)
   const snapshot = usePlayerStore((state) => state.snapshot)
@@ -159,6 +169,7 @@ export function FavFoldersView() {
 
   const closeFolder = (): void => {
     if (pickedId !== null) memory.current.set(pickedId, snapshotOf())
+    pendingPickedId.current = null
     requestTicket.current += 1
     busy.current = false
     setLoadingMore(false)
@@ -169,33 +180,43 @@ export function FavFoldersView() {
     setPickedId(null)
   }
 
-  // 宽窗进页时直接选第一个夹子；窄窗仍从目录开始。
+  // 宽窗进页时直接选第一个夹子；窄窗仍从目录开始。恢复上次打开的夹子只消费一次，避免窄窗点返回被拉回。
   const openRef = useRef(openFolder)
   openRef.current = openFolder
   useEffect(() => {
     if (pickedId !== null || !folders?.length) return
-    const saved = visits.get(visit)
-    if (saved) visits.delete(visit)
-    const folder = folders.find((item) => item.id === saved?.pickedId) ?? (wide ? folders[0] : null)
+    const restoreId = pendingPickedId.current
+    pendingPickedId.current = null
+    const folder = folders.find((item) => item.id === restoreId) ?? (wide ? folders[0] : null)
     if (folder) openRef.current(folder)
-  }, [wide, folders, pickedId, visit])
+  }, [wide, folders, pickedId])
 
   const saveVisit = useRef(() => {})
   saveVisit.current = () => {
     if (pickedId !== null) memory.current.set(pickedId, snapshotOf())
-    visits.set(visit, { pickedId, folders: memory.current, directoryTop: directoryTop.current })
+    visitsByAccount.set(accountKey, {
+      pickedId,
+      folders: memory.current,
+      directoryTop: directoryTop.current,
+    })
   }
   useLayoutEffect(() => {
+    savedOnLeave.current = false
     // 切到观看页会收起侧栏。等卸载时再量，旧网格已经换宽，存下的位置会偏一排。
     const unsubscribe = useAppStore.subscribe((next, previous) => {
-      if (previous.view === visit && next.view !== visit) saveVisit.current()
+      if (previous.view === visit && next.view !== visit) {
+        savedOnLeave.current = true
+        saveVisit.current()
+      }
     })
     return () => {
       unsubscribe()
+      // 在收藏页内切到「名场面」时 view 不变，需在卸载时保存当前夹子与滚动位置。
+      if (!savedOnLeave.current) saveVisit.current()
       prepTicket.current += 1
       requestTicket.current += 1
     }
-  }, [visit])
+  }, [visit, accountKey])
 
   useLayoutEffect(() => {
     if (pickedId !== null) {

@@ -208,6 +208,20 @@ export async function checkUiCraft(page, web, wait, check) {
     .then(([{usePlayerStore}, {CATALOG}]) => usePlayerStore.getState().playContext(CATALOG.slice(0, 2).map(track => track.key), 0))`)
   await click(one('button[aria-label="播放队列"]'))
   const rail = '[role="dialog"][aria-label="播放详情"]'
+  await wait(`${one(rail + ' .bili-eq')}`)
+  check('播放队列均衡器挂有 .bili-eq 动效类名且浅色下不使用纯白背景', await page.evaluate(`(() => {
+    const bars = [...document.querySelectorAll('${rail} .bili-eq')]
+    return bars.length === 3 && bars.every(bar => {
+      const style = getComputedStyle(bar)
+      return style.backgroundColor !== 'rgb(255, 255, 255)' && style.animationPlayState === 'running'
+    })
+  })()`))
+  await page.evaluate(`import('/src/features/player/playerStore.ts').then(({usePlayerStore}) => usePlayerStore.getState().toggle())`)
+  check('暂停播放后队列均衡器动效暂停', await wait(`(() => {
+    const bars = [...document.querySelectorAll('${rail} .bili-eq')]
+    return bars.length === 3 && bars.every(bar => getComputedStyle(bar).animationPlayState === 'paused')
+  })()`))
+  await page.evaluate(`import('/src/features/player/playerStore.ts').then(({usePlayerStore}) => usePlayerStore.getState().toggle())`)
   for (const label of ['队列', '歌词']) {
     const tab = named(rail, label)
     await click(tab)

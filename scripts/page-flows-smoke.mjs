@@ -133,4 +133,30 @@ export async function checkPageFlows(page, web, wait, check) {
   const previousHeight = await page.evaluate(`${upcoming}.offsetHeight`)
   await page.evaluate(`${upcoming}.click()`)
   check('点歌词切句，选中时原行高度不变', await wait(`${current}.textContent === ${JSON.stringify(targetLine)} && ${current}.offsetHeight === ${previousHeight}`))
+
+  // 大歌单（>100 首）启用窗口化虚拟列表，DOM 仅挂载可视区附近行。
+  await click('button[aria-label="退出舞台"]')
+  await page.evaluate(`(async () => {
+    const [{ state }, { CATALOG, registerTrack }, { useAppStore }] = await Promise.all([
+      import('/src/shared/lib/mockEngine.ts'),
+      import('/src/shared/lib/mockCatalog.ts'),
+      import('/src/app/appStore.ts'),
+    ])
+    const bigKeys = Array.from({ length: 120 }, (_, i) => {
+      const base = CATALOG[i % CATALOG.length]
+      const key = 'BV1BIGLIST' + String(i).padStart(3, '0')
+      registerTrack({ ...base, key, title: '长歌单曲目 ' + (i + 1) })
+      return key
+    })
+    const bigId = 999
+    state.playlists.push({ id: bigId, name: '百首长歌单', keys: bigKeys })
+    useAppStore.getState().navigate({ kind: 'playlist', id: bigId, name: '百首长歌单' })
+  })()`)
+  await wait(`document.querySelectorAll('[data-row="track"]').length > 0`)
+  const renderedRows = await page.evaluate(`document.querySelectorAll('[data-row="track"]').length`)
+  check('百首长歌单只挂载可视区附近行而非全量渲染', renderedRows > 0 && renderedRows < 60)
+  await page.evaluate(`document.querySelector('#scroll-main').scrollTop = 3200`)
+  const scrolledMounted = await wait(`[...document.querySelectorAll('[data-row="track"]')].some(r => /长歌单曲目 (6[0-9]|7[0-9]|8[0-9])/.test(r.textContent || ''))`)
+  const renderedAfterScroll = await page.evaluate(`document.querySelectorAll('[data-row="track"]').length`)
+  check('百首长歌单向下滚动后切换挂载后段曲目并保持窗口化', scrolledMounted && renderedAfterScroll > 0 && renderedAfterScroll < 60)
 }

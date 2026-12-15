@@ -171,7 +171,7 @@ export function HistoryView() {
 
   // 按自然日分组：今天 / 昨天 / 更早。B 站的历史就是这么分的。
   /** 删掉一首歌的全部历史。 */
-  const removeOne = async (key: string): Promise<void> => {
+  const removeOne = async (key: string): Promise<boolean> => {
     try {
       await ipc.historyDelete(key)
       revision.current += 1
@@ -197,9 +197,11 @@ export function HistoryView() {
       } else {
         setEntries(next)
       }
+      return true
     } catch (e) {
       focusRequest.current = null
       reportActionError('删除记录', e)
+      return false
     }
   }
 
@@ -361,7 +363,7 @@ export function HistoryView() {
                       }, 900)
                     })
                 }}
-                onDelete={() => void removeOne(entry.track.key)}
+                onDelete={() => removeOne(entry.track.key)}
               />
             ))}
           </div>
@@ -394,31 +396,16 @@ function HistoryRow({
   active: boolean
   playing: boolean
   onPlay: (resume: ipc.PlaybackResume) => void
-  onDelete: () => void
+  onDelete: () => Promise<boolean>
 }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const deleteRef = useRef<HTMLButtonElement | null>(null)
-  const wasOpen = useRef(false)
   const title = entry.track.title
   const saved = useMemo(() => historyProgress(entry), [entry])
   const finished = isFinished(saved.position, saved.duration)
   const action = finished ? '从头播放' : '继续播放'
   const showPage = saved.page > 1 || (knownPageCount(entry.track.key, entry.track.pages) ?? 0) > 1
   const start = () => onPlay({ page: saved.page, position_ms: finished ? 0 : saved.position })
-
-  useEffect(() => {
-    if (anchor) {
-      wasOpen.current = true
-      // 面板是 fixed 定位，聚焦不能顺手把整页滚一下：那会立刻触发面板的滚动关闭。
-      deleteRef.current?.focus({ preventScroll: true })
-      return
-    }
-    if (!wasOpen.current) return
-    wasOpen.current = false
-    // 菜单关了，焦点跟着回到触发按钮，键盘用户不会掉到页面顶部。
-    triggerRef.current?.focus()
-  }, [anchor])
 
   return (
     <article
@@ -479,8 +466,17 @@ function HistoryRow({
         aria-expanded={anchor !== null}
         title="更多操作"
         onClick={(event) => {
+          if (anchor) {
+            setAnchor(null)
+            return
+          }
           const rect = event.currentTarget.getBoundingClientRect()
-          setAnchor({ left: rect.right - 150, top: rect.bottom + 4, anchorTop: rect.top })
+          setAnchor({
+            trigger: event.currentTarget,
+            left: Math.max(8, Math.min(rect.right - 160, window.innerWidth - 168)),
+            top: rect.bottom + 4,
+            anchorTop: rect.top,
+          })
         }}
         className="t press -mr-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]"
       >
@@ -488,11 +484,12 @@ function HistoryRow({
       </button>
       <AnchoredPanel anchor={anchor} onClose={() => setAnchor(null)} label="历史记录操作" width={160}>
         <button
-          ref={deleteRef}
           type="button"
           onClick={() => {
             setAnchor(null)
-            onDelete()
+            void onDelete().then((ok) => {
+              if (!ok) triggerRef.current?.focus({ preventScroll: true })
+            })
           }}
           className="flex w-full items-center gap-2 rounded-[6px] px-2 py-2 text-left text-[13px] text-[var(--danger)] hover:bg-[var(--panel-raised)]"
         >

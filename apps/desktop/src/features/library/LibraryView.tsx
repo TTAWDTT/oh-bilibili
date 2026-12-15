@@ -113,7 +113,8 @@ function PlaylistCard({ playlist, revision }: { playlist: Playlist; revision: nu
     >
       <button
         type="button"
-        onClick={() => navigate({ kind: 'playlist', id, name })}
+        data-focus-id={`playlist:${id}`}
+        onClick={() => navigate({ kind: 'playlist', id, name }, undefined, `playlist:${id}`)}
         className="block w-full text-left"
       >
         <PlaylistSleeve name={name} tracks={tracks} />
