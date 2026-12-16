@@ -3,11 +3,22 @@ import type { PageRef, PlayerSnapshot, QueueView, RepeatMode, Track } from '../.
 import * as ipc from '../../shared/lib/ipc'
 import { syncPlayhead } from '../../shared/lib/playhead'
 import { setLevel } from '../../shared/lib/level'
-import { toastFailure } from '../../app/notice'
+import { toastDone, toastFailure } from '../../app/notice'
 
 /** 只认最后一次发起的命令，迟到的响应不能覆盖用户更晚的操作。 */
 let ticket = 0
 let initPromise: Promise<void> | null = null
+/** 队列写操作串行化，防止并发追加/移除/清空相互覆盖或算错新增条数。 */
+let queueChain: Promise<void> = Promise.resolve()
+
+function serializeQueue<T>(work: () => Promise<T>): Promise<T> {
+  const next = queueChain.then(work, work)
+  queueChain = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
 
 type PlayerStore = {
   /** 轻量进度切片：只有明确订阅它的组件才会因进度变化重渲染。 */
@@ -36,6 +47,7 @@ type PlayerStore = {
   setAudioEffect: (effect: 'normalize' | 'voice', enabled: boolean) => Promise<void>
   cycleRepeat: () => Promise<void>
   setShuffle: (on: boolean) => void
+  appendToQueue: (tracks: Track[]) => Promise<void>
   moveInQueue: (from: string, to: string | null) => Promise<void>
   removeFromQueue: (key: string) => Promise<void>
   clearQueue: () => Promise<void>
@@ -238,61 +250,101 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     setShuffle: (on) => {
       void run('随机播放', () => ipc.playerShuffle(on))
     },
+    appendToQueue: async (tracks) => {
+      if (tracks.length === 0) return
+      await serializeQueue(async () => {
+        try {
+          let prevQueue = get().queue
+          if (prevQueue === null) {
+            prevQueue = await ipc.queueState().catch(() => null)
+          }
+          const prevKeys = prevQueue ? new Set(prevQueue.items.map((item) => item.key)) : null
+          const next = await ipc.queueAppend(tracks)
+          if (next.items.length > 0) {
+            if (clearUndoTimer !== null) {
+              window.clearTimeout(clearUndoTimer)
+              clearUndoTimer = null
+            }
+            set({ queue: next, clearUndo: null })
+          } else {
+            set({ queue: next })
+          }
+          const added = prevKeys
+            ? next.items.filter((item) => !prevKeys.has(item.key)).length
+            : next.items.length
+          if (added > 0) {
+            toastDone('已加入播放队列', tracks.length === 1 ? `《${tracks[0]!.title}》` : `${added} 首`)
+          } else {
+            toastDone('已在播放队列中')
+          }
+        } catch (cause) {
+          toastFailure('加入播放队列', cause)
+        }
+      })
+    },
     moveInQueue: async (from, to) => {
-      // 乐观更新：先动本地顺序，接口失败再回滚，拖拽不会卡顿。
-      const current = get().queue
-      if (!current) return
-      const items = [...current.items]
-      const fromIdx = items.findIndex((t) => t.key === from)
-      if (fromIdx < 0 || from === to) return
-      const moved = items.splice(fromIdx, 1)[0]
-      if (!moved) return
-      const before = to === null ? items.length : items.findIndex(t => t.key === to)
-      if (before < 0 || before === fromIdx) return
-      items.splice(before, 0, moved)
-      const index = current.index === null ? null : items.indexOf(current.items[current.index]!)
-      set({ queue: { items, index } })
-      try {
-        set({ queue: await ipc.queueMove(from, to) })
-      } catch {
-        set({ queue: current })
-      }
+      await serializeQueue(async () => {
+        // 乐观更新：先动本地顺序，接口失败再回滚，拖拽不会卡顿。
+        const current = get().queue
+        if (!current) return
+        const items = [...current.items]
+        const fromIdx = items.findIndex((t) => t.key === from)
+        if (fromIdx < 0 || from === to) return
+        const moved = items.splice(fromIdx, 1)[0]
+        if (!moved) return
+        const before = to === null ? items.length : items.findIndex(t => t.key === to)
+        if (before < 0 || before === fromIdx) return
+        items.splice(before, 0, moved)
+        const index = current.index === null ? null : items.indexOf(current.items[current.index]!)
+        set({ queue: { items, index } })
+        try {
+          set({ queue: await ipc.queueMove(from, to) })
+        } catch {
+          set({ queue: current })
+        }
+      })
     },
     removeFromQueue: async (key) => {
-      try {
-        set({ queue: await ipc.queueRemove(key) })
-      } catch {
-        // 移除失败就保持原样，界面不动比乱动好
-      }
+      await serializeQueue(async () => {
+        try {
+          set({ queue: await ipc.queueRemove(key) })
+        } catch {
+          // 移除失败就保持原样，界面不动比乱动好
+        }
+      })
     },
     clearQueue: async () => {
-      const count = get().queue?.items.length ?? 0
-      try {
-        const next = await ipc.queueClear()
-        set({ queue: next })
-        if (count === 0 || next.items.length !== 0) return
-        if (clearUndoTimer !== null) window.clearTimeout(clearUndoTimer)
-        set({ clearUndo: { count, expiresAt: Date.now() + CLEAR_UNDO_MS } })
-        clearUndoTimer = window.setTimeout(() => {
-          clearUndoTimer = null
-          set({ clearUndo: null })
-        }, CLEAR_UNDO_MS)
-      } catch {
-        // 同上
-      }
+      await serializeQueue(async () => {
+        const count = get().queue?.items.length ?? 0
+        try {
+          const next = await ipc.queueClear()
+          set({ queue: next })
+          if (count === 0 || next.items.length !== 0) return
+          if (clearUndoTimer !== null) window.clearTimeout(clearUndoTimer)
+          set({ clearUndo: { count, expiresAt: Date.now() + CLEAR_UNDO_MS } })
+          clearUndoTimer = window.setTimeout(() => {
+            clearUndoTimer = null
+            set({ clearUndo: null })
+          }, CLEAR_UNDO_MS)
+        } catch {
+          // 同上
+        }
+      })
     },
     undoClearQueue: async () => {
-      if (!get().clearUndo) return
-      try {
-        set({ queue: await ipc.queueUndoClear() })
-        if (clearUndoTimer !== null) {
-          window.clearTimeout(clearUndoTimer)
-          clearUndoTimer = null
+      await serializeQueue(async () => {
+        if (!get().clearUndo) return
+        try {
+          set({ queue: await ipc.queueUndoClear() })
+          if (clearUndoTimer !== null) {
+            window.clearTimeout(clearUndoTimer)
+            clearUndoTimer = null
+          }
+          set({ clearUndo: null })
+        } catch (cause) {
+          toastFailure('撤销清空', cause)
         }
-        set({ clearUndo: null })
-      } catch (cause) {
-        toastFailure('撤销清空', cause)
-      }
+      })
     },
     applyProgress: (positionMs, durationMs, level = 0, sentAtMs) => {
       const current = get().snapshot

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
+import * as ipc from '../../shared/lib/ipc'
 import { useLibraryStore } from './libraryStore'
 import { Modal } from '../../shared/ui/Modal'
 import { Icon } from '../../shared/ui/Icon'
@@ -14,25 +15,59 @@ type AddToPlaylistModalProps = {
 
 export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalProps) {
   const playlists = useLibraryStore((state) => state.playlists)
+  const revision = useLibraryStore((state) => state.revision)
   const error = useLibraryStore((state) => state.error)
   const load = useLibraryStore((state) => state.load)
   const add = useLibraryStore((state) => state.add)
   const create = useLibraryStore((state) => state.create)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [contained, setContained] = useState<ReadonlySet<number>>(new Set())
 
   useEffect(() => {
     if (open) {
       setName('')
       setBusy(false)
+    } else {
+      setContained(new Set())
+      setChecking(false)
     }
   }, [open])
+
+  useEffect(() => {
+    if (!open || !track || !playlists?.length) {
+      setContained(new Set())
+      setChecking(false)
+      return
+    }
+    let cancelled = false
+    setContained(new Set())
+    setChecking(true)
+    void Promise.all(
+      playlists.map(async (playlist) => {
+        try {
+          const tracks = await ipc.libraryTracks(playlist.id)
+          return tracks.some((item) => item.key === track.key) ? playlist.id : null
+        } catch {
+          return null
+        }
+      }),
+    ).then((ids) => {
+      if (cancelled) return
+      setContained(new Set(ids.filter((id): id is number => id !== null)))
+      setChecking(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, track?.key, playlists, revision])
 
   if (!track) return null
 
   const choose = async (playlistId: number): Promise<void> => {
     const playlist = playlists?.find((item) => item.id === playlistId)
-    if (!playlist || busy) return
+    if (!playlist || busy || checking) return
     setBusy(true)
     const ok = await add(playlist, track.key)
     setBusy(false)
@@ -59,19 +94,29 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
         ) : playlists.length === 0 ? (
           <p className="border-b border-hairline py-4 text-center text-[14px] text-[var(--text-2)]">还没有歌单，在下面直接建一个。</p>
         ) : (
-          playlists.map((playlist) => (
-            <button
-              key={playlist.id}
-              type="button"
-              disabled={busy}
-              onClick={() => void choose(playlist.id)}
-              className="t group flex items-center gap-2 border-b border-hairline px-1 py-1 text-left text-[14px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-40"
-            >
-              <Icon name="library" size={15} className="text-[var(--text-2)] group-hover:text-[var(--text-2)]" />
-              <span className="min-w-0 flex-1 truncate">{playlist.name}</span>
-              <Icon name="plus" size={13} className="text-[var(--text-2)] group-hover:text-[var(--text-2)]" />
-            </button>
-          ))
+          playlists.map((playlist) => {
+            const alreadyIn = contained.has(playlist.id)
+            return (
+              <button
+                key={playlist.id}
+                type="button"
+                disabled={busy || checking || alreadyIn}
+                onClick={() => void choose(playlist.id)}
+                className="t group flex items-center gap-2 border-b border-hairline px-1 py-1 text-left text-[14px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-55"
+              >
+                <Icon name="library" size={15} className="text-[var(--text-2)] group-hover:text-[var(--text-2)]" />
+                <span className="min-w-0 flex-1 truncate">{playlist.name}</span>
+                {alreadyIn ? (
+                  <span className="flex shrink-0 items-center gap-1 text-[12px] text-[var(--ok)]">
+                    <Icon name="check" size={13} />
+                    已收录
+                  </span>
+                ) : (
+                  <Icon name="plus" size={13} className="text-[var(--text-2)] group-hover:text-[var(--text-2)]" />
+                )}
+              </button>
+            )
+          })
         )}
       </div>
 

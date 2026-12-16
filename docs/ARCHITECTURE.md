@@ -30,10 +30,16 @@ store  ←  core
 | `model` | 词汇表与值对象不变量（`TrackKey` 不可拆、`Quality` 闭集有序、`Volume` 构造即夹紧、`Millis`） | 不认识 HTTP、SQL、声卡 |
 | `bili` | wbi 签名、指纹、cookie 罐、限速闸门、风控冷却、搜索清洗与打分、取流候选选择 | 不认识数据库与播放器 |
 | `store` | SQLite schema、迁移、键集分页游标、`reactions` 唯一同步算法 | 不认识 B 站，只存不透明的 `provider_key` |
-| `audio` | symphonia 解码、rubato 重采样、cpal 输出、帧计数时钟 | 不认识 URL。只吃 `Media`（包装 `Read + Seek + Send + Sync + 'static`） |
+| `audio` | symphonia 解码、线性重采样、倍速与音效处理、cpal 输出、帧计数时钟 | 不认识 URL。只吃 `Media`（包装 `Read + Seek + Send + Sync + 'static`） |
 | `core` | 四条状态机、队列、编排、歌词、下载、IPC 契约类型 | 不直接拼 B 站 URL，不直接写 SQL 字符串 |
 
-`crates/core/src/engine.rs` 按职责拆成子模块：`watch_gate`、`downloads`、`queue_persist`、`next_page`、`output_route` 均为私有子模块，不扩大对外公开面；`download_space` 向桌面外壳暴露下载目录空间工具。Rust 与 TypeScript 之间的 wire 类型与事件契约由 `crates/core/tests/contract.rs` 双向校对，Tauri 命令注册与前端 mock 完整性由 `scripts/ipc-audit.mjs` 守门。
+后端与前端的核心大文件按职责拆成子模块，不扩大对外公开面：
+
+- `crates/core/src/engine.rs` 拆出私有子模块 `covers`、`reactions`、`seasons`、`downloads`、`queue_persist`、`next_page`、`output_route`、`watch_gate`，以及向桌面外壳暴露空间工具的 `download_space`。
+- `crates/bili/src/sync.rs` 拆出 `dynamics`、`discovery`、`player_meta`、`favorites`、`bangumi` 与 `dynamic_content`，由 `sync.rs` 统一 re-export 全部公开类型与常量。
+- 前端观看页评论与动态信息流拆出 `CommentRichText`、`CommentDialogModal`、`DynamicRichText`、`DynamicCard`。
+- 前端生产构建使用无环 5 组 Rolldown `codeSplitting` DAG（`vendor > foundation > mock > core > watch`），构建零告警且静态 chunk 导入图零环。
+- Rust 与 TypeScript 之间的 wire 类型与事件契约由 `crates/core/tests/contract.rs` 双向校对，Tauri 命令注册、前端调用与 mock 完整性由 `scripts/ipc-audit.mjs` 与 `npm run verify` 守门。
 
 `audio` 只吃 `Read + Seek` 是有代价的决定：seek 时的 Range 重开发生在解码线程，可能停顿几十毫秒。换来的是「只有 `bili` 知道 B 站长什么样」这条边界不被破坏。
 

@@ -64,7 +64,7 @@ Bundle identifier `dev.bilimusic.app`、Cargo 包名和 `~/Music/BiliMusic` 下�
     每张卡底部多一条橙色推荐语（`Icon flame` + note），内容原样来自接口。
 29. **每周必看**：白带里是标题「每周必看」，紧接 ‹ 上一期、期数下拉、下一期 ›；窄窗整组落到标题下，正文直接接当期作品。
     下拉展开后定位到当前期、点外部收起；换期记在页面记忆里，打开作品返回仍是同一期。正文同样是两列横卡。每条推荐语来自单期接口的 `rcmd_reason`（不是入站必刷那个 `achievement`，
-    真实响应里 `achievement` 是 null）。回归见 `crates/bili/src/sync.rs` 的 `每周必看推荐语取_rcmd_reason`。
+    真实响应里 `achievement` 是 null）。回归见 `crates/bili/src/sync/discovery.rs` 的 `每周必看推荐语取_rcmd_reason`。
 
 30. **观看页弹幕**：位移距离按播放器容器宽度算（之前写死 `100vw`，播放器比窗口窄时后半程在画面外空跑），
     车道只铺到画面 78% 不压进度条；车道按「同速不追尾」的比例复用（之前一条车道被独占 9 秒，
@@ -551,6 +551,13 @@ B 站化之后的色值：底 `#f6f7f8`、面板 `#fff`、线 `#e3e5e7`、主色
 网页端还会带 `eab_x=1`、`ramval=9`、`source=web_normal`、`ga=1`，现在一并带上。
 
 `crates/core/tests/live_engine.rs` 的 `点赞能写入也能取消` 用 `BILIMUSIC_LIVE_COOKIES` 指定的专用测试账号做往返验证，顺序是「读原状 → 改成反面 → 校验 → 改回原状 → 校验」，跑完不留痕迹。
+
+## 当前模块拆分与校验入口
+
+- 一键静态与单测校验：`npm run verify`（含 `cargo test --workspace --locked`、`tsc --noEmit`、`scripts/ui-audit.mjs`、`scripts/ipc-audit.mjs` 及全部前端单测）。
+- 全量端到端冒烟：`npm run smoke:all`（可用 `node scripts/run-all-smokes.mjs <关键词>` 跑指定套件）。
+- 后端模块位置：`crates/core/src/engine/{covers,reactions,seasons,downloads,download_space,queue_persist,next_page,output_route,watch_gate}.rs` 与 `crates/bili/src/sync/{dynamics,discovery,player_meta,favorites,bangumi,dynamic_content}.rs`。
+- 前端拆分模块：`features/watch/{CommentRichText,CommentDialogModal}.tsx` 与 `features/home/{DynamicRichText,DynamicCard}.tsx`；生产分包采用无环 5 组 Rolldown `codeSplitting` DAG（`vendor > foundation > mock > core > watch`）。
 
 ## 写操作可用性
 

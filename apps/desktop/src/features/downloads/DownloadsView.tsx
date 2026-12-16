@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import type { DownloadState, DownloadView } from '../../shared/lib/contract'
 import { copyText } from '../../shared/lib/clipboard'
+import { watchTargetForKey } from '../../shared/lib/watchTarget'
 import { useAppStore } from '../../app/appStore'
 import { usePlayerStore } from '../player/playerStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -32,13 +33,20 @@ async function copyPath(path: string): Promise<void> {
   else toastFailure('复制路径', { class: 'internal', message: '剪贴板不可用' })
 }
 
-function watchTargetForDownload(item: DownloadView): { bvid: string; page?: number; title: string } | null {
-  const match = /^(BV[0-9A-Za-z]+)(?:_p([1-9][0-9]*))?$/.exec(item.key)
-  if (!match) return null
-  const bvid = match[1]!
-  const page = match[2] ? Number(match[2]) : undefined
-  const title = item.title.replace(/\s*·\s*P\d+$/, '')
-  return page !== undefined ? { bvid, page, title } : { bvid, title }
+type DownloadFilter = 'all' | 'done' | 'active' | 'failed'
+
+const FILTER_TABS: readonly { id: DownloadFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'done', label: '已完成' },
+  { id: 'active', label: '进行中' },
+  { id: 'failed', label: '异常' },
+]
+
+function matchesDownloadFilter(item: DownloadView, filter: DownloadFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'done') return item.state === 'done'
+  if (filter === 'active') return item.state === 'queued' || item.state === 'running'
+  return item.state === 'failed' || item.state === 'missing'
 }
 
 export function DownloadsView() {
@@ -50,6 +58,8 @@ export function DownloadsView() {
   const focusSearch = useAppStore((state) => state.focusSearch)
   const navigate = useAppStore((state) => state.navigate)
   const [deleting, setDeleting] = useState<DownloadView | null>(null)
+  const [filter, setFilter] = useState<DownloadFilter>('all')
+  const [retryingAll, setRetryingAll] = useState(false)
 
   const [space, setSpace] = useState<ipc.DownloadSpace | null>(null)
   const [spaceNonce, setSpaceNonce] = useState(0)
@@ -70,6 +80,25 @@ export function DownloadsView() {
   }, [spaceKey, spaceNonce])
   const ordered = items && space && sort !== 'added' ? [...items].sort((a, b) =>
     ((space.sizes[b.key] ?? 0) - (space.sizes[a.key] ?? 0)) * (sort === 'large' ? 1 : -1)) : items
+  const counts: Record<DownloadFilter, number> = {
+    all: items?.length ?? 0,
+    done: items?.filter((item) => item.state === 'done').length ?? 0,
+    active: items?.filter((item) => item.state === 'queued' || item.state === 'running').length ?? 0,
+    failed: items?.filter((item) => item.state === 'failed' || item.state === 'missing').length ?? 0,
+  }
+  const visible = ordered ? ordered.filter((item) => matchesDownloadFilter(item, filter)) : null
+  const playable = (ordered ?? []).filter((item) => item.state === 'done' && item.path)
+  const failedItems = (items ?? []).filter((item) => item.state === 'failed' || item.state === 'missing')
+
+  const retryAllFailed = async (): Promise<void> => {
+    if (retryingAll || failedItems.length === 0) return
+    setRetryingAll(true)
+    try {
+      await useDownloadsStore.getState().retryMany(failedItems.map((item) => item.key))
+    } finally {
+      setRetryingAll(false)
+    }
+  }
   const rename = async (): Promise<void> => {
     if (!renaming) return
     try {
@@ -148,18 +177,41 @@ export function DownloadsView() {
       >
         <PageTitle
           action={
-            <button
-              type="button"
-              onClick={() =>
-                void ipc
-                  .downloadOpenDir()
-                  .catch((cause) => toastFailure('打开下载目录', cause))
-              }
-              className="t press flex h-8 items-center gap-2 rounded-[4px] border border-[var(--line)] px-4 text-[14px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-            >
-              <Icon name="folder" size={14} />
-              打开目录
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {playable.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void playLocal(playable[0]!.key)}
+                  className="t press flex h-8 items-center gap-1.5 rounded-[4px] bg-[var(--accent-fill)] px-3 text-[13px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
+                >
+                  <Icon name="play" size={13} />
+                  播放全部
+                </button>
+              ) : null}
+              {failedItems.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={retryingAll}
+                  onClick={() => void retryAllFailed()}
+                  className="t press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40"
+                >
+                  <Icon name="refresh" size={13} />
+                  {retryingAll ? '重试中…' : '全部重试'}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() =>
+                  void ipc
+                    .downloadOpenDir()
+                    .catch((cause) => toastFailure('打开下载目录', cause))
+                }
+                className="t press flex h-8 items-center gap-2 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)] sm:px-4 sm:text-[14px]"
+              >
+                <Icon name="folder" size={14} />
+                打开目录
+              </button>
+            </div>
           }
         >
           已下载
@@ -190,13 +242,48 @@ export function DownloadsView() {
           </div>
         ) : (
           <>
+            <div role="group" aria-label="下载状态筛选" className="mb-3 flex flex-wrap items-center gap-1.5">
+              {FILTER_TABS.map((tab) => {
+                const on = filter === tab.id
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setFilter(tab.id)}
+                    className={[
+                      't press flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px]',
+                      on
+                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                        : 'text-[var(--text-2)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]',
+                    ].join(' ')}
+                  >
+                    {tab.label}
+                    <span className="num text-[11.5px] opacity-70">{counts[tab.id]}</span>
+                  </button>
+                )
+              })}
+            </div>
+            {visible && visible.length === 0 ? (
+              <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
+                这个分类下没有下载记录。
+                <button
+                  type="button"
+                  onClick={() => setFilter('all')}
+                  className="t text-[var(--accent)] hover:underline"
+                >
+                  查看全部
+                </button>
+              </div>
+            ) : (
+            <>
             <div className="flex items-center gap-2 border-b border-hairline px-3 pb-2 text-[12px] uppercase tracking-[0.2em] text-[var(--text-2)] sm:px-4">
               <span className="flex-1">曲目</span>
               <span className="w-10 text-right sm:w-16">进度</span>
             </div>
-            {ordered?.map((item) => {
+            {visible?.map((item) => {
               const meta = STATE[item.state]
-              const watchTarget = watchTargetForDownload(item)
+              const watchTarget = watchTargetForKey(item.key, item.title)
               const active = item.state === 'queued' || item.state === 'running'
               return (
                 <div key={item.key} className="group flex flex-col gap-2 border-b border-hairline px-3 py-3 sm:flex-row sm:items-center sm:px-4">
@@ -354,6 +441,8 @@ export function DownloadsView() {
                 </div>
               )
             })}
+            </>
+            )}
           </>
         )}
       </div>

@@ -23,7 +23,7 @@ export function PageTitle({
     <div className={flush ? 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1' : 'mb-4 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'}>
       <Heading className="min-w-0 truncate text-page-title text-[var(--text-1)]">{children}</Heading>
       {extra ? <span className="num text-page-meta self-baseline text-[var(--text-3)]">{extra}</span> : null}
-      {action ? <div className="ml-auto flex shrink-0 items-center gap-2">{action}</div> : null}
+      {action ? <div className="ml-auto flex max-w-full shrink-0 items-center gap-2">{action}</div> : null}
     </div>
   )
 }

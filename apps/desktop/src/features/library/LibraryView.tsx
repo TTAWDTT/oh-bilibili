@@ -1,6 +1,7 @@
 import { useCardGrid } from '../../shared/ui/useCardGrid'
 import { useEffect, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
+import { toastDone, toastFailure } from '../../app/notice'
 import type { Playlist, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { showContextMenu } from '../../shared/ui/ContextMenu'
@@ -161,6 +162,7 @@ function PlaylistCard({
   const { id, name } = playlist
   const navigate = useAppStore((state) => state.navigate)
   const playContext = usePlayerStore((state) => state.playContext)
+  const appendToQueue = usePlayerStore((state) => state.appendToQueue)
   const [trackRead, setTrackRead] = useState<readonly Track[] | 'failed'>()
   const [retryCount, setRetryCount] = useState(0)
   const failed = trackRead === 'failed'
@@ -190,11 +192,35 @@ function PlaylistCard({
     )
   }
 
+  const appendPlaylist = async (): Promise<void> => {
+    let list: Track[]
+    if (tracks) {
+      list = [...tracks]
+    } else {
+      try {
+        list = await ipc.libraryTracks(id)
+      } catch (cause) {
+        toastFailure('加入播放队列', cause)
+        return
+      }
+    }
+    if (list.length === 0) {
+      toastDone('歌单为空', '没有可加入队列的曲目')
+      return
+    }
+    await appendToQueue(list)
+  }
+
   return (
     <article
       data-playlist-name={name}
       onContextMenu={(event) => showContextMenu(event, [
-        { label: '播放全部', run: () => void playPlaylist() },
+        ...(tracks && tracks.length === 0
+          ? []
+          : [
+              { label: '播放全部', run: () => void playPlaylist() },
+              { label: '加入播放队列', run: () => void appendPlaylist() },
+            ]),
         { label: '重命名歌单', run: onRename },
         { label: '删除歌单', run: onDelete },
       ])}

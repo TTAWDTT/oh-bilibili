@@ -2,7 +2,7 @@ import { toWireError } from '../../shared/lib/errors'
 import { create } from 'zustand'
 import type { DownloadView, WireError } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
-import { toastDone, toastFailure } from '../../app/notice'
+import { toastDone, toastFailure, toastWarn } from '../../app/notice'
 
 type DownloadsStore = {
   items: DownloadView[] | null
@@ -11,6 +11,7 @@ type DownloadsStore = {
   load: () => Promise<void>
   enqueue: (key: string) => Promise<void>
   retry: (key: string) => Promise<void>
+  retryMany: (keys: string[]) => Promise<void>
   cancel: (key: string) => Promise<void>
   upsert: (view: DownloadView) => void
 }
@@ -54,6 +55,45 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     },
     enqueue: (key) => start(key, '已加入下载队列'),
     retry: (key) => start(key, '已重新加入下载队列'),
+    retryMany: async (keys) => {
+      const targets = keys.filter((key) => !get().pending.has(key))
+      if (targets.length === 0) return
+      set((state) => {
+        const next = new Set(state.pending)
+        for (const key of targets) next.add(key)
+        return { pending: next }
+      })
+      let succeeded = 0
+      let failed = 0
+      let lastTitle = ''
+      let firstError: unknown = null
+      try {
+        for (const key of targets) {
+          try {
+            const view = await ipc.downloadEnqueue(key)
+            set((state) => ({ items: merge(state.items, view) }))
+            succeeded += 1
+            lastTitle = view.title
+          } catch (cause) {
+            failed += 1
+            if (firstError === null) firstError = cause
+          }
+        }
+      } finally {
+        set((state) => {
+          const next = new Set(state.pending)
+          for (const key of targets) next.delete(key)
+          return { pending: next }
+        })
+      }
+      if (succeeded > 0 && failed === 0) {
+        toastDone('已重新加入下载队列', succeeded === 1 ? lastTitle : `${succeeded} 项`)
+      } else if (succeeded > 0) {
+        toastWarn('部分重试成功', `${succeeded} 项已重新加入，${failed} 项失败`)
+      } else if (firstError !== null) {
+        toastFailure('全部重试', firstError)
+      }
+    },
     cancel: async (key) => {
       if (get().pending.has(key)) return
       const hadActive = get().items?.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running')) ?? false

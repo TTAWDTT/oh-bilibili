@@ -25,6 +25,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState(name)
   const [deleting, setDeleting] = useState(false)
+  const [filter, setFilter] = useState('')
   const playlists = useLibraryStore((state) => state.playlists)
   const live = playlists?.find((item) => item.id === id)
   const missing = playlists !== null && !live
@@ -37,6 +38,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const focusSearch = useAppStore((state) => state.focusSearch)
   const replace = useAppStore((state) => state.replace)
   const playContext = usePlayerStore((state) => state.playContext)
+  const appendToQueue = usePlayerStore((state) => state.appendToQueue)
   const snapshot = usePlayerStore((state) => state.snapshot)
 
   const loadedId = useRef<number | null>(null)
@@ -48,6 +50,10 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   useEffect(() => {
     setRenameText(displayName)
   }, [displayName])
+
+  useEffect(() => {
+    setFilter('')
+  }, [id])
 
   useEffect(() => {
     if (missing) return
@@ -99,12 +105,23 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
     if (updated) setTracks(updated)
   }
 
-  const keys = tracks?.map((track) => track.key) ?? []
+  const needle = filter.trim().toLocaleLowerCase()
+  const filtering = needle.length > 0
+  const visibleTracks = tracks
+    ? filtering
+      ? tracks.filter(
+          (track) =>
+            track.title.toLocaleLowerCase().includes(needle) ||
+            track.artist.toLocaleLowerCase().includes(needle),
+        )
+      : tracks
+    : []
+  const keys = visibleTracks.map((track) => track.key)
   const total = tracks?.reduce((sum, track) => sum + (track.duration_ms ?? 0), 0) ?? 0
   const activeKey = snapshot?.track?.key ?? null
   const playing = snapshot?.phase === 'playing'
 
-  const virtualized = tracks !== null && tracks.length > 100
+  const virtualized = visibleTracks.length > 100
 
   return (
     <div className="flex h-full flex-col">
@@ -130,12 +147,21 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={tracks === null || tracks.length === 0}
+                disabled={visibleTracks.length === 0}
                 onClick={() => void playContext(keys, 0)}
                 className="t press flex h-8 items-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:cursor-default disabled:opacity-35"
               >
                 <Icon name="play" size={13} />
                 播放全部
+              </button>
+              <button
+                type="button"
+                disabled={visibleTracks.length === 0}
+                onClick={() => void appendToQueue(visibleTracks)}
+                className="t press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-35"
+              >
+                <Icon name="queue" size={13} />
+                加入队列
               </button>
               <button
                 type="button"
@@ -198,15 +224,57 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
           ) : null}
 
           {tracks !== null && !error && tracks.length > 0 ? (
-            <TrackList
-              tracks={tracks}
-              activeKey={activeKey}
-              playing={playing}
-              onPlay={(index) => void playContext(keys, index)}
-              onRemove={(track) => void handleRemoveTrack(track)}
-              onMove={(fromKey, beforeKey) => void handleMoveTrack(fromKey, beforeKey)}
-              scrollId={virtualized ? 'scroll-main' : undefined}
-            />
+            <>
+              <div className="mb-3 flex shrink-0 items-center gap-2">
+                <div className="relative flex w-full max-w-[280px] items-center">
+                  <Icon name="search" size={14} className="pointer-events-none absolute left-2.5 text-[var(--text-3)]" />
+                  <input
+                    value={filter}
+                    onChange={(event) => setFilter(event.target.value)}
+                    placeholder="筛选歌单曲目"
+                    aria-label="筛选歌单曲目"
+                    className="h-8 w-full rounded-[6px] border border-[var(--line)] bg-[var(--panel)] pl-8 pr-7 text-[13px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)] focus:border-[var(--accent)]"
+                  />
+                  {filter ? (
+                    <button
+                      type="button"
+                      aria-label="清除歌单筛选"
+                      onClick={() => setFilter('')}
+                      className="t absolute right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
+                    >
+                      <Icon name="close" size={11} />
+                    </button>
+                  ) : null}
+                </div>
+                {filtering ? (
+                  <span className="num text-[12px] text-[var(--text-3)]">
+                    匹配 {visibleTracks.length}/{tracks.length} 首
+                  </span>
+                ) : null}
+              </div>
+              {visibleTracks.length === 0 ? (
+                <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
+                  歌单里没有匹配「{filter.trim()}」的曲目。
+                  <button
+                    type="button"
+                    onClick={() => setFilter('')}
+                    className="t text-[var(--accent)] hover:underline"
+                  >
+                    清除筛选
+                  </button>
+                </div>
+              ) : (
+                <TrackList
+                  tracks={visibleTracks}
+                  activeKey={activeKey}
+                  playing={playing}
+                  onPlay={(index) => void playContext(keys, index)}
+                  onRemove={(track) => void handleRemoveTrack(track)}
+                  onMove={filtering ? undefined : (fromKey, beforeKey) => void handleMoveTrack(fromKey, beforeKey)}
+                  scrollId={virtualized ? 'scroll-main' : undefined}
+                />
+              )}
+            </>
           ) : null}
         </div>
       </div>
