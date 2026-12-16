@@ -107,11 +107,6 @@ export function playerPlayLocalContext(keys: string[], index: number): Promise<P
   return call<PlayerSnapshot>('player_play_local_context', { keys, index })
 }
 
-/** 只暂停；已经在暂停时什么也不做。离开观看页用它收声音。 */
-export function playerPause(): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_pause', {})
-}
-
 export function playerToggle(): Promise<PlayerSnapshot> {
   return call<PlayerSnapshot>('player_toggle', {})
 }
@@ -275,11 +270,6 @@ export async function libraryHistoryTimed(
   })
 }
 
-/** 某条视频上次看到的位置。没看过返回 null，和「看过但从 0 开始」区分开。 */
-export function historyPosition(key: string): Promise<number | null> {
-  return call<number | null>('history_position', { key })
-}
-
 /** 批量查历史进度：[key, position_ms]。右栏推荐用它画看过的进度条。 */
 export async function historyPositions(keys: string[]): Promise<[string, number][]> {
   await prepareWatchProgress()
@@ -315,10 +305,6 @@ export async function historyClear(): Promise<null> {
   const result = await call<null>('history_clear', {})
   clearLegacyHistory()
   return result
-}
-
-export function libraryHistory(limit: number): Promise<Track[]> {
-  return call<Track[]>('library_history', { limit })
 }
 
 export function libraryTracks(playlistId: number): Promise<Track[]> {

@@ -212,26 +212,41 @@ if (!selected.length) {
 }
 
 let webUrl = process.env.SMOKE_WEB
+let viteExit = Promise.resolve()
 if (!webUrl) {
   const webPort = await freePort()
   webUrl = `http://127.0.0.1:${webPort}/`
   vite = spawn(process.execPath, [VITE_BIN, '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {
     cwd: DESKTOP_DIR,
+    detached: process.platform !== 'win32',
     stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  viteExit = new Promise((resolve) => {
+    vite.once('exit', () => resolve())
+    vite.once('error', () => resolve())
   })
   vite.stderr.on('data', (chunk) => { viteStderr += chunk.toString() })
   vite.on('error', (error) => { viteExited = `error: ${error.message}` })
   vite.on('exit', (code, signal) => { viteExited = `code=${code ?? signal}` })
 }
 
-const cleanup = () => {
+const cleanupSync = () => {
   killTree(activeChild, 'SIGTERM')
-  if (vite && !vite.killed) {
-    vite.kill('SIGTERM')
+  killTree(vite, 'SIGTERM')
+}
+const cleanup = async () => {
+  killTree(activeChild, 'SIGTERM')
+  if (vite && vite.exitCode === null && vite.signalCode === null) {
+    killTree(vite, 'SIGTERM')
+    await Promise.race([viteExit, sleep(2500)])
+    if (vite.exitCode === null && vite.signalCode === null) {
+      killTree(vite, 'SIGKILL')
+      await Promise.race([viteExit, sleep(1500)])
+    }
   }
 }
-process.on('SIGINT', () => { cleanup(); process.exit(130) })
-process.on('SIGTERM', () => { cleanup(); process.exit(143) })
+process.on('SIGINT', () => { cleanupSync(); process.exit(130) })
+process.on('SIGTERM', () => { cleanupSync(); process.exit(143) })
 
 const failures = []
 try {
@@ -261,7 +276,7 @@ try {
     }
   }
 } finally {
-  cleanup()
+  await cleanup()
 }
 
 console.log(`\n冒烟汇总：${selected.length - failures.length}/${selected.length} 通过`)

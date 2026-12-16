@@ -409,7 +409,36 @@ function parseRegisteredHandlers(cleanLib) {
   return registered
 }
 
-export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc }) {
+/** 提取 ipc.ts 导出的全部函数/常量调用包装名（忽略纯类型导出）。 */
+export function extractExportedWrappers(rawIpcSrc) {
+  const src = stripJsComments(rawIpcSrc)
+  const names = new Set()
+  for (const m of src.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+    names.add(m[1])
+  }
+  for (const m of src.matchAll(/\bexport\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\(/g)) {
+    names.add(m[1])
+  }
+  return names
+}
+
+function collectConsumerSources(rootDir, excludeFile) {
+  const out = []
+  const resolvedExclude = path.resolve(excludeFile)
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (/\.(ts|tsx)$/.test(entry.name) && path.resolve(full) !== resolvedExclude) {
+        out.push(fs.readFileSync(full, 'utf8'))
+      }
+    }
+  }
+  walk(rootDir)
+  return out
+}
+
+export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, consumerSources }) {
   const errors = []
   const called = extractCalledCommands(ipcSrc)
 
@@ -417,7 +446,17 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc }
   const registered = parseRegisteredHandlers(cleanLib)
   if (!registered) {
     errors.push('找不到 generate_handler! 列表：lib.rs 结构变了？')
-    return { ok: false, called, registered: new Set(), mocked: new Set(), missing: [], dead: [], unmocked: [], errors }
+    return {
+      ok: false,
+      called,
+      registered: new Set(),
+      mocked: new Set(),
+      missing: [],
+      dead: [],
+      unmocked: [],
+      unusedExports: [],
+      errors,
+    }
   }
 
   const mocked = new Set()
@@ -444,6 +483,18 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc }
     errors.push(`前端命令缺少浏览器 mock（请检查 mock.ts / mockPlayer.ts）：${unmocked.join(', ')}`)
   }
 
+  let unusedExports = []
+  if (Array.isArray(consumerSources)) {
+    const exported = extractExportedWrappers(ipcSrc)
+    const corpus = consumerSources.map((src) => stripJsComments(src)).join('\n')
+    unusedExports = [...exported]
+      .filter((name) => !new RegExp(`\\b${name}\\b`).test(corpus))
+      .sort()
+    if (unusedExports.length > 0) {
+      errors.push(`ipc.ts 导出了前端从未调用的包装函数：${unusedExports.join(', ')}`)
+    }
+  }
+
   const rustChannel = cleanLib.match(/\bconst\s+CHANNEL\s*:\s*&str\s*=\s*"([^"]+)"/)?.[1]
   const tsChannel = stripJsComments(contractSrc).match(/\bexport\s+const\s+EVENT_CHANNEL\s*=\s*['"]([^'"]+)['"]/)?.[1]
   if (!rustChannel || !tsChannel) {
@@ -460,18 +511,21 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc }
     missing,
     dead,
     unmocked,
+    unusedExports,
     errors,
   }
 }
 
 function main() {
   const root = path.resolve(import.meta.dirname, '..')
+  const ipcFile = path.join(root, 'apps/desktop/src/shared/lib/ipc.ts')
   const result = auditIpc({
-    ipcSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/ipc.ts'), 'utf8'),
+    ipcSrc: fs.readFileSync(ipcFile, 'utf8'),
     libSrc: fs.readFileSync(path.join(root, 'apps/desktop/src-tauri/src/lib.rs'), 'utf8'),
     mockSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mock.ts'), 'utf8'),
     mockPlayerSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mockPlayer.ts'), 'utf8'),
     contractSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/contract.ts'), 'utf8'),
+    consumerSources: collectConsumerSources(path.join(root, 'apps/desktop/src'), ipcFile),
   })
 
   if (!result.ok) {

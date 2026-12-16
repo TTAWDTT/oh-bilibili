@@ -61,6 +61,15 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   /** 关注请求在飞时不重复发；失败留在按钮上重试，不弹全局提示。 */
   const [followBusy, setFollowBusy] = useState(false)
   const [followFailed, setFollowFailed] = useState(false)
+  const followSeq = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      followSeq.current += 1
+    }
+  }, [])
   const [card, setCard] = useState(session.card)
   const profile = useSpaceProfile(mid)
   const [order, setOrder] = useState(session.order)
@@ -136,6 +145,10 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
 
   // 空间页也要知道自己有没有关注这个人。之前默认 false，已关注的 UP 也显示「+ 关注」。
   useEffect(() => {
+    followSeq.current += 1
+    setFollowed(null)
+    setFollowBusy(false)
+    setFollowFailed(false)
     if (!mid) return
     let cancelled = false
     void ipc
@@ -147,21 +160,26 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     return () => {
       cancelled = true
     }
-  }, [mid])
+  }, [mid, me?.mid])
 
   /** 关注是真接口：写进你的 B 站关注列表，取关同理。没有 mid 就没有关注按钮。 */
   const follow = async (): Promise<void> => {
     if (!mid || followed === null || followBusy) return
+    const ticket = ++followSeq.current
+    const targetMid = mid
+    const accountMid = me?.mid ?? null
     const next = !followed
     setFollowBusy(true)
     setFollowFailed(false)
     try {
-      await ipc.followSet(mid, next)
+      await ipc.followSet(targetMid, next)
+      if (!mountedRef.current || followSeq.current !== ticket || useAuthStore.getState().auth?.user?.mid !== (accountMid ?? undefined)) return
       setFollowed(next)
     } catch {
+      if (!mountedRef.current || followSeq.current !== ticket) return
       setFollowFailed(true)
     } finally {
-      setFollowBusy(false)
+      if (mountedRef.current && followSeq.current === ticket) setFollowBusy(false)
     }
   }
 

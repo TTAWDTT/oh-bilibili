@@ -37,7 +37,7 @@ export function AuthorVideoResults({ view, mid, query }: { view: AuthorRoute; mi
     return () => { active = false }
   }, [mid, page, query, attempt])
   if (!result) return <BiliLoader label="正在搜索 TA 的投稿…" />
-  if (result === 'error') return <p className="py-4 text-sm">投稿搜索暂时不可用。<button className="px-2 text-[var(--accent)]"
+  if (result === 'error') return <p className="py-4 text-sm">投稿搜索暂时不可用。<button type="button" className="px-2 text-[var(--accent)]"
     onClick={() => { setResult(null); retry(n => n + 1) }}>重试</button></p>
   const [tracks, total] = result
   return <section aria-label="投稿搜索结果">

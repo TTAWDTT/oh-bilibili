@@ -73,17 +73,20 @@ export function LiveView() {
   const [hasMore, setHasMore] = useState(true)
   const seen = useRef(new Set<number>())
   const pending = useRef(false)
+  const genRef = useRef(0)
   const pageRef = useRef(0)
   const boxRef = useRef<HTMLDivElement | null>(null)
 
   const load = useCallback((next: number): void => {
     if (pending.current) return
     pending.current = true
+    const gen = genRef.current
     setLoading(true)
     setError(null)
     void ipc
       .liveRooms(12, next)
       .then((list) => {
+        if (gen !== genRef.current) return
         pageRef.current = next
         setPage(next)
         const fresh = list.filter((room) => {
@@ -94,15 +97,24 @@ export function LiveView() {
         setHasMore(fresh.length > 0)
         setRooms((prev) => [...prev, ...fresh])
       })
-      .catch((cause) => setError(toWireError(cause)))
+      .catch((cause) => {
+        if (gen === genRef.current) setError(toWireError(cause))
+      })
       .finally(() => {
+        if (gen !== genRef.current) return
         pending.current = false
         setLoading(false)
       })
   }, [])
 
   useEffect(() => {
+    genRef.current += 1
+    pending.current = false
     load(1)
+    return () => {
+      genRef.current += 1
+      pending.current = false
+    }
   }, [load])
 
   // 一屏装得下 12 个房间时滚动事件永远触发不了，取回一页后按剩余高度自己续。

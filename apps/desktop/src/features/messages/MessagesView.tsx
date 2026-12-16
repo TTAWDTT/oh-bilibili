@@ -263,7 +263,10 @@ export function MessagesView({ view }: { view: Extract<View, { kind: 'messages' 
   }, [accountMid])
 
   useEffect(() => {
-    if (auth && !auth.logged_in) setAuthOpen(true)
+    if (auth && !auth.logged_in) {
+      messageListMemory.clear()
+      setAuthOpen(true)
+    }
   }, [auth?.logged_in, setAuthOpen])
 
   useEffect(() => {

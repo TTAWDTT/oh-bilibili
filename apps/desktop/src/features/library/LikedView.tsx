@@ -117,15 +117,28 @@ function LikedContent({ accountKey }: { accountKey: number | 'guest' }) {
       <PageTitle
         extra={keyword ? `${filtered.length}/${tracks.length}` : String(tracks.length)}
         action={
-          <button
-            type="button"
-            aria-label={`听这 ${filtered.length} 个视频的声音`}
-            onClick={() => void playContext(filtered.map((track) => track.key), 0)}
-            className="t press flex h-8 items-center gap-2 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-          >
-            <Icon name="volume" size={13} />
-            听全部
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              aria-label={`听这 ${filtered.length} 个视频的声音`}
+              onClick={() => void playContext(filtered.map((track) => track.key), 0)}
+              className="t press flex h-8 items-center gap-2 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-40"
+            >
+              <Icon name="volume" size={13} />
+              听全部
+            </button>
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              aria-label={`把这 ${filtered.length} 个视频加入播放队列`}
+              onClick={() => void usePlayerStore.getState().appendToQueue(filtered)}
+              className="t press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-40"
+            >
+              <Icon name="queue" size={13} />
+              加入队列
+            </button>
+          </div>
         }
       >
         赞过的视频

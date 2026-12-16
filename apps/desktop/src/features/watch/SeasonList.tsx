@@ -21,6 +21,7 @@ import { scrollIntoList } from './listScroll'
  */
 export function SeasonList({
   season,
+  owner = '',
   bare = false,
   embedded = false,
   followKey,
@@ -28,6 +29,7 @@ export function SeasonList({
   newKeys = [],
 }: {
   season: SeasonView
+  owner?: string
   bare?: boolean
   embedded?: boolean
   followKey?: string
@@ -111,7 +113,7 @@ export function SeasonList({
                       track: {
                         key: ep.key,
                         title: ep.title,
-                        artist: '',
+                        artist: owner,
                         duration_ms: ep.duration_ms || null,
                         cover: ep.cover,
                         views: ep.views,

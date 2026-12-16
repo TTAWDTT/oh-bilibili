@@ -869,7 +869,7 @@ export function WatchView({
                 progress={pagePos}
               />
             ) : null}
-            {data.season ? <SeasonList bare season={data.season} followKey={track.key} /> : null}
+            {data.season ? <SeasonList bare season={data.season} owner={data.owner} followKey={track.key} /> : null}
             <BookmarkList
               onCapture={() => { setPickingPage(false); highlightRef.current?.() }}
               bare
@@ -1175,7 +1175,7 @@ export function WatchView({
                 progress={pagePos}
               />
             ) : null}
-            {data?.season ? <SeasonList season={data.season} followKey={track.key} /> : null}
+            {data?.season ? <SeasonList season={data.season} owner={data.owner} followKey={track.key} /> : null}
             {data ? (
               <OwnerCard
                 data={data}

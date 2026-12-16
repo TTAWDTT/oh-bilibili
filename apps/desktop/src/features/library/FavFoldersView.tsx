@@ -71,6 +71,15 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const prepBusy = useRef(false)
   const prepTicket = useRef(0)
   const requestTicket = useRef(0)
+  const mountedRef = useRef(true)
+  const pickedIdRef = useRef<number | null>(pickedId)
+  pickedIdRef.current = pickedId
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const scrollRef = useRef<HTMLElement>(null)
   const directoryRef = useRef<HTMLDivElement>(null)
   const directoryTop = useRef(savedVisit?.directoryTop ?? 0)
@@ -268,23 +277,46 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   /** 从当前收藏夹移出一条。成功后从列表与目录数量里一起减掉。 */
   const removeOne = async (track: Track): Promise<void> => {
     if (!picked) return
+    const folderId = picked.id
     try {
-      await ipc.unfavFrom(track.key, picked.id)
-      setTracks((prev) => (prev ?? []).filter((t) => t.key !== track.key))
-      const nextCount = Math.max(0, picked.count - 1)
-      setFolders((prev) => (prev ?? []).map((f) => (f.id === picked.id ? { ...f, count: nextCount } : f)))
+      await ipc.unfavFrom(track.key, folderId)
+      if (!mountedRef.current) return
+      if (pickedIdRef.current === folderId) {
+        setTracks((prev) => (prev ?? []).filter((t) => t.key !== track.key))
+      } else {
+        const cached = memory.current.get(folderId)
+        if (cached?.tracks) {
+          memory.current.set(folderId, {
+            ...cached,
+            tracks: cached.tracks.filter((t) => t.key !== track.key),
+          })
+        }
+      }
+      setFolders((prev) => (prev ?? []).map((f) => (f.id === folderId ? { ...f, count: Math.max(0, f.count - 1) } : f)))
       toastDone('已移出收藏夹')
     } catch (e) {
-      reportActionError('移出收藏夹', e)
+      if (mountedRef.current) reportActionError('移出收藏夹', e)
     }
   }
 
   /**
-   * 播放全部：先把收藏夹的每一页读完，确认范围后再一次提交队列。
+   * 播放全部或加入队列：有筛选词时直接作用于筛选后的可见列表；
+   * 无筛选词时先把收藏夹的每一页读完，确认范围后再一次提交队列。
    * 中途失败、取消或切夹都不改动正在播放的队列。
    */
-  const playAll = async (): Promise<void> => {
+  const runFolderAction = async (mode: 'play' | 'queue'): Promise<void> => {
     if (!picked || !tracks || busy.current || prepBusy.current) return
+    const currentNeedle = query.trim().toLowerCase()
+    if (currentNeedle) {
+      const matched = tracks.filter((track) => `${track.title} ${track.artist}`.toLowerCase().includes(currentNeedle))
+      if (matched.length === 0) return
+      if (mode === 'play') {
+        await playContext(matched.map((t) => t.key), 0)
+      } else {
+        await usePlayerStore.getState().appendToQueue(matched)
+      }
+      return
+    }
     prepBusy.current = true
     const ticket = ++prepTicket.current
     setPrep({ loaded: tracks.length, page })
@@ -313,14 +345,18 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
         toastDone('这个收藏夹里没有可播放的视频')
         return
       }
-      await playContext(
-        all.map((t) => t.key),
-        0,
-      )
-      if (all.length !== picked.count) toastDone(`已播放夹内 ${all.length} 个可播视频`)
+      if (mode === 'play') {
+        await playContext(
+          all.map((t) => t.key),
+          0,
+        )
+        if (all.length !== picked.count) toastDone(`已播放夹内 ${all.length} 个可播视频`)
+      } else {
+        await usePlayerStore.getState().appendToQueue(all)
+      }
     } catch {
       if (prepTicket.current === ticket) {
-        toastWarn('没能读全这个收藏夹', '这次没有开始播放，稍后再试')
+        toastWarn('没能读全这个收藏夹', mode === 'play' ? '这次没有开始播放，稍后再试' : '这次没有加入队列，稍后再试')
       }
     } finally {
       if (prepTicket.current === ticket) {
@@ -384,7 +420,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
               onChange={(event) => setQuery(event.target.value)}
               placeholder="搜索已加载的视频"
               aria-label="在已加载的收藏里搜索"
-              className="min-w-0 flex-1 bg-transparent outline-none"
+              className="min-w-0 flex-1 bg-transparent outline-none [&::-webkit-search-cancel-button]:appearance-none"
             />
           </label>
           {prep ? (
@@ -397,15 +433,26 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
               </button>
             </span>
           ) : tracks && (tracks.length > 0 || !exhausted) ? (
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={() => void playAll()}
-              className="t press flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] bg-[var(--accent-fill)] px-3 text-[12.5px] text-[var(--accent-on-fill)]"
-            >
-              <Icon name="play" size={12} />
-              播放全部
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={loadingMore || (needle.length > 0 && visible.length === 0)}
+                onClick={() => void runFolderAction('play')}
+                className="t press flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] bg-[var(--accent-fill)] px-3 text-[12.5px] text-[var(--accent-on-fill)] disabled:cursor-default disabled:opacity-40"
+              >
+                <Icon name="play" size={12} />
+                播放全部
+              </button>
+              <button
+                type="button"
+                disabled={loadingMore || (needle.length > 0 && visible.length === 0)}
+                onClick={() => void runFolderAction('queue')}
+                className="t press flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border border-[var(--line)] px-3 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-40"
+              >
+                <Icon name="queue" size={12} />
+                加入队列
+              </button>
+            </div>
           ) : null}
         </div>
       </div>

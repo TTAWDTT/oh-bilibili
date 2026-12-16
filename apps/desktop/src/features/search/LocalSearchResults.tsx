@@ -13,9 +13,11 @@ import { searchLocal } from './localSearch'
 
 async function syncAccount(mid: number): Promise<ipc.SearchGroup[]> {
   const [later, folders] = await Promise.all([ipc.watchLaterList(), ipc.favFolders(true)])
+  if (useAuthStore.getState().auth?.user?.mid !== mid) throw new Error('账号已切换')
   const groups = [{ label: '稍后再看', tracks: later }]
   for (const folder of folders) {
     const { tracks, complete } = await collectFavTracks((page) => ipc.favTracks(folder.id, page))
+    if (useAuthStore.getState().auth?.user?.mid !== mid) throw new Error('账号已切换')
     if (!complete) throw new Error(`未能读完整个收藏夹「${folder.title}」`)
     groups.push({ label: `收藏 · ${folder.title}`, tracks })
   }

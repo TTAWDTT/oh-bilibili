@@ -157,4 +157,14 @@ const baseFixture = {
   assert.deepEqual(commentedMock.unmocked, ['health'], '真实 mock.ts 注释掉 health 必须被拦截')
 }
 
-console.log('✓ ipc-audit 单元测试通过（9/9）')
+// 10. ipc.ts 导出但前端未引用的包装函数必须被拦截
+{
+  const res = auditIpc({
+    ...baseFixture,
+    consumerSources: ['import * as ipc from "./ipc"; void ipc.a(); void ipc.c()'],
+  })
+  assert.equal(res.ok, false)
+  assert.deepEqual(res.unusedExports, ['b'])
+}
+
+console.log('✓ ipc-audit 单元测试通过（10/10）')

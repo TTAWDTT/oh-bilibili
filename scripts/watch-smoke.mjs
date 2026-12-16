@@ -244,6 +244,7 @@ async function connect() {
   }
   const evaluate = async (expression) => {
     const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sid)
+    if (res.result?.exceptionDetails) return undefined
     return res.result?.result?.value
   }
   /** 精确匹配按钮文字：评论里也有「UP主」徽标，includes 会点错。 */
@@ -4496,7 +4497,7 @@ function watchUiWait(page) {
   return async (expression) => {
     const deadline = Date.now() + 8000
     while (Date.now() < deadline) {
-      if (await page.evaluate(`Boolean(${expression})`)) return true
+      if ((await page.evaluate(`(async () => Boolean(await (${expression})))()`)) === true) return true
       await sleep(50)
     }
     throw new Error(`观看页验收超时：${expression}`)

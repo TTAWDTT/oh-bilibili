@@ -78,13 +78,20 @@ export function HomeView() {
   const pending = useRef(false)
   /** 每次尝试的自增编号：只有最新一次的成功或失败能落到界面上。 */
   const requestSeq = useRef(0)
+  const heroSeq = useRef(0)
   const slowTimer = useRef<number | null>(null)
   /** 最近一次尝试的参数，手动重试时原样再发一次。 */
   const attempt = useRef({ next: 1, append: false })
   /** 上一批一条新的都没带回来，就说明推荐流到头了，别再自动补。 */
   const exhausted = useRef(false)
   useEffect(() => {
-    void ipc.discoveryRegions().then(setCatalog).catch(() => {})
+    let cancelled = false
+    void ipc.discoveryRegions().then((next) => {
+      if (!cancelled) setCatalog(next)
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
@@ -165,6 +172,7 @@ export function HomeView() {
   useEffect(
     () => () => {
       ++requestSeq.current
+      ++heroSeq.current
       pending.current = false
       if (slowTimer.current !== null) window.clearTimeout(slowTimer.current)
     },
@@ -205,10 +213,12 @@ export function HomeView() {
    */
   const refreshHero = async (): Promise<void> => {
     if (heroLoading) return
+    const ticket = ++heroSeq.current
     setHeroLoading(true)
     const next = feedMemory.nextFresh++
     try {
       const list = await ipc.homeFeed(next)
+      if (heroSeq.current !== ticket) return
       // 只跟当前首屏比：拿整条推荐流去重的话，划得越深新一页被筛掉的越多，
       // 最后换一换一颗也不换。
       const shown = new Set(heroRef.current.map((t) => t.key))
@@ -223,14 +233,16 @@ export function HomeView() {
         useAppStore.getState().pushToast('info', '暂时没有新推荐', null)
       }
     } catch (cause) {
-      toastFailure('换推荐', cause)
+      if (heroSeq.current === ticket) toastFailure('换推荐', cause)
     } finally {
-      setHeroLoading(false)
+      if (heroSeq.current === ticket) setHeroLoading(false)
     }
   }
 
   /** 列表末尾的「换一批」才是换整页：连推荐流一起重来，并回到顶部。 */
   const refreshAll = (): void => {
+    heroSeq.current += 1
+    setHeroLoading(false)
     const next = feedMemory.nextFresh++
     scrollerRef.current?.scrollTo({ top: 0 })
     itemsRef.current = []

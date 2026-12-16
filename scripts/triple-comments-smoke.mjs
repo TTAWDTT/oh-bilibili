@@ -41,12 +41,18 @@ const exited = new Promise((resolve) => {
   chrome.once('exit', resolve)
   chrome.once('error', resolve)
 })
-const abortAndExit = async (code) => {
+const terminateChrome = async () => {
+  if (chrome.exitCode !== null || chrome.signalCode !== null) return
+  try { chrome.kill('SIGTERM') } catch { /* ignore */ }
+  await Promise.race([exited, sleep(3000)])
   if (chrome.exitCode === null && chrome.signalCode === null) {
-    chrome.kill('SIGTERM')
-    await exited
+    try { chrome.kill('SIGKILL') } catch { /* ignore */ }
+    await Promise.race([exited, sleep(2000)])
   }
-  rmSync(profile, { recursive: true, force: true })
+}
+const abortAndExit = async (code) => {
+  await terminateChrome()
+  try { rmSync(profile, { recursive: true, force: true }) } catch { /* ignore */ }
   process.exit(code)
 }
 const onSigint = () => { void abortAndExit(130) }
@@ -439,9 +445,6 @@ export async function mockInvoke(command, args) {
   process.off('SIGINT', onSigint)
   process.off('SIGTERM', onSigterm)
   socket?.close()
-  if (chrome.exitCode === null && chrome.signalCode === null) {
-    chrome.kill()
-    await exited
-  }
-  rmSync(profile, { recursive: true, force: true })
+  await terminateChrome()
+  try { rmSync(profile, { recursive: true, force: true }) } catch { /* ignore */ }
 }

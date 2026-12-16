@@ -24,11 +24,15 @@ function merge(items: DownloadView[] | null, view: DownloadView): DownloadView[]
 }
 
 export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
+  let loadSeq = 0
+  let structuralRev = 0
+
   const start = async (key: string, done: string): Promise<void> => {
     if (get().pending.has(key)) return
     set((state) => ({ pending: new Set(state.pending).add(key) }))
     try {
       const view = await ipc.downloadEnqueue(key)
+      structuralRev += 1
       set((state) => ({ items: merge(state.items, view) }))
       toastDone(done, view.title)
     } catch (cause) {
@@ -47,9 +51,15 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     error: null,
     pending: new Set(),
     load: async () => {
+      const ticket = ++loadSeq
+      const revBefore = structuralRev
       try {
-        set({ items: await ipc.downloadsList(), error: null })
+        const items = await ipc.downloadsList()
+        if (ticket !== loadSeq) return
+        if (revBefore !== structuralRev && get().items !== null) return
+        set({ items, error: null })
       } catch (cause) {
+        if (ticket !== loadSeq) return
         set({ error: toWireError(cause) })
       }
     },
@@ -71,6 +81,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
         for (const key of targets) {
           try {
             const view = await ipc.downloadEnqueue(key)
+            structuralRev += 1
             set((state) => ({ items: merge(state.items, view) }))
             succeeded += 1
             lastTitle = view.title
@@ -100,6 +111,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       set((state) => ({ pending: new Set(state.pending).add(key) }))
       try {
         const items = await ipc.downloadCancel(key)
+        structuralRev += 1
         set({ items })
         const stillActive = items.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running'))
         if (hadActive && !stillActive) toastDone('已取消下载')

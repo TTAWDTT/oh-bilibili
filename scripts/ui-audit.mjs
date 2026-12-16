@@ -368,7 +368,7 @@ export function parseClassSegments(expr) {
     else if (ch === '}') {
       const top = braceStack.pop()
       if (top === 'tpl-expr') quote = '`'
-    } else if (ch === ',' && paren === 0 && bracket === 0 && braceStack.length === 0) {
+    } else if ((ch === ',' || ch === '+') && paren === 0 && bracket === 0 && braceStack.length === 0) {
       parts.push(buf)
       buf = ''
       continue
@@ -382,6 +382,79 @@ export function parseClassSegments(expr) {
     collectLiterals(part, !conditional, segments)
   }
   return segments
+}
+
+/** 提取 TSX 中的 <button ...> 开始标签（跳过注释与字符串，并正确跨越 JSX 属性里的 `{...}` 表达式）。 */
+export function extractButtonOpenTags(source) {
+  const tags = []
+  let i = 0
+  let quote = null
+  while (i < source.length) {
+    const ch = source[i]
+    if (quote) {
+      if (ch === '\\') { i += 2; continue }
+      if (ch === quote) quote = null
+      i += 1
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i)
+      i = nl < 0 ? source.length : nl + 1
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2)
+      i = close < 0 ? source.length : close + 2
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      i += 1
+      continue
+    }
+    if (ch === '<' && source.startsWith('<button', i) && /[\s/>]/.test(source[i + 7] ?? '')) {
+      const start = i
+      let j = i + 7
+      let attrQuote = null
+      let braceDepth = 0
+      while (j < source.length) {
+        const c = source[j]
+        if (attrQuote) {
+          if (c === '\\') { j += 2; continue }
+          if (c === attrQuote) attrQuote = null
+          j += 1
+          continue
+        }
+        if (c === '/' && source[j + 1] === '/') {
+          const nl = source.indexOf('\n', j)
+          j = nl < 0 ? source.length : nl + 1
+          continue
+        }
+        if (c === '/' && source[j + 1] === '*') {
+          const close = source.indexOf('*/', j + 2)
+          j = close < 0 ? source.length : close + 2
+          continue
+        }
+        if (c === '"' || c === "'" || c === '`') {
+          attrQuote = c
+          j += 1
+          continue
+        }
+        if (c === '{') { braceDepth += 1; j += 1; continue }
+        if (c === '}') { if (braceDepth > 0) braceDepth -= 1; j += 1; continue }
+        if (c === '>' && braceDepth === 0) {
+          tags.push({ start, end: j + 1, raw: source.slice(start, j + 1) })
+          i = j + 1
+          break
+        }
+        j += 1
+      }
+      if (j >= source.length) break
+      continue
+    }
+    i += 1
+  }
+  return tags
 }
 
 export function auditSource(source, rel) {
@@ -430,6 +503,21 @@ export function auditSource(source, rel) {
           })
         }
       }
+    }
+  }
+  if (rel.endsWith('.tsx')) {
+    for (const tag of extractButtonOpenTags(source)) {
+      if (/\btype\s*=/.test(tag.raw)) continue
+      const line = lineNumberAt(source, tag.start)
+      const prevLine = line > 1 ? lines[line - 2] : ''
+      if (tag.raw.includes('ui-audit-ok') || prevLine.includes('ui-audit-ok')) continue
+      record({
+        file: rel,
+        line,
+        rule: '<button> 缺少显式 type 属性',
+        hint: '为原生 <button> 显式写上 type="button" 或 type="submit"，避免在表单内误触提交',
+        snippet: lines[line - 1].trim().slice(0, 96),
+      })
     }
   }
   return findings

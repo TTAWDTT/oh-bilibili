@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastWarn } from '../../app/notice'
-import type { SeasonFollowOpen, WireError } from '../../shared/lib/contract'
+import type { SeasonFollowOpen, Track, WireError } from '../../shared/lib/contract'
 import { reportActionError } from '../../shared/lib/actionError'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
@@ -12,6 +12,7 @@ import { PageTitle } from '../../shared/ui/PageTitle'
 import { useDownloadsStore } from '../downloads/downloadsStore'
 import { usePlayerStore } from '../player/playerStore'
 import { SeasonList } from '../watch/SeasonList'
+import { startWatchSession } from '../watch/watchSession'
 import { useSeasonFollowStore } from './seasonFollowStore'
 
 /**
@@ -19,7 +20,9 @@ import { useSeasonFollowStore } from './seasonFollowStore'
  * 所以整个挂载期间只发一次 `seasonFollowOpen`，重试才重新发。
  */
 export function SeasonFollowDetailView({ id }: { id: number }) {
+  const navigate = useAppStore((state) => state.navigate)
   const goBack = useAppStore((state) => state.goBack)
+  const playContext = usePlayerStore((state) => state.playContext)
   const playLocalContext = usePlayerStore((state) => state.playLocalContext)
   const downloads = useDownloadsStore((state) => state.items)
   const summary = useSeasonFollowStore((state) => state.items?.find((item) => item.id === id) ?? null)
@@ -30,6 +33,13 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
   const [downloading, setDownloading] = useState(false)
   const opened = useRef<Promise<SeasonFollowOpen> | null>(null)
   const acknowledged = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -100,16 +110,19 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
     try {
       const count = await ipc.seasonFollowDownloadRemaining(id)
       await Promise.all([useDownloadsStore.getState().load(), useSeasonFollowStore.getState().load(false)])
+      if (!mountedRef.current) return
       if (count > 0) toastDone('已创建下载任务', `${count} 个视频`)
       else {
         setDownloading(false)
         toastWarn('没有需要下载的视频', '未看的都已经在下载列表里，或者已经看完')
       }
     } catch (cause) {
-      setDownloading(false)
-      reportActionError('下载未看', cause)
+      if (mountedRef.current) {
+        setDownloading(false)
+        reportActionError('下载未看', cause)
+      }
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -117,11 +130,14 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
     setBusy(true)
     try {
       useSeasonFollowStore.getState().setItems(await ipc.seasonFollowRemove(id))
+      if (!mountedRef.current) return
       toastDone('已取消追更')
       goBack()
     } catch (cause) {
-      reportActionError('取消追更', cause)
-      setBusy(false)
+      if (mountedRef.current) {
+        reportActionError('取消追更', cause)
+        setBusy(false)
+      }
     }
   }
 
@@ -143,8 +159,17 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
 
   const { detail } = open
   const watched = summary?.watched_count ?? null
+  const episodeTracks: Track[] = detail.season.episodes.map((ep) => ({
+    key: ep.key,
+    title: ep.title,
+    artist: detail.owner,
+    duration_ms: ep.duration_ms || null,
+    cover: ep.cover,
+    views: ep.views,
+  }))
+  const nextIndex = detail.next_key ? Math.max(0, episodeTracks.findIndex((track) => track.key === detail.next_key)) : 0
   const secondary =
-    't press flex h-8 items-center gap-2 rounded-[4px] border border-[var(--line)] px-4 text-[14px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-35'
+    't press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-35'
 
   return (
     <div id="scroll-main" className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8">
@@ -165,7 +190,7 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
           type="button"
           onClick={() => void downloadRemaining()}
           disabled={downloading}
-          className="t press flex h-8 items-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:cursor-default disabled:opacity-35"
+          className="t press flex h-8 items-center gap-1.5 rounded-[4px] bg-[var(--accent-fill)] px-3.5 text-[13px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:cursor-default disabled:opacity-35"
         >
           <Icon name="download" size={13} />
           {downloading ? '下载中…' : '下载未看'}
@@ -179,12 +204,45 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
           <Icon name="play" size={13} />
           离线连播
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            const target = episodeTracks[nextIndex]
+            if (!target) return
+            startWatchSession(episodeTracks, nextIndex)
+            navigate({ kind: 'watch', track: target })
+          }}
+          disabled={episodeTracks.length === 0 || busy}
+          className={secondary}
+        >
+          <Icon name="play" size={13} />
+          连续观看
+        </button>
+        <button
+          type="button"
+          onClick={() => void playContext(episodeTracks.map((track) => track.key), nextIndex)}
+          disabled={episodeTracks.length === 0 || busy}
+          className={secondary}
+        >
+          <Icon name="volume" size={13} />
+          听全部
+        </button>
+        <button
+          type="button"
+          onClick={() => void usePlayerStore.getState().appendToQueue(episodeTracks)}
+          disabled={episodeTracks.length === 0 || busy}
+          className={secondary}
+        >
+          <Icon name="queue" size={13} />
+          加入队列
+        </button>
         <button type="button" onClick={() => void unfollow()} disabled={busy || downloading} className={secondary}>
           取消追更
         </button>
       </div>
       <SeasonList
         season={detail.season}
+        owner={detail.owner}
         embedded
         nextKey={detail.next_key}
         newKeys={detail.new_keys}

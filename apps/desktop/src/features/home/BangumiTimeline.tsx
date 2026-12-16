@@ -101,9 +101,9 @@ export function BangumiTimeline() {
       {/* 换成可换行的网格：一天四部时横向排会右侧留一大片白，和上面的周标签也不对齐 */}
       <div ref={gridRef} className="mt-1 grid grid-cols-(--card-tracks) gap-x-4 gap-y-2 px-4 pb-4">
         {active && active.episodes.length > 0 ? (
-          active.episodes.map((ep) => (
+          active.episodes.map((ep, index) => (
             <button
-              key={`${ep.season_id}-${ep.pub_index}`}
+              key={`${ep.season_id}-${ep.pub_index}-${index}`}
               type="button"
               onClick={() => void ipc.openExternal(ep.url).catch(() => {})}
               title={ep.title}

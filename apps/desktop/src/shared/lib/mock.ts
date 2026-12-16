@@ -744,8 +744,6 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
         { at_ms: 0, end_ms: 2400, text: '预览字幕第一句' },
         { at_ms: 2600, end_ms: 5200, text: '预览字幕第二句' },
       ]
-    case 'history_position':
-      return null
     case 'history_positions': {
       const keys = Array.isArray(args.keys) ? (args.keys as unknown[]).map(String) : []
       if (!new URLSearchParams(window.location.search).has('seasonProgress')) {
@@ -840,9 +838,6 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
     case 'library_history_timed':
       return mockTimedHistory(args)
-    case 'library_history':
-      // 预览模式给几条近期记录，让「继续听」区块有内容可看。
-      return CATALOG.slice(0, 5)
     case 'set_mode': {
       const previous = snapshot()
       state.mode = str(args, 'mode') === 'watch' ? 'watch' : 'listen'

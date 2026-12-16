@@ -43,11 +43,17 @@ async function run() {
     chrome.once('exit', resolve)
     chrome.once('error', resolve)
   })
-  const abortAndExit = async (code) => {
+  const terminateChrome = async () => {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) return
+    try { chrome.kill('SIGTERM') } catch { /* ignore */ }
+    await Promise.race([exited, sleep(3000)])
     if (chrome.exitCode === null && chrome.signalCode === null) {
-      chrome.kill('SIGTERM')
-      await exited
+      try { chrome.kill('SIGKILL') } catch { /* ignore */ }
+      await Promise.race([exited, sleep(2000)])
     }
+  }
+  const abortAndExit = async (code) => {
+    await terminateChrome()
     await rm(profile, { recursive: true, force: true }).catch(() => {})
     process.exit(code)
   }
@@ -124,9 +130,8 @@ async function run() {
     process.off('SIGINT', onSigint)
     process.off('SIGTERM', onSigterm)
     socket?.close()
-    chrome.kill()
-    await exited
-    await rm(profile, { recursive: true, force: true })
+    await terminateChrome()
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
   }
 }
 
@@ -137,9 +142,9 @@ async function checkNavigation(cdp, loadAuthorFixture) {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
     return result.result.value
   }
-  const step = (expression) => waitFor(expression, () => evaluate(`Boolean(${expression})`))
+  const step = (expression) => waitFor(expression, () => evaluate(`(async () => Boolean(await (${expression})))()`))
   const check = async (label, expression) => {
-    await waitFor(label, () => evaluate(`Boolean(${expression})`))
+    await waitFor(label, () => evaluate(`(async () => Boolean(await (${expression})))()`))
     console.log(`✓ ${label}`)
     passed += 1
   }

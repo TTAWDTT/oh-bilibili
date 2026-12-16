@@ -726,11 +726,6 @@ async fn player_play_queue_index(
 }
 
 #[tauri::command]
-fn player_pause(engine: tauri::State<'_, Arc<Engine>>) -> PlayerSnapshot {
-    engine.pause()
-}
-
-#[tauri::command]
 async fn player_toggle(
     engine: tauri::State<'_, Arc<Engine>>,
 ) -> Result<PlayerSnapshot, WireError> {
@@ -901,22 +896,6 @@ fn library_history_timed(
     before_id: Option<i64>,
 ) -> Result<Vec<HistoryEntry>, WireError> {
     engine.history_with_time(limit, before_played_at.zip(before_id))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn library_history(
-    engine: tauri::State<'_, Arc<Engine>>,
-    limit: u32,
-) -> Result<Vec<Track>, WireError> {
-    engine.history(limit)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn history_position(
-    engine: tauri::State<'_, Arc<Engine>>,
-    key: String,
-) -> Result<Option<u64>, WireError> {
-    engine.history_position(&key)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1972,7 +1951,6 @@ pub fn run() {
             player_play_context,
             player_play_local_context,
             player_play_queue_index,
-            player_pause,
             player_toggle,
             player_next,
             player_prev,
@@ -1992,11 +1970,9 @@ pub fn run() {
             queue_clear,
             queue_undo_clear,
             queue_restore_progress,
-            library_history,
             library_history_timed,
             local_search_catalog,
             save_local_search_cloud,
-            history_position,
             history_positions,
             watch_progress,
             import_watch_progress,
