@@ -217,7 +217,22 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
                       setFollowing(true)
                       void seek(line.at_ms)
                     }}
-                    className="t w-full text-center" tabIndex={-1}>
+                    onKeyDown={(event) => {
+                      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+                      const rows = scrollerRef.current?.querySelectorAll<HTMLButtonElement>('button[data-row="lyric"]')
+                      if (!rows || rows.length === 0) return
+                      const nextIndex =
+                        event.key === 'Home' ? 0
+                          : event.key === 'End' ? rows.length - 1
+                            : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
+                      event.preventDefault()
+                      setFollowing(false)
+                      window.clearTimeout(resumeTimer.current)
+                      resumeTimer.current = window.setTimeout(() => setFollowing(true), 3000)
+                      rows[nextIndex]?.focus()
+                    }}
+                    className="t w-full rounded-[4px] text-center"
+                    tabIndex={isActive || (active < 0 && index === 0) ? 0 : -1}>
                   {isActive ? (
                     <span className="block text-[22px] font-medium leading-[1.5] tracking-[-0.01em] text-[var(--text-1)]">
                       <ActiveLine line={line} nextAt={nextAt} pausedAt={pausedAt} />

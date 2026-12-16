@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useAppStore } from './appStore'
 import { NowPlayingRail } from '../features/player/NowPlayingRail'
 import { Icon } from '../shared/ui/Icon'
+import { isTopOverlay } from '../shared/ui/dialogStack'
 
 /**
  * 移动端的歌词 / 队列面板。
@@ -12,20 +13,24 @@ import { Icon } from '../shared/ui/Icon'
 export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
   const closeRail = useAppStore((state) => state.closeRail)
   const setRail = useAppStore((state) => state.setRail)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
   const panel = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     panel.current?.querySelector<HTMLButtonElement>('button[aria-label="关闭详情"]')?.focus()
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      if (!isTopOverlay(dialogRef.current)) return
       if (event.key === 'Escape') {
+        event.preventDefault()
         closeRail()
         return
       }
-      if (event.key !== 'Tab' || !panel.current) return
+      if (!panel.current) return
       const focusable = [...panel.current.querySelectorAll<HTMLElement>(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      )].filter((element) => element.getClientRects().length > 0)
+      )].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
       const first = focusable[0]
       const last = focusable.at(-1)
       if (!first || !last) return
@@ -45,7 +50,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
   }, [closeRail])
 
   return (
-    <div className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="播放详情">
+    <div ref={dialogRef} className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="播放详情">
       <button
         type="button"
         aria-label="关闭"

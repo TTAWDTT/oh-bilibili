@@ -35,7 +35,19 @@ const EXTERNAL_SITES: { label: string; icon: IconName; url: string }[] = [
  *
  * 空输入显示历史与热搜，输入后显示当前词和真实联想词。
  */
-function SearchSuggest({ query, local, onScope, onPick }: { query: string; local: boolean; onScope: () => void; onPick: (word: string) => void }) {
+function SearchSuggest({
+  query,
+  local,
+  onScope,
+  onPick,
+  onExitUp,
+}: {
+  query: string
+  local: boolean
+  onScope: () => void
+  onPick: (word: string) => void
+  onExitUp: () => void
+}) {
   const history = useSearchHistory((state) => state.items)
   const clear = useSearchHistory((state) => state.clear)
   const [trending, setTrending] = useState<HotSearchItem[]>([])
@@ -48,6 +60,10 @@ function SearchSuggest({ query, local, onScope, onPick }: { query: string; local
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
     if (index < 0) return
     event.preventDefault()
+    if (event.key === 'ArrowUp' && index === 0) {
+      onExitUp()
+      return
+    }
     const next = event.key === 'ArrowDown' ? Math.min(index + 1, buttons.length - 1) : Math.max(index - 1, 0)
     buttons[next]?.focus()
   }
@@ -221,6 +237,7 @@ export function TitleBar() {
   const [submitMenu, setSubmitMenu] = useState<Anchor | null>(null)
   const [siteMenu, setSiteMenu] = useState<Anchor | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const openSeq = useRef(0)
 
   // 搜索快捷键和左侧栏都会递增 nonce，这里跟着聚焦。
   useEffect(() => {
@@ -257,11 +274,13 @@ export function TitleBar() {
 
   const submit = (word = text.trim()): void => {
     if (!word) return
+    const seq = ++openSeq.current
     setFocused(false)
     inputRef.current?.blur()
     const link = local || word === text.trim() ? target : parseWatchUrl(word)
     setText(word)
     if (!link) {
+      setOpening('')
       setQuery(word)
       return
     }
@@ -269,6 +288,7 @@ export function TitleBar() {
     const page = link.page ?? 1
     const atMs = link.atMs ?? 0
     if (previousView.kind === 'watch' && previousView.track.key === link.bvid) {
+      setOpening('')
       seekCurrentWatch(atMs, page)
       setText(currentQuery)
       return
@@ -276,12 +296,19 @@ export function TitleBar() {
     setOpening(word)
     void ipc.videoBrief(link.bvid)
       .then((track) => {
+        if (openSeq.current !== seq) return
         if (inputRef.current?.value.trim() !== word || useAppStore.getState().view !== previousView) return
         navigate({ kind: 'watch', track, page, atMs })
         setText(currentQuery)
       })
-      .catch((cause) => toastFailure('打开视频链接', cause))
-      .finally(() => setOpening(''))
+      .catch((cause) => {
+        if (openSeq.current !== seq) return
+        if (inputRef.current?.value.trim() !== word || useAppStore.getState().view !== previousView) return
+        toastFailure('打开视频链接', cause)
+      })
+      .finally(() => {
+        if (openSeq.current === seq) setOpening('')
+      })
   }
 
   const openAccount = (button: HTMLButtonElement): void => {
@@ -389,6 +416,7 @@ export function TitleBar() {
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
+            if (!focused) return
             event.preventDefault()
             event.stopPropagation()
             inputRef.current?.focus({ preventScroll: true })
@@ -420,6 +448,8 @@ export function TitleBar() {
             ref={inputRef}
             value={text}
             onChange={(e) => {
+              openSeq.current += 1
+              setOpening('')
               setText(e.target.value)
               setFocused(true)
             }}
@@ -436,6 +466,8 @@ export function TitleBar() {
               aria-label="清空搜索"
               title="清空"
               onClick={() => {
+                openSeq.current += 1
+                setOpening('')
                 setText('')
                 inputRef.current?.focus()
               }}
@@ -462,11 +494,17 @@ export function TitleBar() {
           </button>
         </form>
         {focused && !target ? (
-          <SearchSuggest query={text} local={local} onPick={submit} onScope={() => {
-            setQuery(text.trim(), !local)
-            if (text.trim()) { setFocused(false); inputRef.current?.blur() }
-            else inputRef.current?.focus()
-          }} />
+          <SearchSuggest
+            query={text}
+            local={local}
+            onPick={submit}
+            onExitUp={() => inputRef.current?.focus({ preventScroll: true })}
+            onScope={() => {
+              setQuery(text.trim(), !local)
+              if (text.trim()) { setFocused(false); inputRef.current?.blur() }
+              else inputRef.current?.focus()
+            }}
+          />
         ) : null}
       </div>
 

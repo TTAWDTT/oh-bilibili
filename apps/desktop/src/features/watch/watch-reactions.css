@@ -1,0 +1,133 @@
+.bili-tri-btn {
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.bili-tri-glyph {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+}
+
+.bili-tri-charge {
+  position: absolute;
+  inset: -5px;
+  width: 36px;
+  height: 36px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: none;
+  transform: rotate(-90deg);
+}
+
+.bili-tri-charge circle {
+  stroke-dasharray: 1;
+  animation: bili-tri-charge var(--hold-duration) linear both;
+}
+
+@keyframes bili-tri-charge {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.bili-tri-celebrate {
+  display: inline-flex;
+  animation: var(--tri-motion) 460ms var(--ease) var(--tri-delay) both;
+}
+
+.bili-tri-like {
+  --tri-motion: bili-thumb-up;
+  --tri-delay: 0ms;
+}
+
+.bili-tri-coin {
+  --tri-motion: bili-coin-flip;
+  --tri-delay: 80ms;
+}
+
+.bili-tri-favorite {
+  --tri-motion: bili-star-flash;
+  --tri-delay: 160ms;
+}
+
+@keyframes bili-thumb-up {
+  35% {
+    transform: translateY(-3px) scale(1.18) rotate(-10deg);
+  }
+  70% {
+    transform: scale(.96) rotate(3deg);
+  }
+}
+
+@keyframes bili-coin-flip {
+  55% {
+    transform: perspective(80px) translateY(-2px) rotateY(190deg);
+  }
+  to {
+    transform: perspective(80px) rotateY(360deg);
+  }
+}
+
+@keyframes bili-star-flash {
+  40% {
+    transform: scale(1.24) rotate(-15deg);
+  }
+  72% {
+    transform: scale(.96) rotate(8deg);
+  }
+}
+
+.bili-tri-celebrate::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  color: var(--accent);
+  box-shadow: -9px -9px, 8px -11px, 12px 5px, -8px 9px;
+  opacity: 0;
+  pointer-events: none;
+  animation: bili-tri-spark 420ms ease-out var(--tri-delay) both;
+}
+
+@keyframes bili-tri-spark {
+  0% {
+    opacity: 0;
+    transform: scale(.65);
+  }
+  30% {
+    opacity: .9;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bili-tri-btn.press:active,
+  .bili-tri-btn:active {
+    transform: none;
+  }
+
+  .bili-tri-charge circle {
+    animation: none;
+    stroke-dasharray: .18 .07;
+  }
+
+  .bili-tri-celebrate,
+  .bili-tri-celebrate::after {
+    animation: none;
+  }
+}

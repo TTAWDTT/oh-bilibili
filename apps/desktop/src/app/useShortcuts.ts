@@ -11,6 +11,7 @@ import {
   type ShortcutBinding,
 } from '../features/settings/shortcutSettings'
 import { useAppStore } from './appStore'
+import { OVERLAY_SELECTOR } from '../shared/ui/dialogStack'
 
 const TEXT_INPUT_TYPES = new Set([
   '',
@@ -111,21 +112,19 @@ export function useShortcuts(): void {
         (target === 'range' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))
       )) return
 
-      // 只看真正显示出来的弹窗：移动端右栏一直挂在 DOM 里（md:hidden），
-      // 按 querySelector 算的话，只要在播放（右栏存在）快捷键就全废。
-      // 用 getClientRects 判断可见：弹窗是 position: fixed，offsetParent 恒为 null，
-      // 按 offsetParent 判会把「正开着弹窗」当成没有弹窗。
-      const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].filter(
-        (el) => el.getClientRects().length > 0,
-      )
-      const dialogOpen = dialogs.length > 0
-      const modalOpen = dialogs.some((el) => el.getAttribute('aria-modal') === 'true')
+      // 只看真正显示出来的浮层与弹窗：移动端右栏一直挂在 DOM 里（md:hidden），
+      // 用 getClientRects 判断可见；听歌舞台本身支持空格/方向键/M/D，排除出 overlayOpen，但计入 modalOpen。
+      const app = useAppStore.getState()
+      const overlays = [
+        ...document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR),
+      ].filter((el) => el.getClientRects().length > 0 && !el.classList.contains('stage'))
+      const overlayOpen = overlays.length > 0
+      const modalOpen = app.stage || overlays.some((el) => el.getAttribute('aria-modal') === 'true')
       const back = !event.ctrlKey && !event.shiftKey && (
         (event.metaKey && !event.altKey && event.code === 'BracketLeft') ||
         (event.altKey && !event.metaKey && event.code === 'ArrowLeft')
       )
-      if (back && !dialogOpen && target !== 'text') {
-        const app = useAppStore.getState()
+      if (back && !overlayOpen && !modalOpen && target !== 'text') {
         if (app.history.length || app.view.kind === 'watch') {
           event.preventDefault()
           if (!event.repeat) app.goBack()
@@ -145,11 +144,10 @@ export function useShortcuts(): void {
         (isSearchShortcut(event, bindings.search) ? 'search' : undefined)
 
       if (event.key === 'Escape') {
-        const app = useAppStore.getState()
         if (app.stage) return
         // 弹窗自己在 Modal 里处理 Esc，这里只负责没有弹窗时的收尾：
         // 先退出全屏，再收右栏。
-        if (!dialogOpen) {
+        if (!overlayOpen) {
           if (app.cinema) {
             app.setCinema(false)
             app.setOsFullscreen(false)
@@ -159,23 +157,23 @@ export function useShortcuts(): void {
         return
       }
       if (action === 'search') {
-        // 模态盖着整页时全局快捷键让路，焦点不能穿到遮罩后的搜索框。
-        if (modalOpen || (target === 'text' && !binding.ctrl && !binding.meta)) return
+        // 模态或浮层打开时全局快捷键让路，焦点不能穿到遮罩后的搜索框。
+        if (modalOpen || overlayOpen || (target === 'text' && !binding.ctrl && !binding.meta)) return
         event.preventDefault()
-        useAppStore.getState().focusSearch()
+        app.focusSearch()
         return
       }
       if (!action && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-        // 只在观看页、没有模态、焦点不在输入框时才接；别的地方留给系统查找。
-        if (modalOpen || useAppStore.getState().view.kind !== 'watch' || target === 'text') return
+        // 只在观看页、没有模态或浮层、焦点不在输入框时才接；别的地方留给系统查找。
+        if (modalOpen || overlayOpen || app.view.kind !== 'watch' || target === 'text') return
         if (openSubtitleSearch()) event.preventDefault()
         return
       }
-      if (dialogOpen || target === 'text') return
+      if (overlayOpen || target === 'text') return
 
       if (!action) {
         // 没有绑定命中时，/ 仍是观看页的字幕搜索。
-        if (event.key === '/' && useAppStore.getState().view.kind === 'watch') {
+        if (event.key === '/' && !app.stage && app.view.kind === 'watch') {
           if (openSubtitleSearch()) event.preventDefault()
         }
         return
@@ -220,10 +218,9 @@ export function useShortcuts(): void {
         }
         case 'fullscreen':
         case 'webFullscreen': {
-          // 只在观看页有意义：其他页面没有可放大的画面。
-          if (useAppStore.getState().view.kind !== 'watch') return
+          // 只在观看页有意义：其他页面或听歌舞台打开时没有可放大的画面。
+          if (app.stage || app.view.kind !== 'watch') return
           event.preventDefault()
-          const app = useAppStore.getState()
           if (action === 'fullscreen') {
             if (app.osFullscreen) {
               app.setCinema(false)
@@ -239,12 +236,12 @@ export function useShortcuts(): void {
         }
         case 'favorite':
           // 和收藏按钮同一个入口。
-          if (useAppStore.getState().view.kind !== 'watch') return
+          if (app.stage || app.view.kind !== 'watch') return
           event.preventDefault()
           watchFav()
           return
         case 'bookmark':
-          if (useAppStore.getState().view.kind !== 'watch' || event.repeat) return
+          if (app.stage || app.view.kind !== 'watch' || event.repeat) return
           event.preventDefault()
           addCurrentBookmark()
           return

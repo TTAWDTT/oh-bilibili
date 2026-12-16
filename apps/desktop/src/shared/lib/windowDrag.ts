@@ -4,7 +4,7 @@ import { isMacOS } from './runtime'
 
 export function dragTitleBar(event: MouseEvent<HTMLElement>): void {
   if (event.button !== 0 || !(event.target instanceof Element)) return
-  if (event.target.closest('button, input, textarea, select, a, [role="button"], [role="dialog"], [contenteditable="true"]')) return
+  if (event.target.closest('button, input, textarea, select, a, form, [role="button"], [role="dialog"], [role="listbox"], [role="menu"], [data-search-suggest-panel], [contenteditable="true"]')) return
   event.preventDefault()
   const appWindow = getCurrentWindow()
   if (event.detail === 2) {

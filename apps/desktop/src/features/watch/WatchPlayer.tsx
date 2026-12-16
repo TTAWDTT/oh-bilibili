@@ -28,6 +28,7 @@ import { AudioEffectOptions } from '../player/AudioEffectsButton'
 import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon, type IconName } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
+import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { WatchPoster } from './WatchPoster'
 import { useTimelineZoom } from './useTimelineZoom'
@@ -382,17 +383,36 @@ export function WatchPlayer({
   const sendColor = useDanmakuSettings((s) => s.sendColor)
   const danmakuMergeSame = useDanmakuSettings((s) => s.mergeSame)
   useEffect(() => {
+    if (!cinema && menu === 'pages') setMenu(null)
+  }, [cinema, menu])
+
+  useEffect(() => {
     if (!menu) return
+    const frame = requestAnimationFrame(() => {
+      const container = menuButton.current?.closest('[data-watch-menu]')
+      const dialog = container?.querySelector<HTMLElement>('[role="dialog"]')
+      if (!dialog) return
+      const target =
+        dialog.querySelector<HTMLElement>('[aria-pressed="true"], [aria-checked="true"]') ??
+        dialog.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), summary') ??
+        dialog
+      target.focus({ preventScroll: true })
+    })
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      const modalOpen = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
-        (el) => el.getClientRects().length > 0,
-      )
-      if (modalOpen) return
+      if (event.key !== 'Escape' || menu === 'danmaku') return
+      const dialog = menuButton.current?.closest('[data-watch-menu]')?.querySelector<HTMLElement>('[role="dialog"]') ?? null
+      if (dialog && !isTopOverlay(dialog)) return
+      if (!dialog) {
+        if (document.querySelector('[data-shot-menu]')) return
+        const modalOpen = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
+          (el) => el.getClientRects().length > 0,
+        )
+        if (modalOpen) return
+      }
       event.preventDefault()
       event.stopPropagation()
       setMenu(null)
-      menuButton.current?.focus()
+      menuButton.current?.focus({ preventScroll: true })
     }
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Element && !event.target.closest('[data-watch-menu]')) {
@@ -408,6 +428,7 @@ export function WatchPlayer({
     document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => {
+      cancelAnimationFrame(frame)
       document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
     }
@@ -476,7 +497,11 @@ export function WatchPlayer({
 
   // 播完自动进下一个：倒计时期间随时可以手动跳或关掉自动连播。
   useEffect(() => {
-    if (!ended) nextFired.current = false
+    if (!ended) {
+      nextFired.current = false
+      countdownHovered.current = false
+      setCountdownHover(false)
+    }
   }, [ended])
 
   useEffect(() => {
@@ -551,6 +576,9 @@ export function WatchPlayer({
     return () => {
       v.removeEventListener('enterpictureinpicture', enter)
       v.removeEventListener('leavepictureinpicture', leave)
+      if (document.pictureInPictureElement === v) {
+        void document.exitPictureInPicture().catch(() => {})
+      }
     }
   }, [])
 
@@ -867,7 +895,7 @@ export function WatchPlayer({
             frame.hidden = false
           }
         }
-        releasingPlayer.current = player.destroy()
+        releasingPlayer.current = player.destroy().catch(() => {})
       }
     }
   }, [data, retry])
@@ -930,11 +958,12 @@ export function WatchPlayer({
 
   /** 正在拖动进度条时指针所在的百分比；null 表示没在拖。 */
   const [scrub, setScrub] = useState<number | null>(null)
+  const [volumeEffectsOpen, setVolumeEffectsOpen] = useState(false)
   // WebKit 卸载正被聚焦的菜单项时不会发送 blur。
   useLayoutEffect(() => {
     if (focusedControl && !frameRef.current?.contains(document.activeElement)) setFocusedControl(false)
   })
-  const controlsVisible = !playing || controls || overControls || focusedControl || scrub !== null ||
+  const controlsVisible = !playing || controls || overControls || focusedControl || scrub !== null || volumeEffectsOpen ||
     (menu !== null && (cinema || menu !== 'danmaku'))
   const {
     subTrack,
@@ -1089,6 +1118,14 @@ export function WatchPlayer({
   }, [cid, track.key])
   /** 右键菜单的位置；null 表示没开。 */
   const [shotMenu, setShotMenu] = useState<{ x: number; y: number } | null>(null)
+  const shotMenuRef = useRef<HTMLDivElement | null>(null)
+  const shotMenuPrevFocus = useRef<HTMLElement | null>(null)
+  const closeShotMenu = (restoreFocus = false): void => {
+    const previous = shotMenuPrevFocus.current
+    shotMenuPrevFocus.current = null
+    setShotMenu(null)
+    if (restoreFocus && previous?.isConnected) previous.focus({ preventScroll: true })
+  }
   const [helpOpen, setHelpOpen] = useState(false)
   const shortcutBindings = useShortcutSettings()
   const playKey = bindingLabel(shortcutBindings.playPause, isMacOS)
@@ -1097,6 +1134,10 @@ export function WatchPlayer({
   const [statsOn, setStatsOn] = useState(false)
   useEffect(() => {
     if (!shotMenu) return
+    const frame = requestAnimationFrame(() => {
+      const first = shotMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      ;(first ?? shotMenuRef.current)?.focus({ preventScroll: true })
+    })
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target
       if (target instanceof Element && target.closest('[data-shot-menu]')) return
@@ -1106,23 +1147,25 @@ export function WatchPlayer({
           if (dismissedMenuTarget.current === target) dismissedMenuTarget.current = null
         })
       }
-      setShotMenu(null)
+      closeShotMenu(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
+      if (shotMenuRef.current && !isTopOverlay(shotMenuRef.current)) return
       event.preventDefault()
       event.stopPropagation()
       dismissedMenuTarget.current = null
-      setShotMenu(null)
+      closeShotMenu(true)
     }
     const onBlur = (): void => {
       dismissedMenuTarget.current = null
-      setShotMenu(null)
+      closeShotMenu(false)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('blur', onBlur)
     return () => {
+      cancelAnimationFrame(frame)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('blur', onBlur)
@@ -1156,7 +1199,7 @@ export function WatchPlayer({
   }
 
   const copyWatchLink = (): void => {
-    setShotMenu(null)
+    closeShotMenu(true)
     void copyText(watchUrl(track.key, currentPage)).then((ok) => {
       if (ok) toastDone('已复制视频链接')
       else toastFailure('复制链接', { class: 'internal', message: '剪贴板不可用' })
@@ -1164,7 +1207,7 @@ export function WatchPlayer({
   }
 
   const copyCurrentTime = (): void => {
-    setShotMenu(null)
+    closeShotMenu(true)
     void copyText(formatTime(Math.round(localPlayhead()))).then((ok) => {
       if (ok) toastDone('已复制当前时间')
       else toastFailure('复制时间', { class: 'internal', message: '剪贴板不可用' })
@@ -1186,7 +1229,7 @@ export function WatchPlayer({
   }
 
   const captureHighlight = (): void => {
-    setShotMenu(null)
+    closeShotMenu(true)
     try {
       const { frame, atMs } = captureFrame()
       setHighlightDraft({
@@ -1198,7 +1241,7 @@ export function WatchPlayer({
   useImperativeHandle(highlightRef, () => captureHighlight)
 
   const captureShot = async (): Promise<void> => {
-    setShotMenu(null)
+    closeShotMenu(true)
     try {
       const { frame, atMs } = captureFrame()
       const blob = await canvasPng(frame)
@@ -1289,6 +1332,7 @@ export function WatchPlayer({
         const keyboard = event.clientX === 0 && event.clientY === 0
         const rawX = keyboard ? (box.width - menuWidth) / 2 : event.clientX - box.left
         const rawY = keyboard ? (box.height - menuHeight) / 2 : event.clientY - box.top
+        shotMenuPrevFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
         setShotMenu({
           x: Math.max(8, Math.min(rawX, Math.max(8, box.width - menuWidth))),
           y: Math.max(8, Math.min(rawY, Math.max(8, box.height - menuHeight))),
@@ -1463,14 +1507,29 @@ export function WatchPlayer({
 
       {shotMenu ? (
         <div
+          ref={shotMenuRef}
           data-shot-menu
+          role="menu"
+          aria-label="画面菜单"
+          tabIndex={-1}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+            if (items.length === 0) return
+            const index = items.indexOf(document.activeElement as HTMLButtonElement)
+            event.preventDefault()
+            event.stopPropagation()
+            const next = index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+            items[next]?.focus()
+          }}
           className="absolute z-40 min-w-[164px] overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur"
           style={{ left: shotMenu.x, top: shotMenu.y, maxHeight: `calc(100% - ${shotMenu.y + 4}px)` }}
         >
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               togglePlay()
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1480,8 +1539,9 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setLoopOne(!loopOne)
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1491,8 +1551,9 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setMirror(!mirror)
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1503,8 +1564,9 @@ export function WatchPlayer({
           <div className="my-1 h-px bg-white/10" />
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               toggleWebFullscreen()
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1517,8 +1579,9 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               const full = cinema && osFullscreen
               setStageMode(!full, !full)
             }}
@@ -1532,17 +1595,19 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={captureShot}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             视频截图
             <span className="text-[11px] text-white/35" />
           </button>
-          <button type="button" onClick={captureHighlight} className="t flex w-full px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15">
+          <button type="button" role="menuitem" onClick={captureHighlight} className="t flex w-full px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15">
             收藏名场面
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={copyWatchLink}
             className="t flex w-full items-center px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
@@ -1550,6 +1615,7 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={copyCurrentTime}
             className="t flex w-full items-center px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
@@ -1558,8 +1624,9 @@ export function WatchPlayer({
           <div className="my-1 h-px bg-white/10" />
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setStatsOn(!statsOn)
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1569,8 +1636,9 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setHelpOpen(true)
             }}
             className="t flex w-full items-center justify-between gap-6 border-t border-white/10 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1786,7 +1854,7 @@ export function WatchPlayer({
             title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`} onClick={togglePlay} />
           {nextUp && <MediaButton icon="next" label={nextUp.page ? '下一 P' : '下一个视频'} title={nextUp.title}
             className="media-watch-next" onClick={onNext} />}
-          <VolumeControl compact />
+          <VolumeControl compact onEffectsOpenChange={setVolumeEffectsOpen} />
           <span data-watch-time className="num shrink-0 whitespace-nowrap text-[12px] text-white/90">
             {formatTime(shownTime)}
             <span className="text-white/70"> / {formatTime(duration)}</span>
@@ -1824,6 +1892,7 @@ export function WatchPlayer({
               <button
                 type="button"
                 onClick={(event) => toggleMenu('subtitles', event.currentTarget)}
+                aria-haspopup="dialog"
                 aria-expanded={menu === 'subtitles'}
                 aria-label="字幕"
                 title="字幕"
@@ -1834,7 +1903,12 @@ export function WatchPlayer({
                 CC
               </button>
               {menu === 'subtitles' ? (
-                <div className="absolute bottom-9 right-0 z-30 flex max-h-[260px] w-[168px] flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur">
+                <div
+                  role="dialog"
+                  aria-label="字幕"
+                  tabIndex={-1}
+                  className="absolute bottom-9 right-0 z-30 flex max-h-[260px] w-[168px] flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur"
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -1904,6 +1978,7 @@ export function WatchPlayer({
               <button
                 type="button"
                 onClick={(event) => toggleMenu('pages', event.currentTarget)}
+                aria-haspopup="dialog"
                 aria-expanded={menu === 'pages'}
                 aria-label="选集"
                 title="选集"
@@ -1913,7 +1988,12 @@ export function WatchPlayer({
                 <span className="num text-[11px] text-white/55">P{currentPage}</span>
               </button>
               {menu === 'pages' ? (
-                <div className="fixed inset-x-3 bottom-20 z-40 flex max-h-[60vh] w-auto flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur md:absolute md:inset-auto md:bottom-8 md:right-0 md:z-30 md:max-h-[320px] md:w-[280px]">
+                <div
+                  role="dialog"
+                  aria-label="选集"
+                  tabIndex={-1}
+                  className="fixed inset-x-3 bottom-20 z-40 flex max-h-[60vh] w-auto flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur md:absolute md:inset-auto md:bottom-8 md:right-0 md:z-30 md:max-h-[320px] md:w-[280px]"
+                >
                   <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-black/90 px-3 py-2 md:hidden">
                     <span className="text-[12px] text-white/60">选集</span>
                     <button
@@ -1964,13 +2044,19 @@ export function WatchPlayer({
                 type="button"
                 onClick={(event) => toggleMenu('quality', event.currentTarget)}
                 title="画质"
+                aria-haspopup="dialog"
                 aria-expanded={menu === 'quality'}
                 className="t press flex h-7 items-center rounded-[4px] px-2 text-[12px] hover:bg-white/15"
               >
                 {qualityAuto ? '自动' : (data.qualities.find((q) => q.id === activeId)?.label ?? '画质')}
               </button>
               {menu === 'quality' ? (
-                <div className="absolute bottom-8 right-0 z-30 flex max-h-[220px] w-[104px] flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur">
+                <div
+                  role="dialog"
+                  aria-label="画质"
+                  tabIndex={-1}
+                  className="absolute bottom-8 right-0 z-30 flex max-h-[220px] w-[104px] flex-col overflow-y-auto rounded-[6px] border border-white/15 bg-black/90 py-1 backdrop-blur"
+                >
                   <button
                     type="button"
                     aria-pressed={qualityAuto}
@@ -2011,6 +2097,7 @@ export function WatchPlayer({
             <button
               type="button"
               onClick={(event) => toggleMenu('sleep', event.currentTarget)}
+              aria-haspopup="dialog"
               aria-expanded={menu === 'sleep'}
               aria-label="睡眠定时"
               title="睡眠定时"
@@ -2024,7 +2111,12 @@ export function WatchPlayer({
               ) : null}
             </button>
             {menu === 'sleep' ? (
-              <div className="absolute bottom-8 right-0 z-30 w-[132px] rounded-[6px] border border-white/15 bg-black/90 py-1 text-white backdrop-blur">
+              <div
+                role="dialog"
+                aria-label="睡眠定时"
+                tabIndex={-1}
+                className="absolute bottom-8 right-0 z-30 w-[132px] rounded-[6px] border border-white/15 bg-black/90 py-1 text-white backdrop-blur"
+              >
                 <SleepTimerMenu dark onPick={finishMenuSelection} />
               </div>
             ) : null}
@@ -2034,6 +2126,7 @@ export function WatchPlayer({
             <button
               type="button"
               onClick={(event) => toggleMenu('speed', event.currentTarget)}
+              aria-haspopup="dialog"
               aria-expanded={menu === 'speed'}
               title="播放倍速"
               aria-label={`播放倍速 ${speed}x`}
@@ -2044,7 +2137,12 @@ export function WatchPlayer({
               {speed}x
             </button>
             {menu === 'speed' ? (
-              <div className="absolute bottom-8 right-0 z-30 flex w-[84px] flex-col rounded-[6px] border border-white/15 bg-black/90 py-1 text-white backdrop-blur">
+              <div
+                role="dialog"
+                aria-label="播放倍速"
+                tabIndex={-1}
+                className="absolute bottom-8 right-0 z-30 flex w-[84px] flex-col rounded-[6px] border border-white/15 bg-black/90 py-1 text-white backdrop-blur"
+              >
                 {PLAYBACK_SPEEDS.map((rate) => (
                   <button
                     key={rate}
@@ -2067,10 +2165,15 @@ export function WatchPlayer({
           </div>
 
           <div className="relative shrink-0" data-watch-menu>
-            <MediaButton icon="gear" label="播放设置" aria-expanded={menu === 'settings'}
+            <MediaButton icon="gear" label="播放设置" aria-haspopup="dialog" aria-expanded={menu === 'settings'}
               onClick={(event) => toggleMenu('settings', event.currentTarget)} />
             {menu === 'settings' && (
-              <div className="watch-settings absolute bottom-9 right-0 z-30 w-[156px] overflow-y-auto rounded-md border py-1 text-[13px]">
+              <div
+                role="dialog"
+                aria-label="播放设置"
+                tabIndex={-1}
+                className="watch-settings absolute bottom-9 right-0 z-30 w-[156px] overflow-y-auto rounded-md border py-1 text-[13px]"
+              >
                 <button type="button" onClick={() => { finishMenuSelection(); captureShot() }}>
                   <Icon name="camera" size={16} />截图
                 </button>

@@ -1,0 +1,83 @@
+.danmaku-settings-portal {
+  --dm-text: var(--text-1);
+  --dm-secondary: var(--text-2);
+  --dm-surface: var(--panel);
+  --dm-fill: var(--panel-raised);
+  --dm-line: var(--line);
+  --dm-hover: var(--hover);
+  --dm-toggle-track: var(--ga6);
+  --dm-toggle-thumb: var(--panel);
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  pointer-events: none;
+}
+
+.danmaku-settings-portal[data-cinema="true"] {
+  --dm-text: white;
+  --dm-secondary: rgb(255 255 255 / 80%);
+  --dm-surface: #202226;
+  --dm-fill: rgb(255 255 255 / 10%);
+  --dm-line: rgb(255 255 255 / 16%);
+  --dm-hover: rgb(255 255 255 / 26%);
+  --dm-toggle-track: #777e8a;
+  --dm-toggle-thumb: #fff;
+  --range-track: #fff;
+  --range-thumb: #fff;
+}
+
+.danmaku-settings-portal [role="dialog"] {
+  pointer-events: auto;
+  max-height: min(390px, calc(100dvh - 24px));
+  color: var(--dm-text);
+  background: var(--dm-surface);
+  border-color: var(--dm-line);
+  box-shadow: var(--shadow-popover);
+  overscroll-behavior: contain;
+}
+
+.danmaku-settings-panel {
+  display: grid;
+  gap: 7px;
+  padding: 0 12px 12px;
+}
+
+.danmaku-settings-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--dm-surface);
+  border-bottom: 1px solid var(--dm-line);
+  padding: 7px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.danmaku-settings-title button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+}
+
+.danmaku-setting-choice {
+  flex: 1;
+  padding-block: 6px;
+  border-radius: 4px;
+  background: var(--dm-fill);
+  color: var(--dm-secondary);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.danmaku-setting-choice:hover {
+  background: var(--dm-hover);
+}
+
+.danmaku-setting-choice[aria-pressed="true"] {
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+}

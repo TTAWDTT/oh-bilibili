@@ -19,6 +19,7 @@ import { COMMENT_PREFETCH_PX } from '../../shared/lib/prefetch'
 import { Avatar } from '../../shared/ui/Avatar'
 import { AuthorHoverCard, useAuthorHover } from '../../shared/ui/AuthorHoverCard'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { Icon } from '../../shared/ui/Icon'
 import { LevelBadge } from '../../shared/ui/LevelBadge'
 import { useAuthStore } from '../auth/authStore'
@@ -643,9 +644,12 @@ export function CommentsPanel({
     }
     const onEscape = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
+      const dialog = emojiRef.current?.querySelector<HTMLElement>('[role="dialog"]') ?? null
+      if (dialog && !isTopOverlay(dialog)) return
       event.preventDefault()
       event.stopPropagation()
       setEmojiOpen(false)
+      emojiRef.current?.querySelector<HTMLButtonElement>('button[aria-label="表情"]')?.focus({ preventScroll: true })
     }
     document.addEventListener('pointerdown', onOutside, true)
     document.addEventListener('keydown', onEscape, true)
@@ -928,6 +932,7 @@ export function CommentsPanel({
           <button
             type="button"
             aria-label="表情"
+            aria-haspopup="dialog"
             aria-expanded={emojiOpen}
             onClick={() => setEmojiOpen((open) => !open)}
             className={`t press flex h-8 w-8 items-center justify-center rounded-[6px] ${
@@ -953,7 +958,11 @@ export function CommentsPanel({
             )}
           </button>
           {emojiOpen ? (
-            <div className="absolute bottom-10 -right-10 z-30 w-[min(304px,calc(100vw-32px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]">
+            <div
+              role="dialog"
+              aria-label="表情"
+              className="absolute bottom-10 -right-10 z-30 w-[min(304px,calc(100vw-32px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]"
+            >
               {emotes === null ? (
                 <BiliLoader compact label="正在读表情…" />
               ) : emotes.length === 0 ? (

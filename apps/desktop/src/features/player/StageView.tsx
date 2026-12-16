@@ -6,6 +6,8 @@ import { readPlayhead } from '../../shared/lib/playhead'
 import { useSwipe } from '../../shared/lib/useSwipe'
 import type { Track } from '../../shared/lib/contract'
 import type { LyricDoc } from '../../shared/lib/contract'
+import { isMacOS, isTauri } from '../../shared/lib/runtime'
+import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
 import { DanmakuComposer } from './DanmakuComposer'
@@ -23,6 +25,7 @@ import { VolumeControl } from './VolumeControl'
 import { AudioEffectsButton } from './AudioEffectsButton'
 import { SpeedButton } from './PlayerBar'
 import { SleepTimerButton } from './sleepTimer'
+import './stage.css'
 
 /**
  * 整屏舞台。播放时点封面进入，退出后回到列表。
@@ -115,7 +118,10 @@ export function StageView() {
       stageRef.current?.querySelector<HTMLButtonElement>('button[aria-label="退出舞台"]')?.focus()
     })
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) requestClose()
+      if (e.key === 'Escape' && !e.defaultPrevented && isTopOverlay(stageRef.current)) {
+        e.preventDefault()
+        requestClose()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {
@@ -162,7 +168,7 @@ export function StageView() {
         ...panel.querySelectorAll<HTMLElement>(
           'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ),
-      ].filter((element) => element.getClientRects().length > 0)
+      ].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
       const first = focusable[0]
       const last = focusable.at(-1)
       if (!first || !last) return
@@ -189,7 +195,8 @@ export function StageView() {
     <div
       ref={stageRef}
       {...swipe}
-      role="region"
+      role="dialog"
+      aria-modal="true"
       aria-label="听歌舞台"
       onKeyDown={(event) => {
         if (event.key !== 'Tab' || !stageRef.current) return
@@ -197,7 +204,7 @@ export function StageView() {
           ...stageRef.current.querySelectorAll<HTMLElement>(
             'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
           ),
-        ].filter((element) => element.getClientRects().length > 0)
+        ].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
         const first = focusable[0]
         const last = focusable.at(-1)
         if (!first || !last) return
@@ -223,7 +230,7 @@ export function StageView() {
         />
       ) : null}
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,color-mix(in_srgb,var(--color-ink)_62%,transparent),color-mix(in_srgb,var(--panel)_82%,transparent)_58%,color-mix(in_srgb,var(--panel)_94%,transparent))]" />
-      <div className="absolute left-24 right-4 top-2 z-20 flex h-8 items-center gap-3">
+      <div className={`absolute right-4 top-2 z-20 flex h-8 items-center gap-3 ${isMacOS && isTauri ? 'left-24' : 'left-4'}`}>
         <button
           type="button"
           onClick={requestClose}
@@ -365,7 +372,7 @@ export function StageView() {
             <AudioEffectsButton />
             <SleepTimerButton />
           </span>
-          <span className="ml-1 sm:ml-3">
+          <span className="stage-volume ml-1 sm:ml-3">
             <VolumeControl compact />
           </span>
         </div>

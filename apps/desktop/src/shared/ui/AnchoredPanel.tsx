@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { isTopOverlay } from './dialogStack'
 
 export type Anchor = { left: number; top: number; anchorTop: number; trigger?: HTMLElement }
 
@@ -25,6 +26,8 @@ export function AnchoredPanel({
   children: ReactNode
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [top, setTop] = useState<number | null>(null)
   const hadAnchor = useRef(false)
   const focusBeforeOpen = useRef<HTMLElement | null>(null)
@@ -37,17 +40,16 @@ export function AnchoredPanel({
 
   useEffect(() => {
     if (!anchor) return
-    const close = (): void => onClose()
+    const panel = panelRef.current
+    const restoreTarget = anchor.trigger ?? focusBeforeOpen.current
+    let closedByPointerOutside = false
+    const close = (): void => onCloseRef.current()
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')]
-        .filter((dialog) => dialog.getClientRects().length)
-      if (dialogs.at(-1) !== panelRef.current) return
+      if (!isTopOverlay(panelRef.current)) return
       event.preventDefault()
       event.stopPropagation()
-      const target = anchor.trigger ?? focusBeforeOpen.current
       close()
-      if (target?.isConnected) target.focus({ preventScroll: true })
     }
     const onScroll = (event: Event): void => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
@@ -56,6 +58,7 @@ export function AnchoredPanel({
     const onOutside = (event: PointerEvent): void => {
       const target = event.target
       if (!(target instanceof Node) || panelRef.current?.contains(target) || anchor.trigger?.contains(target)) return
+      closedByPointerOutside = true
       close()
     }
     if (anchor.trigger) document.addEventListener('pointerdown', onOutside)
@@ -67,8 +70,13 @@ export function AnchoredPanel({
       document.removeEventListener('keydown', onKey)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', close)
+      const active = document.activeElement
+      const lostFocus = !active || active === document.body || (panel !== null && panel.contains(active))
+      if (!closedByPointerOutside && lostFocus && restoreTarget?.isConnected) {
+        restoreTarget.focus({ preventScroll: true })
+      }
     }
-  }, [anchor, onClose])
+  }, [anchor])
 
   useLayoutEffect(() => {
     if (!anchor) return

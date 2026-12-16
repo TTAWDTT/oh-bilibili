@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import * as ipc from '../../shared/lib/ipc'
 import { toastDone } from '../../app/notice'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { Icon } from '../../shared/ui/Icon'
 import type { PageRef } from '../../shared/lib/contract'
+import { useDanmakuSettings } from './danmakuSettings'
 import { danmakuPartKey, useSentDanmaku } from './sentDanmaku'
 
 /**
@@ -30,23 +31,39 @@ export function DanmakuComposer({
     return () => window.clearInterval(timer)
   }, [])
   const [busy, setBusy] = useState(false)
+  const mountedRef = useRef(true)
+  const trackKeyRef = useRef(trackKey)
+  trackKeyRef.current = trackKey
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const sendColor = useDanmakuSettings((s) => s.sendColor)
   const append = useSentDanmaku((s) => s.append)
 
   const submit = async (): Promise<void> => {
     const value = text.trim()
     if (!trackKey || value.length === 0 || busy) return
+    const targetTrackKey = trackKey
+    const targetPage = page
+    const color = sendColor
     setBusy(true)
     try {
       const sentAt = Math.max(0, Math.round(readPlayhead()))
-      await ipc.danmakuSend(trackKey, value, sentAt, 1, 0xffffff, page?.cid)
-      append(danmakuPartKey(trackKey, page?.no), { at: sentAt, text: value, color: 'var(--text-1)' })
-      setText('')
-      toastDone('弹幕已发出', `${Math.floor(at / 1000)} 秒处`)
+      await ipc.danmakuSend(targetTrackKey, value, sentAt, 1, color, targetPage?.cid)
+      const echoColor = color === 0xffffff ? 'var(--text-1)' : `#${color.toString(16).padStart(6, '0')}`
+      append(danmakuPartKey(targetTrackKey, targetPage?.no), { at: sentAt, text: value, color: echoColor })
+      if (mountedRef.current && trackKeyRef.current === targetTrackKey) {
+        setText('')
+      }
+      toastDone('弹幕已发出', `${Math.floor(sentAt / 1000)} 秒处`)
       onSent?.()
     } catch (e) {
       reportActionError('发弹幕', e)
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 

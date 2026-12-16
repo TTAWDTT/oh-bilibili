@@ -27,6 +27,7 @@ import { SharePanel } from './SharePanel'
 import { SummaryCard } from './SummaryCard'
 import { watchUrl } from './watchUrl'
 import './watch-details.css'
+import './watch-reactions.css'
 
 const TRIPLE_START_MS = 180
 const TRIPLE_CHARGE_MS = 550
