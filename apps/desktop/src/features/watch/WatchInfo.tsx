@@ -593,7 +593,18 @@ export function WatchInfo({
         </button>
         <button
           type="button"
-          onClick={() => void usePlayerStore.getState().appendToQueue([track])}
+          onClick={() => {
+            const hydrated = {
+              ...track,
+              title: track.title || track.key,
+              artist: track.artist || data?.owner || '',
+              duration_ms: track.duration_ms ?? data?.duration_ms ?? null,
+              up_mid: track.up_mid ?? data?.owner_mid ?? null,
+              up_avatar: track.up_avatar ?? data?.owner_avatar ?? null,
+              pages: track.pages ?? (data?.pages?.length ? data.pages.length : null),
+            }
+            void usePlayerStore.getState().appendToQueue([hydrated])
+          }}
           className={`${action(false)} watch-personal`}
         >
           <Icon name="queue" size={20} />

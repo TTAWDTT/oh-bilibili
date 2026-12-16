@@ -15,12 +15,14 @@ type AddToPlaylistModalProps = {
 
 export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalProps) {
   const playlists = useLibraryStore((state) => state.playlists)
+  const revision = useLibraryStore((state) => state.revision)
   const error = useLibraryStore((state) => state.error)
   const load = useLibraryStore((state) => state.load)
   const add = useLibraryStore((state) => state.add)
   const create = useLibraryStore((state) => state.create)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  const [checking, setChecking] = useState(false)
   const [contained, setContained] = useState<ReadonlySet<number>>(new Set())
 
   useEffect(() => {
@@ -29,12 +31,19 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
       setBusy(false)
     } else {
       setContained(new Set())
+      setChecking(false)
     }
   }, [open])
 
   useEffect(() => {
-    if (!open || !track || !playlists?.length) return
+    if (!open || !track || !playlists?.length) {
+      setContained(new Set())
+      setChecking(false)
+      return
+    }
     let cancelled = false
+    setContained(new Set())
+    setChecking(true)
     void Promise.all(
       playlists.map(async (playlist) => {
         try {
@@ -47,17 +56,18 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
     ).then((ids) => {
       if (cancelled) return
       setContained(new Set(ids.filter((id): id is number => id !== null)))
+      setChecking(false)
     })
     return () => {
       cancelled = true
     }
-  }, [open, track?.key, playlists])
+  }, [open, track?.key, playlists, revision])
 
   if (!track) return null
 
   const choose = async (playlistId: number): Promise<void> => {
     const playlist = playlists?.find((item) => item.id === playlistId)
-    if (!playlist || busy) return
+    if (!playlist || busy || checking) return
     setBusy(true)
     const ok = await add(playlist, track.key)
     setBusy(false)
@@ -90,7 +100,7 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
               <button
                 key={playlist.id}
                 type="button"
-                disabled={busy || alreadyIn}
+                disabled={busy || checking || alreadyIn}
                 onClick={() => void choose(playlist.id)}
                 className="t group flex items-center gap-2 border-b border-hairline px-1 py-1 text-left text-[14px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-55"
               >

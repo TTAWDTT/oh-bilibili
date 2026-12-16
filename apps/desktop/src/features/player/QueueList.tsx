@@ -3,6 +3,7 @@ import { Icon } from '../../shared/ui/Icon'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { formatDuration } from '../../shared/lib/format'
+import { watchViewForTrack } from '../../shared/lib/watchTarget'
 import type { Track } from '../../shared/lib/contract'
 import { Cover } from '../../shared/ui/Cover'
 import { EmptyState } from '../../shared/ui/EmptyState'
@@ -218,6 +219,96 @@ export function QueueList() {
     }
   }, [])
   const focusSearch = useAppStore((state) => state.focusSearch)
+  const queueLen = queue?.items.length ?? 0
+  useEffect(() => {
+    if (queueLen === 0) {
+      setAddingTrack(null)
+      if (!saveBusy) setSaving(false)
+    }
+  }, [queueLen, saveBusy])
+
+  const openSaveModal = (): void => {
+    setSaveName(`队列歌单 ${new Date().toLocaleDateString('zh-CN')}`)
+    setSaving(true)
+  }
+
+  const saveAsPlaylist = async (): Promise<void> => {
+    const trimmed = saveName.trim()
+    const snapshotItems = queue?.items ? [...queue.items] : []
+    if (!trimmed || saveBusy || snapshotItems.length === 0) return
+    setSaveBusy(true)
+    try {
+      const created = await ipc.libraryCreate(trimmed)
+      let added = 0
+      let failed = 0
+      for (const item of snapshotItems) {
+        try {
+          await ipc.libraryAdd(created.id, item.key)
+          added += 1
+        } catch {
+          failed += 1
+        }
+      }
+      if (added === 0 && failed > 0) {
+        await ipc.libraryDelete(created.id).catch(() => {})
+        await useLibraryStore.getState().load()
+        toastFailure('存为歌单', { class: 'internal', message: '所有曲目均未能加入新歌单' })
+        return
+      }
+      await useLibraryStore.getState().load()
+      useLibraryStore.setState((state) => ({ revision: state.revision + 1 }))
+      setSaving(false)
+      if (failed > 0) {
+        toastWarn(`已存入《${created.name}》`, `${added} 首成功，${failed} 首未加入`)
+      } else {
+        toastDone(`已存为歌单《${created.name}》`, `${added} 首`)
+      }
+    } catch (cause) {
+      toastFailure('存为歌单', cause)
+    } finally {
+      setSaveBusy(false)
+    }
+  }
+
+  const modals = (
+    <>
+      <AddToPlaylistModal track={addingTrack} open={addingTrack !== null} onClose={() => setAddingTrack(null)} />
+      <Modal
+        open={saving}
+        title="存为歌单"
+        description={`将当前队列中的 ${queueLen} 首曲目保存为本地歌单。`}
+        onClose={() => {
+          if (!saveBusy) setSaving(false)
+        }}
+        width="max-w-sm"
+      >
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveAsPlaylist()
+          }}
+        >
+          <input
+            aria-label="歌单名"
+            autoFocus
+            required
+            maxLength={32}
+            value={saveName}
+            onChange={(event) => setSaveName(event.target.value)}
+            className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="submit"
+            disabled={saveBusy || !saveName.trim()}
+            className="t press rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
+          >
+            {saveBusy ? '保存中…' : '保存'}
+          </button>
+        </form>
+      </Modal>
+    </>
+  )
 
   if (!queue) return <BiliLoader compact label="正在取队列…" />
 
@@ -247,59 +338,27 @@ export function QueueList() {
           action={{ label: '去搜索', onClick: () => focusSearch() }}
           compact
         />
+        {modals}
       </div>
     )
   }
 
-  const rows = (track: Track, index: number) => (
-    <QueueRow
-      track={track}
-      index={index}
-      active={queue.index === index}
-      playing={playing}
-      afterKey={queue.items[index + 1]?.key ?? null}
-      onPlay={() => void playQueueIndex(index)}
-      onWatch={/^BV[0-9A-Za-z]+$/.test(track.key) ? () => navigate({ kind: 'watch', track }) : undefined}
-      onAddPlaylist={() => setAddingTrack(track)}
-      onMove={(from, to) => void moveInQueue(from, to)}
-      onRemove={(viaKeyboard) => void removeAndFocus(track.key, index, viaKeyboard)}
-    />
-  )
-
-  const openSaveModal = (): void => {
-    setSaveName(`队列歌单 ${new Date().toLocaleDateString('zh-CN')}`)
-    setSaving(true)
-  }
-
-  const saveAsPlaylist = async (): Promise<void> => {
-    const trimmed = saveName.trim()
-    if (!trimmed || saveBusy || queue.items.length === 0) return
-    setSaveBusy(true)
-    try {
-      const created = await useLibraryStore.getState().create(trimmed)
-      if (!created) return
-      let added = 0
-      let failed = 0
-      for (const item of queue.items) {
-        try {
-          await ipc.libraryAdd(created.id, item.key)
-          added += 1
-        } catch {
-          failed += 1
-        }
-      }
-      useLibraryStore.getState().refresh()
-      setSaving(false)
-      if (failed > 0) {
-        toastWarn(`已存入《${created.name}》`, `${added} 首成功，${failed} 首未加入`)
-      } else {
-        toastDone(`已存为歌单《${created.name}》`, `${added} 首`)
-      }
-    } catch (cause) {
-      toastFailure('存为歌单', cause)
-    } finally {
-      setSaveBusy(false)
-    }
+  const rows = (track: Track, index: number) => {
+    const watchView = watchViewForTrack(track)
+    return (
+      <QueueRow
+        track={track}
+        index={index}
+        active={queue.index === index}
+        playing={playing}
+        afterKey={queue.items[index + 1]?.key ?? null}
+        onPlay={() => void playQueueIndex(index)}
+        onWatch={watchView ? () => navigate(watchView) : undefined}
+        onAddPlaylist={() => setAddingTrack(track)}
+        onMove={(from, to) => void moveInQueue(from, to)}
+        onRemove={(viaKeyboard) => void removeAndFocus(track.key, index, viaKeyboard)}
+      />
+    )
   }
 
   return (
@@ -343,39 +402,7 @@ export function QueueList() {
           ))}
         </div>
       )}
-      <AddToPlaylistModal track={addingTrack} open={addingTrack !== null} onClose={() => setAddingTrack(null)} />
-      <Modal
-        open={saving}
-        title="存为歌单"
-        description={`将当前队列中的 ${queue.items.length} 首曲目保存为本地歌单。`}
-        onClose={() => setSaving(false)}
-        width="max-w-sm"
-      >
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void saveAsPlaylist()
-          }}
-        >
-          <input
-            aria-label="歌单名"
-            autoFocus
-            required
-            maxLength={32}
-            value={saveName}
-            onChange={(event) => setSaveName(event.target.value)}
-            className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
-          />
-          <button
-            type="submit"
-            disabled={saveBusy || !saveName.trim()}
-            className="t press rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
-          >
-            保存
-          </button>
-        </form>
-      </Modal>
+      {modals}
     </div>
   )
 }

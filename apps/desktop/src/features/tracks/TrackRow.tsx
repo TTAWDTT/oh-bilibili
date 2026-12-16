@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { formatDuration } from '../../shared/lib/format'
+import { watchViewForTrack } from '../../shared/lib/watchTarget'
 import { Cover } from '../../shared/ui/Cover'
 import { Equalizer } from '../../shared/ui/Equalizer'
 import { Icon } from '../../shared/ui/Icon'
@@ -47,9 +48,14 @@ export function TrackRow({
   const [edge, setEdge] = useState<'before' | 'after' | null>(null)
   const reorderable = Boolean(onMove)
 
+  const openWatch = (): void => {
+    const view = watchViewForTrack(track)
+    navigate(view ?? { kind: 'watch', track }, undefined, `row:${track.key}`)
+  }
+
   const menuItems = [
     { label: '播放', run: onPlay },
-    { label: '观看视频', run: () => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`) },
+    { label: '观看视频', run: openWatch },
     { label: '加入歌单', run: () => setAdding(true) },
     { label: '加入播放队列', run: () => void usePlayerStore.getState().appendToQueue([track]) },
     ...(onMove && prevKey !== null ? [{ label: '上移', run: () => onMove(track.key, prevKey) }] : []),
@@ -153,7 +159,7 @@ export function TrackRow({
           type="button"
           aria-label={`看视频 ${track.title}`}
           title="看视频"
-          onClick={() => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`)}
+          onClick={openWatch}
           data-focus-id={`row:${track.key}`}
           className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:text-[var(--text-1)]"
         >

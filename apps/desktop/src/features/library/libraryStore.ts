@@ -18,6 +18,8 @@ type LibraryStore = {
   reorderTrack: (playlistId: number, key: string, beforeKey: string | null) => Promise<Track[] | null>
 }
 
+let refreshTimer: number | null = null
+
 export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   playlists: null,
   error: null,
@@ -30,8 +32,12 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
     }
   },
   refresh: () => {
-    set((state) => ({ revision: state.revision + 1 }))
-    void get().load()
+    if (refreshTimer !== null) return
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = null
+      set((state) => ({ revision: state.revision + 1 }))
+      void get().load()
+    }, 60)
   },
   create: async (name) => {
     const trimmed = name.trim()

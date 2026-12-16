@@ -264,6 +264,14 @@ export async function checkPageFlows(page, web, wait, check) {
   })()`))
 
   // Wave 12 回归 1：歌单筛选、加入播放队列、加入歌单显示「已收录」
+  const waitAsync = async (asyncExpr, timeoutMs = 8000) => {
+    const end = Date.now() + timeoutMs
+    while (Date.now() < end) {
+      if (await page.evaluate(`(async () => Boolean(${asyncExpr}))()`)) return true
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    }
+    return false
+  }
   await page.evaluate(`(async () => {
     const [{ state }, { CATALOG }, { useAppStore }, { useLibraryStore }] = await Promise.all([
       import('/src/shared/lib/mockEngine.ts'),
@@ -298,9 +306,12 @@ export async function checkPageFlows(page, web, wait, check) {
     await usePlayerStore.getState().clearQueue()
   })()`)
   await page.evaluate(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === '加入队列').click()`)
-  check('歌单「加入队列」将曲目追加至播放队列', await wait(`import('/src/features/player/playerStore.ts').then(({ usePlayerStore }) => (usePlayerStore.getState().queue?.items.length ?? 0) === 2)`))
+  check(
+    '歌单「加入队列」将曲目追加至播放队列',
+    await waitAsync(`(await import('/src/features/player/playerStore.ts')).usePlayerStore.getState().queue?.items.length === 2`),
+  )
 
-  // Wave 12 回归 2：队列「存为歌单」创建新本地歌单
+  // Wave 12 回归 2：队列「存为歌单」创建新本地歌单并写入全部曲目
   await page.evaluate(`(async () => {
     const { useAppStore } = await import('/src/app/appStore.ts')
     const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
@@ -317,16 +328,30 @@ export async function checkPageFlows(page, web, wait, check) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     document.querySelector('[role="dialog"][aria-label="存为歌单"] button[type="submit"]').click()
   })()`)
-  check('队列支持存为新歌单并出现在曲库列表', await wait(`!document.querySelector('[role="dialog"][aria-label="存为歌单"]') && import('/src/features/library/libraryStore.ts').then(({ useLibraryStore }) => (useLibraryStore.getState().playlists ?? []).some(p => p.name === '队列保存测试'))`))
+  check(
+    '队列支持存为新歌单并完整写入全部曲目',
+    await waitAsync(`!document.querySelector('[role="dialog"][aria-label="存为歌单"]') && (await (async () => {
+      const [{ useLibraryStore }, ipc] = await Promise.all([
+        import('/src/features/library/libraryStore.ts'),
+        import('/src/shared/lib/ipc.ts'),
+      ])
+      const saved = (useLibraryStore.getState().playlists ?? []).find(p => p.name === '队列保存测试')
+      if (!saved) return false
+      const tracks = await ipc.libraryTracks(saved.id)
+      return tracks.length === 2
+    })())`),
+  )
 
-  // Wave 12 回归 3：下载页状态筛选与播放全部
+  // Wave 12 回归 3：下载页状态筛选、全部重试与播放全部
   await page.evaluate(`(async () => {
-    const [{ useAppStore }, { useDownloadsStore }, { state }, { CATALOG }] = await Promise.all([
+    const [{ useAppStore }, { useDownloadsStore }, { usePlayerStore }, { state }, { CATALOG }] = await Promise.all([
       import('/src/app/appStore.ts'),
       import('/src/features/downloads/downloadsStore.ts'),
+      import('/src/features/player/playerStore.ts'),
       import('/src/shared/lib/mockEngine.ts'),
       import('/src/shared/lib/mockCatalog.ts'),
     ])
+    await usePlayerStore.getState().clearQueue()
     state.downloads.push({
       key: CATALOG[2].key,
       title: CATALOG[2].title,
@@ -341,9 +366,22 @@ export async function checkPageFlows(page, web, wait, check) {
   })()`)
   await wait(`!!document.querySelector('[role="group"][aria-label="下载状态筛选"]')`)
   await page.evaluate(`[...document.querySelectorAll('[role="group"][aria-label="下载状态筛选"] button')].find(b => b.textContent.includes('异常')).click()`)
-  check('下载状态筛选可只看异常条目并显示全部重试入口', await wait(`document.querySelectorAll('main button[title="重试"]').length >= 1 && [...document.querySelectorAll('main button')].some(b => b.textContent.includes('全部重试'))`))
+  check(
+    '下载状态筛选可隐藏已完成项、只看异常条目并显示全部重试入口',
+    await wait(`document.querySelectorAll('main button[title="播放本地音频"]').length === 0 && document.querySelectorAll('main button[title="重试"]').length >= 1 && [...document.querySelectorAll('main button')].some(b => b.textContent.includes('全部重试'))`),
+  )
+  await page.evaluate(`[...document.querySelectorAll('main button')].find(b => b.textContent.includes('全部重试')).click()`)
+  check(
+    '下载页「全部重试」重新入队异常条目',
+    await wait(`document.querySelectorAll('main button[title="重试"]').length === 0`),
+  )
   await page.evaluate(`[...document.querySelectorAll('[role="group"][aria-label="下载状态筛选"] button')].find(b => b.textContent.includes('已完成')).click()`)
-  check('下载页「播放全部」可见并可启动本地播放', await wait(`[...document.querySelectorAll('main button')].some(b => b.textContent.includes('播放全部'))`))
+  await wait(`document.querySelectorAll('main button[title="播放本地音频"]').length >= 1 && [...document.querySelectorAll('main button')].some(b => b.textContent.includes('播放全部'))`)
+  await page.evaluate(`[...document.querySelectorAll('main button')].find(b => b.textContent.includes('播放全部')).click()`)
+  check(
+    '下载页「播放全部」可实际启动本地音频播放',
+    await waitAsync(`Boolean((await import('/src/features/player/playerStore.ts')).usePlayerStore.getState().snapshot?.track)`),
+  )
 
   // Wave 12 回归 4：播放历史筛选与行内「观看视频」直达观看页
   await page.evaluate(`import('/src/app/appStore.ts').then(({ useAppStore }) => useAppStore.getState().navigate({ kind: 'history' }))`)

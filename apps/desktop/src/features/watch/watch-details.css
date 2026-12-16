@@ -48,6 +48,7 @@
 
 .watch-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   border-bottom: 1px solid var(--line);
@@ -104,7 +105,7 @@
   }
 
   .watch-actions > button { grid-column: span 3; padding-inline: 0; }
-  .watch-actions > .watch-personal { grid-column: span 4; min-height: 32px; }
+  .watch-actions > .watch-personal { grid-column: span 3; min-height: 32px; }
   .watch-tools-start { margin-inline-start: 0; }
 }
 

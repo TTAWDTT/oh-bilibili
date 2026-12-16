@@ -18,6 +18,7 @@ import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { historyProgress, type HistoryProgress as SavedProgress } from '../tracks/historyProgress'
 import { knownPageCount } from '../tracks/pageSpineLabel'
 import { formatTime } from '../../shared/lib/format'
+import { watchViewForTrack } from '../../shared/lib/watchTarget'
 
 const HISTORY_PAGE = 60
 
@@ -194,6 +195,18 @@ export function HistoryView() {
     }
   }
 
+  const needle = filter.trim().toLocaleLowerCase()
+  const filtering = needle.length > 0
+  const filteredEntries = useMemo(() => {
+    if (entries === null) return null
+    if (!filtering) return entries
+    return entries.filter(
+      (entry) =>
+        entry.track.title.toLocaleLowerCase().includes(needle) ||
+        entry.track.artist.toLocaleLowerCase().includes(needle),
+    )
+  }, [entries, filtering, needle])
+
   // 按自然日分组：今天 / 昨天 / 更早。B 站的历史就是这么分的。
   /** 删掉一首歌的全部历史。 */
   const removeOne = async (key: string): Promise<boolean> => {
@@ -207,9 +220,11 @@ export function HistoryView() {
         refreshTimer.current = null
       }
       const list = entries ?? []
-      const index = list.findIndex((entry) => entry.track.key === key)
+      const visibleList = filtering ? (filteredEntries ?? []) : list
+      const index = visibleList.findIndex((entry) => entry.track.key === key)
+      const nextVisible = visibleList.filter((e) => e.track.key !== key)
       const next = list.filter((e) => e.track.key !== key)
-      focusRequest.current = { key: next[index]?.track.key ?? next[index - 1]?.track.key ?? null }
+      focusRequest.current = { key: nextVisible[index]?.track.key ?? nextVisible[index - 1]?.track.key ?? null }
       if (next.length === 0 && hasMore) {
         // 已加载的删光了，但数据源还有更早的记录：从最新一页重新读，
         // 不能把「还没有播放记录」提前亮出来。
@@ -263,18 +278,6 @@ export function HistoryView() {
       if (mountedRef.current) reportActionError('清空历史', e)
     }
   }
-
-  const needle = filter.trim().toLocaleLowerCase()
-  const filtering = needle.length > 0
-  const filteredEntries = useMemo(() => {
-    if (entries === null) return null
-    if (!filtering) return entries
-    return entries.filter(
-      (entry) =>
-        entry.track.title.toLocaleLowerCase().includes(needle) ||
-        entry.track.artist.toLocaleLowerCase().includes(needle),
-    )
-  }, [entries, filtering, needle])
 
   const groups = (() => {
     if (filteredEntries === null) return [] as { key: string; label: string; items: Entry[] }[]
@@ -405,7 +408,9 @@ export function HistoryView() {
 
       {filtering && groups.length === 0 ? (
         <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
-          没有匹配「{filter.trim()}」的历史记录。
+          {hasMore
+            ? `已加载的 ${entries.length} 条记录中没有匹配「${filter.trim()}」的历史记录。`
+            : `没有匹配「${filter.trim()}」的历史记录。`}
           <button
             type="button"
             onClick={() => setFilter('')}
@@ -468,14 +473,11 @@ export function HistoryView() {
                       }, 900)
                     })
                 }}
-                onWatch={/^BV[0-9A-Za-z]+$/.test(entry.track.key)
-                  ? (page, atMs) =>
-                      navigate({
-                        kind: 'watch',
-                        track: entry.track,
-                        ...(page > 1 ? { page } : {}),
-                        ...(atMs !== undefined ? { atMs } : {}),
-                      })
+                onWatch={watchViewForTrack(entry.track)
+                  ? (page, atMs) => {
+                      const target = watchViewForTrack(entry.track, { page, atMs })
+                      if (target) navigate(target)
+                    }
                   : undefined}
                 onDelete={() => removeOne(entry.track.key)}
               />
@@ -579,7 +581,7 @@ function HistoryRow({
           type="button"
           aria-label={`观看视频 ${title}`}
           title="观看视频"
-          onClick={() => onWatch(saved.page, finished ? undefined : saved.position)}
+          onClick={() => onWatch(saved.page, finished ? 0 : saved.position > 0 ? saved.position : undefined)}
           className="t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
         >
           <Icon name="biliTv" size={14} />

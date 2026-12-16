@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import type { DownloadState, DownloadView } from '../../shared/lib/contract'
 import { copyText } from '../../shared/lib/clipboard'
+import { watchTargetForKey } from '../../shared/lib/watchTarget'
 import { useAppStore } from '../../app/appStore'
 import { usePlayerStore } from '../player/playerStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -30,15 +31,6 @@ async function copyPath(path: string): Promise<void> {
   const copied = await copyText(path)
   if (copied) toastDone('路径已复制', path)
   else toastFailure('复制路径', { class: 'internal', message: '剪贴板不可用' })
-}
-
-function watchTargetForDownload(item: DownloadView): { bvid: string; page?: number; title: string } | null {
-  const match = /^(BV[0-9A-Za-z]+)(?:_p([1-9][0-9]*))?$/.exec(item.key)
-  if (!match) return null
-  const bvid = match[1]!
-  const page = match[2] ? Number(match[2]) : undefined
-  const title = item.title.replace(/\s*·\s*P\d+$/, '')
-  return page !== undefined ? { bvid, page, title } : { bvid, title }
 }
 
 type DownloadFilter = 'all' | 'done' | 'active' | 'failed'
@@ -102,9 +94,7 @@ export function DownloadsView() {
     if (retryingAll || failedItems.length === 0) return
     setRetryingAll(true)
     try {
-      for (const item of failedItems) {
-        await retry(item.key)
-      }
+      await useDownloadsStore.getState().retryMany(failedItems.map((item) => item.key))
     } finally {
       setRetryingAll(false)
     }
@@ -206,7 +196,7 @@ export function DownloadsView() {
                   className="t press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40"
                 >
                   <Icon name="refresh" size={13} />
-                  全部重试
+                  {retryingAll ? '重试中…' : '全部重试'}
                 </button>
               ) : null}
               <button
@@ -293,7 +283,7 @@ export function DownloadsView() {
             </div>
             {visible?.map((item) => {
               const meta = STATE[item.state]
-              const watchTarget = watchTargetForDownload(item)
+              const watchTarget = watchTargetForKey(item.key, item.title)
               const active = item.state === 'queued' || item.state === 'running'
               return (
                 <div key={item.key} className="group flex flex-col gap-2 border-b border-hairline px-3 py-3 sm:flex-row sm:items-center sm:px-4">
