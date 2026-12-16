@@ -180,7 +180,7 @@ mod tests {
     async fn 片尾准备下一分集并复用视频和音频首段() {
         const TOTAL: usize = 3 * 1024 * 1024;
         const VIDEO_PREFIX: usize = 2 * 1024 * 1024;
-        const IDLE_TIMEOUT: Duration = Duration::from_millis(180);
+        const IDLE_TIMEOUT: Duration = Duration::from_millis(450);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (record, requests) = std::sync::mpsc::channel();
@@ -219,7 +219,7 @@ mod tests {
                 let remaining = if path == "/high" && start == VIDEO_PREFIX {
                     for (index, chunk) in data[..16].chunks_exact(4).enumerate() {
                         if index > 0 {
-                            std::thread::sleep(Duration::from_millis(75));
+                            std::thread::sleep(Duration::from_millis(180));
                         }
                         stream.write_all(chunk).unwrap();
                     }

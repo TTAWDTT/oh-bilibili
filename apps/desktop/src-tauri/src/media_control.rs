@@ -89,6 +89,8 @@ fn cover_file_url(path: &std::path::Path) -> Option<String> {
     }
     #[cfg(windows)]
     {
+        // souvlaki 0.9 Windows SMTC 实现直接执行 `url.trim_start_matches("file://")` 并交给
+        // WinRT `StorageFile::GetFileFromPathAsync`；RFC 8089 的 `file:///C:/...` 百分号编码会触发 E_INVALIDARG。
         Some(format!("file://{}", path.to_str()?))
     }
 }

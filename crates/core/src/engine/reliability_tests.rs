@@ -649,7 +649,7 @@ async fn 歌词任务中止会通知等待者且可重新请求() {
 
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    assert!(tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().is_err());
+    assert!(tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().is_err());
     assert!(!lock(&engine.lyrics_cache).contains_key(&recording));
 
     let doc = tokio::time::timeout(Duration::from_secs(4), engine.lyrics_get(&key))

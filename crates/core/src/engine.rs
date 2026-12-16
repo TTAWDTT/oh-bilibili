@@ -172,6 +172,8 @@ impl Drop for LyricTask {
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
+    /// 下载目录，允许测试注入独立目录以隔离宿主机文件系统。
+    downloads_dir: PathBuf,
     source: Source,
     library: Library,
     database_backup: Option<PathBuf>,
@@ -251,7 +253,29 @@ impl Engine {
         Self::open_with_source(db_path, Source::new()?)
     }
 
+    /// 离线测试与隔离目录专用入口：使用不可达源且绑定指定下载目录，
+    /// 不发启动会话刷新网络请求，也不扫描宿主机的下载目录。
+    #[doc(hidden)]
+    pub fn open_offline(db_path: &Path, downloads_dir: PathBuf) -> Result<Arc<Engine>, WireError> {
+        let engine = Self::open_with_source_and_dir(
+            db_path,
+            Source::unreachable_fixture(),
+            downloads_dir,
+        )?;
+        engine.restore_queue();
+        engine.restore_downloads();
+        Ok(engine)
+    }
+
     fn open_with_source(db_path: &Path, source: Source) -> Result<Arc<Engine>, WireError> {
+        Self::open_with_source_and_dir(db_path, source, downloads_dir())
+    }
+
+    fn open_with_source_and_dir(
+        db_path: &Path,
+        source: Source,
+        downloads_dir: PathBuf,
+    ) -> Result<Arc<Engine>, WireError> {
         let (library, database_backup) = Library::open_recovering(db_path)?;
         let audio_profiles = SeriesAudio::load(&library)?;
         let initial_repeat = match library.get_setting("player_repeat")?.as_deref() {
@@ -269,6 +293,7 @@ impl Engine {
         let (events, _) = tokio::sync::broadcast::channel(256);
         Ok(Arc::new(Engine {
             cookie_file,
+            downloads_dir,
             source,
             library,
             database_backup,
@@ -320,10 +345,14 @@ impl Engine {
     /// 本地曲库也跟着打不开。失败就保持默认的未登录快照，等下一次业务请求
     /// 或用户手动刷新。
     fn start_session_refresh(self: &Arc<Self>) {
-        let engine = self.clone();
+        let weak = Arc::downgrade(self);
         std::thread::Builder::new()
             .name("bilimusic-session".into())
             .spawn(move || {
+                let Some(engine) = weak.upgrade() else { return };
+                if engine.stopped.load(Ordering::Acquire) {
+                    return;
+                }
                 let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 else {
                     return;
@@ -361,21 +390,21 @@ impl Engine {
 
     /// 把封面拉到本地，给系统媒体面板用。它只认文件路径，且不会带 B 站要求的 Referer。
     pub async fn cache_cover(&self, url: &str, dir: &Path) -> Option<PathBuf> {
+        const IMAGE_EXTS: [&str; 6] = [".jpg", ".png", ".webp", ".gif", ".avif", ".heic"];
         let local = url.trim_start_matches("file://");
         if !url.starts_with("http") {
             return Some(PathBuf::from(local));
         }
         let url = reqwest::Url::parse(url).ok()?;
-        let file_name = url
-            .path_segments()?
-            .next_back()
-            .filter(|name| !name.is_empty())?;
-        let path = dir.join(file_name);
-        let mut prefix = [0; 12];
-        if let Ok(mut file) = File::open(&path) {
-            use std::io::Read;
-            if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix).is_some() {
-                return Some(path);
+        let stem = format!("{:016x}", fnv1a_64(url.as_str().as_bytes()));
+        for ext in IMAGE_EXTS {
+            let candidate = dir.join(format!("{stem}{ext}"));
+            let mut prefix = [0; 12];
+            if let Ok(mut file) = File::open(&candidate) {
+                use std::io::Read;
+                if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix) == Some(ext) {
+                    return Some(candidate);
+                }
             }
         }
         let response = self
@@ -389,9 +418,8 @@ impl Engine {
             return None;
         }
         let bytes = response.bytes().await.ok()?;
-        if image_extension(&bytes).is_none() {
-            return None;
-        }
+        let ext = image_extension(&bytes)?;
+        let path = dir.join(format!("{stem}{ext}"));
         std::fs::create_dir_all(dir).ok()?;
         let mut temp = tempfile::Builder::new()
             .prefix(".cover-")
@@ -591,11 +619,19 @@ impl Engine {
             queue.jump(id);
         }
         if lock(&self.queue).current().is_some_and(|entry| entry.offline) {
-            let snapshot = self.start_local(key, true)?;
+            let resume_ms = self.offline_queue_resume_ms(key, resume);
+            let snapshot = self.start_local_inner(key, false, resume_ms)?;
+            *lock(&self.pending_resume) = None;
             self.persist_queue();
             return Ok(snapshot);
         }
         self.start_playback(&track, None, resume, false).await
+    }
+
+    fn offline_queue_resume_ms(&self, key: &TrackKey, resume: Option<HistoryResume>) -> Option<u64> {
+        resume
+            .map(|target| target.position_ms)
+            .or_else(|| self.pending_resume_for(key))
     }
 
     pub async fn play_queue_index(
@@ -731,6 +767,15 @@ impl Engine {
     }
 
     fn start_local(&self, key: &TrackKey, resume: bool) -> Result<PlayerSnapshot, WireError> {
+        self.start_local_inner(key, resume, None)
+    }
+
+    fn start_local_inner(
+        &self,
+        key: &TrackKey,
+        resume_from_history: bool,
+        explicit_resume: Option<u64>,
+    ) -> Result<PlayerSnapshot, WireError> {
         let download = lock(&self.downloads)
             .iter()
             .find(|d| d.key == key.as_opaque() && matches!(d.state.as_str(), "done" | "missing"))
@@ -746,32 +791,40 @@ impl Engine {
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         *lock(&self.page) = None;
-        let stopped_at = if resume { self.stopped_resume_for(key) } else { None };
+        let stopped_at = if resume_from_history {
+            self.stopped_resume_for(key)
+        } else {
+            None
+        };
+        let saved_resume = if stopped_at.is_some() {
+            None
+        } else {
+            match explicit_resume {
+                Some(at) => Some(at),
+                None if resume_from_history => self.library.history_position(key.as_opaque())?,
+                None => None,
+            }
+        };
+        let (initial_ms, skip_near_end) = if let Some(at) = stopped_at.filter(|&at| at > 0) {
+            (at, false)
+        } else if let Some(saved) = saved_resume.filter(|&saved| saved > 0) {
+            let known_duration = track.duration.map_or(0, |d| d.0);
+            if known_duration > 0 && saved >= known_duration.saturating_sub(1_000) {
+                (0, false)
+            } else {
+                (saved, true)
+            }
+        } else {
+            (0, false)
+        };
         let token = self.begin_load(&track, true);
-        if let Err(err) = self.load_media(Media::new(file), true) {
+        if let Err(err) = self.load_local_media(Media::new(file), initial_ms, skip_near_end) {
             let mut st = lock(&self.state);
             *st = std::mem::replace(&mut *st, PlayerState::Idle)
                 .fail(crate::state::Fault::Decode(err.message().to_string()));
             drop(st);
             self.emit_state();
             return Err(err);
-        }
-        if let Some(at) = stopped_at {
-            if at > 0 {
-                lock(&self.player).seek(at);
-            }
-        } else if resume {
-            if let Some(saved) = self.library.history_position(key.as_opaque())? {
-                let duration = lock(&self.player).duration_ms();
-                let at = if duration > 0 {
-                    (saved > 0 && saved < duration.saturating_sub(1_000)).then_some(saved)
-                } else {
-                    (saved > 0).then_some(saved)
-                };
-                if let Some(at) = at {
-                    lock(&self.player).seek(at);
-                }
-            }
         }
         *lock(&self.pending_prepared) = Some((
             token,
@@ -1582,6 +1635,21 @@ impl Engine {
             player.load(media)
         }
         .map_err(|e| WireError::internal(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_local_media(
+        &self,
+        media: Media,
+        position_ms: u64,
+        skip_near_end: bool,
+    ) -> Result<(), WireError> {
+        let profile = lock(&self.audio_profiles).current();
+        let player = lock(&self.player);
+        profile.apply(&player);
+        player
+            .load_local_at(media, position_ms, skip_near_end)
+            .map_err(|e| WireError::internal(e.to_string()))?;
         Ok(())
     }
 
@@ -2569,6 +2637,7 @@ impl Engine {
         self.persist_history_progress();
         self.persist_queue();
         self.persist_cookies(true);
+        lock(&self.player).stop();
         self.download_jobs.shutdown();
     }
 
@@ -3127,7 +3196,13 @@ impl Engine {
     pub async fn lyrics_get(self: &Arc<Self>, key: &TrackKey) -> Result<LyricDoc, WireError> {
         let track = self.track_of(key)?;
         if self.is_local_track(key) {
-            return Ok(lyrics::from_local(&track).unwrap_or_else(LyricDoc::empty));
+            let download_path = self.download_path(key.as_opaque());
+            return Ok(lyrics::from_local_in(
+                &track,
+                download_path.as_deref().map(Path::new),
+                &self.downloads_dir,
+            )
+            .unwrap_or_else(LyricDoc::empty));
         }
         let page = self.active_page(key);
         let recording = (key.clone(), page.as_ref().map(|page| page.cid));
@@ -3155,6 +3230,7 @@ impl Engine {
         let task = LyricTask { engine: Arc::clone(self), recording, result: None };
         tokio::spawn(async move {
             let mut task = task;
+            let page_no = page.as_ref().map(|page| page.no);
             if let Some(page) = page {
                 if page.duration_ms > 0 {
                     track.duration = Some(Millis(page.duration_ms));
@@ -3163,12 +3239,26 @@ impl Engine {
                     track.title = page.title;
                 }
             }
-            task.result = Some(task.engine.find_lyrics(&task.recording, &track).await);
+            task.result = Some(task.engine.find_lyrics(&task.recording, &track, page_no).await);
         })
     }
 
-    async fn find_lyrics(&self, recording: &Recording, track: &Track) -> (LyricDoc, bool) {
-        match lyrics::from_local(track) {
+    async fn find_lyrics(
+        &self,
+        recording: &Recording,
+        track: &Track,
+        page_no: Option<u32>,
+    ) -> (LyricDoc, bool) {
+        let download_key = match page_no {
+            Some(no) if no > 1 => format!("{}_p{no}", recording.0.as_opaque()),
+            _ => recording.0.as_opaque().to_string(),
+        };
+        let download_path = self.download_path(&download_key);
+        match lyrics::from_local_in(
+            track,
+            download_path.as_deref().map(Path::new),
+            &self.downloads_dir,
+        ) {
             Some(doc) => (doc, true),
             None => {
                 #[cfg(not(test))]
@@ -3453,7 +3543,7 @@ impl Engine {
     ) -> Result<usize, WireError> {
         let helper = crate::download::find_helper()
             .ok_or_else(|| WireError::internal("找不到 yt-dlp，请检查应用安装或 PATH"))?;
-        self.season_follow_download_remaining_in(id, helper, downloads_dir())
+        self.season_follow_download_remaining_in(id, helper, self.downloads_dir.clone())
             .await
     }
 
@@ -3463,6 +3553,9 @@ impl Engine {
         helper: PathBuf,
         dir: PathBuf,
     ) -> Result<usize, WireError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Ok(0);
+        }
         if !lock(&self.season_downloads).insert(id) {
             return Ok(0);
         }
@@ -3497,6 +3590,9 @@ impl Engine {
             let _guard = guard;
             let mut events = engine.subscribe();
             for track in tracks {
+                if engine.stopped.load(Ordering::Acquire) {
+                    break;
+                }
                 let expected = track.key.as_opaque().to_string();
                 let view = match engine.enqueue_download_in(
                     &track.key,
@@ -3517,6 +3613,9 @@ impl Engine {
                     continue;
                 }
                 loop {
+                    if engine.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
                     match tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
                         Ok(Ok(AppEvent::Download { view }))
                             if view.key == expected
@@ -3851,6 +3950,15 @@ mod sync_state_tests {
 
 /// 后台补全回来时，只有队列代数还是发起补全时的那一代才替换。
 ///
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\xff\xd8\xff") { return Some(".jpg"); }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some(".png"); }
@@ -3951,7 +4059,9 @@ mod media_cover_tests {
                 .cache_cover(&cover_origin(status, body), &covers)
                 .await
                 .is_none());
-            assert!(!covers.join("test.png").exists());
+            assert!(
+                std::fs::read_dir(&covers).map_or(true, |mut entries| entries.next().is_none())
+            );
         }
     }
 
@@ -3972,7 +4082,9 @@ mod media_cover_tests {
             .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
             .unwrap();
 
-        let expected = covers.join("test.png");
+        let url = cover_origin("200 OK", PNG);
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        let expected = covers.join(format!("{:016x}.png", super::fnv1a_64(parsed.as_str().as_bytes())));
         #[cfg(unix)]
         let outside = {
             let outside = dir.path().join("old-response");
@@ -3981,7 +4093,7 @@ mod media_cover_tests {
             outside
         };
         let path = engine
-            .cache_cover(&cover_origin("200 OK", PNG), &covers)
+            .cache_cover(&url, &covers)
             .await
             .unwrap();
         assert_eq!(path, expected);
@@ -4344,5 +4456,60 @@ mod offline_boot_tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
         }
+    }
+
+    #[tokio::test]
+    async fn 封面缓存按完整地址哈希区分同名文件并命中本地缓存() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let cache_dir = dir.path().join("covers");
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+
+        let png_a: &[u8] = b"\x89PNG\r\n\x1a\nAAAA0001";
+        let png_b: &[u8] = b"\x89PNG\r\n\x1a\nBBBB0002";
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut req = [0u8; 1024];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let head = String::from_utf8_lossy(&req[..n]);
+                counter.fetch_add(1, Ordering::SeqCst);
+                let body = if head.contains("/a/cover.jpg") {
+                    png_a
+                } else {
+                    png_b
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+
+        let url_a = format!("http://{addr}/a/cover.jpg");
+        let url_b = format!("http://{addr}/b/cover.jpg");
+        let path_a = engine.cache_cover(&url_a, &cache_dir).await.unwrap();
+        let path_b = engine.cache_cover(&url_b, &cache_dir).await.unwrap();
+        assert_ne!(path_a, path_b, "同名不同路径的封面必须落到不同缓存文件");
+        assert_eq!(path_a.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(path_b.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(std::fs::read(&path_a).unwrap(), png_a);
+        assert_eq!(std::fs::read(&path_b).unwrap(), png_b);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let cached_a = engine.cache_cover(&url_a, &cache_dir).await.unwrap();
+        assert_eq!(cached_a, path_a);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "二次读取必须命中本地缓存");
     }
 }

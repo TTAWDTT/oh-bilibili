@@ -236,10 +236,22 @@ function eightPartTrack(track: Track): Track {
 
 /** 和真机 screenshot_stem 同一套清洗，预览里不算 Windows 设备名。 */
 function documentStem(name: string): string {
-  return name
+  const cleaned = name
     .replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-')
     .replace(/^[.\s]+|[.\s]+$/g, '')
-    .slice(0, 80) || '截图'
+  if (cleaned.length <= 80) return cleaned || '截图'
+  const bracket = cleaned.match(/^(.*)( \[[^\s\]]{1,32}\])$/)
+  const stamp = bracket
+    ? null
+    : cleaned.match(/^(.*)(-\d{1,3}-\d{1,2}-\d{2})$/) ?? cleaned.match(/^(.*)(-\d{1,2}-\d{2})$/)
+  const match = bracket ?? stamp
+  if (match) {
+    const [, prefix = '', suffix = ''] = match
+    if (suffix.length >= 80) return suffix.slice(0, 80) || '截图'
+    const head = prefix.slice(0, 80 - suffix.length).replace(/[.\s]+$/g, '')
+    return `${head}${suffix}` || '截图'
+  }
+  return cleaned.slice(0, 80) || '截图'
 }
 
 const localSearchCloud = new Map<number, SearchGroup[]>()

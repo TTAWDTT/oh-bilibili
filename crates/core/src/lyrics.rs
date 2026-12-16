@@ -102,7 +102,8 @@ fn parse_stamp(tag: &str) -> Option<u64> {
 
 #[derive(Deserialize)]
 struct LrclibHit {
-    duration: f64,
+    #[serde(default)]
+    duration: Option<f64>,
     #[serde(default)]
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
@@ -137,7 +138,7 @@ pub fn clean_title(raw: &str) -> String {
     ] {
         cleaned = cleaned.replace(noise, " ");
     }
-    cleaned = cleaned.replace(['-', '｜', '|', '/', '·', '・', '—', '~'], " ");
+    cleaned = cleaned.replace(['-', '｜', '|', '/', '\\', ':', '·', '・', '—', '~'], " ");
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -171,20 +172,40 @@ pub fn lyric_queries(raw: &str) -> Vec<String> {
     out
 }
 
-/// 本地 lrc：和下载目录同名放一份 `.lrc` 就能用。
-pub fn from_local(track: &Track) -> Option<LyricDoc> {
-    let dir = crate::engine::downloads_dir();
+fn read_lrc_file(path: &std::path::Path) -> Option<LyricDoc> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let doc = parse_lrc(&raw);
+    (!doc.lines.is_empty()).then_some(doc)
+}
+
+/// 本地 lrc：优先查找下载音频同路径的 `.lrc` 伴随文件，再回退到下载目录下的 `{clean_title}.lrc`。
+pub fn from_local_in(
+    track: &Track,
+    download_path: Option<&std::path::Path>,
+    dir: &std::path::Path,
+) -> Option<LyricDoc> {
+    if let Some(audio_path) = download_path {
+        let sidecar = audio_path.with_extension("lrc");
+        if sidecar != audio_path {
+            if let Some(doc) = read_lrc_file(&sidecar) {
+                return Some(doc);
+            }
+        }
+    }
     let base = clean_title(&track.title);
     if base.is_empty() {
         return None;
     }
     let path = dir.join(format!("{base}.lrc"));
-    let raw = std::fs::read_to_string(path).ok()?;
-    let doc = parse_lrc(&raw);
-    if doc.lines.is_empty() {
+    if path.parent() != Some(dir) {
         return None;
     }
-    Some(doc)
+    read_lrc_file(&path)
+}
+
+/// 本地 lrc：和下载目录同名放一份 `.lrc` 就能用。
+pub fn from_local(track: &Track) -> Option<LyricDoc> {
+    from_local_in(track, None, &crate::engine::downloads_dir())
 }
 
 pub(crate) const LRCLIB_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -254,9 +275,13 @@ async fn query_lrclib(
 
 fn recording_lyrics(mut hits: Vec<LrclibHit>, duration: Option<Millis>) -> Option<LyricDoc> {
     if let Some(duration) = duration {
-        let offset = |hit: &LrclibHit| (hit.duration - duration.as_secs()).abs();
-        hits.retain(|hit| offset(hit) <= 2.0);
-        hits.sort_by(|first, second| offset(first).total_cmp(&offset(second)));
+        let target = duration.as_secs();
+        hits.retain(|hit| hit.duration.is_some_and(|d| (d - target).abs() <= 2.0));
+        hits.sort_by(|first, second| {
+            let a = first.duration.map_or(f64::INFINITY, |d| (d - target).abs());
+            let b = second.duration.map_or(f64::INFINITY, |d| (d - target).abs());
+            a.total_cmp(&b)
+        });
     }
     let mut plain = None;
     for doc in hits.into_iter().filter_map(hit_to_doc) {
@@ -330,6 +355,58 @@ mod tests {
         let band = recording_lyrics(hits(), Some(Millis(271_000))).unwrap();
         assert_eq!(band.lines[0].text, "band");
         assert!(band.synced);
+    }
+
+    #[test]
+    fn lrclib_tolerates_null_duration_rows() {
+        let hits: Vec<LrclibHit> = serde_json::from_value(serde_json::json!([
+            { "duration": null, "syncedLyrics": "[00:01.00]unknown" },
+            { "duration": 270.3, "syncedLyrics": "[00:02.00]matched" }
+        ]))
+        .unwrap();
+        let matched = recording_lyrics(hits, Some(Millis(270_000))).unwrap();
+        assert_eq!(matched.lines[0].text, "matched");
+
+        let hits_without_target: Vec<LrclibHit> = serde_json::from_value(serde_json::json!([
+            { "duration": null, "syncedLyrics": "[00:01.00]unknown" }
+        ]))
+        .unwrap();
+        let fallback = recording_lyrics(hits_without_target, None).unwrap();
+        assert_eq!(fallback.lines[0].text, "unknown");
+    }
+
+    #[test]
+    fn clean_title_strips_backslashes_and_colons_and_local_finds_sidecar() {
+        assert_eq!(clean_title("C:\\dir:周杰伦:晴天"), "C dir 周杰伦 晴天");
+
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("我的改名 [BV1xx].m4a");
+        let sidecar = dir.path().join("我的改名 [BV1xx].lrc");
+        let fallback = dir.path().join("周杰伦 晴天.lrc");
+        std::fs::write(&audio, b"m4a").unwrap();
+        std::fs::write(&sidecar, "[00:01.00]伴随歌词\n").unwrap();
+        std::fs::write(&fallback, "[00:02.00]标题歌词\n").unwrap();
+
+        let track = Track {
+            key: bilimusic_model::TrackKey::from_provider("BV1xx"),
+            title: "【4K】周杰伦:晴天".into(),
+            artist: "周杰伦".into(),
+            duration: None,
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        let from_sidecar = from_local_in(&track, Some(&audio), dir.path()).unwrap();
+        assert_eq!(from_sidecar.lines[0].text, "伴随歌词");
+
+        let from_title = from_local_in(&track, None, dir.path()).unwrap();
+        assert_eq!(from_title.lines[0].text, "标题歌词");
     }
 
     #[test]
