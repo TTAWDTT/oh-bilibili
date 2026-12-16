@@ -34,12 +34,13 @@ impl TimeStretch {
         let end = first + input.len() / channels;
         let nominal = self.start + (self.emitted as f64 * self.speed).round() as usize;
         if self.speed == 1.0 {
-            let frames = self.hop.min(end.saturating_sub(nominal));
-            if frames == 0 || nominal < first {
+            let pos = nominal.max(first);
+            let frames = self.hop.min(end.saturating_sub(pos));
+            if frames == 0 {
                 return None;
             }
-            self.emitted += frames;
-            let from = (nominal - first) * channels;
+            self.emitted = (pos - self.start) + frames;
+            let from = (pos - first) * channels;
             return Some(&input[from..from + frames * channels]);
         }
 
@@ -174,5 +175,10 @@ mod tests {
         let mut drained = TimeStretch::new(0, 0.5, 48_000);
         let buf = vec![0.25f32; 4096];
         while drained.next(&buf, 2000, 2, true).is_some() {}
+
+        // 1.0 倍速下若 nominal 落后于 first，也应前移输出而非永久卡死。
+        let mut normal = TimeStretch::new(0, 1.0, 48_000);
+        let chunk = normal.next(&buf, 2000, 2, false);
+        assert!(chunk.is_some_and(|s| !s.is_empty()));
     }
 }

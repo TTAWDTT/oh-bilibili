@@ -1363,10 +1363,19 @@ impl Playback {
         }
         let mut rate_changed = false;
         if chunk.sample_rate > 0 && chunk.sample_rate != self.sample_rate {
+            let buffered_frames = if self.channels > 0 {
+                self.first_frame + self.samples.len() / self.channels
+            } else {
+                self.first_frame
+            };
+            let decoded_ns = self.origin_ns.saturating_add(
+                ((buffered_frames as u128 * 1_000_000_000) / u128::from(self.sample_rate.max(1)))
+                    .min(u128::from(u64::MAX)) as u64,
+            );
             self.sample_rate = chunk.sample_rate;
             self.samples.clear();
             self.first_frame = 0;
-            self.origin_ns = position_ns;
+            self.origin_ns = decoded_ns;
             self.stretch = TimeStretch::new(0, speed.ratio(), self.sample_rate);
             rate_changed = true;
         }

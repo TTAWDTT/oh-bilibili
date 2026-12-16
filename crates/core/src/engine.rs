@@ -2444,16 +2444,27 @@ impl Engine {
             drop(st);
             self.emit_state();
         } else if repeat_one && local.is_none() {
+            let before_token = lock(&self.state).token();
             let current = lock(&self.queue).current().map(|e| e.track.key.clone());
             match current {
                 Some(key) => {
                     if let Err(error) = self.play_key(&key).await {
-                        self.emit(AppEvent::Notice {
-                            error,
-                            op: "重播当前曲目".into(),
-                        });
-                        let mut st = lock(&self.state);
-                        *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+                        let still_same = {
+                            let mut st = lock(&self.state);
+                            if st.token() == before_token {
+                                *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if still_same {
+                            self.emit(AppEvent::Notice {
+                                error,
+                                op: "重播当前曲目".into(),
+                            });
+                            self.emit_state();
+                        }
                     }
                 }
                 None => {
@@ -2464,13 +2475,26 @@ impl Engine {
                     self.emit(AppEvent::Stopped);
                 }
             }
-        } else if let Err(error) = self.next().await {
-            self.emit(AppEvent::Notice {
-                error,
-                op: "播放下一首".into(),
-            });
-            let mut st = lock(&self.state);
-            *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+        } else {
+            let before_token = lock(&self.state).token();
+            if let Err(error) = self.next().await {
+                let still_same = {
+                    let mut st = lock(&self.state);
+                    if st.token() == before_token {
+                        *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if still_same {
+                    self.emit(AppEvent::Notice {
+                        error,
+                        op: "播放下一首".into(),
+                    });
+                    self.emit_state();
+                }
+            }
         }
     }
 

@@ -164,6 +164,9 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
             if name.eq_ignore_ascii_case("range") {
                 range = Some(value.trim().to_owned());
             } else if name.eq_ignore_ascii_case("origin") {
+                if origin.is_some() {
+                    return Ok(ReadRequest::BadRequest);
+                }
                 origin = Some(value.trim().to_owned());
             }
         }
@@ -701,6 +704,13 @@ pub(crate) mod tests {
             .await;
             assert!(evil_opt.starts_with("HTTP/1.1 403 Forbidden"), "{evil_opt}");
             assert!(!evil_opt.contains("access-control-allow-origin:"));
+
+            let dup_origin = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nOrigin: https://evil.example\r\nOrigin: tauri://localhost\r\n\r\n"
+            ))
+            .await;
+            assert!(dup_origin.starts_with("HTTP/1.1 400 Bad Request"), "{dup_origin}");
+            assert!(!dup_origin.contains("access-control-allow-origin:"));
 
             teardown_server(server, engine, dir).await;
         });

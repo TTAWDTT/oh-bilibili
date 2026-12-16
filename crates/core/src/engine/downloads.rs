@@ -100,34 +100,40 @@ impl Engine {
         key: &str,
         delete_file: bool,
     ) -> Result<Vec<DownloadView>, WireError> {
-        let (path, cancelled) = {
-            let mut list = lock(&self.downloads);
-            let cancelled = self.download_jobs.cancel_key_detached(key);
-            let path = if delete_file {
-                list.iter()
-                    .find(|d| d.key == key)
-                    .and_then(|d| d.path.clone())
-            } else {
-                None
+        let mut unlinked_path: Option<String> = None;
+        loop {
+            let late_cancelled = {
+                let mut list = lock(&self.downloads);
+                if delete_file {
+                    let current_path = list
+                        .iter()
+                        .find(|d| d.key == key)
+                        .and_then(|d| d.path.clone());
+                    if current_path.is_some() && current_path != unlinked_path {
+                        let cancelled = self.download_jobs.cancel_key_detached(key);
+                        drop(list);
+                        drop(cancelled);
+                        if let Some(ref p) = current_path {
+                            match std::fs::remove_file(p) {
+                                Ok(()) => {}
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(e) => {
+                                    return Err(WireError::internal(format!("删不掉文件：{e}")));
+                                }
+                            }
+                        }
+                        unlinked_path = current_path;
+                        continue;
+                    }
+                }
+                self.library.delete_download(key)?;
+                list.retain(|d| d.key != key);
+                self.download_jobs.cancel_key_detached(key)
             };
-            self.library.delete_download(key)?;
-            list.retain(|d| d.key != key);
-            (path, cancelled)
-        };
-        drop(cancelled);
-        let mut unlink_err = None;
-        if let Some(p) = path {
-            match std::fs::remove_file(&p) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => unlink_err = Some(WireError::internal(format!("删不掉文件：{e}"))),
-            }
+            drop(late_cancelled);
+            self.emit(AppEvent::DownloadsChanged);
+            return Ok(self.downloads());
         }
-        self.emit(AppEvent::DownloadsChanged);
-        if let Some(err) = unlink_err {
-            return Err(err);
-        }
-        Ok(self.downloads())
     }
 
     pub fn download_path(&self, key: &str) -> Option<String> {

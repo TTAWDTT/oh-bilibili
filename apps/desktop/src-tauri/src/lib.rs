@@ -1844,6 +1844,7 @@ pub fn run() {
                     let event = match rx.recv().await {
                         Ok(event) => event,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            rx = rx.resubscribe();
                             let snapshot = power_engine.snapshot();
                             power.update(&snapshot);
                             let _ = handle.emit(
