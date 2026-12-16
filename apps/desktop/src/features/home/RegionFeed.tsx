@@ -34,6 +34,7 @@ export function RegionFeed({ tab, activeKey, playing }: {
   useEffect(() => {
     if (!requested) return
     let active = true
+    setError(null)
     void ipc.discoveryRegionFeed(rid, requested).then((tracks) => {
       if (!active) return
       const previous = regionMemory.get(key)

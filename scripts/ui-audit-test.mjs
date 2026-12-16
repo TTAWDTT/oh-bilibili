@@ -6,6 +6,7 @@ const templateViolation = `
 export function Demo({ failed }: { failed: boolean }) {
   return (
     <button
+      type="button"
       className={\`t mt-1.5 h-7 rounded px-3 text-white \${
         failed ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'
       }\`}
@@ -38,6 +39,7 @@ const arrayWithVariantColon = `
 export function Pill({ active }: { active: boolean }) {
   return (
     <button
+      type="button"
       className={[
         't press disabled:opacity-40 text-white',
         active ? 'bg-[var(--accent)]' : 'bg-black/50',
@@ -68,10 +70,10 @@ export function RankBadge({ rank }: { rank: number }) {
 assert.deepEqual(auditSource(validTernary, 'features/demo/RankBadge.tsx'), [], '互斥三元分支不应误报')
 
 // 5. 常规深底白字 + hover 主题色配 --accent-on-fill 不得误报；但 hover 主题色配 hover:text-white 必须检出
-const validHover = `<button className="bg-black/75 text-white hover:bg-[var(--accent-fill)] hover:text-[var(--accent-on-fill)]" />`
+const validHover = `<button type="button" className="bg-black/75 text-white hover:bg-[var(--accent-fill)] hover:text-[var(--accent-on-fill)]" />`
 assert.deepEqual(auditSource(validHover, 'features/demo/ValidHover.tsx'), [], 'hover 变体不应与非 hover text-white 交叉误报')
 
-const badHover = `<button className="text-[var(--text-2)] hover:bg-[var(--accent-fill)] hover:text-white" />`
+const badHover = `<button type="button" className="text-[var(--text-2)] hover:bg-[var(--accent-fill)] hover:text-white" />`
 assert.ok(
   auditSource(badHover, 'features/demo/BadHover.tsx').some((f) => f.rule === '悬停主题色实心背景 + 悬停固定白字'),
   'hover 主题色背景 + hover:text-white 应被检出',
@@ -80,8 +82,62 @@ assert.ok(
 // 6. ui-audit-ok 注释可显式放过
 const markedOk = `
 /* ui-audit-ok: 特殊深底演示 */
-<button className="bg-[var(--accent)] text-white" />
+<button type="button" className="bg-[var(--accent)] text-white" />
 `
 assert.deepEqual(auditSource(markedOk, 'features/demo/Marked.tsx'), [], 'ui-audit-ok 注释应放过该块')
+
+// 7. + 号字符串拼接的 className 也能被拆分审计
+const plusConcat = `
+export function PlusDemo({ on }: { on: boolean }) {
+  return <button type="button" className={'text-white ' + (on ? 'bg-[var(--accent)]' : 'bg-black/50')} />
+}
+`
+assert.ok(
+  auditSource(plusConcat, 'features/demo/PlusDemo.tsx').some((f) => f.rule === '主题色实心背景 + 固定白字'),
+  '+ 号拼接的无条件 text-white + 条件主题色背景应被检出',
+)
+
+// 8. 缺少显式 type 属性的 <button> 必须被拦截（包含多行与箭头函数 onClick）
+const untypedButton = `
+export function BadButton() {
+  return <button onClick={() => console.log('x')}>点我</button>
+}
+`
+assert.ok(
+  auditSource(untypedButton, 'features/demo/BadButton.tsx').some((f) => f.rule === '<button> 缺少显式 type 属性'),
+  '缺少 type 的 <button> 应被检出',
+)
+const typedButton = `
+export function GoodButton() {
+  return <button onClick={() => console.log('x')} type="button">点我</button>
+}
+`
+assert.deepEqual(auditSource(typedButton, 'features/demo/GoodButton.tsx'), [], '带 type 的 <button> 不应误报')
+
+// 9. 三元分支内部的 + 拼接不应被错误提成无条件基类（运算符优先级回归）
+const ternaryPlusValid = `
+export function TernaryPlus({ on }: { on: boolean }) {
+  return <div className={on ? "bg-[var(--accent)]" : "bg-black/50 " + "text-white"} />
+}
+`
+assert.deepEqual(auditSource(ternaryPlusValid, 'features/demo/TernaryPlus.tsx'), [], '三元分支内 + 拼接不应误报')
+
+// 10. data-type、属性值里的 type=、以及 JSX 文本单引号后的 <button> 必须被准确检出
+const buttonEdgeCases = `
+export function ButtonEdge({ setUrl }: { setUrl: (u: string) => void }) {
+  return (
+    <div>
+      <p>Don't click</p>
+      <button data-type="primary">坏按钮1</button>
+      <button onClick={() => setUrl("?type=1")}>坏按钮2</button>
+    </div>
+  )
+}
+`
+assert.equal(
+  auditSource(buttonEdgeCases, 'features/demo/ButtonEdge.tsx').filter((f) => f.rule === '<button> 缺少显式 type 属性').length,
+  2,
+  'data-type、属性值里的 type= 和撇号后的裸 <button> 都必须检出',
+)
 
 console.log('ui-audit: all passed')

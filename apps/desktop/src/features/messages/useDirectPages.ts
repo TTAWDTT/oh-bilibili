@@ -16,7 +16,7 @@ export function useDirectPages<T extends { at: number }>(
   const [page, setPage] = useState<PageState<T>>({ items: [], next: null, loaded: false, latestSeq: null, latestAt: null })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WireError & { cursor: string | null } | null>(null)
-  const pending = useRef(false)
+  const pendingCursor = useRef<string | null | undefined>(undefined)
   const generation = useRef(0)
 
   const merge = useCallback((old: T[], incoming: T[], first: boolean) => {
@@ -28,9 +28,13 @@ export function useDirectPages<T extends { at: number }>(
   }, [keyOf, newestFirst, applyUpdates])
 
   const load = useCallback(async (cursor: string | null) => {
-    if (pending.current) return
-    pending.current = true
-    const ticket = generation.current
+    if (pendingCursor.current !== undefined) {
+      // 显式翻旧页（cursor !== null）可打断后台定时轮询（cursor === null），避免点击「更早的消息」被悄悄吞掉。
+      if (cursor === null || pendingCursor.current === cursor) return
+      generation.current += 1
+    }
+    pendingCursor.current = cursor
+    const ticket = ++generation.current
     setBusy(true)
     try {
       const result = await fetchPage(cursor)
@@ -47,27 +51,29 @@ export function useDirectPages<T extends { at: number }>(
           loaded: true,
         }
       })
-      setError(null)
+      setError((prev) => (prev && prev.cursor !== cursor && cursor === null ? prev : null))
     } catch (cause) {
       if (generation.current !== ticket) return
       const failure = toWireError(cause)
       setError({ ...failure, cursor })
     } finally {
       if (generation.current === ticket) {
-        pending.current = false
+        pendingCursor.current = undefined
         setBusy(false)
       }
     }
   }, [fetchPage, keyOf, merge, newestFirst])
 
   useEffect(() => {
+    setPage({ items: [], next: null, loaded: false, latestSeq: null, latestAt: null })
+    setError(null)
     void load(null)
     const refreshVisible = () => { if (!document.hidden) void load(null) }
     const timer = window.setInterval(refreshVisible, 30_000)
     document.addEventListener('visibilitychange', refreshVisible)
     return () => {
-      generation.current++
-      pending.current = false
+      generation.current += 1
+      pendingCursor.current = undefined
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refreshVisible)
     }

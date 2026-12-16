@@ -1,5 +1,5 @@
 import { Select } from '../../shared/ui/Select'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import type { Health } from '../../shared/lib/ipc'
@@ -64,18 +64,30 @@ function SwitchRow({
   )
 }
 
+let themeSeq = 0
+
 function AppearanceSettings() {
   const preference = useThemePreference((state) => state.preference)
   const [saving, setSaving] = useState(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   async function chooseTheme(mode: ThemePreference) {
+    const seq = ++themeSeq
     setSaving(true)
     try {
-      saveThemePreference(await ipc.themePreference(mode))
+      const next = await ipc.themePreference(mode)
+      if (themeSeq !== seq) return
+      saveThemePreference(next)
     } catch (cause) {
-      toastFailure('保存主题', cause)
+      if (mountedRef.current && themeSeq === seq) toastFailure('保存主题', cause)
     } finally {
-      setSaving(false)
+      if (mountedRef.current && themeSeq === seq) setSaving(false)
     }
   }
 
@@ -102,6 +114,7 @@ function AppearanceSettings() {
 export function SettingsView() {
   const { policy, setPolicy } = usePreloadSettings()
   const [awake, setAwake] = useState(false)
+  const awakeSeq = useRef(0)
   const [health, setHealth] = useState<Health | null>(null)
   const [healthFailed, setHealthFailed] = useState(false)
   const [healthNonce, setHealthNonce] = useState(0)
@@ -111,7 +124,14 @@ export function SettingsView() {
   const setDanmakuEnabled = useDanmakuSettings((state) => state.setEnabled)
 
   useEffect(() => {
-    if (isMacOS) void ipc.listenAwake(null).then(setAwake).catch((cause) => toastFailure('读取听视频设置', cause))
+    if (!isMacOS) return
+    const seq = ++awakeSeq.current
+    void ipc.listenAwake(null)
+      .then((value) => { if (awakeSeq.current === seq) setAwake(value) })
+      .catch((cause) => { if (awakeSeq.current === seq) toastFailure('读取听视频设置', cause) })
+    return () => {
+      awakeSeq.current += 1
+    }
   }, [])
 
   useEffect(() => {
@@ -149,7 +169,10 @@ export function SettingsView() {
               </label>
               {isMacOS && <div>
                 <SwitchRow label="听视频时保持 Mac 唤醒" on={awake} onChange={(value) => {
-                  void ipc.listenAwake(value).then(setAwake).catch((cause) => toastFailure('保存听视频设置', cause))
+                  const seq = ++awakeSeq.current
+                  void ipc.listenAwake(value)
+                    .then((saved) => { if (awakeSeq.current === seq) setAwake(saved) })
+                    .catch((cause) => { if (awakeSeq.current === seq) toastFailure('保存听视频设置', cause) })
                 }} />
                 <p className="pb-2 text-[12px] text-[var(--text-3)]">合盖听需接电源、外接显示器和键鼠。暂停后恢复正常休眠。</p>
               </div>}

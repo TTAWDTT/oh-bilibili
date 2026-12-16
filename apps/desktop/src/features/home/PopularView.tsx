@@ -21,6 +21,8 @@ const memory: { list: PopularList | null; top: number } = { list: null, top: 0 }
 
 export function PopularView() {
   const [list, setList] = useState(memory.list)
+  const listRef = useRef(list)
+  listRef.current = list
   const [error, setError] = useState<WireError | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const request = useRef(0)
@@ -29,10 +31,13 @@ export function PopularView() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const tracks = list?.tracks ?? null
+  const nextPage = list?.nextPage ?? 0
+  const noMore = list?.noMore ?? false
 
   const load = useCallback(async () => {
-    if (pending.current || list?.noMore) return
-    const page = list?.nextPage ?? 1
+    const current = listRef.current
+    if (pending.current || current?.noMore) return
+    const page = current?.nextPage ?? 1
     const id = ++request.current
     pending.current = true
     setLoadingMore(page > 1)
@@ -43,7 +48,8 @@ export function PopularView() {
       const notes = Object.fromEntries(
         next.items.filter((item) => item.note).map((item) => [item.track.key, item.note]),
       )
-      const previous = list?.tracks ?? []
+      const latest = listRef.current
+      const previous = latest?.tracks ?? []
       const seen = new Set(previous.map((track) => track.key))
       const fresh = next.items
         .map((item) => item.track)
@@ -54,12 +60,13 @@ export function PopularView() {
         })
       const merged: PopularList = {
         tracks: [...previous, ...fresh],
-        notes: { ...list?.notes, ...notes },
+        notes: { ...latest?.notes, ...notes },
         nextPage: page + 1,
         // 接口有时到末页返回空列表或全是已展示项，却还给 no_more: false。
         noMore: next.no_more || next.items.length === 0 || fresh.length === 0,
       }
       memory.list = merged
+      listRef.current = merged
       setList(merged)
     } catch (cause) {
       if (request.current === id) setError(toWireError(cause))
@@ -69,7 +76,7 @@ export function PopularView() {
         setLoadingMore(false)
       }
     }
-  }, [list])
+  }, [])
 
   useEffect(() => () => {
     request.current += 1
@@ -86,7 +93,7 @@ export function PopularView() {
 
   useEffect(() => {
     const el = sentinelRef.current
-    if (!el) return
+    if (!el || noMore) return
     const io = new IntersectionObserver(
       (entries) => {
         if (!error && entries.some((entry) => entry.isIntersecting)) void load()
@@ -95,7 +102,7 @@ export function PopularView() {
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [error, load])
+  }, [error, nextPage, noMore, load])
 
   return (
     <div

@@ -246,12 +246,15 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       })
     return () => {
       usersSeq.current += 1
+      setUsersLoading(false)
     }
   }, [userScope, usersNonce, loadFollowed, local])
 
   useEffect(() => {
-    if (local) return
-    if (!trimmed) return
+    if (local || !trimmed) {
+      setLoadingMore(false)
+      return
+    }
     if (ownsResults && loadedPage.current === page) return
     const ticket = ++seq.current
     if (page === 1) {
@@ -264,6 +267,9 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       setMoreError(false)
       setEnded(false)
       scrollerRef.current?.scrollTo({ top: 0 })
+    } else {
+      setLoadingMore(true)
+      setMoreError(false)
     }
     void ipc
       .searchPage(

@@ -140,7 +140,7 @@ function DynamicLive({ item, onOpen }: { item: ipc.DynamicItem; onOpen: OpenDyna
       className="group/live t flex w-full gap-3 rounded-[6px] bg-[var(--ga1)] p-3 text-left transition-colors duration-150 hover:bg-[var(--ga2)]"
     >
       <span
-        className="relative w-[168px] shrink-0 overflow-hidden rounded-[4px]"
+        className="relative w-[116px] shrink-0 overflow-hidden rounded-[4px] sm:w-[168px]"
         style={{ aspectRatio: '16 / 10' }}
       >
         <Cover cover={item.cover} title={item.title} width={168} className="h-full w-full" />

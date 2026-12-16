@@ -20,11 +20,25 @@ const exited = new Promise((resolve) => {
   chrome.once('exit', resolve)
   chrome.once('error', resolve)
 })
-const abortAndExit = async (code) => {
-  if (chrome.exitCode === null && chrome.signalCode === null) {
-    chrome.kill('SIGTERM')
-    await exited
+const waitWithTimeout = async (promise, ms) => {
+  const ac = new AbortController()
+  try {
+    await Promise.race([promise, sleep(ms, undefined, { signal: ac.signal }).catch(() => {})])
+  } finally {
+    ac.abort()
   }
+}
+const terminateChrome = async () => {
+  if (chrome.exitCode !== null || chrome.signalCode !== null) return
+  try { chrome.kill('SIGTERM') } catch { /* ignore */ }
+  await waitWithTimeout(exited, 3000)
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    try { chrome.kill('SIGKILL') } catch { /* ignore */ }
+    await waitWithTimeout(exited, 2000)
+  }
+}
+const abortAndExit = async (code) => {
+  await terminateChrome()
   await rm(profile, { recursive: true, force: true }).catch(() => {})
   process.exit(code)
 }
@@ -238,9 +252,8 @@ try {
   process.off('SIGINT', onSigint)
   process.off('SIGTERM', onSigterm)
   socket?.close()
-  chrome.kill()
-  await exited
-  await rm(profile, { recursive: true, force: true })
+  await terminateChrome()
+  await rm(profile, { recursive: true, force: true }).catch(() => {})
 }
 
 async function waitFor(label, read) {

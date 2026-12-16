@@ -48,6 +48,13 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
   }, [sessions.load, sessions.updateItem, me])
   const [composers, setComposers] = useState<Record<number, Composer>>({})
   const sending = useRef(new Set<number>())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const shellRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches)
   const previousPeer = useRef<number | undefined>(undefined)
@@ -99,21 +106,28 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
       ...(text.trim() ? [{ label: '文字', submit: () => ipc.sendDirectText(peer.mid, text.trim()), clear: { text: '' } }] : []),
     ]
     const errors: string[] = []
-    for (const part of parts) {
-      try {
-        const message = await part.submit()
-        received(message)
-        const unread = sessions.items.find(item => item.mid === peer.mid)?.unread ?? 0
-        sessions.addLatest({ ...peer, preview: message.text, at: message.at, unread })
-        update(peer.mid, part.clear)
-      } catch (cause) {
-        const failure = toWireError(cause)
-        if (failure.class === 'needs_login') useAppStore.getState().setAuthOpen(true)
-        errors.push(part.label + '未发送：' + failure.message)
+    try {
+      for (const part of parts) {
+        try {
+          const message = await part.submit()
+          if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== me) return
+          received(message)
+          const unread = sessions.items.find(item => item.mid === peer.mid)?.unread ?? 0
+          sessions.addLatest({ ...peer, preview: message.text, at: message.at, unread })
+          update(peer.mid, part.clear)
+        } catch (cause) {
+          if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== me) return
+          const failure = toWireError(cause)
+          if (failure.class === 'needs_login') useAppStore.getState().setAuthOpen(true)
+          errors.push(part.label + '未发送：' + failure.message)
+        }
       }
+      if (mountedRef.current && useAuthStore.getState().auth?.user?.mid === me) {
+        update(peer.mid, { sending: false, error: errors.join('；') || null })
+      }
+    } finally {
+      sending.current.delete(peer.mid)
     }
-    update(peer.mid, { sending: false, error: errors.join('；') || null })
-    sending.current.delete(peer.mid)
   }
 
   return (

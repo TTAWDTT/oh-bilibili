@@ -157,4 +157,24 @@ const baseFixture = {
   assert.deepEqual(commentedMock.unmocked, ['health'], '真实 mock.ts 注释掉 health 必须被拦截')
 }
 
-console.log('✓ ipc-audit 单元测试通过（9/9）')
+// 10. ipc.ts 导出但前端未引用的包装函数必须被拦截（包括同名局部标识符不误算调用、泛型函数、函数类型 const 和 export 列表）
+{
+  const res = auditIpc({
+    ...baseFixture,
+    ipcSrc: `
+      ${baseFixture.ipcSrc}
+      export function genericWrap<T>(x: T) { return call('cmd_a', { x }) }
+      export const typedArrow: (x: string) => Promise<void> = x => call('cmd_b', { x })
+      function localHelper() { return call('cmd_c', {}) }
+      export { localHelper as aliasedWrap }
+    `,
+    consumerSources: [
+      'import * as ipc from "./ipc"; const b = 1; const kind = "genericWrap"; void ipc.a(); void ipc.c(); void b; void kind',
+      'import { typedArrow } from "../shared/lib/ipc"; void typedArrow("ok")',
+    ],
+  })
+  assert.equal(res.ok, false)
+  assert.deepEqual(res.unusedExports, ['aliasedWrap', 'b', 'genericWrap'])
+}
+
+console.log('✓ ipc-audit 单元测试通过（10/10）')

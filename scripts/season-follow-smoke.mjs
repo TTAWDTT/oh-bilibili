@@ -177,9 +177,13 @@ export async function checkSeasonFollow(page, web, wait, check) {
   `))
   await openFollows()
   await openFirstFollow()
+  await wait(element('[data-season-episode]'))
   await click(byText('#scroll-main', '取消追更'))
-  await wait(`!document.querySelector('[data-season-follow-card]')`)
+  await wait(`!document.querySelector('[data-season-episode]') && !document.querySelector('[data-season-follow-card]') && document.body.innerText.includes('还没有追更的合集')`)
   check('取消追更后列表移除合集', true)
-  await page.evaluate(`import('/src/features/seasons/seasonFollowStore.ts').then((store) => store.useSeasonFollowStore.getState().load(false))`)
-  check('取消后重新读取不会恢复演示追更', await page.evaluate(`!document.querySelector('[data-season-follow-card]')`))
+  await page.evaluate(`(async () => {
+    const { useSeasonFollowStore } = await import('/src/features/seasons/seasonFollowStore.ts')
+    await useSeasonFollowStore.getState().load(false)
+  })()`)
+  check('取消后重新读取不会恢复演示追更', await wait(`!document.querySelector('[data-season-follow-card]') && document.body.innerText.includes('还没有追更的合集')`))
 }

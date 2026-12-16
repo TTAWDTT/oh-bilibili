@@ -96,7 +96,7 @@ function CatalogContent({ view, mid, order }: Props & { order: number[] }) {
     </div>
     {child && <h3 className="mb-3 break-words text-[18px] font-semibold">{child.title}</h3>}
     {result === 'error' ? <div role="status" className="py-5 text-[14px] text-[var(--text-2)]">
-      {child?.title ?? title}暂时没取到。<button className={link} onClick={() => { setResult(null); retry(n => n + 1) }}>重试</button>
+      {child?.title ?? title}暂时没取到。<button type="button" className={link} onClick={() => { setResult(null); retry(n => n + 1) }}>重试</button>
     </div> : !result ? <BiliLoader label="正在取目录…" /> : result.status === 'private' ?
       <p className="py-5 text-[14px] text-[var(--text-3)]">UP 主没有公开{title}</p> : <>
       {result.items.length === 0 ? <p className="py-5 text-[14px] text-[var(--text-3)]">{child ? '这里还没有公开作品' : '这里还没有公开内容'}</p> : (

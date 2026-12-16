@@ -54,7 +54,7 @@ export async function checkFollowingInbox(page, web, wait, check) {
   await select('投稿时长', '')
   await select('投稿分区', '')
   await select('所属合集', '')
-  const seed = await page.evaluate(`(async()=>{const {CATALOG}=await import('/src/shared/lib/mockCatalog.ts');const ipc=await import('/src/shared/lib/ipc.ts');await ipc.playerPlayContext([CATALOG[4].key,CATALOG[5].key],1);await ipc.playerPause();await ipc.playerSeek(7000);return CATALOG[5].key})()`)
+  const seed = await page.evaluate(`(async()=>{const {CATALOG}=await import('/src/shared/lib/mockCatalog.ts');const ipc=await import('/src/shared/lib/ipc.ts');await ipc.playerPlayContext([CATALOG[4].key,CATALOG[5].key],1);await ipc.playerToggle();await ipc.playerSeek(7000);return CATALOG[5].key})()`)
   await selectAll()
   await click('加入听视频队列')
   await wait(button('多选'))

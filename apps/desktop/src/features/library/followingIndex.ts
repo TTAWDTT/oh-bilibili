@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Followed, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
+import { useAuthStore } from '../auth/authStore'
 
 type Snapshot = {
   items: Followed[]
@@ -15,6 +16,10 @@ type Snapshot = {
 
 /** 一个账号只建一次索引：离开目录再回来还从原处接着读，不重新扫全量。 */
 const cache = new Map<number, Snapshot>()
+
+useAuthStore.subscribe((next) => {
+  if (next.auth?.logged_in === false) cache.clear()
+})
 
 /**
  * 已经读到的关注名单快照。动态页只需要一份头像列表，不该为此再发一次
@@ -139,6 +144,9 @@ export function useFollowingIndex(accountMid: number | null, enabled: boolean): 
     if (!enabled) return
     const epoch = ++epochRef.current
     loadingRef.current = false
+    if (accountMid == null && useAuthStore.getState().auth?.logged_in === false) {
+      cache.clear()
+    }
     const cached = accountMid == null ? undefined : cache.get(accountMid)
     itemsRef.current = new Map((cached?.items ?? []).map((user) => [user.mid, user]))
     totalRef.current = cached?.total ?? 0
@@ -157,6 +165,7 @@ export function useFollowingIndex(accountMid: number | null, enabled: boolean): 
     void loadFrom(cached?.nextPage ?? 1, epoch)
     return () => {
       epochRef.current += 1
+      loadingRef.current = false
     }
   }, [accountMid, enabled, loadFrom])
 

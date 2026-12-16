@@ -12,30 +12,41 @@ type SeasonFollowStore = {
   setItems: (items: SeasonFollowSummary[]) => void
 }
 
-export const useSeasonFollowStore = create<SeasonFollowStore>()((set) => ({
-  items: null,
-  refreshing: false,
-  error: null,
-  load: async (refresh = false, clearError = false) => {
-    set({ refreshing: true })
-    try {
-      if (refresh) {
-        const outcome = await ipc.seasonFollowRefreshAll()
-        set({
-          items: outcome.items,
-          error: outcome.failed.length > 0 ? {
-            class: 'retryable',
-            message: `有 ${outcome.failed.length} 个合集刷新失败，先显示上次保存的目录`,
-          } : null,
-        })
-      } else {
-        set({ items: await ipc.seasonFollowList(), ...(clearError ? { error: null } : {}) })
+export const useSeasonFollowStore = create<SeasonFollowStore>()((set) => {
+  let loadSeq = 0
+  return {
+    items: null,
+    refreshing: false,
+    error: null,
+    load: async (refresh = false, clearError = false) => {
+      const seq = ++loadSeq
+      set({ refreshing: true })
+      try {
+        if (refresh) {
+          const outcome = await ipc.seasonFollowRefreshAll()
+          if (seq !== loadSeq) return
+          set({
+            items: outcome.items,
+            error: outcome.failed.length > 0 ? {
+              class: 'retryable',
+              message: `有 ${outcome.failed.length} 个合集刷新失败，先显示上次保存的目录`,
+            } : null,
+          })
+        } else {
+          const items = await ipc.seasonFollowList()
+          if (seq !== loadSeq) return
+          set({ items, ...(clearError ? { error: null } : {}) })
+        }
+      } catch (cause) {
+        if (seq !== loadSeq) return
+        set({ error: toWireError(cause) })
+      } finally {
+        if (seq === loadSeq) set({ refreshing: false })
       }
-    } catch (cause) {
-      set({ error: toWireError(cause) })
-    } finally {
-      set({ refreshing: false })
-    }
-  },
-  setItems: (items) => set({ items, error: null }),
-}))
+    },
+    setItems: (items) => {
+      loadSeq += 1
+      set({ items, error: null, refreshing: false })
+    },
+  }
+})

@@ -377,7 +377,7 @@ export function FollowingView() {
             }}
             placeholder="在我的关注中搜索"
             aria-label="在我的关注中搜索"
-            className="h-full min-w-0 flex-1 bg-transparent px-2 text-[13px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)]"
+            className="h-full min-w-0 flex-1 bg-transparent px-2 text-[13px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)] [&::-webkit-search-cancel-button]:appearance-none"
           />
           {query.length > 0 ? (
             <button

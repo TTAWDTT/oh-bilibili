@@ -312,6 +312,103 @@ function stripStringsAndComments(source) {
   return out
 }
 
+function splitTopLevel(input, delimiter) {
+  const parts = []
+  let buf = ''
+  let paren = 0
+  let bracket = 0
+  const braceStack = []
+  let quote = null
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]
+    if (quote) {
+      buf += ch
+      if (ch === '\\') { buf += input[i + 1] ?? ''; i += 1; continue }
+      if (quote === '`' && ch === '$' && input[i + 1] === '{') {
+        buf += '{'
+        quote = null
+        braceStack.push('tpl-expr')
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '/') {
+      const nl = input.indexOf('\n', i)
+      i = nl < 0 ? input.length : nl
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      const close = input.indexOf('*/', i + 2)
+      i = close < 0 ? input.length : close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; buf += ch; continue }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket -= 1
+    else if (ch === '{') braceStack.push('brace')
+    else if (ch === '}') {
+      const top = braceStack.pop()
+      if (top === 'tpl-expr') quote = '`'
+    } else if (ch === delimiter && paren === 0 && bracket === 0 && braceStack.length === 0) {
+      parts.push(buf)
+      buf = ''
+      continue
+    }
+    buf += ch
+  }
+  if (buf.trim()) parts.push(buf)
+  return parts
+}
+
+function hasTopLevelConditional(input) {
+  let paren = 0
+  let bracket = 0
+  const braceStack = []
+  let quote = null
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]
+    if (quote) {
+      if (ch === '\\') { i += 1; continue }
+      if (quote === '`' && ch === '$' && input[i + 1] === '{') {
+        quote = null
+        braceStack.push('tpl-expr')
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '/') {
+      const nl = input.indexOf('\n', i)
+      i = nl < 0 ? input.length : nl
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      const close = input.indexOf('*/', i + 2)
+      i = close < 0 ? input.length : close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket -= 1
+    else if (ch === '{') braceStack.push('brace')
+    else if (ch === '}') {
+      const top = braceStack.pop()
+      if (top === 'tpl-expr') quote = '`'
+    } else if (paren === 0 && bracket === 0 && braceStack.length === 0) {
+      if (ch === '?' || ch === ':') return true
+      if ((ch === '&' && input[i + 1] === '&') || (ch === '|' && input[i + 1] === '|')) return true
+    }
+  }
+  return false
+}
+
 export function parseClassSegments(expr) {
   const trimmed = expr.trim()
   const segments = []
@@ -328,60 +425,149 @@ export function parseClassSegments(expr) {
   } else if (callMatch) {
     body = callMatch[1]
   }
-  const parts = []
-  let buf = ''
-  let paren = 0
-  let bracket = 0
-  const braceStack = []
+  for (const commaPart of splitTopLevel(body, ',')) {
+    if (hasTopLevelConditional(commaPart)) {
+      collectLiterals(commaPart, false, segments)
+      continue
+    }
+    for (const part of splitTopLevel(commaPart, '+')) {
+      const codeOnly = stripStringsAndComments(part)
+      const conditional = /[?:]|&&|\|\|/.test(codeOnly)
+      collectLiterals(part, !conditional, segments)
+    }
+  }
+  return segments
+}
+
+/** 跳过 JSX 属性中的 `{...}` 表达式（支持嵌套大括号、字符串、注释和嵌套模板字面量）。 */
+function skipJsxExpr(source, start) {
+  let i = start + 1
+  const braceStack = ['jsx-expr']
   let quote = null
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i]
+  while (i < source.length && braceStack.length > 0) {
+    const ch = source[i]
     if (quote) {
-      buf += ch
-      if (ch === '\\') { buf += body[i + 1] ?? ''; i += 1; continue }
-      if (quote === '`' && ch === '$' && body[i + 1] === '{') {
-        buf += '{'
+      if (ch === '\\') { i += 2; continue }
+      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
         quote = null
         braceStack.push('tpl-expr')
-        i += 1
+        i += 2
         continue
       }
       if (ch === quote) quote = null
+      i += 1
       continue
     }
-    if (ch === '/' && body[i + 1] === '/') {
-      const nl = body.indexOf('\n', i)
-      i = nl < 0 ? body.length : nl
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i)
+      i = nl < 0 ? source.length : nl + 1
       continue
     }
-    if (ch === '/' && body[i + 1] === '*') {
-      const close = body.indexOf('*/', i + 2)
-      i = close < 0 ? body.length : close + 1
+    if (ch === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2)
+      i = close < 0 ? source.length : close + 2
       continue
     }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; buf += ch; continue }
-    if (ch === '(') paren += 1
-    else if (ch === ')') paren -= 1
-    else if (ch === '[') bracket += 1
-    else if (ch === ']') bracket -= 1
-    else if (ch === '{') braceStack.push('brace')
-    else if (ch === '}') {
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      i += 1
+      continue
+    }
+    if (ch === '{') { braceStack.push('brace'); i += 1; continue }
+    if (ch === '}') {
       const top = braceStack.pop()
       if (top === 'tpl-expr') quote = '`'
-    } else if (ch === ',' && paren === 0 && bracket === 0 && braceStack.length === 0) {
-      parts.push(buf)
-      buf = ''
+      i += 1
       continue
     }
-    buf += ch
+    i += 1
   }
-  if (buf.trim()) parts.push(buf)
-  for (const part of parts) {
-    const codeOnly = stripStringsAndComments(part)
-    const conditional = /[?:]|&&|\|\|/.test(codeOnly)
-    collectLiterals(part, !conditional, segments)
+  return i
+}
+
+/** 提取 TSX 中的原生 <button ...> 开始标签并准确解析顶层属性名以判断显式 type 属性。 */
+export function extractButtonOpenTags(source) {
+  const tags = []
+  let i = 0
+  while (i < source.length) {
+    const ch = source[i]
+    if (ch === '/' && source[i + 1] === '/') {
+      const prev = i > 0 ? source[i - 1] : '\n'
+      if (prev !== ':') {
+        const nl = source.indexOf('\n', i)
+        i = nl < 0 ? source.length : nl + 1
+        continue
+      }
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2)
+      i = close < 0 ? source.length : close + 2
+      continue
+    }
+    if (ch === '<' && source.startsWith('<button', i) && /[\s/>]/.test(source[i + 7] ?? '')) {
+      const start = i
+      let j = i + 7
+      let hasType = false
+      while (j < source.length) {
+        while (j < source.length && /\s/.test(source[j])) j += 1
+        if (j >= source.length) break
+        if (source[j] === '/' && source[j + 1] === '/') {
+          const nl = source.indexOf('\n', j)
+          j = nl < 0 ? source.length : nl + 1
+          continue
+        }
+        if (source[j] === '/' && source[j + 1] === '*') {
+          const close = source.indexOf('*/', j + 2)
+          j = close < 0 ? source.length : close + 2
+          continue
+        }
+        if (source[j] === '/' && source[j + 1] === '>') {
+          j += 2
+          tags.push({ start, end: j, raw: source.slice(start, j), hasType })
+          break
+        }
+        if (source[j] === '>') {
+          j += 1
+          tags.push({ start, end: j, raw: source.slice(start, j), hasType })
+          break
+        }
+        if (source[j] === '{') {
+          j = skipJsxExpr(source, j)
+          continue
+        }
+        const nameStart = j
+        while (j < source.length && /[A-Za-z0-9_:-]/.test(source[j])) j += 1
+        const attrName = source.slice(nameStart, j)
+        if (!attrName) {
+          j += 1
+          continue
+        }
+        while (j < source.length && /\s/.test(source[j])) j += 1
+        if (source[j] === '=') {
+          j += 1
+          while (j < source.length && /\s/.test(source[j])) j += 1
+          if (attrName === 'type') hasType = true
+          if (source[j] === '"' || source[j] === "'") {
+            const q = source[j]
+            j += 1
+            while (j < source.length) {
+              if (source[j] === '\\') { j += 2; continue }
+              if (source[j] === q) { j += 1; break }
+              j += 1
+            }
+          } else if (source[j] === '{') {
+            j = skipJsxExpr(source, j)
+          }
+        } else if (attrName === 'type') {
+          hasType = true
+        }
+      }
+      i = j
+      continue
+    }
+    i += 1
   }
-  return segments
+  return tags
 }
 
 export function auditSource(source, rel) {
@@ -430,6 +616,21 @@ export function auditSource(source, rel) {
           })
         }
       }
+    }
+  }
+  if (rel.endsWith('.tsx')) {
+    for (const tag of extractButtonOpenTags(source)) {
+      if (tag.hasType) continue
+      const line = lineNumberAt(source, tag.start)
+      const prevLine = line > 1 ? lines[line - 2] : ''
+      if (tag.raw.includes('ui-audit-ok') || prevLine.includes('ui-audit-ok')) continue
+      record({
+        file: rel,
+        line,
+        rule: '<button> 缺少显式 type 属性',
+        hint: '为原生 <button> 显式写上 type="button" 或 type="submit"，避免在表单内误触提交',
+        snippet: lines[line - 1].trim().slice(0, 96),
+      })
     }
   }
   return findings

@@ -82,6 +82,10 @@ function DynamicFeed({ account }: { account: number | null }) {
   const [error, setError] = useState<WireError | null>(null)
   const [errorAppend, setErrorAppend] = useState(false)
   const pending = useRef(false)
+  const mountedRef = useRef(true)
+  const feedSeq = useRef(0)
+  const followingSeq = useRef(0)
+  const followingStarted = useRef(false)
   const prefetchPages = useRef(0)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const allTop = useRef(dynamicReturn?.allTop ?? 0)
@@ -112,13 +116,15 @@ function DynamicFeed({ account }: { account: number | null }) {
   const pickedName = author === null ? null : (following?.find((u) => u.mid === author)?.name ?? null)
 
   const load = useCallback(async (next: string | null, append: boolean): Promise<void> => {
-    if (pending.current) return
+    if (pending.current && append) return
+    const ticket = ++feedSeq.current
     pending.current = true
     if (!append) prefetchPages.current = 0
     setLoading(true)
     setError(null)
     try {
       const page = await ipc.dynamicFeed(next)
+      if (!mountedRef.current || feedSeq.current !== ticket) return
       loadedPages.current = append ? loadedPages.current + 1 : 1
       setPageCount(loadedPages.current)
       setItems((prev) => {
@@ -131,16 +137,23 @@ function DynamicFeed({ account }: { account: number | null }) {
       setHasMore(page.has_more)
       setLoaded(true)
     } catch (cause) {
+      if (!mountedRef.current || feedSeq.current !== ticket) return
       setError(toWireError(cause))
       setErrorAppend(append)
     } finally {
-      pending.current = false
-      setLoading(false)
+      if (feedSeq.current === ticket) {
+        pending.current = false
+        if (mountedRef.current) setLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
-    void load(null, false)
+    mountedRef.current = true
+    if (!pending.current && loadedPages.current === 0) void load(null, false)
+    return () => {
+      mountedRef.current = false
+    }
   }, [load])
 
   /**
@@ -148,8 +161,9 @@ function DynamicFeed({ account }: { account: number | null }) {
    * 两者都会限流，所以顺序是先白拿缓存、后发请求。
    */
   const loadFollowing = useCallback((): void => {
-    const account = useAuthStore.getState().auth?.user?.mid ?? null
-    const ready = cachedFollowing(account)
+    const ticket = ++followingSeq.current
+    const currentAccount = useAuthStore.getState().auth?.user?.mid ?? null
+    const ready = cachedFollowing(currentAccount)
     if (ready) {
       setFollowing(ready)
       setFollowingFailed(false)
@@ -158,15 +172,22 @@ function DynamicFeed({ account }: { account: number | null }) {
     setFollowingFailed(false)
     void ipc
       .following(1)
-      .then(([users]) => setFollowing(users))
+      .then(([users]) => {
+        if (!mountedRef.current || followingSeq.current !== ticket) return
+        setFollowing(users)
+      })
       .catch(() => {
+        if (!mountedRef.current || followingSeq.current !== ticket) return
         setFollowing([])
         setFollowingFailed(true)
       })
   }, [])
 
   useEffect(() => {
-    loadFollowing()
+    if (!followingStarted.current) {
+      followingStarted.current = true
+      loadFollowing()
+    }
   }, [loadFollowing])
 
   // 一页只有 20 条，滑两屏就断粮。首屏之后连补 4 页，把可视区之外垫到 100 条。

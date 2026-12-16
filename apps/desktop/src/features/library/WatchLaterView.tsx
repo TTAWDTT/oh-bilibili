@@ -34,7 +34,7 @@ const BUCKETS: { id: Bucket; label: string }[] = [
 ]
 
 const toolbarControl = 't rounded border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--panel-alt)] disabled:opacity-40'
-type LaterMemory = { bucket: Bucket; group: string; sort: string; top: number }
+type LaterMemory = { bucket: Bucket; group: string; sort: string; query: string; top: number }
 const laterMemory = new Map<number | undefined, LaterMemory>()
 
 function bucketOf(track: Track): Exclude<Bucket, 'all'> {
@@ -56,7 +56,7 @@ export function WatchLaterView() {
 }
 
 function WatchLaterList({ account }: { account: number | undefined }) {
-  const [memory] = useState<LaterMemory>(() => laterMemory.get(account) ?? { bucket: 'all', group: '', sort: 'added', top: 0 })
+  const [memory] = useState<LaterMemory>(() => laterMemory.get(account) ?? { bucket: 'all', group: '', sort: 'added', query: '', top: 0 })
   const navigate = useAppStore((s) => s.navigate)
   const activeKey = usePlayerStore((s) => s.snapshot?.track?.key ?? null)
   const [tracks, setTracks] = useState<ipc.WatchLaterEntry[] | null>(null)
@@ -77,6 +77,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   const [error, setError] = useState<WireError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [bucket, setBucket] = useState<Bucket>(memory.bucket)
+  const [query, setQuery] = useState(memory.query)
   const retry = () => setAttempt((n) => n + 1)
   const restored = useRef(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -85,8 +86,9 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     memory.group = group
     memory.sort = sort
     memory.bucket = bucket
+    memory.query = query
     laterMemory.set(account, memory)
-  }, [account, bucket, group, memory, sort])
+  }, [account, bucket, group, memory, query, sort])
 
 
   const remove = async (keys: string[]): Promise<void> => {
@@ -224,9 +226,16 @@ function WatchLaterList({ account }: { account: number | undefined }) {
 
   const members = group ? new Set(groups.find((entry) => entry.name === group)?.keys) : null
   const inGroup = members ? tracks.filter((track) => members.has(track.key)) : tracks
-  const counts: Record<Bucket, number> = { all: inGroup.length, short: 0, mid: 0, long: 0, unknown: 0 }
-  for (const track of inGroup) counts[bucketOf(track)] += 1
-  const visible = inGroup.filter((track) => bucket === 'all' || bucketOf(track) === bucket)
+  const needle = query.trim().toLowerCase()
+  const matched = needle
+    ? inGroup.filter(
+        (track) =>
+          track.title.toLowerCase().includes(needle) || track.artist.toLowerCase().includes(needle),
+      )
+    : inGroup
+  const counts: Record<Bucket, number> = { all: matched.length, short: 0, mid: 0, long: 0, unknown: 0 }
+  for (const track of matched) counts[bucketOf(track)] += 1
+  const visible = matched.filter((track) => bucket === 'all' || bucketOf(track) === bucket)
   if (sort === 'up') visible.sort((a, b) => a.artist.localeCompare(b.artist, 'zh-CN'))
   if (sort === 'short' || sort === 'long') visible.sort((a, b) => {
     if (!a.duration_ms) return b.duration_ms ? 1 : 0
@@ -256,18 +265,30 @@ function WatchLaterList({ account }: { account: number | undefined }) {
       }}
     >
       <PageTitle
-        extra={`${tracks.length} 个`}
+        extra={needle ? `${visible.length}/${tracks.length} 个` : `${tracks.length} 个`}
         action={
-          <button
-            type="button"
-            disabled={visible.length === 0}
-            data-focus-id="later-start"
-            onClick={() => startAt(0, 'later-start')}
-            className="t press flex h-8 items-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
-          >
-            <Icon name="play" size={13} />
-            连续观看
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={visible.length === 0}
+              data-focus-id="later-start"
+              onClick={() => startAt(0, 'later-start')}
+              className="t press flex h-8 items-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 text-[14px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
+            >
+              <Icon name="play" size={13} />
+              连续观看
+            </button>
+            <button
+              type="button"
+              disabled={visible.length === 0}
+              aria-label={`把这 ${visible.length} 个视频加入播放队列`}
+              onClick={() => void usePlayerStore.getState().appendToQueue(visible)}
+              className="t press flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--line)] px-3 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-40"
+            >
+              <Icon name="queue" size={13} />
+              加入队列
+            </button>
+          </div>
         }
       >
         稍后再看
@@ -301,6 +322,34 @@ function WatchLaterList({ account }: { account: number | undefined }) {
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="relative flex w-full max-w-[240px] items-center">
+          <Icon name="search" size={13} className="pointer-events-none absolute left-2.5 text-[var(--text-3)]" />
+          <input
+            value={query}
+            disabled={busy}
+            onChange={(event) => {
+              setSelected([])
+              setQuery(event.target.value)
+            }}
+            placeholder="筛选标题或 UP 主"
+            aria-label="筛选稍后再看"
+            className="h-7 w-full rounded border border-[var(--line)] bg-[var(--panel)] pl-7 pr-6 text-[12px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)] focus:border-[var(--accent)] disabled:opacity-40"
+          />
+          {query ? (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="清除稍后再看筛选"
+              onClick={() => {
+                setSelected([])
+                setQuery('')
+              }}
+              className="t absolute right-1 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)] disabled:opacity-40"
+            >
+              <Icon name="close" size={11} />
+            </button>
+          ) : null}
+        </div>
         {groups.length > 0 && (
           <Select label="待看清单" value={group} disabled={busy} onChange={value => { setGroup(value); setSelected([]) }}
             options={[{ value: '', label: '全部清单' }, ...groups.map(({ name }) => ({ value: name, label: name }))]} />
@@ -386,11 +435,12 @@ function WatchLaterList({ account }: { account: number | undefined }) {
       </Modal>
       {visible.length === 0 ? (
         <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
-          {group ? `「${group}」中没有符合条件的视频。` : '这个时长没有待看。'}
+          {needle ? `没有匹配「${query.trim()}」的待看视频。` : group ? `「${group}」中没有符合条件的视频。` : '这个时长没有待看。'}
           <button
             type="button"
             onClick={() => {
               setGroup('')
+              setQuery('')
               setSelected([])
               setBucket('all')
             }}

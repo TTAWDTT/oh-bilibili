@@ -225,10 +225,12 @@ export async function checkPageFlows(page, web, wait, check) {
     const { state } = await import('/src/shared/lib/mockEngine.ts')
     const { CATALOG } = await import('/src/shared/lib/mockCatalog.ts')
     if (!state.downloads.some((item) => item.state === 'running' || item.state === 'queued')) {
+      const target = CATALOG[1]
+      state.downloads = state.downloads.filter((item) => item.key !== target.key)
       state.downloads.push({
-        key: CATALOG[1].key,
-        title: CATALOG[1].title,
-        cover: CATALOG[1].cover,
+        key: target.key,
+        title: target.title,
+        cover: target.cover,
         state: 'running',
         progress: 0.35,
         path: null,
@@ -267,7 +269,7 @@ export async function checkPageFlows(page, web, wait, check) {
   const waitAsync = async (asyncExpr, timeoutMs = 8000) => {
     const end = Date.now() + timeoutMs
     while (Date.now() < end) {
-      if (await page.evaluate(`(async () => Boolean(${asyncExpr}))()`)) return true
+      if ((await page.evaluate(`(async () => Boolean(${asyncExpr}))()`)) === true) return true
       await new Promise((resolve) => setTimeout(resolve, 80))
     }
     return false
@@ -393,6 +395,61 @@ export async function checkPageFlows(page, web, wait, check) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })()`)
   check('播放历史支持本地关键词筛选', await wait(`document.querySelectorAll('[data-history-row]').length >= 1 && document.querySelector('main').textContent.includes('匹配')`))
+  await click('[data-history-row] button[title="更多操作"]')
+  check(
+    '播放历史操作面板仅保留单条删除项',
+    await wait(`(() => {
+      const panel = document.querySelector('[role="dialog"][aria-label="历史记录操作"]')
+      if (!panel) return false
+      const btns = [...panel.querySelectorAll('button')]
+      return btns.length === 1 && btns[0].textContent.trim() === '删除这条记录'
+    })()`),
+  )
+  await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+  await wait(`!document.querySelector('[role="dialog"][aria-label="历史记录操作"]')`)
   await click('[data-history-row] button[title="观看视频"]')
   check('播放历史行内「观看视频」可直接进入观看页', await wait(`!!document.querySelector('[data-watch-player]')`))
+
+  // Wave 16 回归：喜欢页「加入队列」、稍后再看筛选与「加入队列」
+  await page.evaluate(`(async () => {
+    const [{ useAppStore }, { usePlayerStore }] = await Promise.all([
+      import('/src/app/appStore.ts'),
+      import('/src/features/player/playerStore.ts'),
+    ])
+    await usePlayerStore.getState().clearQueue()
+    useAppStore.getState().navigate({ kind: 'liked' })
+  })()`)
+  await wait(`[...document.querySelectorAll('main button')].some(b => b.textContent.trim() === '加入队列' && !b.disabled)`)
+  await page.evaluate(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === '加入队列').click()`)
+  check(
+    '喜欢页「加入队列」将曲目追加至播放队列',
+    await waitAsync(`(await import('/src/features/player/playerStore.ts')).usePlayerStore.getState().queue?.items.length > 0`),
+  )
+
+  await page.evaluate(`(async () => {
+    const [{ useAppStore }, { usePlayerStore }] = await Promise.all([
+      import('/src/app/appStore.ts'),
+      import('/src/features/player/playerStore.ts'),
+    ])
+    await usePlayerStore.getState().clearQueue()
+    useAppStore.getState().navigate({ kind: 'watchLater' })
+  })()`)
+  await wait(`!!document.querySelector('input[aria-label="筛选稍后再看"]') && document.querySelectorAll('[data-watchlater-row]').length >= 2`)
+  const laterTotal = await page.evaluate(`document.querySelectorAll('[data-watchlater-row]').length`)
+  const firstLaterTitle = await page.evaluate(`document.querySelector('[data-watchlater-row] button:not([data-focus-id])')?.textContent?.trim() ?? ''`)
+  await page.evaluate(`(() => {
+    const input = document.querySelector('input[aria-label="筛选稍后再看"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(firstLaterTitle)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  check(
+    '稍后再看支持关键词筛选并清除恢复全部',
+    (await wait(`document.querySelectorAll('[data-watchlater-row]').length === 1`)) &&
+      (await click('button[aria-label="清除稍后再看筛选"]'), await wait(`document.querySelectorAll('[data-watchlater-row]').length === ${laterTotal}`)),
+  )
+  await page.evaluate(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === '加入队列').click()`)
+  check(
+    '稍后再看「加入队列」将当前列表追加至播放队列',
+    await waitAsync(`(await import('/src/features/player/playerStore.ts')).usePlayerStore.getState().queue?.items.length === ${laterTotal}`),
+  )
 }

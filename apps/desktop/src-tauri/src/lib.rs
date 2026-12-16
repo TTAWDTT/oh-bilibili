@@ -726,11 +726,6 @@ async fn player_play_queue_index(
 }
 
 #[tauri::command]
-fn player_pause(engine: tauri::State<'_, Arc<Engine>>) -> PlayerSnapshot {
-    engine.pause()
-}
-
-#[tauri::command]
 async fn player_toggle(
     engine: tauri::State<'_, Arc<Engine>>,
 ) -> Result<PlayerSnapshot, WireError> {
@@ -901,22 +896,6 @@ fn library_history_timed(
     before_id: Option<i64>,
 ) -> Result<Vec<HistoryEntry>, WireError> {
     engine.history_with_time(limit, before_played_at.zip(before_id))
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn library_history(
-    engine: tauri::State<'_, Arc<Engine>>,
-    limit: u32,
-) -> Result<Vec<Track>, WireError> {
-    engine.history(limit)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn history_position(
-    engine: tauri::State<'_, Arc<Engine>>,
-    key: String,
-) -> Result<Option<u64>, WireError> {
-    engine.history_position(&key)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1789,11 +1768,24 @@ fn lock_profile(dir: &std::path::Path) -> std::io::Result<ProfileLock> {
     Ok(ProfileLock { _file: file })
 }
 
+fn resolve_profile_dir<E>(
+    override_dir: Option<std::ffi::OsString>,
+    fallback: Result<std::path::PathBuf, E>,
+) -> Result<std::path::PathBuf, E> {
+    if let Some(dir) = override_dir.filter(|value| !value.is_empty()) {
+        return Ok(std::path::PathBuf::from(dir));
+    }
+    fallback
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = resolve_profile_dir(
+                std::env::var_os("BILIMUSIC_DATA_DIR"),
+                app.path().app_data_dir(),
+            )?;
             std::fs::create_dir_all(&dir)?;
             app.manage(lock_profile(&dir)?);
             let db_path = dir.join("library.sqlite");
@@ -1972,7 +1964,6 @@ pub fn run() {
             player_play_context,
             player_play_local_context,
             player_play_queue_index,
-            player_pause,
             player_toggle,
             player_next,
             player_prev,
@@ -1992,11 +1983,9 @@ pub fn run() {
             queue_clear,
             queue_undo_clear,
             queue_restore_progress,
-            library_history,
             library_history_timed,
             local_search_catalog,
             save_local_search_cloud,
-            history_position,
             history_positions,
             watch_progress,
             import_watch_progress,
@@ -2083,9 +2072,28 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{lock_profile, screenshot_stem};
+    use super::{lock_profile, resolve_profile_dir, screenshot_stem};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn 环境变量指定数据目录时覆盖默认路径且空值回退() {
+        let fallback = PathBuf::from("/tmp/default-profile");
+        let chosen = resolve_profile_dir::<&str>(
+            Some(OsString::from("/tmp/custom-profile")),
+            Ok(fallback.clone()),
+        )
+        .unwrap();
+        assert_eq!(chosen, PathBuf::from("/tmp/custom-profile"));
+
+        let empty = resolve_profile_dir::<&str>(Some(OsString::new()), Ok(fallback.clone())).unwrap();
+        assert_eq!(empty, fallback);
+
+        let absent = resolve_profile_dir::<&str>(None, Ok(fallback.clone())).unwrap();
+        assert_eq!(absent, fallback);
+    }
 
     struct TempProfileDir(std::path::PathBuf);
 

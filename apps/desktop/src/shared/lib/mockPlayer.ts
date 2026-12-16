@@ -78,6 +78,18 @@ export function playerCommand(
       if (download?.state !== 'done' || !download.path) {
         throw fail('input', '本地音频无法读取，请重试下载')
       }
+      for (const key of keys) {
+        if (findTrack(key)) continue
+        const item = state.downloads.find((entry) => entry.key === key)
+        if (!item) continue
+        registerTrack({
+          key: item.key,
+          title: item.title,
+          artist: '本地音频',
+          cover: item.cover ?? null,
+          duration_ms: 30_000,
+        })
+      }
       state.offlineKeys = new Set(keys)
       state.watchAutoplay.clear()
       state.keys = [...keys]
@@ -91,9 +103,6 @@ export function playerCommand(
       playIndex(index)
       return snapshot()
     }
-    case 'player_pause':
-      if (state.phase === 'playing') state.phase = 'paused'
-      return snapshot()
     case 'player_toggle': {
       if (state.phase === 'playing') {
         state.phase = 'paused'

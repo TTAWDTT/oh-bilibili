@@ -55,8 +55,8 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
           <button key={value} type="button" aria-pressed={sort === value} onClick={() => onSort(value)}
             className="t px-2 py-1.5 text-[12px] text-[var(--text-2)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]">{label}</button>)}
       </div>
-      <button className={control} onClick={() => { setDraft(space.policy); setDialog('policy') }}>空间设置</button>
-      <button className={control} disabled={space.heard.length === 0}
+      <button type="button" className={control} onClick={() => { setDraft(space.policy); setDialog('policy') }}>空间设置</button>
+      <button type="button" className={control} disabled={space.heard.length === 0}
         onClick={() => { setSelection(space.heard); setDialog('heard') }}>清理听过的文件</button>
     </div>
     <Modal open={dialog !== null} onClose={() => { if (!busy) setDialog(null) }}

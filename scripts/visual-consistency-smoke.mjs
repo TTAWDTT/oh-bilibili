@@ -272,6 +272,10 @@ async function checkThemes(page, web, wait, check) {
     })()`)
     await click('button[aria-label="打开播放舞台"]')
     const stageFrame = await capture()
+    check(scheme + ' 听歌舞台标记 dialog 与 aria-modal 语义', await page.evaluate(`(() => {
+      const stage = document.querySelector('.stage')
+      return stage?.getAttribute('role') === 'dialog' && stage?.getAttribute('aria-modal') === 'true'
+    })()`))
     await contrast('听歌舞台', [
       ['.stage button[aria-label="退出舞台"]'],
       ['[data-stage-lyrics] button:not([data-current])'],

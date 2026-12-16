@@ -19,6 +19,20 @@ assert.deepEqual(await collectFavTracks(async (n) => n === 1 ? page(0, 39, true)
   { tracks: tracks(0, 42), complete: true })
 assert.deepEqual(await collectFavTracks(async (n) => n === 1 ? page(0, 0, true) : page(0, 3, false)),
   { tracks: tracks(0, 3), complete: true })
+// 连续两页为空但仍声称 has_more: true 时停止，返回已读部分且 complete: false
+let emptyCalls = 0
+assert.deepEqual(await collectFavTracks(async (n) => {
+  emptyCalls += 1
+  return n === 1 ? page(0, 2, true) : page(0, 0, true)
+}), { tracks: tracks(0, 2), complete: false })
+assert.equal(emptyCalls, 3)
+// 中间穿插非空页应重置连续空页计数，读到真实末页返回 complete: true
+assert.deepEqual(await collectFavTracks(async (n) => (
+  n === 1 ? page(0, 0, true)
+    : n === 2 ? page(0, 2, true)
+      : n === 3 ? page(0, 0, true)
+        : page(2, 2, false)
+)), { tracks: tracks(0, 4), complete: true })
 assert.deepEqual(await collectFavTracks(async () => page(0, 40, true)),
   { tracks: initial, complete: false })
 

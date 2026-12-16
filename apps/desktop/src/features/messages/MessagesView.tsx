@@ -33,6 +33,12 @@ type MessageListMemory = {
 }
 const messageListMemory = new Map<string, MessageListMemory>()
 
+useAuthStore.subscribe((next, prev) => {
+  if (next.auth?.logged_in === false || (prev.auth?.user?.mid ?? null) !== (next.auth?.user?.mid ?? null)) {
+    messageListMemory.clear()
+  }
+})
+
 function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<string, string> }) {
   const navigate = useAppStore((state) => state.navigate)
   const first = item.users[0]
@@ -263,7 +269,10 @@ export function MessagesView({ view }: { view: Extract<View, { kind: 'messages' 
   }, [accountMid])
 
   useEffect(() => {
-    if (auth && !auth.logged_in) setAuthOpen(true)
+    if (auth && !auth.logged_in) {
+      messageListMemory.clear()
+      setAuthOpen(true)
+    }
   }, [auth?.logged_in, setAuthOpen])
 
   useEffect(() => {

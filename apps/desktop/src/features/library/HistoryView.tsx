@@ -347,36 +347,39 @@ export function HistoryView() {
       }}
       className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
     >
-      <div className="mb-4 flex items-center justify-between">
-        <PageTitle>{PERSONAL_NAV.history.label}</PageTitle>
-        {confirmingClear ? (
-          <div className="flex items-center gap-2">
-            <span className="text-[12px] text-[var(--text-3)]">清空后无法恢复</span>
+      <PageTitle
+        action={
+          confirmingClear ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[12px] text-[var(--text-3)]">清空后无法恢复</span>
+              <button
+                type="button"
+                onClick={() => void clearAll()}
+                className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
+              >
+                清空
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingClear(false)}
+                className="bili-press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+              >
+                取消
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
-              onClick={() => void clearAll()}
-              className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
+              onClick={() => setConfirmingClear(true)}
+              className="bili-press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
-              清空
+              清空历史
             </button>
-            <button
-              type="button"
-              onClick={() => setConfirmingClear(false)}
-              className="bili-press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)]"
-            >
-              取消
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmingClear(true)}
-            className="bili-press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-          >
-            清空历史
-          </button>
-        )}
-      </div>
+          )
+        }
+      >
+        {PERSONAL_NAV.history.label}
+      </PageTitle>
 
       <div className="mb-3 flex items-center gap-2">
         <div className="relative flex w-full max-w-[280px] items-center">
