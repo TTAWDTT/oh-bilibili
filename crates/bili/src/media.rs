@@ -242,14 +242,20 @@ impl Read for RemoteMedia {
 
 impl Seek for RemoteMedia {
     fn seek(&mut self, target: SeekFrom) -> std::io::Result<u64> {
+        let out_of_range = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek out of range",
+            )
+        };
         let next = match target {
             SeekFrom::Start(n) => n,
-            SeekFrom::Current(delta) => (self.pos as i64 + delta).max(0) as u64,
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta).ok_or_else(out_of_range)?,
             SeekFrom::End(delta) => {
                 let total = self
                     .total
                     .ok_or_else(|| std::io::Error::other("不知道音频总长"))?;
-                (total as i64 + delta).max(0) as u64
+                total.checked_add_signed(delta).ok_or_else(out_of_range)?
             }
         };
         if next != self.pos {
@@ -279,6 +285,14 @@ mod tests {
         assert_eq!(m.seek(SeekFrom::Start(100)).unwrap(), 100);
         assert_eq!(m.seek(SeekFrom::Current(50)).unwrap(), 150);
         assert_eq!(m.seek(SeekFrom::End(-150)).unwrap(), 850);
+        assert_eq!(
+            m.seek(SeekFrom::Current(i64::MIN)).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            m.seek(SeekFrom::End(-1001)).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
     }
 }
 

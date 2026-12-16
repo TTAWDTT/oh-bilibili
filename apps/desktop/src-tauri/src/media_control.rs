@@ -227,6 +227,7 @@ mod tests {
     fn 系统媒体状态在事件积压或封面阻塞时仍更新() {
         tauri::async_runtime::block_on(async {
             let (engine, dir) = test_engine();
+            engine.allow_loopback_images_for_test();
             let cache_dir = dir.join("media-covers");
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let cover = format!("http://{}/slow.png", listener.local_addr().unwrap());

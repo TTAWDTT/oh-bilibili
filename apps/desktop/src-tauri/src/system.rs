@@ -20,7 +20,7 @@ mod windows {
 
     pub fn open(target: &OsStr) -> io::Result<()> {
         let target: Vec<u16> = target.encode_wide().chain([0]).collect();
-        with_com(|| {
+        with_com(move || {
             // The NUL-terminated UTF-16 target stays alive for the Shell call.
             let status = unsafe {
                 ShellExecuteW(
@@ -41,7 +41,7 @@ mod windows {
 
     pub fn reveal(path: &Path) -> io::Result<()> {
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        with_com(|| {
+        with_com(move || {
             let mut item = null_mut();
             // The Shell owns the item allocation format. Free it after the selection call.
             unsafe {
@@ -55,14 +55,18 @@ mod windows {
         })
     }
 
-    fn with_com(action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        let mode = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-        // Balance successful COM initialization on the calling thread.
-        let status = unsafe { CoInitializeEx(null(), mode) };
-        check_hresult("CoInitializeEx", status)?;
-        let result = action();
-        unsafe { CoUninitialize() };
-        result
+    fn with_com(action: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+        std::thread::spawn(move || {
+            let mode = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
+            // Balance successful COM initialization on a fresh STA thread.
+            let status = unsafe { CoInitializeEx(null(), mode) };
+            check_hresult("CoInitializeEx", status)?;
+            let result = action();
+            unsafe { CoUninitialize() };
+            result
+        })
+        .join()
+        .map_err(|_| io::Error::other("COM 线程异常退出"))?
     }
 
     fn check_hresult(api: &str, status: i32) -> io::Result<()> {

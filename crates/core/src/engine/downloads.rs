@@ -100,29 +100,33 @@ impl Engine {
         key: &str,
         delete_file: bool,
     ) -> Result<Vec<DownloadView>, WireError> {
-        if delete_file {
-            let path = {
-                let list = lock(&self.downloads);
+        let (path, cancelled) = {
+            let mut list = lock(&self.downloads);
+            let cancelled = self.download_jobs.cancel_key_detached(key);
+            let path = if delete_file {
                 list.iter()
                     .find(|d| d.key == key)
                     .and_then(|d| d.path.clone())
+            } else {
+                None
             };
-            if let Some(p) = path {
-                match std::fs::remove_file(&p) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(WireError::internal(format!("删不掉文件：{e}"))),
-                }
-            }
-        }
-        let cancelled = {
-            let mut list = lock(&self.downloads);
             self.library.delete_download(key)?;
             list.retain(|d| d.key != key);
-            self.download_jobs.cancel_key_detached(key)
+            (path, cancelled)
         };
         drop(cancelled);
+        let mut unlink_err = None;
+        if let Some(p) = path {
+            match std::fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => unlink_err = Some(WireError::internal(format!("删不掉文件：{e}"))),
+            }
+        }
         self.emit(AppEvent::DownloadsChanged);
+        if let Some(err) = unlink_err {
+            return Err(err);
+        }
         Ok(self.downloads())
     }
 
@@ -283,6 +287,13 @@ impl Engine {
                         .map_err(|error| error.to_string())
                 })
             };
+            let probe_error = match &result {
+                Ok((path, true)) => File::open(path)
+                    .map_err(|e| AudioError::Open(e.to_string()))
+                    .and_then(|file| probe_audio(Media::new(file)))
+                    .err(),
+                _ => None,
+            };
             let mut list = lock(&engine.downloads);
             if engine.download_jobs.is_cancelled(job_id) {
                 drop(list);
@@ -309,20 +320,13 @@ impl Engine {
                     .map_err(|error| error.to_string())
             });
             drop(staged);
-            let (state, path, error) = match result {
-                Ok(path) => {
-                    let result = File::open(&path)
-                        .map_err(|e| AudioError::Open(e.to_string()))
-                        .and_then(|file| probe_audio(Media::new(file)));
-                    match result {
-                        Ok(()) => ("done", Some(path), None),
-                        Err(e) => {
-                            eprintln!("下载的音频无法打开：{e}");
-                            ("failed", Some(path), Some(LOCAL_AUDIO_DECODE_ERROR.into()))
-                        }
-                    }
+            let (state, path, error) = match (result, probe_error) {
+                (Ok(path), None) => ("done", Some(path), None),
+                (Ok(path), Some(e)) => {
+                    eprintln!("下载的音频无法打开：{e}");
+                    ("failed", Some(path), Some(LOCAL_AUDIO_DECODE_ERROR.into()))
                 }
-                Err(e) => {
+                (Err(e), _) => {
                     eprintln!("下载失败：{e}");
                     ("failed", retry_path.map(PathBuf::from), Some(e))
                 }
@@ -353,8 +357,14 @@ impl Engine {
         let id = key.as_opaque();
         let root = "https://www.bilibili.com/video";
         let Some((bvid, page)) = download_part(id) else {
+            if !bilimusic_bili::is_valid_video_id(id) {
+                return Err(WireError::input("key", "无效的视频标识"));
+            }
             return Ok((self.track_of(key)?, format!("{root}/{id}")));
         };
+        if !bilimusic_bili::is_valid_video_id(bvid) {
+            return Err(WireError::input("key", "无效的视频标识"));
+        }
         if page == 1 {
             let canonical_key = TrackKey::from_provider(bvid);
             let mut track = match self.find_track(&canonical_key)? {
@@ -800,82 +810,57 @@ mod download_restore_tests {
     }
 
     #[cfg(unix)]
-    fn static_helper(name: &str, body: &[u8]) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
+    struct TempHelper {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+    }
 
-        // 按内容哈希复用确定路径脚本：避免 macOS syspolicyd 串行扫描、避免多分支并发覆盖、也不在 TMPDIR 累积孤儿。
-        // download::audio 在 `<dir>/.oh-bilibili-downloads/job-XXX` 下运行，故 `../..` 指向 `<dir>`。
-        let hash = super::super::fnv1a_64(body);
-        let helper = std::env::temp_dir().join(format!("oh-bilibili-test-yt-dlp-{name}-{hash:016x}.sh"));
-        let ready = |path: &std::path::Path| {
-            std::fs::metadata(path)
-                .map(|m| m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-                && std::fs::read(path).ok().as_deref() == Some(body)
-        };
-        if !ready(&helper) {
-            let tmp = std::env::temp_dir().join(format!(
-                "oh-bilibili-test-yt-dlp-{name}-{hash:016x}-{}.tmp",
-                std::process::id()
-            ));
-            std::fs::write(&tmp, body).unwrap();
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-            if let Err(err) = std::fs::rename(&tmp, &helper) {
-                let _ = std::fs::remove_file(&tmp);
-                assert!(ready(&helper), "写入测试脚本失败：{err}");
-            }
+    #[cfg(unix)]
+    impl TempHelper {
+        fn new(name: &str, body: &[u8]) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp_dir(&format!("helper-{name}"));
+            let path = dir.path().join("yt-dlp.sh");
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self { _dir: dir, path }
         }
-        helper
+
+        fn path(&self) -> std::path::PathBuf {
+            self.path.clone()
+        }
     }
 
     #[cfg(unix)]
-    fn download_helper(_dir: &std::path::Path) -> std::path::PathBuf {
-        use std::sync::OnceLock;
-
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "default",
-                    b"#!/bin/sh\nset -e\n[ -f audio ] || cp ../../source audio\nprintf '%s\\n' '\"audio\"'\n",
-                )
-            })
-            .clone()
+    fn download_helper() -> TempHelper {
+        TempHelper::new(
+            "default",
+            b"#!/bin/sh\nset -e\n[ -f audio ] || cp ../../source audio\nprintf '%s\\n' '\"audio\"'\n",
+        )
     }
 
     #[cfg(unix)]
-    fn hang_helper() -> std::path::PathBuf {
-        use std::sync::OnceLock;
-
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "hang",
-                    br#"#!/bin/sh
+    fn hang_helper() -> TempHelper {
+        TempHelper::new(
+            "hang",
+            br#"#!/bin/sh
 printf incomplete > fragment.part
 /bin/sleep 30 &
 downloader=$!
 printf '%s\n%s\n' "$$" "$downloader" > ../../pids
 wait "$downloader"
 "#,
-                )
-            })
-            .clone()
+        )
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn 合集批量下载在异步入口按顺序完成() {
         use crate::season_follow;
-        use std::sync::OnceLock;
 
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        let helper = HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "season-batch",
-                    br#"#!/bin/sh
+        let helper = TempHelper::new(
+            "season-batch",
+            br#"#!/bin/sh
 set -e
 sleep 1
 for url do :; done
@@ -884,16 +869,14 @@ file="audio [$id].m4a"
 [ -f "$file" ] || cp ../../source "$file"
 printf '"%s"\n' "$file"
 "#,
-                )
-            })
-            .clone();
+        );
 
         let dir = temp_dir("season-download-batch");
         let db = dir.path().join("library.sqlite");
         std::fs::write(dir.path().join("source"), include_bytes!("../../tests/fixtures/local-playback.m4a"))
             .unwrap();
-        let first = track("BV1BATCH");
-        let second = track("BV2BATCH");
+        let first = track("BV1BATCH0001");
+        let second = track("BV1BATCH0002");
         let season = crate::wire::SeasonView {
             id: 7,
             title: "批量下载测试".into(),
@@ -924,8 +907,8 @@ printf '"%s"\n' "$file"
         season_follow::save(&Library::open(&db).unwrap(), &follows).unwrap();
 
         let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
-        let first_batch = engine.season_follow_download_remaining_in(7, helper.clone(), dir.path().to_owned());
-        let second_batch = engine.season_follow_download_remaining_in(7, helper, dir.path().to_owned());
+        let first_batch = engine.season_follow_download_remaining_in(7, helper.path(), dir.path().to_owned());
+        let second_batch = engine.season_follow_download_remaining_in(7, helper.path(), dir.path().to_owned());
         let (first, second) = tokio::join!(first_batch, second_batch);
         assert_eq!(first.unwrap(), 2);
         assert_eq!(second.unwrap(), 0, "同一合集不能重复启动下载任务");
@@ -951,14 +934,10 @@ printf '"%s"\n' "$file"
     #[tokio::test]
     async fn 删除进行中的下载不会卡住合集后续任务() {
         use crate::season_follow;
-        use std::sync::OnceLock;
 
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        let helper = HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "season-slow-first",
-                    br#"#!/bin/sh
+        let helper = TempHelper::new(
+            "season-slow-first",
+            br#"#!/bin/sh
 set -e
 for url do :; done
 id="${url##*/}"
@@ -967,16 +946,14 @@ file="audio [$id].m4a"
 [ -f "$file" ] || cp ../../source "$file"
 printf '"%s"\n' "$file"
 "#,
-                )
-            })
-            .clone();
+        );
 
         let dir = temp_dir("season-download-remove-running");
         let db = dir.path().join("library.sqlite");
         std::fs::write(dir.path().join("source"), include_bytes!("../../tests/fixtures/local-playback.m4a"))
             .unwrap();
-        let first = track("BV1SLOW");
-        let second = track("BV2FAST");
+        let first = track("BV1SLOW00001");
+        let second = track("BV1FAST00002");
         let season = crate::wire::SeasonView {
             id: 8,
             title: "删除下载测试".into(),
@@ -1009,9 +986,10 @@ printf '"%s"\n' "$file"
         let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         let batch_engine = engine.clone();
         let batch_dir = dir.path().to_owned();
+        let helper_path = helper.path();
         let batch = tokio::spawn(async move {
             batch_engine
-                .season_follow_download_remaining_in(8, helper, batch_dir)
+                .season_follow_download_remaining_in(8, helper_path, batch_dir)
                 .await
         });
         wait_for(|| {
@@ -1066,7 +1044,7 @@ printf '"%s"\n' "$file"
         let helper = hang_helper();
         let db = root.join("library.sqlite");
         let engine = Engine::open_offline(&db, root.to_owned()).unwrap();
-        engine.enqueue_download_with(&track("BV1SHUTDOWN"), helper, root.to_path_buf(), "https://example.com".into()).unwrap();
+        engine.enqueue_download_with(&track("BV1SHUTDOWN"), helper.path(), root.to_path_buf(), "https://example.com".into()).unwrap();
         let pid_file = root.join("pids");
         wait_for(|| fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
         let pids = fs::read_to_string(pid_file).unwrap();
@@ -1097,7 +1075,7 @@ printf '"%s"\n' "$file"
 
         // 1. 取消进行中的首次下载：终止子进程组、删掉记录、清理暂存目录
         engine
-            .enqueue_download_with(&track("BV1CANCELRUN"), helper.clone(), root.to_path_buf(), "https://example.com".into())
+            .enqueue_download_with(&track("BV1CANCELRUN"), helper.path(), root.to_path_buf(), "https://example.com".into())
             .unwrap();
         let pid_file = root.join("pids");
         wait_for(|| fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
@@ -1133,7 +1111,7 @@ printf '"%s"\n' "$file"
         engine.restore_downloads_in(root);
         let _ = fs::remove_file(&pid_file);
         engine
-            .enqueue_download_with(&retry_track, helper, root.to_path_buf(), "https://example.com".into())
+            .enqueue_download_with(&retry_track, helper.path(), root.to_path_buf(), "https://example.com".into())
             .unwrap();
         wait_for(|| fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
         let after_retry_cancel = engine.download_cancel("BV1RETRYCANCEL").unwrap();
@@ -1149,15 +1127,16 @@ printf '"%s"\n' "$file"
     async fn 重试下载生成新文件名后移除原来的坏文件() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
-        let old = dir.path().join("旧标题 [BVRetry].m4a");
+        let old = dir.path().join("旧标题 [BV1Retry0001].m4a");
         let new = dir.path().join("audio");
-        let song = track("BVRetry");
+        let song = track("BV1Retry0001");
         std::fs::write(&old, b"broken audio").unwrap();
         std::fs::write(dir.path().join("source"), audio_fixture()).unwrap();
+        let helper = download_helper();
         let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         engine.library.save_download(&song, old.to_str(), "failed", None).unwrap();
         engine.restore_downloads();
-        engine.enqueue_download_in(&song.key, download_helper(dir.path()), dir.path().to_owned()).unwrap();
+        engine.enqueue_download_in(&song.key, helper.path(), dir.path().to_owned()).unwrap();
         wait_for(|| engine.downloads()[0].state == "done").await;
         assert_eq!(engine.downloads()[0].path.as_deref(), new.to_str());
         assert!(!old.exists());
@@ -1176,7 +1155,7 @@ printf '"%s"\n' "$file"
         let output = dir.path().join("audio");
         let source = dir.path().join("source");
         std::fs::write(&source, b"not an audio file").unwrap();
-        let helper = download_helper(dir.path());
+        let helper = download_helper();
         let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
         let track = track("BV1LOCAL");
         let mut events = engine.subscribe();
@@ -1191,7 +1170,7 @@ printf '"%s"\n' "$file"
             let running = engine
                 .enqueue_download_with(
                     &track,
-                    helper.clone(),
+                    helper.path(),
                     dir.path().to_owned(),
                     format!("https://www.bilibili.com/video/{}", track.key.as_opaque()),
                 )
@@ -1244,7 +1223,7 @@ printf '"%s"\n' "$file"
                 std::fs::write(&output, bytes).unwrap();
             }
             std::fs::write(dir.path().join("source"), source).unwrap();
-            let helper = download_helper(dir.path());
+            let helper = download_helper();
             let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_owned()).unwrap();
             let track = track("BV1LOCAL");
             engine
@@ -1256,7 +1235,7 @@ printf '"%s"\n' "$file"
             let view = engine
                 .enqueue_download_with(
                     &track,
-                    helper,
+                    helper.path(),
                     dir.path().to_owned(),
                     format!("https://www.bilibili.com/video/{}", track.key.as_opaque()),
                 )
@@ -1639,17 +1618,11 @@ printf '"%s"\n' "$file"
     #[tokio::test]
     async fn 升级后重试与删除只操作同一条首集下载() {
         use super::Engine;
-        use std::sync::OnceLock;
 
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        let helper = HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "legacy-p1",
-                    b"#!/bin/sh\nprintf '\"\\346\\255\\214 [BV1vs411n7TH_p1].m4a\"\\n'\n",
-                )
-            })
-            .clone();
+        let helper = TempHelper::new(
+            "legacy-p1",
+            b"#!/bin/sh\nprintf '\"\\346\\255\\214 [BV1vs411n7TH_p1].m4a\"\\n'\n",
+        );
 
         let dir = temp_dir("download-legacy-p1");
         let db = dir.path().join("library.sqlite");
@@ -1678,10 +1651,10 @@ printf '"%s"\n' "$file"
             .map(|item| item.key)
             .collect();
         let enqueued = engine
-            .enqueue_download_in(&video.key, helper.clone(), dir.path().to_owned())
+            .enqueue_download_in(&video.key, helper.path(), dir.path().to_owned())
             .unwrap();
         let legacy_enqueued = engine
-            .enqueue_download_in(&legacy.key, helper, dir.path().to_owned())
+            .enqueue_download_in(&legacy.key, helper.path(), dir.path().to_owned())
             .unwrap();
         let items = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -1740,17 +1713,11 @@ printf '"%s"\n' "$file"
     #[tokio::test]
     async fn 旧首集键从曲库入队时只写一条裸键记录() {
         use super::Engine;
-        use std::sync::OnceLock;
 
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        let helper = HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "legacy-p1-metadata",
-                    b"#!/bin/sh\nset -e\ncp ../../fixture.m4s audio.m4a\nprintf '\"audio.m4a\"\\n'\n",
-                )
-            })
-            .clone();
+        let helper = TempHelper::new(
+            "legacy-p1-metadata",
+            b"#!/bin/sh\nset -e\ncp ../../fixture.m4s audio.m4a\nprintf '\"audio.m4a\"\\n'\n",
+        );
 
         let dir = temp_dir("download-legacy-p1-metadata");
         let mut video = track("BV1vs411n7TH");
@@ -1779,7 +1746,7 @@ printf '"%s"\n' "$file"
                 .unwrap();
 
             let view = engine
-                .enqueue_download_in(&legacy.key, helper.clone(), case_dir.clone())
+                .enqueue_download_in(&legacy.key, helper.path(), case_dir.clone())
                 .unwrap();
             assert_eq!(view.key, video.key.as_opaque(), "{case}");
             assert_eq!(view.title, expected.title, "{case}");
@@ -1860,14 +1827,10 @@ printf '"%s"\n' "$file"
     #[tokio::test]
     async fn 下载分集后恢复并独立删除() {
         use super::Engine;
-        use std::sync::OnceLock;
 
-        static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-        let helper = HELPER
-            .get_or_init(|| {
-                static_helper(
-                    "pages",
-                    r#"#!/bin/sh
+        let helper = TempHelper::new(
+            "pages",
+            r#"#!/bin/sh
 set -e
 for url do :; done
 printf '%s\n' "$url" >> ../../urls
@@ -1880,10 +1843,8 @@ file="歌 [$id].m4a"
 cp ../../fixture.m4s "$file"
 printf '"%s"\n' "$file"
 "#
-                    .as_bytes(),
-                )
-            })
-            .clone();
+            .as_bytes(),
+        );
 
         let dir = temp_dir("download-pages");
         let db = dir.path().join("library.sqlite");
@@ -1909,7 +1870,7 @@ printf '"%s"\n' "$file"
                 TrackKey::from_provider("BV1vs411n7TH_p2")
             };
             let view = engine
-                .enqueue_download_in(&key, helper.clone(), dir.path().to_owned())
+                .enqueue_download_in(&key, helper.path(), dir.path().to_owned())
                 .unwrap();
             assert_eq!(view.key, key.as_opaque());
             let finished = tokio::time::timeout(Duration::from_secs(15), async {
@@ -2006,10 +1967,11 @@ printf '"%s"\n' "$file"
         let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
         engine.shutdown();
 
+        let helper = download_helper();
         let err = engine
             .enqueue_download_with(
                 &song,
-                download_helper(dir.path()),
+                helper.path(),
                 dir.path().to_owned(),
                 "https://www.bilibili.com/video/BV1AFTERSTOP".into(),
             )
@@ -2018,13 +1980,48 @@ printf '"%s"\n' "$file"
         let count = engine
             .season_follow_download_remaining_in(
                 42,
-                download_helper(dir.path()),
+                helper.path(),
                 dir.path().to_owned(),
             )
             .await
             .unwrap();
         assert_eq!(count, 0);
         assert!(engine.downloads().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 删除下载单锁取消并校验非法视频标识() {
+        let dir = temp_dir("remove-race-and-id");
+        let db = dir.path().join("library.sqlite");
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        let helper = hang_helper();
+
+        let invalid_err = engine
+            .enqueue_download_in(
+                &TrackKey::from_provider("../../etc/passwd"),
+                helper.path(),
+                dir.path().to_owned(),
+            )
+            .unwrap_err();
+        assert!(invalid_err.message().contains("无效的视频标识"), "{invalid_err}");
+
+        let song = track("BV1RACE00001");
+        engine.remember(&song);
+        engine
+            .enqueue_download_in(&song.key, helper.path(), dir.path().to_owned())
+            .unwrap();
+        let pid_file = dir.path().join("pids");
+        wait_for(|| std::fs::read_to_string(&pid_file).is_ok_and(|text| text.lines().count() == 2)).await;
+
+        let remaining = engine.download_delete_audio(song.key.as_opaque()).unwrap();
+        assert!(remaining.is_empty());
+        assert!(engine.library.downloads().unwrap().is_empty());
+        wait_for(|| {
+            std::fs::read_dir(dir.path().join(".oh-bilibili-downloads"))
+                .is_ok_and(|mut it| it.next().is_none())
+        })
+        .await;
     }
 
     #[tokio::test]

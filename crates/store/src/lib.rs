@@ -511,7 +511,8 @@ impl Library {
                  SELECT provider_key, ?2, ?3, ?4 FROM tracks WHERE id = ?1
                  ON CONFLICT(provider_key, page) DO UPDATE SET
                    position_ms = CASE WHEN excluded.position_ms > 0 THEN excluded.position_ms ELSE watch_parts.position_ms END,
-                   duration_ms = excluded.duration_ms",
+                   duration_ms = excluded.duration_ms,
+                   finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END",
                 params![track_id.0, page, position_ms as i64, duration as i64],
             )?;
         }
@@ -537,7 +538,10 @@ impl Library {
         if let Some((page, duration)) = page.filter(|_| updated > 0) {
             tx.execute(
                 "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(provider_key, page) DO UPDATE SET position_ms = excluded.position_ms, duration_ms = excluded.duration_ms",
+                 ON CONFLICT(provider_key, page) DO UPDATE SET
+                   position_ms = excluded.position_ms,
+                   duration_ms = excluded.duration_ms,
+                   finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END",
                 params![provider_key, page, position_ms as i64, duration as i64],
             )?;
         }
@@ -1318,6 +1322,30 @@ mod tests {
         assert_eq!(progress.parts[0].position_ms, 15_000);
         assert!(progress.parts[1].finished);
         assert_eq!(progress.parts[1].position_ms, 0);
+        library.set_history_position(&key, 5_000, Some((2, 48_000)))?;
+        let rewatched = read(&library)?;
+        assert!(!rewatched.parts[1].finished, "回看已完播分集写入正进度时应清除完播标记");
+        assert_eq!(rewatched.parts[1].position_ms, 5_000);
+        library.finish_watch_part(&key, 2)?;
+        let track_id = library.upsert_track(&Track {
+            key: TrackKey::from_provider(&key),
+            title: "重看测试".into(),
+            artist: "UP".into(),
+            duration: None,
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        })?;
+        library.push_history(track_id, 0, Some((2, 48_000)))?;
+        assert!(read(&library)?.parts[1].finished, "以 0ms 重新打开不应清除完播标记");
+        library.push_history(track_id, 3_000, Some((2, 48_000)))?;
+        assert!(!read(&library)?.parts[1].finished, "以正进度写入应清除完播标记");
         library.delete_history(&key)?;
         library.set_history_position(&key, 20_000, Some((1, 31_000)))?;
         assert!(library.watch_progress(&[key.clone()])?.is_empty());

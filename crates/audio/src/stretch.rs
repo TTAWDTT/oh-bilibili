@@ -28,11 +28,14 @@ impl TimeStretch {
         channels: usize,
         eof: bool,
     ) -> Option<&'a [f32]> {
+        if channels == 0 {
+            return None;
+        }
         let end = first + input.len() / channels;
         let nominal = self.start + (self.emitted as f64 * self.speed).round() as usize;
         if self.speed == 1.0 {
             let frames = self.hop.min(end.saturating_sub(nominal));
-            if frames == 0 {
+            if frames == 0 || nominal < first {
                 return None;
             }
             self.emitted += frames;
@@ -48,11 +51,11 @@ impl TimeStretch {
         } else {
             0
         };
-        if frames == 0 {
+        if frames == 0 || first >= end {
             return None;
         }
-        let low = nominal.saturating_sub(self.search).max(first);
-        let high = (nominal + self.search).min(end - 1);
+        let high = nominal.saturating_add(self.search).clamp(first, end - 1);
+        let low = nominal.saturating_sub(self.search).clamp(first, high);
         let center = nominal.clamp(low, high);
         let candidate = if self.overlap.is_empty() {
             center
@@ -118,7 +121,7 @@ fn best_overlap(
         consider(candidate, &mut best);
     }
     let low = best.saturating_sub(3).max(*range.start());
-    let high = (best + 3).min(*range.end());
+    let high = best.saturating_add(3).min(*range.end());
     for candidate in low..=high {
         consider(candidate, &mut best);
     }
@@ -156,5 +159,20 @@ mod tests {
             let hz = crossings as f64 * rate as f64 / middle.len() as f64;
             assert!((hz - 440.0).abs() < 3.0, "{speed}x: {hz} Hz");
         }
+    }
+
+    #[test]
+    fn 边界缓冲和末尾排空不会下溢或越界() {
+        let mut empty = TimeStretch::new(0, 1.5, 48_000);
+        assert!(empty.next(&[], 0, 2, true).is_none());
+        assert!(empty.next(&[0.1, 0.2], 0, 0, true).is_none());
+
+        // nominal 超出 end 或落在 first 之前时安全夹紧，不发生 panic
+        let mut past_end = TimeStretch::new(100, 2.0, 48_000);
+        assert!(past_end.next(&[0.0; 20], 90, 2, true).is_none());
+
+        let mut drained = TimeStretch::new(0, 0.5, 48_000);
+        let buf = vec![0.25f32; 4096];
+        while drained.next(&buf, 2000, 2, true).is_some() {}
     }
 }

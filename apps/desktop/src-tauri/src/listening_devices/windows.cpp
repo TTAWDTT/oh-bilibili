@@ -70,10 +70,12 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR id) override {
+        if (!id) return S_OK;
         notify(id, std::wcslen(id), true);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR id, DWORD state) override {
+        if (!id) return S_OK;
         if (state & (DEVICE_STATE_UNPLUGGED | DEVICE_STATE_NOTPRESENT | DEVICE_STATE_DISABLED))
             notify(id, std::wcslen(id), true);
         return S_OK;
@@ -94,10 +96,10 @@ struct Subscription {
 };
 
 extern "C" int listen_route_start(Notify callback) {
-    static Subscription subscription(callback);
-    if (FAILED(subscription.status)) return subscription.status;
+    static Subscription *subscription = new Subscription(callback);
+    if (FAILED(subscription->status)) return subscription->status;
     IMMDevice *initial = nullptr;
-    if (SUCCEEDED(subscription.reader.devices->GetDefaultAudioEndpoint(eRender, eConsole, &initial))) {
+    if (SUCCEEDED(subscription->reader.devices->GetDefaultAudioEndpoint(eRender, eConsole, &initial))) {
         wchar_t *id = nullptr;
         if (SUCCEEDED(initial->GetId(&id))) {
             callback(id, std::wcslen(id), false);

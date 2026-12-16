@@ -87,6 +87,21 @@ pub fn backup_tracks(video: &[VideoStream]) -> Vec<VideoStream> {
     }).collect()
 }
 
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// 生成只含视频轨的 MPD。
 ///
 /// `handle_of` 把远端地址换成播放器能访问的本机句柄。远端地址不进 MPD，
@@ -101,6 +116,8 @@ pub fn to_video_mpd(video: &[VideoStream], duration_ms: u64, handle_of: impl Fn(
         .and_then(|v| v.frame_rate.clone())
         .filter(|f| !f.is_empty())
         .unwrap_or_else(|| "25".into());
+
+    let frame = xml_escape(&frame);
 
     let mut out = String::with_capacity(512 + picks.len() * 320);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -119,12 +136,12 @@ pub fn to_video_mpd(video: &[VideoStream], duration_ms: u64, handle_of: impl Fn(
 </Representation>\n",
             id = v.id,
             bw = v.bandwidth,
-            codecs = v.codecs,
+            codecs = xml_escape(&v.codecs),
             w = v.width,
             h = v.height,
-            base = handle_of(&v.url),
-            index = v.segment_base.index,
-            init = v.segment_base.init,
+            base = xml_escape(&handle_of(&v.url)),
+            index = xml_escape(&v.segment_base.index),
+            init = xml_escape(&v.segment_base.init),
         ));
     }
     out.push_str("</AdaptationSet>\n</Period>\n</MPD>\n");
@@ -196,5 +213,29 @@ mod tests {
             assert!(!mpd.contains("hev1."), "混进了 HEVC");
             assert!(!mpd.contains("av01."), "混进了 AV1");
         }
+    }
+
+    #[test]
+    fn 清单字段中的特殊字符做_xml_转义() {
+        let streams = vec![VideoStream {
+            id: 80,
+            url: "https://example.invalid/v".into(),
+            backup: None,
+            bandwidth: 1000,
+            codecs: "avc1\" onclick='<x>&".into(),
+            width: 1920,
+            height: 1080,
+            frame_rate: Some("30\"<x>&'".into()),
+            segment_base: SegmentBase {
+                init: "0-10\"&".into(),
+                index: "11-20'<>".into(),
+            },
+        }];
+        let mpd = to_video_mpd(&streams, 10_000, |_| "http://127.0.0.1:9/m/a&b<c>\"'".into());
+        assert!(mpd.contains("frameRate=\"30&quot;&lt;x&gt;&amp;&apos;\""));
+        assert!(mpd.contains("codecs=\"avc1&quot; onclick=&apos;&lt;x&gt;&amp;\""));
+        assert!(mpd.contains("<BaseURL>http://127.0.0.1:9/m/a&amp;b&lt;c&gt;&quot;&apos;</BaseURL>"));
+        assert!(mpd.contains("indexRange=\"11-20&apos;&lt;&gt;\""));
+        assert!(mpd.contains("Initialization range=\"0-10&quot;&amp;\""));
     }
 }

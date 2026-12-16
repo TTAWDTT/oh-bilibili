@@ -483,6 +483,7 @@ impl Session {
                     return Ok(Some(PcmChunk {
                         samples,
                         channels: spec.channels.count(),
+                        sample_rate: spec.rate,
                     }));
                 }
                 Err(Error::DecodeError(_)) => {}
@@ -680,6 +681,9 @@ impl PreparedAudio {
             }
             None => return Err(AudioError::NoTrack),
         };
+        if first.sample_rate > 0 {
+            session.sample_rate = first.sample_rate;
+        }
         Ok(Self { session, first, position_ms, cancelled })
     }
 
@@ -691,6 +695,7 @@ impl PreparedAudio {
 struct PcmChunk {
     samples: SampleBuffer<f32>,
     channels: usize,
+    sample_rate: u32,
 }
 
 type SeekReceipt = Sender<Result<(), AudioError>>;
@@ -965,7 +970,11 @@ impl Track {
                     self.reading = false;
                     let playback = self.playback.as_mut().expect("decoder already opened");
                     if let Some(chunk) = chunk {
-                        playback.append(chunk, clock.position_ns());
+                        if playback.append(chunk, clock.position_ns(), speed) {
+                            if let Some(output) = &mut output {
+                                output.resampler.set_source_rate(playback.sample_rate as f64);
+                            }
+                        }
                     } else {
                         playback.eof = true;
                     }
@@ -1128,7 +1137,9 @@ fn run_engine(
                             output.resampler.set_source_rate(sample_rate as f64);
                             let mut playback = Playback::new(sample_rate, speed);
                             playback.reset(clock.position_ns(), speed);
-                            playback.append(first, clock.position_ns());
+                            if playback.append(first, clock.position_ns(), speed) {
+                                output.resampler.set_source_rate(playback.sample_rate as f64);
+                            }
                             replacement.playback = Some(playback);
                             track = Some(replacement);
                             lifecycle.arm();
@@ -1346,7 +1357,19 @@ impl Playback {
         }
     }
 
-    fn append(&mut self, chunk: PcmChunk, position_ns: u64) {
+    fn append(&mut self, chunk: PcmChunk, position_ns: u64, speed: PlaybackSpeed) -> bool {
+        if chunk.channels == 0 {
+            return false;
+        }
+        let mut rate_changed = false;
+        if chunk.sample_rate > 0 && chunk.sample_rate != self.sample_rate {
+            self.sample_rate = chunk.sample_rate;
+            self.samples.clear();
+            self.first_frame = 0;
+            self.origin_ns = position_ns;
+            self.stretch = TimeStretch::new(0, speed.ratio(), self.sample_rate);
+            rate_changed = true;
+        }
         self.channels = chunk.channels;
         self.samples.extend_from_slice(chunk.samples.samples());
         let keep = self
@@ -1357,6 +1380,7 @@ impl Playback {
             self.samples.drain(..frames * self.channels);
             self.first_frame += frames;
         }
+        rate_changed
     }
 }
 
@@ -2031,7 +2055,9 @@ mod advance_played_tests {
 
 #[cfg(test)]
 mod lifecycle_tests {
-    use super::Lifecycle;
+    use super::{Lifecycle, PcmChunk, Playback, SampleBuffer};
+    use crate::PlaybackSpeed;
+    use symphonia::core::audio::Signal;
 
     #[test]
     fn 首批样本前不算起播() {
@@ -2096,5 +2122,23 @@ mod lifecycle_tests {
         lifecycle.set_paused(false);
         lifecycle.on_output(960);
         assert!(lifecycle.is_started());
+    }
+
+    #[test]
+    fn 解码块采样率变化时同步播放采样率() {
+        use symphonia::core::audio::{AudioBuffer, Channels, SignalSpec};
+        let mut playback = Playback::new(48_000, PlaybackSpeed::new(1.0));
+        let spec = SignalSpec::new(44_100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut audio = AudioBuffer::<f32>::new(64, spec);
+        audio.render_silence(Some(64));
+        let mut samples = SampleBuffer::<f32>::new(64, spec);
+        samples.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(std::borrow::Cow::Owned(audio)));
+        let chunk = PcmChunk {
+            samples,
+            channels: 2,
+            sample_rate: 44_100,
+        };
+        assert!(playback.append(chunk, 0, PlaybackSpeed::new(1.0)));
+        assert_eq!(playback.sample_rate, 44_100);
     }
 }

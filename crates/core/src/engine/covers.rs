@@ -2,21 +2,65 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use super::Engine;
 use crate::wire::WireError;
 
 const COVER_CACHE_LIMIT: usize = 200;
+const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ORIGINAL_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
+pub(super) fn is_allowed_image_url(url: &reqwest::Url, allow_loopback: bool) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    if let Some(host) = url.domain() {
+        if host.ends_with(".hdslb.com") || host.ends_with(".biliimg.com") {
+            return true;
+        }
+    }
+    if allow_loopback && url.host_str() == Some("127.0.0.1") {
+        return true;
+    }
+    false
+}
+
+async fn read_bounded(mut response: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err("图片体积超过上限".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("读取图片失败：{e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("图片体积超过上限".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
 
 impl Engine {
     /// 把封面拉到本地，给系统媒体面板用。它只认文件路径，且不会带 B 站要求的 Referer。
     pub async fn cache_cover(&self, url: &str, dir: &Path) -> Option<PathBuf> {
         const IMAGE_EXTS: [&str; 6] = [".jpg", ".png", ".webp", ".gif", ".avif", ".heic"];
-        let local = url.trim_start_matches("file://");
-        if !url.starts_with("http") {
-            return Some(PathBuf::from(local));
-        }
         let url = reqwest::Url::parse(url).ok()?;
+        if url.scheme() == "file" {
+            if url.host().is_some() {
+                return None;
+            }
+            return url.to_file_path().ok();
+        }
+        if !is_allowed_image_url(&url, self.allow_loopback_images.load(Ordering::Relaxed)) {
+            return None;
+        }
         let stem = format!("{:016x}", fnv1a_64(url.as_str().as_bytes()));
         for ext in IMAGE_EXTS {
             let candidate = dir.join(format!("{stem}{ext}"));
@@ -29,7 +73,7 @@ impl Engine {
             }
         }
         let response = self
-            .http
+            .image_http
             .get(url)
             .header("Referer", bilimusic_bili::client::REFERER)
             .send()
@@ -38,7 +82,7 @@ impl Engine {
         if !response.status().is_success() {
             return None;
         }
-        let bytes = response.bytes().await.ok()?;
+        let bytes = read_bounded(response, MAX_COVER_BYTES).await.ok()?;
         let ext = image_extension(&bytes)?;
         let path = dir.join(format!("{stem}{ext}"));
         std::fs::create_dir_all(dir).ok()?;
@@ -54,29 +98,25 @@ impl Engine {
 
     pub async fn save_original_image(&self, url: &str, dir: &Path) -> Result<PathBuf, WireError> {
         let url = reqwest::Url::parse(url).map_err(|_| WireError::input("url", "图片地址无效"))?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url
-                .domain()
-                .is_some_and(|host| host.ends_with(".hdslb.com") || host.ends_with(".biliimg.com"))
-        {
+        if !is_allowed_image_url(&url, self.allow_loopback_images.load(Ordering::Relaxed)) {
             return Err(WireError::input("url", "仅支持保存哔哩哔哩图床的图片"));
         }
-        let bytes = self
-            .http
+        let response = self
+            .image_http
             .get(url)
             .header("Referer", bilimusic_bili::client::REFERER)
             .send()
             .await
             .and_then(|response| response.error_for_status())
-            .map_err(|e| WireError::internal(format!("下载原图失败：{e}")))?
-            .bytes()
+            .map_err(|e| WireError::internal(format!("下载原图失败：{e}")))?;
+        let bytes = read_bounded(response, MAX_ORIGINAL_IMAGE_BYTES)
             .await
-            .map_err(|e| WireError::internal(format!("读取原图失败：{e}")))?;
+            .map_err(WireError::internal)?;
         save_image_bytes(&bytes, dir)
     }
 }
 
-pub(super) fn fnv1a_64(bytes: &[u8]) -> u64 {
+fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for &byte in bytes {
         hash ^= u64::from(byte);
@@ -241,5 +281,46 @@ mod media_cover_tests {
         );
         #[cfg(unix)]
         assert_eq!(std::fs::read(outside).unwrap(), b"<html>blocked</html>");
+    }
+
+    #[tokio::test]
+    async fn 封面缓存校验来源限制重定向与体积上限() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("library.sqlite")).unwrap();
+        let covers = dir.path().join("media-covers");
+
+        assert!(engine.cache_cover("https://evil.example/a.png", &covers).await.is_none());
+        assert!(engine.cache_cover(r"\\evil.example\share\a.png", &covers).await.is_none());
+        assert!(engine.cache_cover("file://evil.example/share/a.png", &covers).await.is_none());
+        #[cfg(unix)]
+        assert_eq!(
+            engine.cache_cover("file:///tmp/local-cover.png", &covers).await,
+            Some(PathBuf::from("/tmp/local-cover.png"))
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_url = format!("http://{}/redir.png", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: https://evil.example/secret.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        });
+        assert!(engine.cache_cover(&redir_url, &covers).await.is_none());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let huge_url = format!("http://{}/huge.png", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_COVER_BYTES + 1
+            );
+        });
+        assert!(engine.cache_cover(&huge_url, &covers).await.is_none());
     }
 }

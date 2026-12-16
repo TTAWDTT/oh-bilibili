@@ -70,6 +70,21 @@ struct Request {
     method: Method,
     ticket: Option<String>,
     range: Option<String>,
+    origin: Option<String>,
+}
+
+fn is_allowed_origin(origin: &str) -> bool {
+    if matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    #[cfg(any(debug_assertions, test))]
+    if matches!(origin, "http://127.0.0.1:1420" | "http://localhost:1420") {
+        return true;
+    }
+    false
 }
 
 enum ReadRequest {
@@ -129,6 +144,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
     };
     let ticket = handle_of(&first_line).map(str::to_owned);
     let mut range = None;
+    let mut origin = None;
     let mut lines = 0usize;
     loop {
         let Some(line) = read_bounded_line(&mut reader, &mut remaining).await? else {
@@ -147,6 +163,8 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
         if let Some((name, value)) = line.split_once(':') {
             if name.eq_ignore_ascii_case("range") {
                 range = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("origin") {
+                origin = Some(value.trim().to_owned());
             }
         }
     }
@@ -157,6 +175,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
         method,
         ticket,
         range,
+        origin,
     }))
 }
 
@@ -171,18 +190,29 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         timeout(self.idle_timeout, self.stream.write_all(bytes)).await?
     }
 
-    async fn status(&mut self, status: StatusCode) -> io::Result<()> {
-        let head = format!("{}content-length: 0\r\n\r\n", response_head(status));
+    async fn status(&mut self, status: StatusCode, cors_origin: Option<&str>) -> io::Result<()> {
+        let head = format!(
+            "{}content-length: 0\r\n\r\n",
+            response_head(status, cors_origin)
+        );
         self.write(head.as_bytes()).await
     }
 
-    async fn status_with_headers(&mut self, status: StatusCode, extra: &str) -> io::Result<()> {
+    async fn status_with_headers(
+        &mut self,
+        status: StatusCode,
+        cors_origin: Option<&str>,
+        extra: &str,
+    ) -> io::Result<()> {
         let len_header = if status == StatusCode::NO_CONTENT || status.is_informational() {
             ""
         } else {
             "content-length: 0\r\n"
         };
-        let head = format!("{}{extra}{len_header}\r\n", response_head(status));
+        let head = format!(
+            "{}{extra}{len_header}\r\n",
+            response_head(status, cors_origin)
+        );
         self.write(head.as_bytes()).await
     }
 
@@ -190,10 +220,11 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         &mut self,
         (start, end, total, mut body): (u64, u64, u64, impl Read + Send + 'static),
         head_only: bool,
+        cors_origin: Option<&str>,
     ) -> io::Result<()> {
         let head = format!(
             "{}content-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
-            response_head(StatusCode::PARTIAL_CONTENT),
+            response_head(StatusCode::PARTIAL_CONTENT, cors_origin),
             end - start + 1,
         );
         if head_only {
@@ -231,40 +262,52 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
     async fn handle(mut self, engine: &Engine, upstream: &UpstreamClients) -> io::Result<()> {
         let request = match timeout(self.idle_timeout, read_request(&mut self.stream)).await {
             Ok(Ok(ReadRequest::Ok(request))) => request,
-            Ok(Ok(ReadRequest::BadRequest)) => return self.status(StatusCode::BAD_REQUEST).await,
+            Ok(Ok(ReadRequest::BadRequest)) => {
+                return self.status(StatusCode::BAD_REQUEST, None).await;
+            }
             Ok(Ok(ReadRequest::HeadersTooLarge)) => {
                 return self
-                    .status(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
+                    .status(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE, None)
                     .await;
             }
             Ok(Err(error)) => return Err(error),
-            Err(_) => return self.status(StatusCode::REQUEST_TIMEOUT).await,
+            Err(_) => return self.status(StatusCode::REQUEST_TIMEOUT, None).await,
+        };
+        let cors_origin = match request.origin.as_deref() {
+            Some(origin) if is_allowed_origin(origin) => Some(origin),
+            Some(_) => return self.status(StatusCode::FORBIDDEN, None).await,
+            None => None,
         };
         if request.method == Method::Options {
             return self
                 .status_with_headers(
                     StatusCode::NO_CONTENT,
+                    cors_origin,
                     "access-control-allow-methods: GET, HEAD, OPTIONS\r\naccess-control-allow-headers: Range\r\n",
                 )
                 .await;
         }
         if request.method == Method::Other {
             return self
-                .status_with_headers(StatusCode::METHOD_NOT_ALLOWED, "allow: GET, HEAD, OPTIONS\r\n")
+                .status_with_headers(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    cors_origin,
+                    "allow: GET, HEAD, OPTIONS\r\n",
+                )
                 .await;
         }
         let head_only = request.method == Method::Head;
         let Some(ticket) = request.ticket.as_deref() else {
-            return self.status(StatusCode::BAD_REQUEST).await;
+            return self.status(StatusCode::BAD_REQUEST, cors_origin).await;
         };
         let Some(payload) = engine.redeem_stream(ticket) else {
-            return self.status(StatusCode::NOT_FOUND).await;
+            return self.status(StatusCode::NOT_FOUND, cors_origin).await;
         };
         let target = match payload {
             Payload::Doc(xml) => {
                 let head = format!(
                     "{}content-type: application/dash+xml\r\ncontent-length: {}\r\n\r\n",
-                    response_head(StatusCode::OK),
+                    response_head(StatusCode::OK, cors_origin),
                     xml.len()
                 );
                 self.write(head.as_bytes()).await?;
@@ -279,14 +322,16 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         #[allow(deprecated)]
         let fail = FAIL_NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
         if fail.is_ok() {
-            return self.status(StatusCode::FORBIDDEN).await;
+            return self.status(StatusCode::FORBIDDEN, cors_origin).await;
         }
         if let Some(range) = request
             .range
             .as_deref()
             .and_then(|range| engine.preloaded_video_range(&upstream.preloaded, &target, range))
         {
-            return self.write_preloaded_range(range, head_only).await;
+            return self
+                .write_preloaded_range(range, head_only, cors_origin)
+                .await;
         }
 
         let mut upstream = if head_only {
@@ -302,17 +347,17 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         }
         let mut response = match upstream.send().await {
             Ok(response) => response,
-            Err(error) => return self.status(gateway_status(&error)).await,
+            Err(error) => return self.status(gateway_status(&error), cors_origin).await,
         };
         let first = if head_only {
             None
         } else {
             match response.chunk().await {
                 Ok(first) => first,
-                Err(error) => return self.status(gateway_status(&error)).await,
+                Err(error) => return self.status(gateway_status(&error), cors_origin).await,
             }
         };
-        let mut head = response_head(response.status());
+        let mut head = response_head(response.status(), cors_origin);
         for name in [
             "content-type",
             "content-length",
@@ -342,12 +387,19 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
     }
 }
 
-fn response_head(status: StatusCode) -> String {
-    format!(
-        "HTTP/1.1 {} {}\r\naccess-control-allow-origin: *\r\naccess-control-expose-headers: content-length, content-range, accept-ranges\r\nconnection: close\r\n",
+fn response_head(status: StatusCode, cors_origin: Option<&str>) -> String {
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\n",
         status.as_u16(),
         status.canonical_reason().unwrap_or("Unknown")
-    )
+    );
+    if let Some(origin) = cors_origin {
+        head.push_str(&format!("access-control-allow-origin: {origin}\r\n"));
+    }
+    head.push_str(
+        "vary: Origin\r\naccess-control-expose-headers: content-length, content-range, accept-ranges\r\nconnection: close\r\n",
+    );
+    head
 }
 
 fn gateway_status(error: &reqwest::Error) -> StatusCode {
@@ -485,6 +537,24 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    async fn teardown_server(
+        server: tokio::task::JoinHandle<io::Result<()>>,
+        engine: Arc<Engine>,
+        dir: std::path::PathBuf,
+    ) {
+        server.abort();
+        let _ = server.await;
+        timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&engine) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("代理连接任务未结束");
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn 半开代理连接读超时后续请求成功() {
         tauri::async_runtime::block_on(async {
@@ -508,17 +578,7 @@ pub(crate) mod tests {
             assert!(ready.starts_with("HTTP/1.1 200 OK"));
             assert!(ready.ends_with("<MPD/>"));
 
-            server.abort();
-            assert!(server.await.unwrap_err().is_cancelled());
-            timeout(Duration::from_secs(5), async {
-                while Arc::strong_count(&engine) > 1 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("代理连接任务未结束");
-            drop(engine);
-            std::fs::remove_dir_all(dir).unwrap();
+            teardown_server(server, engine, dir).await;
         });
     }
 
@@ -578,14 +638,71 @@ pub(crate) mod tests {
             let (listener, origin) = bind().await;
             drop(listener);
             let failed = engine.mint_stream(format!("http://{origin}/refused"));
-            let bad_gateway = response(request(proxy, &failed).await).await;
+            let mut stream = TcpStream::connect(proxy).await.unwrap();
+            stream
+                .write_all(
+                    format!(
+                        "GET /m/{failed} HTTP/1.1\r\nOrigin: tauri://localhost\r\nRange: bytes=0-9\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let bad_gateway = response(stream).await;
             assert!(
                 bad_gateway.starts_with("HTTP/1.1 502 Bad Gateway"),
                 "{bad_gateway}"
             );
-            assert!(bad_gateway.contains("access-control-allow-origin: *"));
-            server.abort();
-            let _ = std::fs::remove_dir_all(dir);
+            assert!(bad_gateway.contains("access-control-allow-origin: tauri://localhost"));
+            assert!(bad_gateway.contains("vary: Origin"));
+            assert!(!bad_gateway.contains("access-control-allow-origin: *"));
+            teardown_server(server, engine, dir).await;
+        });
+    }
+
+    #[test]
+    fn 代理只放行白名单_origin_并拒绝非法跨源() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                MAX_CONNECTIONS,
+                SOCKET_TIMEOUT,
+            ));
+            let send_raw = |raw: String| async move {
+                let mut stream = TcpStream::connect(proxy).await.unwrap();
+                stream.write_all(raw.as_bytes()).await.unwrap();
+                response(stream).await
+            };
+            let ticket = engine.mint_doc("<MPD/>");
+
+            let allowed = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nOrigin: tauri://localhost\r\n\r\n"
+            ))
+            .await;
+            assert!(allowed.starts_with("HTTP/1.1 200 OK"), "{allowed}");
+            assert!(allowed.contains("access-control-allow-origin: tauri://localhost"));
+            assert!(allowed.contains("vary: Origin"));
+            assert!(!allowed.contains("access-control-allow-origin: *"));
+
+            let evil_get = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n"
+            ))
+            .await;
+            assert!(evil_get.starts_with("HTTP/1.1 403 Forbidden"), "{evil_get}");
+            assert!(!evil_get.contains("access-control-allow-origin:"));
+
+            let evil_opt = send_raw(format!(
+                "OPTIONS /m/{ticket} HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n"
+            ))
+            .await;
+            assert!(evil_opt.starts_with("HTTP/1.1 403 Forbidden"), "{evil_opt}");
+            assert!(!evil_opt.contains("access-control-allow-origin:"));
+
+            teardown_server(server, engine, dir).await;
         });
     }
 
@@ -622,8 +739,7 @@ pub(crate) mod tests {
                 idle.abort();
             }
 
-            server.abort();
-            let _ = std::fs::remove_dir_all(dir);
+            teardown_server(server, engine, dir).await;
         });
     }
 
@@ -665,7 +781,9 @@ pub(crate) mod tests {
             };
             let handler = tokio::spawn(async move {
                 let body = Read::chain(&b"abc"[..], remote);
-                connection.write_preloaded_range((0, 9, 10, body), false).await
+                connection
+                    .write_preloaded_range((0, 9, 10, body), false, None)
+                    .await
             });
 
             let received = timeout(Duration::from_secs(2), response(stream))
@@ -720,8 +838,7 @@ pub(crate) mod tests {
         assert!(forwarded.starts_with("HTTP/1.1 206 Partial Content"));
         assert!(forwarded.contains("content-range: bytes 0-9/12"));
         assert!(forwarded.ends_with("\r\n\r\nabcdefghij"));
-        server.abort();
-        let _ = std::fs::remove_dir_all(dir);
+        teardown_server(server, engine, dir).await;
     }
 
     #[test]
@@ -762,8 +879,7 @@ pub(crate) mod tests {
             let too_large = send_raw(huge).await;
             assert!(too_large.starts_with("HTTP/1.1 431"), "{too_large}");
 
-            server.abort();
-            let _ = std::fs::remove_dir_all(dir);
+            teardown_server(server, engine, dir).await;
         });
     }
 

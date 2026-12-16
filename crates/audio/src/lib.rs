@@ -237,10 +237,15 @@ impl Clock {
         let rate = self.sample_rate.load(Ordering::Relaxed);
         if rate > 0 {
             let speed = self.speed_milli.load(Ordering::Relaxed);
-            self.position_ns.fetch_add(
-                (frames * speed * 1_000_000 + rate / 2) / rate,
-                Ordering::Relaxed,
-            );
+            let delta = ((u128::from(frames) * u128::from(speed) * 1_000_000 + u128::from(rate) / 2)
+                / u128::from(rate))
+                .min(u128::from(u64::MAX)) as u64;
+            #[allow(deprecated)]
+            let _ = self
+                .position_ns
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_add(delta))
+                });
         }
     }
 
@@ -265,7 +270,8 @@ impl Clock {
     }
 
     pub fn seek_to_ms(&self, ms: u64) {
-        self.position_ns.store(ms * 1_000_000, Ordering::Relaxed);
+        self.position_ns
+            .store(ms.saturating_mul(1_000_000), Ordering::Relaxed);
     }
     pub fn set_playing(&self, playing: bool) {
         self.playing.store(playing, Ordering::Relaxed);
@@ -289,7 +295,8 @@ pub(crate) struct PlaybackSpeed(u64);
 
 impl PlaybackSpeed {
     pub(crate) fn new(ratio: f64) -> Self {
-        Self(((ratio * 1000.0).round() as u64).clamp(500, 2000))
+        let ratio = if ratio.is_finite() { ratio } else { 1.0 };
+        Self(((ratio.clamp(0.5, 2.0) * 1000.0).round() as u64).clamp(500, 2000))
     }
 
     pub(crate) fn ratio(self) -> f64 {

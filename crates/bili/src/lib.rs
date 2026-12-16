@@ -46,6 +46,17 @@ pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(normalized)
 }
 
+/// 校验 B 站视频标识：`BV` 后接 10 位 ASCII 字母数字，或 `av` 后接 1..=20 位 ASCII 数字。
+pub fn is_valid_video_id(id: &str) -> bool {
+    if let Some(rest) = id.strip_prefix("BV") {
+        rest.len() == 10 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+    } else if let Some(rest) = id.strip_prefix("av") {
+        (1..=20).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
 /// 从字幕列表里筛掉无效地址，并按指定语言 -> 中文优先 -> 首条可用轨挑出 https 地址。
 fn pick_subtitle_url(list: &[serde_json::Value], lan: Option<&str>) -> Option<String> {
     let usable: Vec<(&serde_json::Value, String)> = list
@@ -987,6 +998,9 @@ impl Source {
         root: &str,
         cursor: Option<&str>,
     ) -> Result<crate::comments::CommentPage, BiliError> {
+        let root_id: u64 = root
+            .parse()
+            .map_err(|_| BiliError::Parse("评论编号无效".into()))?;
         let detail = self.detail(key).await?;
         let offset = cursor.unwrap_or("");
         let pagination = crate::wbi::encode_uri_component(
@@ -999,7 +1013,7 @@ impl Source {
                     "{}/x/v2/reply/detail?type=1&oid={}&root={}&pagination_str={}&plat=1",
                     client::API,
                     detail.aid,
-                    root,
+                    root_id,
                     pagination
                 ),
                 std::time::Duration::from_millis(400),
@@ -1020,6 +1034,12 @@ impl Source {
         dialog: &str,
         cursor: Option<&str>,
     ) -> Result<crate::comments::CommentPage, BiliError> {
+        let root_id: u64 = root
+            .parse()
+            .map_err(|_| BiliError::Parse("评论编号无效".into()))?;
+        let dialog_id: u64 = dialog
+            .parse()
+            .map_err(|_| BiliError::Parse("对话编号无效".into()))?;
         let detail = self.detail(key).await?;
         let offset = cursor.unwrap_or("");
         let pagination = crate::wbi::encode_uri_component(
@@ -1032,8 +1052,8 @@ impl Source {
                     "{}/x/v2/reply/dialog/cursor?type=1&oid={}&root={}&dialog={}&size=20&pagination_str={}&plat=1",
                     client::API,
                     detail.aid,
-                    root,
-                    dialog,
+                    root_id,
+                    dialog_id,
                     pagination
                 ),
                 std::time::Duration::from_millis(400),
@@ -1352,14 +1372,25 @@ impl Source {
             .get_bytes(&url, std::time::Duration::from_millis(300))
             .await?;
         // B 站弹幕接口返回 deflate 压缩的 XML，不先解压拿到的是二进制。
-        let mut body = String::new();
-        {
+        const MAX_DANMAKU_XML_BYTES: usize = 16 * 1024 * 1024;
+        let body = {
             use std::io::Read;
-            let mut decoder = flate2::read::DeflateDecoder::new(raw.as_slice());
-            if decoder.read_to_string(&mut body).is_err() {
-                body = String::from_utf8_lossy(&raw).to_string();
+            let mut decoder = flate2::read::DeflateDecoder::new(raw.as_slice())
+                .take((MAX_DANMAKU_XML_BYTES + 1) as u64);
+            let mut decoded = Vec::new();
+            match decoder.read_to_end(&mut decoded) {
+                Ok(_) if decoded.len() > MAX_DANMAKU_XML_BYTES => {
+                    return Err(BiliError::Parse("弹幕数据超过体积限制".into()));
+                }
+                Ok(_) => String::from_utf8_lossy(&decoded).into_owned(),
+                Err(_) => {
+                    if raw.len() > MAX_DANMAKU_XML_BYTES {
+                        return Err(BiliError::Parse("弹幕数据超过体积限制".into()));
+                    }
+                    String::from_utf8_lossy(&raw).into_owned()
+                }
             }
-        }
+        };
 
         let mut out = Vec::new();
         for chunk in body.split("<d ").skip(1) {
@@ -1433,13 +1464,16 @@ impl Source {
 
     /// 相关推荐。B 站播放页底部那排，用的是同一条推荐接口。
     pub async fn related(&self, key: &TrackKey) -> Result<Vec<Track>, BiliError> {
+        let bvid = key.as_opaque();
+        if !is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let value = self
             .client
             .get_json(
                 &format!(
-                    "{}/x/web-interface/archive/related?bvid={}",
+                    "{}/x/web-interface/archive/related?bvid={bvid}",
                     client::API,
-                    key.as_opaque()
                 ),
                 PLAY_INTERVAL,
             )
