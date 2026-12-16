@@ -116,7 +116,12 @@ fn show_window_once(window: &WebviewWindow, shown: &AtomicBool) -> tauri::Result
     if shown.swap(true, Ordering::Relaxed) {
         return Ok(());
     }
-    window.show().inspect_err(|_| shown.store(false, Ordering::Relaxed))
+    if let Err(error) = window.show() {
+        shown.store(false, Ordering::Relaxed);
+        return Err(error);
+    }
+    let _ = window.set_focus();
+    Ok(())
 }
 
 #[tauri::command]

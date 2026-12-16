@@ -1,5 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { thumbWide } from '../lib/thumb'
+
+const MAX_LOADED_COVERS = 800
+const loadedCovers = new Set<string>()
+
+function rememberLoadedCover(url: string): void {
+  if (loadedCovers.has(url)) return
+  if (loadedCovers.size >= MAX_LOADED_COVERS) {
+    const oldest = loadedCovers.values().next().value
+    if (oldest !== undefined) loadedCovers.delete(oldest)
+  }
+  loadedCovers.add(url)
+}
 
 type CoverProps = {
   cover: string | null
@@ -17,32 +29,47 @@ type CoverProps = {
 
 export function Cover({ cover, title, className, width }: CoverProps) {
   const [broken, setBroken] = useState(false)
+  const src = cover ? (width ? thumbWide(cover, width * 2) ?? cover : cover) : null
 
   useEffect(() => {
     setBroken(false)
   }, [cover])
 
-  if (cover && !broken) {
+  const initCover = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (!image || !src) return
+      if (image.complete && image.naturalWidth > 0) {
+        rememberLoadedCover(src)
+        delete image.dataset.coverLoading
+      } else if (!loadedCovers.has(src)) {
+        image.dataset.coverLoading = ''
+      } else {
+        delete image.dataset.coverLoading
+      }
+    },
+    [src],
+  )
+
+  if (src && !broken) {
     // 按 16:9 请求（原图比例），显示比例交给外层 CSS 裁。
     // 请求比原图更宽会让图床补黑边，16:10 的卡片格子就曾因此出现黑边。
-    const src = width ? thumbWide(cover, width * 2) ?? cover : cover
     return (
       <img
         key={src}
-        ref={(image) => {
-          if (image && !image.complete) image.dataset.coverLoading = ''
-        }}
+        ref={initCover}
         src={src}
         alt=""
         draggable={false}
         /* B 站图床对非 bilibili 的 Referer 一律 403，webview 默认会带页面来源，
            所以必须显式不发 Referer。缺这一条，封面在真机上全部裂图。 */
         referrerPolicy="no-referrer"
-        loading="lazy"
         // 解码放到别的线程：一屏几十张封面时，同步解码会卡住滚动的那一帧。
         decoding="async"
         className={`${className} cover-frame object-cover`}
-        onLoad={(event) => { delete event.currentTarget.dataset.coverLoading }}
+        onLoad={(event) => {
+          rememberLoadedCover(src)
+          delete event.currentTarget.dataset.coverLoading
+        }}
         onError={() => setBroken(true)}
       />
     )

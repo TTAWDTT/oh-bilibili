@@ -99,10 +99,10 @@ export function Sidebar() {
         aria-label={label}
         title={collapsed ? label : undefined}
         className={[
-          'bili-sidebar-row navigation-row bili-icon-btn t relative h-9 rounded-lg text-[14px]',
+          'bili-sidebar-row navigation-row bili-icon-btn relative h-9 rounded-lg text-[14px]',
           active
-            ? 'font-semibold'
-            : 'text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]',
+            ? 'navigation-row-active font-semibold'
+            : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]',
         ].join(' ')}
       >
         <span className="relative flex h-6 w-6 items-center justify-center justify-self-center">

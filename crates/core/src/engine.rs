@@ -247,18 +247,23 @@ impl Engine {
         Self::open_with_source(db_path, Source::new()?)
     }
 
-    /// 离线测试与隔离目录专用入口：使用不可达源且绑定指定下载目录，
+    /// 离线测试与隔离目录专用入口：使用指定数据源与下载目录，
     /// 不发启动会话刷新网络请求，也不扫描宿主机的下载目录。
     #[doc(hidden)]
-    pub fn open_offline(db_path: &Path, downloads_dir: PathBuf) -> Result<Arc<Engine>, WireError> {
-        let engine = Self::open_with_source_and_dir(
-            db_path,
-            Source::unreachable_fixture(),
-            downloads_dir,
-        )?;
+    pub fn open_offline_with_source(
+        db_path: &Path,
+        source: Source,
+        downloads_dir: PathBuf,
+    ) -> Result<Arc<Engine>, WireError> {
+        let engine = Self::open_with_source_and_dir(db_path, source, downloads_dir)?;
         engine.restore_queue();
         engine.restore_downloads();
         Ok(engine)
+    }
+
+    #[cfg(test)]
+    pub fn open_offline(db_path: &Path, downloads_dir: PathBuf) -> Result<Arc<Engine>, WireError> {
+        Self::open_offline_with_source(db_path, Source::unreachable_fixture(), downloads_dir)
     }
 
     fn open_with_source(db_path: &Path, source: Source) -> Result<Arc<Engine>, WireError> {

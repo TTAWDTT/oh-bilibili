@@ -95,16 +95,24 @@ function AppearanceSettings() {
     <Section title="外观">
       <fieldset aria-label="主题" role="radiogroup" aria-busy={saving}
         className="inline-flex max-w-full gap-1 rounded-[6px] border border-[var(--line)] bg-[var(--panel-raised)] p-1">
-        {themeOptions.map(({ value, label }) => (
-          <label key={value} className="relative">
-            <input className="peer sr-only" type="radio" name="theme" value={value}
-              checked={preference === value} aria-disabled={saving}
-              onChange={() => { if (!saving) void chooseTheme(value) }} />
-            <span className="t block cursor-pointer whitespace-nowrap rounded-[4px] px-3 py-1 text-[13px] text-[var(--text-2)] hover:bg-[var(--hover)] peer-checked:bg-[var(--accent-fill)] peer-checked:text-[var(--accent-on-fill)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-ring)]">
-              {label}
-            </span>
-          </label>
-        ))}
+        {themeOptions.map(({ value, label }) => {
+          const checked = preference === value
+          return (
+            <label key={value} className="relative">
+              <input className="peer sr-only" type="radio" name="theme" value={value}
+                checked={checked} aria-disabled={saving}
+                onChange={() => { if (!saving) void chooseTheme(value) }} />
+              <span className={[
+                'block cursor-pointer whitespace-nowrap rounded-[4px] px-3 py-1 text-[13px] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-ring)]',
+                checked
+                  ? 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)]'
+                  : 'text-[var(--text-2)] hover:bg-[var(--hover)]',
+              ].join(' ')}>
+                {label}
+              </span>
+            </label>
+          )
+        })}
       </fieldset>
     </Section>
   )

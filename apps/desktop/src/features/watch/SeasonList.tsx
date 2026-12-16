@@ -122,7 +122,7 @@ export function SeasonList({
                   }
                   title={ep.title}
                   className={`navigation-row group flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${
-                    next && !ep.current ? 'bg-[var(--ga0)]' : ''
+                    ep.current ? 'navigation-row-active' : next ? 'bg-[var(--ga0)]' : 'bg-transparent'
                   }`}
                 >
                   {next ? <span className="sr-only">下一集未看完</span> : null}
