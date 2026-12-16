@@ -37,6 +37,10 @@ type AccountFavVisit = {
 
 const visitsByAccount = new Map<number | 'guest', AccountFavVisit>()
 
+useAuthStore.subscribe((next) => {
+  if (next.auth?.logged_in === false) visitsByAccount.clear()
+})
+
 /**
  * B 站收藏夹。读的是你账号里真实存在的收藏夹，不是本地伪造的歌单。
  *

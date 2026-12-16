@@ -269,7 +269,7 @@ export async function checkPageFlows(page, web, wait, check) {
   const waitAsync = async (asyncExpr, timeoutMs = 8000) => {
     const end = Date.now() + timeoutMs
     while (Date.now() < end) {
-      if (await page.evaluate(`(async () => Boolean(${asyncExpr}))()`)) return true
+      if ((await page.evaluate(`(async () => Boolean(${asyncExpr}))()`)) === true) return true
       await new Promise((resolve) => setTimeout(resolve, 80))
     }
     return false

@@ -20,13 +20,21 @@ const exited = new Promise((resolve) => {
   chrome.once('exit', resolve)
   chrome.once('error', resolve)
 })
+const waitWithTimeout = async (promise, ms) => {
+  const ac = new AbortController()
+  try {
+    await Promise.race([promise, sleep(ms, undefined, { signal: ac.signal }).catch(() => {})])
+  } finally {
+    ac.abort()
+  }
+}
 const terminateChrome = async () => {
   if (chrome.exitCode !== null || chrome.signalCode !== null) return
   try { chrome.kill('SIGTERM') } catch { /* ignore */ }
-  await Promise.race([exited, sleep(3000)])
+  await waitWithTimeout(exited, 3000)
   if (chrome.exitCode === null && chrome.signalCode === null) {
     try { chrome.kill('SIGKILL') } catch { /* ignore */ }
-    await Promise.race([exited, sleep(2000)])
+    await waitWithTimeout(exited, 2000)
   }
 }
 const abortAndExit = async (code) => {

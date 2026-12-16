@@ -409,27 +409,126 @@ function parseRegisteredHandlers(cleanLib) {
   return registered
 }
 
-/** 提取 ipc.ts 导出的全部函数/常量调用包装名（忽略纯类型导出）。 */
+const IPC_SPECIFIER_RE = /(?:^|\/)ipc(?:\.[jt]s)?$/
+
+/** 在 const 声明后扫描直到顶层赋值 `=`（跨越泛型、括号与函数类型 `=>`），返回 `=` 后的起始偏移。 */
+function findConstInitOffset(src, from) {
+  let i = from
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let angle = 0
+  let quote = null
+  while (i < src.length) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === '\\') { i += 2; continue }
+      if (ch === quote) quote = null
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; i += 1; continue }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren = Math.max(0, paren - 1)
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket = Math.max(0, bracket - 1)
+    else if (ch === '{') brace += 1
+    else if (ch === '}') brace = Math.max(0, brace - 1)
+    else if (ch === '<') angle += 1
+    else if (ch === '>' && src[i - 1] !== '=') angle = Math.max(0, angle - 1)
+    else if (paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
+      if (ch === '=' && src[i + 1] !== '>' && src[i + 1] !== '=') return i + 1
+      if (ch === ';' || ch === '\n') {
+        if (ch === ';') return -1
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+function isCallableRhs(rhs) {
+  return /^(?:async\s+)?(?:\(|(?:<[^>]+>\s*)?\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>|function\b)/.test(rhs.trimStart())
+}
+
+/** 提取 ipc.ts 导出的全部函数/可调用常量包装名（支持泛型函数、函数类型 const、单参箭头和 export 列表，忽略纯类型导出）。 */
 export function extractExportedWrappers(rawIpcSrc) {
   const src = stripJsComments(rawIpcSrc)
+  const callableDecls = new Set()
   const names = new Set()
-  for (const m of src.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
-    names.add(m[1])
+
+  for (const m of src.matchAll(/\b(export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>{}]*>\s*)?\(/g)) {
+    callableDecls.add(m[2])
+    if (m[1]) names.add(m[2])
   }
-  for (const m of src.matchAll(/\bexport\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\(/g)) {
-    names.add(m[1])
+  for (const m of src.matchAll(/\b(export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
+    const initOffset = findConstInitOffset(src, m.index + m[0].length)
+    if (initOffset < 0) continue
+    if (isCallableRhs(src.slice(initOffset, initOffset + 120))) {
+      callableDecls.add(m[2])
+      if (m[1]) names.add(m[2])
+    }
+  }
+  for (const m of src.matchAll(/\bexport\s+(?!type\b)\{([^}]+)\}(?!\s*from\b)/g)) {
+    for (const rawItem of m[1].split(',')) {
+      const item = rawItem.trim()
+      if (!item || /^type\s+/.test(item)) continue
+      const parts = item.split(/\s+as\s+/)
+      const localName = parts[0].trim()
+      const exportedName = (parts[1] ?? parts[0]).trim()
+      if (callableDecls.has(localName)) names.add(exportedName)
+    }
   }
   return names
 }
 
-function collectConsumerSources(rootDir, excludeFile) {
+/** 统计前端消费文件通过 ipc 模块实际引用的导出名（避免同名局部变量或字符串造成假阴性）。 */
+function extractUsedIpcExports(consumerSources) {
+  const used = new Set()
+  for (const rawSrc of consumerSources) {
+    const src = stripJsComments(rawSrc)
+    const namespaces = new Set()
+    for (const m of src.matchAll(/\bimport\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+)['"]/g)) {
+      if (IPC_SPECIFIER_RE.test(m[2])) namespaces.add(m[1])
+    }
+    for (const m of src.matchAll(/\bimport\s+(?!type\b)\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]/g)) {
+      if (!IPC_SPECIFIER_RE.test(m[2])) continue
+      for (const rawItem of m[1].split(',')) {
+        const item = rawItem.trim()
+        if (!item || /^type\s+/.test(item)) continue
+        const exportedName = item.split(/\s+as\s+/)[0].trim()
+        if (exportedName) used.add(exportedName)
+      }
+    }
+    for (const m of src.matchAll(/\bexport\s+(?!type\b)\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]/g)) {
+      if (!IPC_SPECIFIER_RE.test(m[2])) continue
+      for (const rawItem of m[1].split(',')) {
+        const item = rawItem.trim()
+        if (!item || /^type\s+/.test(item)) continue
+        const exportedName = item.split(/\s+as\s+/)[0].trim()
+        if (exportedName) used.add(exportedName)
+      }
+    }
+    for (const ns of namespaces) {
+      for (const m of src.matchAll(new RegExp(`\\b${ns}\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)`, 'g'))) {
+        used.add(m[1])
+      }
+      for (const m of src.matchAll(new RegExp(`\\b${ns}\\s*\\[\\s*['"]([A-Za-z_$][A-Za-z0-9_$]*)['"]\\s*\\]`, 'g'))) {
+        used.add(m[1])
+      }
+    }
+  }
+  return used
+}
+
+function collectConsumerSources(rootDir, excludeFiles) {
   const out = []
-  const resolvedExclude = path.resolve(excludeFile)
+  const excluded = new Set(excludeFiles.map((file) => path.resolve(file)))
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) walk(full)
-      else if (/\.(ts|tsx)$/.test(entry.name) && path.resolve(full) !== resolvedExclude) {
+      else if (/\.(ts|tsx)$/.test(entry.name) && !excluded.has(path.resolve(full))) {
         out.push(fs.readFileSync(full, 'utf8'))
       }
     }
@@ -486,9 +585,9 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
   let unusedExports = []
   if (Array.isArray(consumerSources)) {
     const exported = extractExportedWrappers(ipcSrc)
-    const corpus = consumerSources.map((src) => stripJsComments(src)).join('\n')
+    const used = extractUsedIpcExports(consumerSources)
     unusedExports = [...exported]
-      .filter((name) => !new RegExp(`\\b${name}\\b`).test(corpus))
+      .filter((name) => !used.has(name))
       .sort()
     if (unusedExports.length > 0) {
       errors.push(`ipc.ts 导出了前端从未调用的包装函数：${unusedExports.join(', ')}`)
@@ -519,13 +618,21 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
 function main() {
   const root = path.resolve(import.meta.dirname, '..')
   const ipcFile = path.join(root, 'apps/desktop/src/shared/lib/ipc.ts')
+  const mockFile = path.join(root, 'apps/desktop/src/shared/lib/mock.ts')
+  const mockPlayerFile = path.join(root, 'apps/desktop/src/shared/lib/mockPlayer.ts')
+  const contractFile = path.join(root, 'apps/desktop/src/shared/lib/contract.ts')
   const result = auditIpc({
     ipcSrc: fs.readFileSync(ipcFile, 'utf8'),
     libSrc: fs.readFileSync(path.join(root, 'apps/desktop/src-tauri/src/lib.rs'), 'utf8'),
-    mockSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mock.ts'), 'utf8'),
-    mockPlayerSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mockPlayer.ts'), 'utf8'),
-    contractSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/contract.ts'), 'utf8'),
-    consumerSources: collectConsumerSources(path.join(root, 'apps/desktop/src'), ipcFile),
+    mockSrc: fs.readFileSync(mockFile, 'utf8'),
+    mockPlayerSrc: fs.readFileSync(mockPlayerFile, 'utf8'),
+    contractSrc: fs.readFileSync(contractFile, 'utf8'),
+    consumerSources: collectConsumerSources(path.join(root, 'apps/desktop/src'), [
+      ipcFile,
+      mockFile,
+      mockPlayerFile,
+      contractFile,
+    ]),
   })
 
   if (!result.ok) {

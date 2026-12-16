@@ -17,6 +17,10 @@ type Snapshot = {
 /** 一个账号只建一次索引：离开目录再回来还从原处接着读，不重新扫全量。 */
 const cache = new Map<number, Snapshot>()
 
+useAuthStore.subscribe((next) => {
+  if (next.auth?.logged_in === false) cache.clear()
+})
+
 /**
  * 已经读到的关注名单快照。动态页只需要一份头像列表，不该为此再发一次
  * 分页请求——限流时那次失败会让筛选条整条消失。

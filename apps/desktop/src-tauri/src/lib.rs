@@ -1768,11 +1768,24 @@ fn lock_profile(dir: &std::path::Path) -> std::io::Result<ProfileLock> {
     Ok(ProfileLock { _file: file })
 }
 
+fn resolve_profile_dir<E>(
+    override_dir: Option<std::ffi::OsString>,
+    fallback: Result<std::path::PathBuf, E>,
+) -> Result<std::path::PathBuf, E> {
+    if let Some(dir) = override_dir.filter(|value| !value.is_empty()) {
+        return Ok(std::path::PathBuf::from(dir));
+    }
+    fallback
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = resolve_profile_dir(
+                std::env::var_os("BILIMUSIC_DATA_DIR"),
+                app.path().app_data_dir(),
+            )?;
             std::fs::create_dir_all(&dir)?;
             app.manage(lock_profile(&dir)?);
             let db_path = dir.join("library.sqlite");
@@ -2059,9 +2072,28 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{lock_profile, screenshot_stem};
+    use super::{lock_profile, resolve_profile_dir, screenshot_stem};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn 环境变量指定数据目录时覆盖默认路径且空值回退() {
+        let fallback = PathBuf::from("/tmp/default-profile");
+        let chosen = resolve_profile_dir::<&str>(
+            Some(OsString::from("/tmp/custom-profile")),
+            Ok(fallback.clone()),
+        )
+        .unwrap();
+        assert_eq!(chosen, PathBuf::from("/tmp/custom-profile"));
+
+        let empty = resolve_profile_dir::<&str>(Some(OsString::new()), Ok(fallback.clone())).unwrap();
+        assert_eq!(empty, fallback);
+
+        let absent = resolve_profile_dir::<&str>(None, Ok(fallback.clone())).unwrap();
+        assert_eq!(absent, fallback);
+    }
 
     struct TempProfileDir(std::path::PathBuf);
 

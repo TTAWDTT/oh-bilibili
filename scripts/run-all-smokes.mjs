@@ -230,6 +230,15 @@ if (!webUrl) {
   vite.on('exit', (code, signal) => { viteExited = `code=${code ?? signal}` })
 }
 
+async function waitWithTimeout(promise, ms) {
+  const ac = new AbortController()
+  try {
+    await Promise.race([promise, sleep(ms, undefined, { signal: ac.signal }).catch(() => {})])
+  } finally {
+    ac.abort()
+  }
+}
+
 const cleanupSync = () => {
   killTree(activeChild, 'SIGTERM')
   killTree(vite, 'SIGTERM')
@@ -238,10 +247,10 @@ const cleanup = async () => {
   killTree(activeChild, 'SIGTERM')
   if (vite && vite.exitCode === null && vite.signalCode === null) {
     killTree(vite, 'SIGTERM')
-    await Promise.race([viteExit, sleep(2500)])
+    await waitWithTimeout(viteExit, 2500)
     if (vite.exitCode === null && vite.signalCode === null) {
       killTree(vite, 'SIGKILL')
-      await Promise.race([viteExit, sleep(1500)])
+      await waitWithTimeout(viteExit, 1500)
     }
   }
 }

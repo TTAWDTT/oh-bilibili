@@ -52,11 +52,23 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     pending: new Set(),
     load: async () => {
       const ticket = ++loadSeq
-      const revBefore = structuralRev
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const revBefore = structuralRev
+        try {
+          const items = await ipc.downloadsList()
+          if (ticket !== loadSeq) return
+          if (revBefore !== structuralRev) continue
+          set({ items, error: null })
+          return
+        } catch (cause) {
+          if (ticket !== loadSeq) return
+          set({ error: toWireError(cause) })
+          return
+        }
+      }
       try {
         const items = await ipc.downloadsList()
         if (ticket !== loadSeq) return
-        if (revBefore !== structuralRev && get().items !== null) return
         set({ items, error: null })
       } catch (cause) {
         if (ticket !== loadSeq) return

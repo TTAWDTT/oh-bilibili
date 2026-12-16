@@ -338,12 +338,13 @@ function WatchLaterList({ account }: { account: number | undefined }) {
           {query ? (
             <button
               type="button"
+              disabled={busy}
               aria-label="清除稍后再看筛选"
               onClick={() => {
                 setSelected([])
                 setQuery('')
               }}
-              className="t absolute right-1 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
+              className="t absolute right-1 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)] disabled:opacity-40"
             >
               <Icon name="close" size={11} />
             </button>

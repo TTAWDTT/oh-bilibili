@@ -114,4 +114,30 @@ export function GoodButton() {
 `
 assert.deepEqual(auditSource(typedButton, 'features/demo/GoodButton.tsx'), [], '带 type 的 <button> 不应误报')
 
+// 9. 三元分支内部的 + 拼接不应被错误提成无条件基类（运算符优先级回归）
+const ternaryPlusValid = `
+export function TernaryPlus({ on }: { on: boolean }) {
+  return <div className={on ? "bg-[var(--accent)]" : "bg-black/50 " + "text-white"} />
+}
+`
+assert.deepEqual(auditSource(ternaryPlusValid, 'features/demo/TernaryPlus.tsx'), [], '三元分支内 + 拼接不应误报')
+
+// 10. data-type、属性值里的 type=、以及 JSX 文本单引号后的 <button> 必须被准确检出
+const buttonEdgeCases = `
+export function ButtonEdge({ setUrl }: { setUrl: (u: string) => void }) {
+  return (
+    <div>
+      <p>Don't click</p>
+      <button data-type="primary">坏按钮1</button>
+      <button onClick={() => setUrl("?type=1")}>坏按钮2</button>
+    </div>
+  )
+}
+`
+assert.equal(
+  auditSource(buttonEdgeCases, 'features/demo/ButtonEdge.tsx').filter((f) => f.rule === '<button> 缺少显式 type 属性').length,
+  2,
+  'data-type、属性值里的 type= 和撇号后的裸 <button> 都必须检出',
+)
+
 console.log('ui-audit: all passed')

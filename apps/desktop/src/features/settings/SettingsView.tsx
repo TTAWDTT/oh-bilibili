@@ -64,30 +64,30 @@ function SwitchRow({
   )
 }
 
+let themeSeq = 0
+
 function AppearanceSettings() {
   const preference = useThemePreference((state) => state.preference)
   const [saving, setSaving] = useState(false)
-  const themeSeq = useRef(0)
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      themeSeq.current += 1
     }
   }, [])
 
   async function chooseTheme(mode: ThemePreference) {
-    const seq = ++themeSeq.current
+    const seq = ++themeSeq
     setSaving(true)
     try {
       const next = await ipc.themePreference(mode)
-      if (!mountedRef.current || themeSeq.current !== seq) return
+      if (themeSeq !== seq) return
       saveThemePreference(next)
     } catch (cause) {
-      if (mountedRef.current && themeSeq.current === seq) toastFailure('保存主题', cause)
+      if (mountedRef.current && themeSeq === seq) toastFailure('保存主题', cause)
     } finally {
-      if (mountedRef.current && themeSeq.current === seq) setSaving(false)
+      if (mountedRef.current && themeSeq === seq) setSaving(false)
     }
   }
 

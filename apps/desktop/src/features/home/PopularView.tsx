@@ -31,7 +31,8 @@ export function PopularView() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const tracks = list?.tracks ?? null
-  const hasTracks = (tracks?.length ?? 0) > 0
+  const nextPage = list?.nextPage ?? 0
+  const noMore = list?.noMore ?? false
 
   const load = useCallback(async () => {
     const current = listRef.current
@@ -92,7 +93,7 @@ export function PopularView() {
 
   useEffect(() => {
     const el = sentinelRef.current
-    if (!el) return
+    if (!el || noMore) return
     const io = new IntersectionObserver(
       (entries) => {
         if (!error && entries.some((entry) => entry.isIntersecting)) void load()
@@ -101,7 +102,7 @@ export function PopularView() {
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [error, hasTracks, load])
+  }, [error, nextPage, noMore, load])
 
   return (
     <div
