@@ -30,6 +30,8 @@ export function AnchoredPanel({
   const focusBeforeOpen = useRef<HTMLElement | null>(null)
   if (anchor && !hadAnchor.current) {
     focusBeforeOpen.current = document.activeElement as HTMLElement | null
+  } else if (!anchor && hadAnchor.current) {
+    focusBeforeOpen.current = null
   }
   hadAnchor.current = anchor !== null
 
@@ -43,8 +45,9 @@ export function AnchoredPanel({
       if (dialogs.at(-1) !== panelRef.current) return
       event.preventDefault()
       event.stopPropagation()
+      const target = anchor.trigger ?? focusBeforeOpen.current
       close()
-      ;(anchor.trigger ?? focusBeforeOpen.current)?.focus({ preventScroll: true })
+      if (target?.isConnected) target.focus({ preventScroll: true })
     }
     const onScroll = (event: Event): void => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return

@@ -480,9 +480,12 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                               setFollowedMids((prev) => new Set(prev).add(user.mid))
                               toastDone('已关注', user.name)
                             })
-                            .catch((cause) => reportActionError('关注', cause))
+                            .catch((cause) => {
+                              if (followedSeq.current !== ticket) return
+                              reportActionError('关注', cause)
+                            })
                             .finally(() => {
-                              followingPending.current.delete(user.mid)
+                              if (followedSeq.current === ticket) followingPending.current.delete(user.mid)
                             })
                         }}
                         className={[

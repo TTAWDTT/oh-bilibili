@@ -63,6 +63,11 @@ export function AuthModal() {
       window.clearTimeout(closeTimer.current)
       closeTimer.current = null
     }
+    if (!open) {
+      setChallenge(null)
+      setPhase('loading')
+      setError(null)
+    }
     return () => {
       if (closeTimer.current !== null) {
         window.clearTimeout(closeTimer.current)

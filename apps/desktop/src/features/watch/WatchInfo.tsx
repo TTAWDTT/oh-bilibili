@@ -254,7 +254,15 @@ export function WatchInfo({
   const [shareAt, setShareAt] = useState<Anchor | null>(null)
   const trackKeyRef = useRef(track.key)
   trackKeyRef.current = track.key
+  const mountedRef = useRef(true)
   const watchLaterBusy = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [noteOpen, setNoteOpen] = useState(false)
   const [noteDraft, setNoteDraft] = useState('')
   const noteRef = useRef<HTMLTextAreaElement | null>(null)
@@ -549,15 +557,16 @@ export function WatchInfo({
             void ipc
               .watchLaterSet(targetKey, next)
               .then(() => {
-                if (trackKeyRef.current !== targetKey) return
+                if (!mountedRef.current || trackKeyRef.current !== targetKey) return
                 setSaved(next)
                 toastDone(next ? '已加入稍后再看' : '已从稍后再看移除')
               })
-              .catch((cause) =>
-                reportActionError(next ? '加入稍后再看' : '移出稍后再看', cause),
-              )
+              .catch((cause) => {
+                if (!mountedRef.current || trackKeyRef.current !== targetKey) return
+                reportActionError(next ? '加入稍后再看' : '移出稍后再看', cause)
+              })
               .finally(() => {
-                if (trackKeyRef.current === targetKey) watchLaterBusy.current = false
+                if (mountedRef.current && trackKeyRef.current === targetKey) watchLaterBusy.current = false
               })
           }}
           className={`${action(saved)} watch-personal`}

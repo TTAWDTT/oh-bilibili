@@ -102,6 +102,27 @@ function viewTitle(view: View): string {
   }
 }
 
+function viewResetKey(view: View): string {
+  switch (view.kind) {
+    case 'watch':
+      return `watch:${view.track.key}:${view.page ?? ''}`
+    case 'author':
+      return `author:${authorIdentity(view)}`
+    case 'playlist':
+      return `playlist:${view.id}`
+    case 'search':
+      return `search:${view.query}:${Boolean(view.local)}`
+    case 'seasonFollow':
+      return `seasonFollow:${view.id}`
+    case 'favs':
+      return `favs:${Boolean(view.moments)}`
+    case 'messages':
+      return `messages:${view.tab ?? ''}:${view.peer?.mid ?? ''}`
+    default:
+      return view.kind
+  }
+}
+
 function CurrentView({ view }: { view: View }) {
   switch (view.kind) {
     case 'home':
@@ -363,7 +384,7 @@ export default function App() {
                   父级不是 flex 时 flex-1 不生效、高度变成 auto，页面就滚不动了。 */}
             <div key={pageKey} className="bili-page flex h-full flex-col">
               {view.kind !== 'home' && view.kind !== 'settings' && <h1 className="sr-only">{viewTitle(view)}</h1>}
-              <CrashNote resetKey={view.kind}>
+              <CrashNote resetKey={viewResetKey(view)}>
                 <CurrentView view={view} />
               </CrashNote>
             </div>

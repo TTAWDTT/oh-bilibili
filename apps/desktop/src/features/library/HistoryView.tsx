@@ -162,6 +162,7 @@ export function HistoryView() {
   const loadOlder = async (): Promise<void> => {
     if (!cursor || loadingMore) return
     setLoadingMore(true)
+    loadGen.current += 1
     try {
       const older = await ipc.libraryHistoryTimed(HISTORY_PAGE, cursor)
       revision.current += 1
@@ -185,6 +186,11 @@ export function HistoryView() {
     try {
       await ipc.historyDelete(key)
       revision.current += 1
+      loadGen.current += 1
+      if (refreshTimer.current !== null) {
+        window.clearTimeout(refreshTimer.current)
+        refreshTimer.current = null
+      }
       const list = entries ?? []
       const index = list.findIndex((entry) => entry.track.key === key)
       const next = list.filter((e) => e.track.key !== key)
@@ -193,16 +199,18 @@ export function HistoryView() {
         // 已加载的删光了，但数据源还有更早的记录：从最新一页重新读，
         // 不能把「还没有播放记录」提前亮出来。
         setLoadingMore(true)
+        const gen = ++loadGen.current
         try {
           const list = await ipc.libraryHistoryTimed(HISTORY_PAGE)
+          if (gen !== loadGen.current) return true
           setEntries(list)
           const last = list[list.length - 1]
           setCursor(last ? { played_at: last.played_at, id: last.id } : null)
           setHasMore(list.length === HISTORY_PAGE)
         } catch (loadError) {
-          reportActionError('加载更早记录', loadError)
+          if (gen === loadGen.current) reportActionError('加载更早记录', loadError)
         } finally {
-          setLoadingMore(false)
+          if (gen === loadGen.current) setLoadingMore(false)
         }
       } else {
         setEntries(next)
@@ -220,6 +228,11 @@ export function HistoryView() {
     try {
       await ipc.historyClear()
       revision.current += 1
+      loadGen.current += 1
+      if (refreshTimer.current !== null) {
+        window.clearTimeout(refreshTimer.current)
+        refreshTimer.current = null
+      }
       focusRequest.current = { key: null }
       setEntries([])
       setCursor(null)
