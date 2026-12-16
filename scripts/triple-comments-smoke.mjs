@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -423,5 +423,5 @@ export async function mockInvoke(command, args) {
     chrome.kill()
     await once(chrome, 'exit')
   }
-  execFileSync('python3', ['-c', 'import shutil, sys; shutil.rmtree(sys.argv[1])', profile])
+  rmSync(profile, { recursive: true, force: true })
 }

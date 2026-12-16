@@ -118,6 +118,9 @@ async function waitForWeb(url) {
 }
 
 function runSuite(suite, webUrl, cdpPort) {
+  const timeoutMs = Number(
+    process.env.SMOKE_TIMEOUT_MS || (suite.name === 'watch-core' ? 600_000 : 120_000),
+  )
   return new Promise((resolve) => {
     const started = Date.now()
     const child = spawn(process.execPath, [suite.script, ...suite.args], {
@@ -132,12 +135,28 @@ function runSuite(suite, webUrl, cdpPort) {
     activeChild = child
     let output = ''
     let settled = false
+    let timedOut = false
+    let killTimer = null
     const finish = (result) => {
       if (settled) return
       settled = true
+      clearTimeout(suiteTimer)
+      if (killTimer) clearTimeout(killTimer)
       if (activeChild === child) activeChild = null
       resolve(result)
     }
+    const suiteTimer = setTimeout(() => {
+      timedOut = true
+      output += `\n套件超时（超过 ${(timeoutMs / 1000).toFixed(0)} 秒），正在终止进程`
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM')
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL')
+          }
+        }, 3000)
+      }
+    }, timeoutMs)
     child.stdout.on('data', (chunk) => { output += chunk.toString() })
     child.stderr.on('data', (chunk) => { output += chunk.toString() })
     child.on('error', (error) => {
@@ -153,9 +172,9 @@ function runSuite(suite, webUrl, cdpPort) {
     child.on('close', (code, signal) => {
       finish({
         suite,
-        ok: code === 0 && !signal,
+        ok: !timedOut && code === 0 && !signal,
         code,
-        signal,
+        signal: timedOut ? 'TIMEOUT' : signal,
         ms: Date.now() - started,
         output,
       })

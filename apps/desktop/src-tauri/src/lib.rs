@@ -49,7 +49,7 @@ struct QrView {
 #[derive(Serialize)]
 struct QrStatusView {
     state: String,
-    auth: AuthSnapshot,
+    auth: Option<AuthSnapshot>,
 }
 
 /// MV 代理监听的端口，界面用它拼视频地址。
@@ -1415,6 +1415,7 @@ async fn auth_poll(
     key: String,
 ) -> Result<QrStatusView, WireError> {
     let (state, auth) = engine.auth_poll(&key).await?;
+    let auth = (state == "confirmed").then_some(auth);
     Ok(QrStatusView { state, auth })
 }
 

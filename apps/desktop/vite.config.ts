@@ -15,5 +15,33 @@ export default defineConfig({
     // macOS 的 WKWebView 跟随系统 Safari，锁定一个足够新的基线即可。
     target: 'safari18',
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor',
+              test: /node_modules/,
+              priority: 30,
+            },
+            {
+              name: 'mock',
+              test: /src\/shared\/lib\/mock/,
+              priority: 20,
+            },
+            {
+              name: 'watch',
+              test: /src\/features\/watch\//,
+              priority: 15,
+            },
+            {
+              name: 'core',
+              test: /src\/(shared|app)\//,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
   },
 })

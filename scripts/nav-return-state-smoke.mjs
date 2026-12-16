@@ -19,8 +19,8 @@ const rocket = select('button[aria-label="回到顶部"]')
 const watch = select('[data-watch-player]')
 const author = select('header[data-up-mid]')
 
-async function waitFor(label, read) {
-  const deadline = Date.now() + 10_000
+async function waitFor(label, read, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const result = await read()
     if (result) return result
@@ -45,9 +45,11 @@ async function run() {
   let socket
   try {
     const target = await waitFor('Chrome 调试页面', async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`).catch(() => null)
-      return response?.ok && (await response.json()).find((entry) => entry.type === 'page')
-    })
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) }).catch(() => null)
+      if (!response?.ok) return null
+      const entries = await response.json().catch(() => null)
+      return Array.isArray(entries) ? entries.find((entry) => entry.type === 'page') : null
+    }, 25_000)
     socket = new WebSocket(target.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
       socket.addEventListener('open', resolve, { once: true })

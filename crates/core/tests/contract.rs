@@ -6,14 +6,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use bilimusic_bili::comments::CommentMedal;
 use bilimusic_bili::PageRef;
 use bilimusic_core::dash_bridge::QualityOption;
-use bilimusic_core::wire::{
-    AppEvent, AuthSnapshot, AuthUser, DownloadView, PlayMode, PlayerSnapshot, PopularItemView,
-    PopularPage, PreciousItemView, PreciousView, QueueView, SeasonEpisodeView, SeasonView,
-    StaffView, VideoMetaView, WatchPart, WatchStats, WatchView, WireError,
+use bilimusic_core::lyrics::{LyricDoc, LyricLine};
+use bilimusic_core::season_follow::{
+    SeasonFollowDetail, SeasonFollowOpen, SeasonFollowRefresh, SeasonFollowSummary,
+    SeasonNextEpisode,
 };
-use bilimusic_model::{Millis, Track, TrackKey};
+use bilimusic_core::state::{Fault, LoadToken, PlayerState, Prepared};
+use bilimusic_core::wire::{
+    AppEvent, AuthSnapshot, AuthUser, Comment, CommentPage, DownloadView, Followed, PlayMode,
+    PlayerSnapshot, PopularItemView, PopularPage, PreciousItemView, PreciousView, QueueView,
+    SeasonEpisodeView, SeasonView, StaffView, VideoMetaView, WatchPart, WatchProgress, WatchStats,
+    WatchView, WireError,
+};
+use bilimusic_model::{Millis, Quality, Track, TrackKey};
 
 fn contract() -> String {
     let path = Path::new("../../apps/desktop/src/shared/lib/contract.ts");
@@ -421,6 +429,216 @@ fn 核心视图字段两边双向完全一致() {
             }],
         },
     );
+    assert_exact_fields(
+        &ts,
+        "Followed",
+        &Followed {
+            mid: 1234,
+            name: "UP主".into(),
+            face: Some("https://example.com/a.jpg".into()),
+            sign: "简介".into(),
+            official: Some(0),
+            vip: true,
+            mutual: false,
+            special: false,
+        },
+    );
+    let medal = CommentMedal {
+        name: "粉丝".into(),
+        level: 10,
+        color: 0xff112233,
+        color_end: 0xff112233,
+        color_border: 0xff112233,
+        color_name: 0xffffffff,
+        color_level: 0xff112233,
+        level_bg: 0xffffffff,
+    };
+    assert_exact_fields(&ts, "CommentMedal", &medal);
+    let comment = Comment {
+        id: "1".into(),
+        root: 1,
+        parent: 0,
+        dialog: 0,
+        mid: 1234,
+        author: "听众".into(),
+        avatar: Some("https://example.com/a.jpg".into()),
+        text: "好听".into(),
+        emotes: vec![("[doge]".into(), "https://example.com/e.png".into())],
+        mentions: vec![("作者".into(), 1234)],
+        pictures: vec!["https://example.com/p.jpg".into()],
+        level: 6,
+        vip: true,
+        likes: 9,
+        at: 1_700_000_000,
+        replies: vec![],
+        reply_count: 0,
+        pinned: false,
+        up_liked: false,
+        liked: false,
+        disliked: false,
+        medal: Some(medal),
+        location: Some("IP属地：上海".into()),
+    };
+    assert_exact_fields(&ts, "Comment", &comment);
+    assert_exact_fields(
+        &ts,
+        "CommentPage",
+        &CommentPage {
+            total: 1,
+            page: 1,
+            next: None,
+            items: vec![comment],
+            has_more: false,
+        },
+    );
+    assert_exact_fields(
+        &ts,
+        "WatchProgress",
+        &WatchProgress {
+            last_page: Some(1),
+            parts: vec![sample_watch_part()],
+        },
+    );
+    let next_ep = SeasonNextEpisode {
+        key: "BV1xx411c7mD".into(),
+        title: "第一集".into(),
+        cover: Some("https://example.com/c.jpg".into()),
+        duration_ms: 269_000,
+        resume_ms: Some(12_000),
+    };
+    assert_exact_fields(&ts, "SeasonNextEpisode", &next_ep);
+    let summary = SeasonFollowSummary {
+        id: 42,
+        title: "合集".into(),
+        cover: Some("https://example.com/c.jpg".into()),
+        owner: "作者".into(),
+        work_count: Some(12),
+        episode_count: 1,
+        watched_count: 0,
+        new_count: 1,
+        next: Some(next_ep),
+    };
+    assert_exact_fields(&ts, "SeasonFollowSummary", &summary);
+    let detail = SeasonFollowDetail {
+        season: sample_season(),
+        owner: "作者".into(),
+        anchor_key: "BV1xx411c7mD".into(),
+        new_count: 1,
+        new_keys: vec!["BV1xx411c7mD".into()],
+        next_key: Some("BV1xx411c7mD".into()),
+        added_at: 1_700_000_000,
+        checked_at: 1_700_000_100,
+    };
+    assert_exact_fields(&ts, "SeasonFollowDetail", &detail);
+    assert_exact_fields(
+        &ts,
+        "SeasonFollowRefresh",
+        &SeasonFollowRefresh {
+            items: vec![summary],
+            failed: vec![],
+        },
+    );
+    assert_exact_fields(
+        &ts,
+        "SeasonFollowOpen",
+        &SeasonFollowOpen {
+            detail,
+            refreshed: true,
+        },
+    );
+    let lyric_line = LyricLine {
+        at_ms: 1_000,
+        text: "故事的小黄花".into(),
+    };
+    assert_exact_fields(&ts, "LyricLine", &lyric_line);
+    assert_exact_fields(
+        &ts,
+        "LyricDoc",
+        &LyricDoc {
+            lines: vec![lyric_line],
+            synced: true,
+            source: "lrc".into(),
+        },
+    );
+}
+
+#[test]
+fn 播放器相位与_ts_联合类型完全一致() {
+    let ts = contract();
+    let anchor = "export type PlayerPhase =";
+    let start = ts.find(anchor).expect("contract.ts 缺少 PlayerPhase");
+    let after = &ts[start + anchor.len()..];
+    let section = after.find("\nexport ").map(|end| &after[..end]).unwrap_or(after);
+    let ts_phases: BTreeSet<String> = section
+        .split('|')
+        .filter_map(|part| {
+            let trimmed = part.trim();
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .map(str::to_owned)
+        })
+        .collect();
+
+    let key = TrackKey::from_provider("BV1xx411c7mD");
+    let prepared = Prepared {
+        quality: Quality::BEST,
+        duration: Millis(269_000),
+    };
+    let states = [
+        PlayerState::Idle,
+        PlayerState::Loading {
+            token: LoadToken(1),
+            track: key.clone(),
+        },
+        PlayerState::Ready {
+            token: LoadToken(1),
+            track: key.clone(),
+            prepared: prepared.clone(),
+        },
+        PlayerState::Playing {
+            token: LoadToken(1),
+            track: key.clone(),
+            prepared: prepared.clone(),
+            prefetched: None,
+        },
+        PlayerState::Paused {
+            token: LoadToken(1),
+            track: key.clone(),
+            prepared: prepared.clone(),
+            since: std::time::Instant::now(),
+        },
+        PlayerState::Ended {
+            token: LoadToken(1),
+            track: key.clone(),
+            prepared,
+        },
+        PlayerState::Stopped {
+            track: key.clone(),
+            duration_ms: 269_000,
+        },
+        PlayerState::Faulted {
+            track: key,
+            fault: Fault::NoStream,
+        },
+    ];
+    let rust_phases: BTreeSet<String> = states
+        .iter()
+        .map(|s| {
+            // 穷举匹配：Rust 新增 PlayerState 变体时此处编译报错。
+            match s {
+                PlayerState::Idle
+                | PlayerState::Loading { .. }
+                | PlayerState::Ready { .. }
+                | PlayerState::Playing { .. }
+                | PlayerState::Paused { .. }
+                | PlayerState::Ended { .. }
+                | PlayerState::Stopped { .. }
+                | PlayerState::Faulted { .. } => s.phase().to_owned(),
+            }
+        })
+        .collect();
+    assert_eq!(rust_phases, ts_phases, "PlayerPhase 联合必须与 Rust PlayerState::phase 双向一致");
 }
 
 #[test]

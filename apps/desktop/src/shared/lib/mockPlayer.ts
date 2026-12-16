@@ -17,7 +17,10 @@ import {
   updateMockAudio,
 } from './mockEngine'
 
-export function playerCommand(command: string, args: Record<string, unknown>): PlayerSnapshot | QueueView {
+export function playerCommand(
+  command: string,
+  args: Record<string, unknown>,
+): PlayerSnapshot | QueueView | [number, number] | null {
   switch (command) {
     case 'player_state':
       return snapshot()
@@ -219,6 +222,8 @@ export function playerCommand(command: string, args: Record<string, unknown>): P
       state.clearedQueue = null
       return queueView()
     }
+    case 'queue_restore_progress':
+      return null
     default:
       throw fail('internal', `浏览器 mock 还没有实现 ${command}`)
   }
