@@ -12,13 +12,14 @@ export function VolumeControl({ compact = false, effectsBelow = 'sm' }: { compac
   const dragStart = useRef<number | null>(null)
   const [draft, setDraft] = useState<number | null>(null)
   const [pointerOver, setPointerOver] = useState(false)
+  const [effectsOpen, setEffectsOpen] = useState(false)
   const shown = draft ?? volume
   const percentage = `${Math.round(shown * 100)}%`
 
   return (
     <div
       className={`media-volume flex items-center text-[var(--text-2)] ${compact ? 'volume-compact relative' : 'gap-2'}`}
-      data-open={compact && (pointerOver || draft !== null) ? true : undefined}
+      data-open={compact && (pointerOver || draft !== null || effectsOpen) ? true : undefined}
       onPointerEnter={compact ? () => setPointerOver(true) : undefined}
       onPointerLeave={compact ? () => setPointerOver(false) : undefined}
       onPointerUp={compact ? (event) => {
@@ -54,7 +55,7 @@ export function VolumeControl({ compact = false, effectsBelow = 'sm' }: { compac
           ariaValueText={percentage}
         />
         {compact && <span data-volume-value aria-hidden="true">{percentage}</span>}
-        {compact && <span className={`col-span-2 border-t border-[var(--volume-edge,var(--line))] ${effectsBelow === 'lg' ? 'lg:hidden' : 'sm:hidden'}`}><AudioEffectsButton labeled /></span>}
+        {compact && <span className={`col-span-2 border-t border-[var(--volume-edge,var(--line))] ${effectsBelow === 'lg' ? 'lg:hidden' : 'sm:hidden'}`}><AudioEffectsButton labeled onOpenChange={setEffectsOpen} /></span>}
       </div>
     </div>
   )

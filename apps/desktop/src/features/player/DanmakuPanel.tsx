@@ -4,6 +4,7 @@ import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { BiliDanmakuSetting, BiliDanmakuSwitch } from '../../shared/ui/BiliDanmakuIcons'
 import { Icon } from '../../shared/ui/Icon'
 import { useDanmakuSettings } from './danmakuSettings'
+import './danmaku-settings.css'
 
 const DANMAKU_COLORS: { name: string; value: number }[] = [
   { name: '白', value: 0xffffff },

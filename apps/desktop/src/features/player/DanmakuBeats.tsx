@@ -181,6 +181,7 @@ export function DanmakuBeats({
         if (!interactive) return
         setHoverTarget(null)
         if (event.key === 'Escape') {
+          if (active === null && !pinned) return
           event.preventDefault()
           close()
           return

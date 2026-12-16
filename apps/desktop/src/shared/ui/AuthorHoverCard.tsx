@@ -146,8 +146,18 @@ export function AuthorHoverCard({
         onHide()
       }
     }
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
+      onHide()
+    }
     document.addEventListener('keydown', handleKey, true)
-    return () => document.removeEventListener('keydown', handleKey, true)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onHide)
+    return () => {
+      document.removeEventListener('keydown', handleKey, true)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onHide)
+    }
   }, [hover, onHide])
 
   if (!hover) return null

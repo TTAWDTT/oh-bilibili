@@ -68,7 +68,7 @@ export function PlaybackProgress() {
 
   return (
     <div className="flex w-full items-center gap-2">
-      <span className="num w-9 shrink-0 text-right font-mono text-[11px] text-[var(--text-3)]">
+      <span className="num min-w-9 shrink-0 text-right font-mono text-[11px] text-[var(--text-3)]">
         {formatTime(scrub === null ? now : scrub * duration)}
       </span>
       <div
@@ -97,7 +97,7 @@ export function PlaybackProgress() {
           </div>
         ) : null}
         <Slider
-          key={trackKey ?? 'local'}
+          key={`${snapshot?.track?.key ?? 'none'}:${cid ?? 0}`}
           value={ratio}
           label="播放进度"
           step={0.01}
@@ -109,7 +109,7 @@ export function PlaybackProgress() {
           disabled={duration <= 0}
         />
       </div>
-      <span className="num w-9 shrink-0 font-mono text-[11px] text-[var(--text-3)]">{formatTime(duration)}</span>
+      <span className="num min-w-9 shrink-0 font-mono text-[11px] text-[var(--text-3)]">{formatTime(duration)}</span>
     </div>
   )
 }

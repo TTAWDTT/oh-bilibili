@@ -89,6 +89,9 @@ export function PageList({
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') {
+                    if (!query) return
+                    event.preventDefault()
+                    event.stopPropagation()
                     setQuery('')
                     return
                   }

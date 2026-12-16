@@ -1,0 +1,221 @@
+/* 舞台态：播放时封面外圈一道流光缓慢旋转，静止时不转。
+   没有真实的频谱数据之前，这一层负责「活着」的感觉，不假装是频谱。 */
+@keyframes stage-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes stage-breath {
+  0%,
+  100% {
+    opacity: 0.32;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+.stage-cover {
+  position: relative;
+  isolation: isolate;
+}
+
+.stage-cover::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 8px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    var(--accent) 40deg,
+    transparent 90deg,
+    transparent 360deg
+  );
+  filter: blur(6px);
+  z-index: -1;
+  opacity: 0.32;
+}
+
+.stage-cover[data-playing='true']::before {
+  animation:
+    stage-spin 9s linear infinite,
+    stage-breath 4s ease-in-out infinite;
+}
+
+/* 舞台：封面像一张唱片在转，转速比真实 33 转慢，避免眩晕。 */
+.stage-disc {
+  position: relative;
+  isolation: isolate;
+}
+
+/* 黑胶：细密同心纹 + 一圈高光。封面缩成中心那张圆标，转速与呼吸都在 disc 上。 */
+.stage-vinyl {
+  position: relative;
+  background: repeating-radial-gradient(
+    circle at 50% 50%,
+    #17171b 0 1.5px,
+    #202027 1.5px 3px,
+    #17171b 3px 4.5px
+  );
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.08),
+    inset 0 0 40px rgb(0 0 0 / 0.55),
+    0 30px 60px -26px rgb(0 0 0 / 0.55);
+}
+
+.stage-vinyl::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 200deg,
+    rgb(255 255 255 / 0.14),
+    transparent 26%,
+    transparent 62%,
+    rgb(255 255 255 / 0.08) 78%,
+    transparent
+  );
+  mix-blend-mode: screen;
+}
+
+.stage-spindle {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #f4f5f7;
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 0.45);
+}
+
+/* 唱臂：播放时落在唱片上，暂停时抬起来。 */
+.stage-tonearm {
+  position: absolute;
+  top: -12px;
+  right: 6px;
+  width: 5px;
+  height: 132px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #e3e5ea, #9aa0ab);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.3);
+  transform-origin: 50% 10px;
+  transform: rotate(22deg);
+  transition: transform 480ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.stage-tonearm::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  transform: translateX(-50%);
+  background: radial-gradient(circle at 35% 30%, #f2f3f6, #b3b8c2);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+}
+
+.stage-tonearm::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -12px;
+  width: 15px;
+  height: 24px;
+  border-radius: 3px;
+  transform: translateX(-50%) rotate(8deg);
+  background: linear-gradient(180deg, #c9ccd4, #878d99);
+}
+
+.stage-tonearm[data-playing='false'] {
+  transform: rotate(34deg);
+}
+
+.stage-disc::after {
+  content: '';
+  position: absolute;
+  inset: -14px;
+  border-radius: 9999px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  box-shadow: 0 0 60px rgb(255 255 255 / 0.08);
+}
+
+.stage-disc > img,
+.stage-disc > div {
+  animation: stage-rotate 26s linear infinite;
+}
+
+/* 暂停时冻结在当前角度，而不是跳回 0 度 */
+.stage-disc[data-playing='false'] > img,
+.stage-disc[data-playing='false'] > div {
+  animation-play-state: paused;
+}
+
+@keyframes stage-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 当前歌词轻微呼吸，跟节拍走但不夸张 */
+@keyframes stage-line-breathe {
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.015);
+  }
+}
+
+.stage-line {
+  animation: stage-line-breathe 4.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-disc > img,
+  .stage-disc > div,
+  .stage-line,
+  .stage-cover::before {
+    animation: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .stage-volume .volume-compact [data-volume-panel] {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}
+
+@media (max-height: 700px) {
+  .stage-content {
+    padding-top: 2.5rem;
+    padding-bottom: 0.25rem;
+  }
+
+  .stage-content .stage-vinyl {
+    width: 96px;
+    height: 96px;
+  }
+
+  .stage-content h2 {
+    margin-top: 0.75rem;
+    font-size: 18px;
+  }
+
+  .stage-extra {
+    display: none;
+  }
+
+  .stage-lyrics-pane {
+    height: 140px !important;
+    min-height: 120px !important;
+  }
+}

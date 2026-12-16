@@ -40,12 +40,17 @@ export function WatchEndOverlay({
   onFav,
 }: WatchEndOverlayProps) {
   return (
-    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-black/80 px-6 py-5 text-white backdrop-blur-[2px]">
+    <div className="absolute inset-0 z-20 flex flex-col items-center overflow-y-auto bg-black/80 px-6 py-5 text-white backdrop-blur-[2px]">
+      <div className="my-auto flex w-full flex-col items-center gap-4">
       {nextUp ? (
         <div
           className="w-full max-w-[520px] text-left"
           onPointerEnter={() => onHoverChange(true)}
           onPointerLeave={() => onHoverChange(false)}
+          onFocus={() => onHoverChange(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onHoverChange(false)
+          }}
         >
           <div className="mb-2 flex items-center justify-between text-[12px] text-white/55">
             <span>即将播放</span>
@@ -83,7 +88,7 @@ export function WatchEndOverlay({
             onClick={onAdvance}
             className="t group flex w-full gap-3 rounded-[6px] border border-white/10 bg-white/[0.04] p-2 text-left hover:border-white/25 hover:bg-white/[0.08]"
           >
-            <span className="relative aspect-video w-[168px] shrink-0 overflow-hidden rounded-[4px] bg-black">
+            <span className="relative aspect-video w-[112px] shrink-0 overflow-hidden rounded-[4px] bg-black sm:w-[168px]">
               {nextUp.cover ? (
                 <img
                   src={nextUp.cover}
@@ -209,6 +214,7 @@ export function WatchEndOverlay({
             下一个
           </button>
         ) : null}
+      </div>
       </div>
     </div>
   )

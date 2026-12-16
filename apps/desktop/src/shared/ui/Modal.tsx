@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './Icon'
+import { isTopOverlay } from './dialogStack'
 
 type ModalProps = {
   open: boolean
@@ -40,9 +41,9 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
 
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'Tab')) return
-      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
-      if (dialogs[dialogs.length - 1] !== panelRef.current) return
+      if (!isTopOverlay(panelRef.current)) return
       if (event.key === 'Escape') {
+        event.preventDefault()
         closeRef.current()
         return
       }

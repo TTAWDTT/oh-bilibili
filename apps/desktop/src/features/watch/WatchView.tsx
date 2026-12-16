@@ -103,18 +103,49 @@ export function WatchView({
   const osFullscreenRef = useRef(osFullscreen)
   osFullscreenRef.current = osFullscreen
   const fullscreenSynced = useRef(false)
+  const osFullscreenEnteredAt = useRef(0)
   useEffect(() => {
     // 首次挂载不要把用户自己开的窗口全屏关掉。
     if (!fullscreenSynced.current) {
       fullscreenSynced.current = true
       return
     }
+    if (osFullscreen) osFullscreenEnteredAt.current = Date.now()
     try {
       void getCurrentWindow().setFullscreen(osFullscreen).catch(() => {})
     } catch {
       // 浏览器预览里没有 Tauri 窗口。
     }
   }, [osFullscreen])
+
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    try {
+      const appWindow = getCurrentWindow()
+      void appWindow.onResized(() => {
+        if (disposed || !useAppStore.getState().osFullscreen) return
+        if (Date.now() - osFullscreenEnteredAt.current < 400) return
+        void appWindow.isFullscreen().then((full) => {
+          if (disposed || full) return
+          const app = useAppStore.getState()
+          if (app.osFullscreen) {
+            app.setOsFullscreen(false)
+            app.setCinema(false)
+          }
+        }).catch(() => {})
+      }).then((stop) => {
+        if (disposed) stop()
+        else unlisten = stop
+      }).catch(() => {})
+    } catch {
+      // 浏览器预览里没有 Tauri 窗口。
+    }
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
 
   useEffect(() => {
     return () => {

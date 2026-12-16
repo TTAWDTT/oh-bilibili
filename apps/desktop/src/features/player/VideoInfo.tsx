@@ -20,7 +20,9 @@ export function VideoInfo({ trackKey }: { trackKey: string }) {
       .then((m) => {
         if (!cancelled) setMeta(m)
       })
-      .catch(() => setMeta(null))
+      .catch(() => {
+        if (!cancelled) setMeta(null)
+      })
     return () => {
       cancelled = true
     }
