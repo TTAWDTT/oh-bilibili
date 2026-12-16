@@ -7,12 +7,13 @@ import type { Track, WatchView as WatchData } from '../../shared/lib/contract'
 import { formatCount, formatDate, formatTime } from '../../shared/lib/format'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { copyText } from '../../shared/lib/clipboard'
+import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone, toastFailure } from '../../app/notice'
 import { useReactionStore } from '../reactions/reactionStore'
 import { useDownloadsStore } from '../downloads/downloadsStore'
 import { useVideoNoteStore } from './videoNoteStore'
 import { parseBookmarks } from './bookmarkNotes'
-import { AnchoredPanel } from '../../shared/ui/AnchoredPanel'
+import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { Icon } from '../../shared/ui/Icon'
 import { parseSources } from './sources'
 import { SourceLinks } from './SourceLinks'
@@ -151,9 +152,10 @@ export function WatchStats({
         type="button"
         title="复制 BV 号与链接"
         onClick={() => {
-          void copyText(watchUrl(track.key, currentPage)).then((ok) =>
-            toastDone(ok ? `已复制 ${track.key}` : '复制失败'),
-          )
+          void copyText(watchUrl(track.key, currentPage)).then((ok) => {
+            if (ok) toastDone(`已复制 ${track.key}`)
+            else toastFailure('复制链接', { class: 'internal', message: '剪贴板不可用' })
+          })
         }}
         className="num rounded-[3px] px-1.5 leading-[18px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
       >
@@ -248,8 +250,19 @@ export function WatchInfo({
     return () => observer.disconnect()
   }, [data.desc, descOpen])
   /** 投币面板锚定到触发按钮。 */
-  const [coinAt, setCoinAt] = useState<{ left: number; top: number; anchorTop: number } | null>(null)
-  const [shareAt, setShareAt] = useState<{ left: number; top: number; anchorTop: number } | null>(null)
+  const [coinAt, setCoinAt] = useState<Anchor | null>(null)
+  const [shareAt, setShareAt] = useState<Anchor | null>(null)
+  const trackKeyRef = useRef(track.key)
+  trackKeyRef.current = track.key
+  const mountedRef = useRef(true)
+  const watchLaterBusy = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [noteOpen, setNoteOpen] = useState(false)
   const [noteDraft, setNoteDraft] = useState('')
   const noteRef = useRef<HTMLTextAreaElement | null>(null)
@@ -271,6 +284,7 @@ export function WatchInfo({
 
   useEffect(() => {
     let cancelled = false
+    watchLaterBusy.current = false
     setSaved(false)
     setTags([])
     setCoinAt(null)
@@ -323,16 +337,35 @@ export function WatchInfo({
     return () => window.clearTimeout(timer)
   }, [noteOpen])
 
+  const closeCoin = (restoreFocus = false): void => {
+    const trigger = coinAt?.trigger
+    setCoinAt(null)
+    if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
+
+  const closeShare = (restoreFocus = false): void => {
+    const trigger = shareAt?.trigger
+    setShareAt(null)
+    if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
+
   const openCoin = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    if (coinAt) {
+      setCoinAt(null)
+      return
+    }
     if (coins >= 2) {
       toastDone('已经投过两枚', 'B 站上限 2 枚')
       return
     }
-    const rect = event.currentTarget.getBoundingClientRect()
+    const trigger = event.currentTarget
+    const rect = trigger.getBoundingClientRect()
+    setShareAt(null)
     setCoinAt({
       left: Math.max(8, Math.min(rect.left, window.innerWidth - 276)),
       top: rect.bottom + 8,
       anchorTop: rect.top,
+      trigger,
     })
     setCoinPick(1)
     setAlsoLike(!liked)
@@ -463,6 +496,8 @@ export function WatchInfo({
           type="button"
           aria-pressed={coins > 0}
           aria-label="投币"
+          aria-haspopup="dialog"
+          aria-expanded={coinAt !== null}
           onClick={openCoin}
           className={`${action(coins > 0)} bili-tri-btn`}
           title="投币"
@@ -489,12 +524,21 @@ export function WatchInfo({
           type="button"
           title="分享"
           aria-label="分享"
+          aria-haspopup="dialog"
+          aria-expanded={shareAt !== null}
           onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect()
+            if (shareAt) {
+              setShareAt(null)
+              return
+            }
+            const trigger = event.currentTarget
+            const rect = trigger.getBoundingClientRect()
+            setCoinAt(null)
             setShareAt({
               left: Math.max(8, Math.min(rect.left, window.innerWidth - 536)),
               top: rect.bottom + 8,
               anchorTop: rect.top,
+              trigger,
             })
           }}
           className={action(false)}
@@ -522,16 +566,24 @@ export function WatchInfo({
           type="button"
           aria-pressed={saved}
           onClick={() => {
+            if (watchLaterBusy.current) return
+            const targetKey = track.key
             const next = !saved
+            watchLaterBusy.current = true
             void ipc
-              .watchLaterSet(track.key, next)
+              .watchLaterSet(targetKey, next)
               .then(() => {
+                if (!mountedRef.current || trackKeyRef.current !== targetKey) return
                 setSaved(next)
                 toastDone(next ? '已加入稍后再看' : '已从稍后再看移除')
               })
-              .catch(() =>
-                toastDone(next ? '加入稍后再看失败' : '移出稍后再看失败', '登录后再试'),
-              )
+              .catch((cause) => {
+                if (!mountedRef.current || trackKeyRef.current !== targetKey) return
+                reportActionError(next ? '加入稍后再看' : '移出稍后再看', cause)
+              })
+              .finally(() => {
+                if (mountedRef.current && trackKeyRef.current === targetKey) watchLaterBusy.current = false
+              })
           }}
           className={`${action(saved)} watch-personal`}
         >
@@ -539,14 +591,14 @@ export function WatchInfo({
           {saved ? '已加入' : '稍后再看'}
         </button>
       </div>
-      <AnchoredPanel anchor={coinAt} onClose={() => setCoinAt(null)} label="投币">
+      <AnchoredPanel anchor={coinAt} onClose={() => closeCoin(false)} label="投币">
         <div className="p-3">
             <div className="flex items-center justify-between">
               <span className="text-[13px] text-[var(--text-2)]">给 UP 主投上硬币</span>
               <button
                 type="button"
                 aria-label="关闭"
-                onClick={() => setCoinAt(null)}
+                onClick={() => closeCoin(true)}
                 className="t text-[var(--text-3)] hover:text-[var(--text-1)]"
               >
                 <Icon name="close" size={12} />
@@ -585,7 +637,7 @@ export function WatchInfo({
               <button
                 type="button"
                 onClick={() => {
-                  setCoinAt(null)
+                  closeCoin(true)
                   onCoin(coinPick, alsoLike)
                 }}
                 className="t press h-8 flex-1 rounded-[4px] bg-[var(--accent-fill)] text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
@@ -594,7 +646,7 @@ export function WatchInfo({
               </button>
               <button
                 type="button"
-                onClick={() => setCoinAt(null)}
+                onClick={() => closeCoin(true)}
                 className="t shrink-0 px-2 text-[13px] text-[var(--text-3)] hover:text-[var(--accent)]"
               >
                 下次一定
@@ -602,8 +654,8 @@ export function WatchInfo({
             </div>
         </div>
       </AnchoredPanel>
-      <AnchoredPanel anchor={shareAt} onClose={() => setShareAt(null)} label="分享" width={520}>
-        <SharePanel track={track} page={data.current_page} onClose={() => setShareAt(null)} />
+      <AnchoredPanel anchor={shareAt} onClose={() => closeShare(false)} label="分享" width={520}>
+        <SharePanel track={track} page={data.current_page} onClose={() => closeShare(true)} />
       </AnchoredPanel>
       <Modal
         open={noteOpen}

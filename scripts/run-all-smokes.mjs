@@ -252,8 +252,11 @@ try {
     } else {
       const reason = result.signal === 'TIMEOUT' ? 'TIMEOUT' : `code=${result.code ?? result.signal}`
       console.log(`✗ [${index + 1}/${selected.length}] ${suite.name} (${secs}s, ${reason})`)
-      const tail = result.output.trim().split('\n').slice(-25).join('\n')
-      if (tail) console.log(tail)
+      const lines = result.output.trim().split('\n').filter(Boolean)
+      const failedLines = lines.filter((line) => line.trimStart().startsWith('✗'))
+      const tailLines = lines.slice(-25)
+      const shown = [...new Set([...failedLines, ...tailLines])].join('\n')
+      if (shown) console.log(shown)
       failures.push(result)
     }
   }

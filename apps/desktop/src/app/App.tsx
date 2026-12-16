@@ -23,6 +23,7 @@ import { Sidebar } from './Sidebar'
 import { MobileTabBar } from './MobileTabBar'
 import { MobileRailSheet } from './MobileRailSheet'
 import { DanmakuStrip } from './DanmakuStrip'
+import { CrashNote } from './CrashNote'
 import { BackToTop } from '../shared/ui/BackToTop'
 import { TitleBar } from './TitleBar'
 import { useBootstrap } from './useBootstrap'
@@ -98,6 +99,27 @@ function viewTitle(view: View): string {
       return '我关注的人'
     case 'search':
       return `搜索：${view.query}`
+  }
+}
+
+function viewResetKey(view: View): string {
+  switch (view.kind) {
+    case 'watch':
+      return `watch:${view.track.key}:${view.page ?? ''}`
+    case 'author':
+      return `author:${authorIdentity(view)}`
+    case 'playlist':
+      return `playlist:${view.id}`
+    case 'search':
+      return `search:${view.query}:${Boolean(view.local)}`
+    case 'seasonFollow':
+      return `seasonFollow:${view.id}`
+    case 'favs':
+      return `favs:${Boolean(view.moments)}`
+    case 'messages':
+      return `messages:${view.tab ?? ''}:${view.peer?.mid ?? ''}`
+    default:
+      return view.kind
   }
 }
 
@@ -267,13 +289,14 @@ export default function App() {
   const cinema = useAppStore((state) => state.cinema)
   const track = usePlayerStore((state) => state.snapshot?.track ?? null)
   const queued = usePlayerStore((state) => state.queue?.items.length ?? 0)
+  const clearUndo = usePlayerStore((state) => state.clearUndo)
 
   // 右栏是「听」才需要的东西（歌词与队列）。
   // 判据不能只是「有曲目或队列」：队列会在启动时恢复，于是刷视频、看视频时
   // 右侧一直挂着一栏歌词，像在放一首根本不存在的歌。
   const listening = useIsListening()
   const hasSession = useHasSession()
-  const hasContent = listening && hasSession && (track !== null || queued > 0)
+  const hasContent = listening && (hasSession || clearUndo !== null) && (track !== null || queued > 0 || clearUndo !== null)
   const railOpen = view.kind !== 'watch' && hasContent && rail !== null
   const [narrowRail, setNarrowRail] = useState(() => window.matchMedia('(max-width: 1279px)').matches)
   const desktopRailAllowed = !narrowRail && view.kind !== 'watch'
@@ -361,7 +384,9 @@ export default function App() {
                   父级不是 flex 时 flex-1 不生效、高度变成 auto，页面就滚不动了。 */}
             <div key={pageKey} className="bili-page flex h-full flex-col">
               {view.kind !== 'home' && view.kind !== 'settings' && <h1 className="sr-only">{viewTitle(view)}</h1>}
-              <CurrentView view={view} />
+              <CrashNote resetKey={viewResetKey(view)}>
+                <CurrentView view={view} />
+              </CrashNote>
             </div>
           </main>
         </div>

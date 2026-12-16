@@ -22,7 +22,7 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
   return (
     <div
       className={`toast-in pointer-events-auto flex items-start gap-2 rounded-[8px] border ${tone.edge} bg-[var(--panel)] px-4 py-3 shadow-[var(--shadow-popover)]`}
-      role="status"
+      role={toast.tone === 'error' ? 'alert' : 'status'}
     >
       <span className={`mt-[1px] shrink-0 ${tone.tint}`}>
         <Icon name={tone.icon} size={16} />
@@ -48,7 +48,7 @@ export function ToastHost() {
   const dismiss = useAppStore((state) => state.dismissToast)
 
   return createPortal(
-    <div className="pointer-events-none fixed bottom-[104px] right-5 z-50 flex w-[min(360px,calc(100vw-40px))] flex-col gap-2">
+    <div className="pointer-events-none fixed right-5 z-50 flex w-[min(360px,calc(100vw-40px))] flex-col gap-2 max-md:bottom-[140px] md:bottom-[104px]">
       {toasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={dismiss} />
       ))}

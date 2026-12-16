@@ -131,20 +131,39 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [error, setError] = useState<WireError | null>(null)
   const seq = useRef(0)
   const usersSeq = useRef(0)
+  const followedSeq = useRef(0)
+  const followingPending = useRef(new Set<number>())
   const snapshot = usePlayerStore((state) => state.snapshot)
   const userScope = trimmed
   const usersReady = usersScope === userScope
   const loadFollowed = useCallback((list: ipc.UserHit[]): void => {
     if (list.length === 0) return
+    const ticket = followedSeq.current
     void ipc
       .relationFollowedMany(list.map((u) => u.mid))
       .then((rows) => {
+        if (followedSeq.current !== ticket) return
         setFollowedMids(
           (prev) => new Set([...prev, ...rows.filter(([, on]) => on).map(([mid]) => mid)]),
         )
       })
       .catch(() => {})
   }, [])
+
+  const usersRef = useRef(users)
+  usersRef.current = users
+
+  useEffect(() => {
+    followedSeq.current += 1
+    followingPending.current.clear()
+    setFollowedMids(new Set())
+    if (loggedIn && usersRef.current.length > 0) {
+      loadFollowed(usersRef.current)
+    }
+    return () => {
+      followedSeq.current += 1
+    }
+  }, [accountKey, loggedIn, loadFollowed])
 
   useLayoutEffect(() => {
     const el = scrollerRef.current
@@ -457,13 +476,23 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                         type="button"
                         disabled={followedMids.has(user.mid)}
                         onClick={() => {
+                          if (followingPending.current.has(user.mid)) return
+                          const ticket = followedSeq.current
+                          followingPending.current.add(user.mid)
                           void ipc
                             .followSet(user.mid, true)
                             .then(() => {
+                              if (followedSeq.current !== ticket) return
                               setFollowedMids((prev) => new Set(prev).add(user.mid))
                               toastDone('已关注', user.name)
                             })
-                            .catch((cause) => reportActionError('关注', cause))
+                            .catch((cause) => {
+                              if (followedSeq.current !== ticket) return
+                              reportActionError('关注', cause)
+                            })
+                            .finally(() => {
+                              if (followedSeq.current === ticket) followingPending.current.delete(user.mid)
+                            })
                         }}
                         className={[
                           't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px]',

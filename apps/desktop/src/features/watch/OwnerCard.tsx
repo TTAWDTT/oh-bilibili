@@ -1,5 +1,6 @@
 import type { FocusEvent, MouseEvent } from 'react'
 import { useAppStore } from '../../app/appStore'
+import { useAuthStore } from '../auth/authStore'
 import { toastFailure } from '../../app/notice'
 import * as ipc from '../../shared/lib/ipc'
 import type { Followed, WatchView as WatchData } from '../../shared/lib/contract'
@@ -31,6 +32,8 @@ export function OwnerCard({
   inline?: boolean
 }) {
   const navigate = useAppStore((state) => state.navigate)
+  const selfMid = useAuthStore((state) => (state.auth?.logged_in ? (state.auth.user?.mid ?? null) : null))
+  const isSelf = selfMid !== null && data.owner_mid === selfMid
   const hover = useAuthorHover()
   const goAuthor = (): void => {
     navigate({ kind: 'author', name: data.owner, mid: data.owner_mid ?? null })
@@ -106,7 +109,7 @@ export function OwnerCard({
             </p>
           ) : null}
         </div>
-        {data.owner_mid ? (
+        {!isSelf && data.owner_mid ? (
           <button
             type="button"
             title="去 B 站给 UP 主充电"
@@ -121,18 +124,20 @@ export function OwnerCard({
             充电
           </button>
         ) : null}
-        <button
-          type="button"
-          aria-pressed={followed === true}
-          onClick={onFollow}
-          className={`t press flex h-7 shrink-0 items-center rounded-[4px] px-3 text-[12.5px] ${
-            followed === true
-              ? 'border border-transparent bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--panel-raised)]'
-              : 'border border-[var(--line)] font-medium text-[var(--text-1)] hover:bg-[var(--ga0)]'
-          }`}
-        >
-          {followed === true ? '已关注' : '关注'}
-        </button>
+        {!isSelf ? (
+          <button
+            type="button"
+            aria-pressed={followed === true}
+            onClick={onFollow}
+            className={`t press flex h-7 shrink-0 items-center rounded-[4px] px-3 text-[12.5px] ${
+              followed === true
+                ? 'border border-transparent bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--panel-raised)]'
+                : 'border border-[var(--line)] font-medium text-[var(--text-1)] hover:bg-[var(--ga0)]'
+            }`}
+          >
+            {followed === true ? '已关注' : '关注'}
+          </button>
+        ) : null}
         {hoverCard}
       </div>
       <Collaborators trackKey={data.key} staff={data.staff} />
@@ -191,35 +196,37 @@ export function OwnerCard({
             {formatCount(Math.max(0, card.fans + (fansDelta ?? 0)))} 粉丝
           </span>
         ) : null}
-        <div className={`flex items-center gap-1.5 ${card?.fans != null ? 'ml-auto' : ''}`}>
-          {data.owner_mid ? (
+        {!isSelf ? (
+          <div className={`flex items-center gap-1.5 ${card?.fans != null ? 'ml-auto' : ''}`}>
+            {data.owner_mid ? (
+              <button
+                type="button"
+                title="去 B 站给 UP 主充电"
+                onClick={() =>
+                  void ipc
+                    .openExternal(`https://space.bilibili.com/${data.owner_mid}`)
+                    .catch((cause) => toastFailure('打开充电页', cause))
+                }
+                className="t press flex h-8 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2.5 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                <Icon name="battery" size={13} />
+                充电
+              </button>
+            ) : null}
             <button
               type="button"
-              title="去 B 站给 UP 主充电"
-              onClick={() =>
-                void ipc
-                  .openExternal(`https://space.bilibili.com/${data.owner_mid}`)
-                  .catch((cause) => toastFailure('打开充电页', cause))
-              }
-              className="t press flex h-8 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2.5 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              aria-pressed={followed === true}
+              onClick={onFollow}
+              className={`t press flex h-8 items-center rounded-[4px] px-4 text-[13px] ${
+                followed === true
+                  ? 'border border-transparent bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--panel-raised)]'
+                  : 'border border-[var(--line)] font-medium text-[var(--text-1)] hover:bg-[var(--ga0)]'
+              }`}
             >
-              <Icon name="battery" size={13} />
-              充电
+              {followed === true ? '已关注' : '+ 关注'}
             </button>
-          ) : null}
-          <button
-            type="button"
-            aria-pressed={followed === true}
-            onClick={onFollow}
-            className={`t press flex h-8 items-center rounded-[4px] px-4 text-[13px] ${
-              followed === true
-                ? 'border border-transparent bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--panel-raised)]'
-                : 'border border-[var(--line)] font-medium text-[var(--text-1)] hover:bg-[var(--ga0)]'
-            }`}
-          >
-            {followed === true ? '已关注' : '+ 关注'}
-          </button>
-        </div>
+          </div>
+        ) : null}
       </div>
       <Collaborators trackKey={data.key} staff={data.staff} />
       {hoverCard}

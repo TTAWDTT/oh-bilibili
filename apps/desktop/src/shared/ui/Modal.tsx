@@ -34,8 +34,8 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     const focusables = (): HTMLElement[] => {
       const panel = panelRef.current
       if (!panel) return []
-      return [...panel.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
-        .filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null)
+      return [...panel.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0)
     }
 
     const onKey = (event: KeyboardEvent): void => {

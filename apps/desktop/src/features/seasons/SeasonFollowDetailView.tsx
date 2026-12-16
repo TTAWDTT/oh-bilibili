@@ -106,6 +106,7 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
         toastWarn('没有需要下载的视频', '未看的都已经在下载列表里，或者已经看完')
       }
     } catch (cause) {
+      setDownloading(false)
       reportActionError('下载未看', cause)
     } finally {
       setBusy(false)
