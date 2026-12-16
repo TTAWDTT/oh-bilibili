@@ -67,8 +67,11 @@ impl Drop for Job<'_> {
 }
 
 impl DownloadJobs {
-    pub fn begin(&self, key: &str) -> (u64, Option<CancelledChild<'_>>) {
+    pub fn begin(&self, key: &str) -> Option<(u64, Option<CancelledChild<'_>>)> {
         let mut state = super::engine::lock(&self.state);
+        if state.closing {
+            return None;
+        }
         state.next_id += 1;
         let id = state.next_id;
         let superseded = state.active_by_key.insert(key.to_string(), id).and_then(|prev| {
@@ -83,7 +86,7 @@ impl DownloadJobs {
                 child: Some(child),
             })
         });
-        (id, superseded)
+        Some((id, superseded))
     }
 
     /// 标记取消并取出子进程句柄（非阻塞），调用方在释放外层锁后 drop 返回值完成终止与回收。
@@ -322,25 +325,47 @@ pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &
 mod helper_tests {
     use super::{audio, DownloadJobs};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+    fn temp_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("bilimusic-download-{tag}-"))
+            .tempdir()
             .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "bilimusic-download-{tag}-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
-    fn fake_helper(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("yt-dlp");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn fake_helper(body: &str) -> PathBuf {
+        let script = format!("#!/bin/sh\n{body}\n");
+        let bytes = script.as_bytes();
+        let hash = fnv1a_64(bytes);
+        let path = std::env::temp_dir().join(format!("oh-bilibili-test-dl-helper-{hash:016x}.sh"));
+        let ready = |p: &std::path::Path| {
+            std::fs::metadata(p)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+                && std::fs::read(p).ok().as_deref() == Some(bytes)
+        };
+        if !ready(&path) {
+            let tmp = std::env::temp_dir().join(format!(
+                "oh-bilibili-test-dl-helper-{hash:016x}-{}.tmp",
+                std::process::id()
+            ));
+            std::fs::write(&tmp, bytes).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if let Err(err) = std::fs::rename(&tmp, &path) {
+                let _ = std::fs::remove_file(&tmp);
+                assert!(ready(&path), "写入下载测试脚本失败：{err}");
+            }
+        }
         path
     }
 
@@ -348,58 +373,53 @@ mod helper_tests {
     fn 下载助手返回的文件路径能被认出来() {
         let dir = temp_dir("ok");
         let helper = fake_helper(
-            &dir,
             "printf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '%s\\n' '\"晴天 [BV1xx411c7mD].m4a\"'",
         );
         let jobs = DownloadJobs::default();
-        let (job_id, _) = jobs.begin("BV1xx411c7mD");
-        let path = audio(&jobs, job_id, &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap();
+        let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
+        let path = audio(&jobs, job_id, &helper, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap();
         assert_eq!(
             path.file_name().and_then(|n| n.to_str()),
             Some("晴天 [BV1xx411c7mD].m4a")
         );
         assert!(path.is_file());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn 下载助手限制可解码音频格式() {
         let dir = temp_dir("format");
         let helper = fake_helper(
-            &dir,
             "printf '%s\\n' \"$@\" > args.txt\nprintf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '%s\\n' '\"晴天 [BV1xx411c7mD].m4a\"'",
         );
         let jobs = DownloadJobs::default();
-        let (job_id, _) = jobs.begin("BV1xx411c7mD");
-        let _ = audio(&jobs, job_id, &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap();
-        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
+        let _ = audio(&jobs, job_id, &helper, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap();
+        let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
         assert!(
             args.lines().any(|line| line == "ba[acodec^=mp4a]/ba[ext=m4a]"),
             "未限定 mp4a/m4a 音轨：{args}"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn 下载失败会带上助手输出() {
         let dir = temp_dir("fail");
-        let helper = fake_helper(&dir, "echo 'HTTP 403' >&2\nexit 1");
+        let helper = fake_helper("echo 'HTTP 403' >&2\nexit 1");
         let jobs = DownloadJobs::default();
-        let (job_id, _) = jobs.begin("BV1xx411c7mD");
-        let err = audio(&jobs, job_id, &helper, &dir, "https://example.com/BV1xx411c7mD", None).unwrap_err();
+        let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
+        let err = audio(&jobs, job_id, &helper, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("HTTP 403"), "失败原因要可读：{message}");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn 取消进行中的下载会立刻终止子进程() {
         let dir = temp_dir("cancel");
-        let helper = fake_helper(&dir, "printf 'partial' > started.part\nsleep 30");
+        let helper = fake_helper("printf 'partial' > started.part\nsleep 30");
         let jobs = std::sync::Arc::new(DownloadJobs::default());
-        let (job_id, _) = jobs.begin("BV1CANCEL01");
+        let (job_id, _) = jobs.begin("BV1CANCEL01").unwrap();
         let jobs_bg = jobs.clone();
-        let dir_bg = dir.clone();
+        let dir_bg = dir.path().to_owned();
         let helper_bg = helper.clone();
         let handle = std::thread::spawn(move || {
             let mut outcome = None;
@@ -408,16 +428,15 @@ mod helper_tests {
             });
             outcome.unwrap()
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !dir.join("started.part").is_file() && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !dir.path().join("started.part").is_file() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(dir.join("started.part").is_file(), "测试子进程未启动");
+        assert!(dir.path().join("started.part").is_file(), "测试子进程未启动");
         let start = std::time::Instant::now();
         assert!(jobs.cancel_key("BV1CANCEL01"), "取消应命中进行中的任务");
         let err = handle.join().unwrap().unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "取消应在 2 秒内结束子进程");
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

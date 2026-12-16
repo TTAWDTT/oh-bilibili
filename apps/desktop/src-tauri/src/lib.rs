@@ -1581,7 +1581,11 @@ fn preserve_suffix(s: &str) -> Option<(&str, &str)> {
     if let Some(open) = s.rfind(" [") {
         let suffix = &s[open..];
         if let Some(id) = suffix.strip_prefix(" [").and_then(|rest| rest.strip_suffix(']')) {
-            if !id.is_empty() && id.len() <= 32 && !id.chars().any(char::is_whitespace) {
+            if !id.is_empty()
+                && id.chars().count() <= 32
+                && !id.contains(']')
+                && !id.chars().any(char::is_whitespace)
+            {
                 return Some((&s[..open], suffix));
             }
         }

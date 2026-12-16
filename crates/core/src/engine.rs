@@ -796,38 +796,35 @@ impl Engine {
         } else {
             None
         };
+        let saved_resume = if stopped_at.is_some() {
+            None
+        } else {
+            match explicit_resume {
+                Some(at) => Some(at),
+                None if resume_from_history => self.library.history_position(key.as_opaque())?,
+                None => None,
+            }
+        };
+        let (initial_ms, skip_near_end) = if let Some(at) = stopped_at.filter(|&at| at > 0) {
+            (at, false)
+        } else if let Some(saved) = saved_resume.filter(|&saved| saved > 0) {
+            let known_duration = track.duration.map_or(0, |d| d.0);
+            if known_duration > 0 && saved >= known_duration.saturating_sub(1_000) {
+                (0, false)
+            } else {
+                (saved, true)
+            }
+        } else {
+            (0, false)
+        };
         let token = self.begin_load(&track, true);
-        if let Err(err) = self.load_media(Media::new(file), true) {
+        if let Err(err) = self.load_local_media(Media::new(file), initial_ms, skip_near_end) {
             let mut st = lock(&self.state);
             *st = std::mem::replace(&mut *st, PlayerState::Idle)
                 .fail(crate::state::Fault::Decode(err.message().to_string()));
             drop(st);
             self.emit_state();
             return Err(err);
-        }
-        if let Some(at) = stopped_at {
-            if at > 0 {
-                lock(&self.player).seek(at);
-            }
-        } else {
-            let saved = match explicit_resume {
-                Some(at) => Some(at),
-                None if resume_from_history => self.library.history_position(key.as_opaque())?,
-                None => None,
-            };
-            if let Some(saved) = saved {
-                let duration = lock(&self.player)
-                    .duration_ms()
-                    .max(track.duration.map_or(0, |d| d.0));
-                let at = if duration > 0 {
-                    (saved > 0 && saved < duration.saturating_sub(1_000)).then_some(saved)
-                } else {
-                    (saved > 0).then_some(saved)
-                };
-                if let Some(at) = at {
-                    lock(&self.player).seek_resume(at);
-                }
-            }
         }
         *lock(&self.pending_prepared) = Some((
             token,
@@ -1638,6 +1635,21 @@ impl Engine {
             player.load(media)
         }
         .map_err(|e| WireError::internal(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_local_media(
+        &self,
+        media: Media,
+        position_ms: u64,
+        skip_near_end: bool,
+    ) -> Result<(), WireError> {
+        let profile = lock(&self.audio_profiles).current();
+        let player = lock(&self.player);
+        profile.apply(&player);
+        player
+            .load_local_at(media, position_ms, skip_near_end)
+            .map_err(|e| WireError::internal(e.to_string()))?;
         Ok(())
     }
 
@@ -3184,7 +3196,13 @@ impl Engine {
     pub async fn lyrics_get(self: &Arc<Self>, key: &TrackKey) -> Result<LyricDoc, WireError> {
         let track = self.track_of(key)?;
         if self.is_local_track(key) {
-            return Ok(lyrics::from_local(&track).unwrap_or_else(LyricDoc::empty));
+            let download_path = self.download_path(key.as_opaque());
+            return Ok(lyrics::from_local_in(
+                &track,
+                download_path.as_deref().map(Path::new),
+                &self.downloads_dir,
+            )
+            .unwrap_or_else(LyricDoc::empty));
         }
         let page = self.active_page(key);
         let recording = (key.clone(), page.as_ref().map(|page| page.cid));
@@ -3212,6 +3230,7 @@ impl Engine {
         let task = LyricTask { engine: Arc::clone(self), recording, result: None };
         tokio::spawn(async move {
             let mut task = task;
+            let page_no = page.as_ref().map(|page| page.no);
             if let Some(page) = page {
                 if page.duration_ms > 0 {
                     track.duration = Some(Millis(page.duration_ms));
@@ -3220,12 +3239,21 @@ impl Engine {
                     track.title = page.title;
                 }
             }
-            task.result = Some(task.engine.find_lyrics(&task.recording, &track).await);
+            task.result = Some(task.engine.find_lyrics(&task.recording, &track, page_no).await);
         })
     }
 
-    async fn find_lyrics(&self, recording: &Recording, track: &Track) -> (LyricDoc, bool) {
-        let download_path = self.download_path(recording.0.as_opaque());
+    async fn find_lyrics(
+        &self,
+        recording: &Recording,
+        track: &Track,
+        page_no: Option<u32>,
+    ) -> (LyricDoc, bool) {
+        let download_key = match page_no {
+            Some(no) if no > 1 => format!("{}_p{no}", recording.0.as_opaque()),
+            _ => recording.0.as_opaque().to_string(),
+        };
+        let download_path = self.download_path(&download_key);
         match lyrics::from_local_in(
             track,
             download_path.as_deref().map(Path::new),

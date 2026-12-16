@@ -246,10 +246,22 @@ impl Engine {
             let retry_path = existing
                 .filter(|d| d.state == "failed")
                 .and_then(|d| d.path.clone());
-            self.library.save_download(track, retry_path.as_deref(), "running", None)?;
+            let (job_id, superseded) = self
+                .download_jobs
+                .begin(&view.key)
+                .ok_or_else(|| WireError::internal("应用正在退出，已停止新的下载任务"))?;
+            if let Err(err) = self
+                .library
+                .save_download(track, retry_path.as_deref(), "running", None)
+            {
+                let rolled_back = self.download_jobs.cancel_key_detached(&view.key);
+                drop(list);
+                drop(rolled_back);
+                drop(superseded);
+                return Err(err.into());
+            }
             list.retain(|d| d.key != view.key);
             list.push(view.clone());
-            let (job_id, superseded) = self.download_jobs.begin(&view.key);
             (retry_path, available, job_id, superseded)
         };
         drop(superseded);
@@ -283,7 +295,11 @@ impl Engine {
                 }
                 let target = dir.join(path.file_name().ok_or("没有音频文件名")?);
                 if list.iter().any(|item| {
-                    item.key != view_key && item.path.as_deref().is_some_and(|owned| Path::new(owned) == target)
+                    item.key != view_key
+                        && item
+                            .path
+                            .as_deref()
+                            .is_some_and(|owned| same_existing_path(Path::new(owned), &target))
                 }) {
                     return Err("同名文件属于另一条下载，请先给它改名".into());
                 }
@@ -397,6 +413,16 @@ pub(super) fn open_download_file(path: Option<&str>) -> Option<File> {
         return None;
     }
     File::open(path).ok()
+}
+
+fn same_existing_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
 }
 
 const AUDIO_EXTS: [&str; 7] = ["m4a", "webm", "opus", "mp3", "flac", "aac", "ogg"];
@@ -777,19 +803,27 @@ mod download_restore_tests {
     fn static_helper(name: &str, body: &[u8]) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
-        // 复用单一确定路径的测试脚本，避免 macOS 对每次新建可执行脚本做串行 syspolicyd 扫描，
-        // 也不在 TMPDIR 留下按 PID/时间戳累积的孤儿脚本。
+        // 按内容哈希复用确定路径脚本：避免 macOS syspolicyd 串行扫描、避免多分支并发覆盖、也不在 TMPDIR 累积孤儿。
         // download::audio 在 `<dir>/.oh-bilibili-downloads/job-XXX` 下运行，故 `../..` 指向 `<dir>`。
-        let helper = std::env::temp_dir().join(format!("oh-bilibili-test-yt-dlp-{name}.sh"));
-        if std::fs::read(&helper).ok().as_deref() != Some(body) {
+        let hash = super::super::fnv1a_64(body);
+        let helper = std::env::temp_dir().join(format!("oh-bilibili-test-yt-dlp-{name}-{hash:016x}.sh"));
+        let ready = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+                && std::fs::read(path).ok().as_deref() == Some(body)
+        };
+        if !ready(&helper) {
             let tmp = std::env::temp_dir().join(format!(
-                "oh-bilibili-test-yt-dlp-{name}-{}.tmp",
+                "oh-bilibili-test-yt-dlp-{name}-{hash:016x}-{}.tmp",
                 std::process::id()
             ));
             std::fs::write(&tmp, body).unwrap();
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::rename(&tmp, &helper);
-            let _ = std::fs::remove_file(&tmp);
+            if let Err(err) = std::fs::rename(&tmp, &helper) {
+                let _ = std::fs::remove_file(&tmp);
+                assert!(ready(&helper), "写入测试脚本失败：{err}");
+            }
         }
         helper
     }
@@ -2036,9 +2070,43 @@ printf '"%s"\n' "$file"
             ),
             Some(900)
         );
-        // 本地改名后的音频通过伴随 .lrc 命中歌词，不依赖 ~/Music/BiliMusic
+        // 本地改名后的音频在在线与本地播放两种路径下都能通过伴随 .lrc 命中歌词，不依赖 ~/Music/BiliMusic
         let doc = engine.lyrics_get(&first.key).await.unwrap();
         assert_eq!(doc.source, "lrc");
         assert_eq!(doc.lines[0].text, "本地伴随歌词");
+
+        *lock(&engine.local_track) = Some(first.key.clone());
+        let local_doc = engine.lyrics_get(&first.key).await.unwrap();
+        assert_eq!(local_doc.source, "lrc");
+        assert_eq!(local_doc.lines[0].text, "本地伴随歌词");
+        *lock(&engine.local_track) = None;
+
+        // 多 P 视频第 2 集应匹配 BV_p2 而不是第 1 集的伴随歌词
+        let mut multi = track("BV1MULTI");
+        multi.pages = Some(2);
+        let p2_audio = dir.path().join("第二集.m4a");
+        let p2_lrc = dir.path().join("第二集.lrc");
+        std::fs::write(&p2_audio, audio_fixture()).unwrap();
+        std::fs::write(&p2_lrc, "[00:02.00]第二集伴随歌词\n").unwrap();
+        let mut p2_track = multi.clone();
+        p2_track.key = TrackKey::from_provider("BV1MULTI_p2");
+        engine
+            .library
+            .save_download(&p2_track, p2_audio.to_str(), "done", None)
+            .unwrap();
+        engine.restore_downloads();
+        engine.remember(&multi);
+        *lock(&engine.page) = Some((
+            multi.key.clone(),
+            bilimusic_bili::PageRef {
+                no: 2,
+                cid: 202,
+                title: "第二集".into(),
+                duration_ms: 60_000,
+            },
+        ));
+        let p2_doc = engine.lyrics_get(&multi.key).await.unwrap();
+        assert_eq!(p2_doc.source, "lrc");
+        assert_eq!(p2_doc.lines[0].text, "第二集伴随歌词");
     }
 }

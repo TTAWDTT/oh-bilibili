@@ -241,7 +241,9 @@ function documentStem(name: string): string {
     .replace(/^[.\s]+|[.\s]+$/g, '')
   if (cleaned.length <= 80) return cleaned || '截图'
   const bracket = cleaned.match(/^(.*)( \[[^\s\]]{1,32}\])$/)
-  const stamp = bracket ? null : cleaned.match(/^(.*)(-(?:\d{1,3}-)?\d{1,2}-\d{2})$/)
+  const stamp = bracket
+    ? null
+    : cleaned.match(/^(.*)(-\d{1,3}-\d{1,2}-\d{2})$/) ?? cleaned.match(/^(.*)(-\d{1,2}-\d{2})$/)
   const match = bracket ?? stamp
   if (match) {
     const [, prefix = '', suffix = ''] = match

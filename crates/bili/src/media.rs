@@ -297,7 +297,7 @@ mod reconnect_tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let fixture = include_bytes!("../../audio/tests/fixtures/fragmented.m4s").repeat(15);
+        let fixture = include_bytes!("../../audio/tests/fixtures/fragmented.m4s").repeat(25);
         let server_fixture = fixture.clone();
         let server = std::thread::spawn(move || {
             let mut starts = Vec::new();
