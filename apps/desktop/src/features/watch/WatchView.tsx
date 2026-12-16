@@ -103,13 +103,17 @@ export function WatchView({
   const osFullscreenRef = useRef(osFullscreen)
   osFullscreenRef.current = osFullscreen
   const fullscreenSynced = useRef(false)
-  const osFullscreenEnteredAt = useRef(0)
+  const fullscreenSeq = useRef(0)
+  const confirmedOsFullscreen = useRef(false)
+  const osFullscreenEnteredAt = useRef(osFullscreen ? Date.now() : 0)
   useEffect(() => {
     // 首次挂载不要把用户自己开的窗口全屏关掉。
     if (!fullscreenSynced.current) {
       fullscreenSynced.current = true
       return
     }
+    fullscreenSeq.current += 1
+    confirmedOsFullscreen.current = false
     if (osFullscreen) osFullscreenEnteredAt.current = Date.now()
     try {
       void getCurrentWindow().setFullscreen(osFullscreen).catch(() => {})
@@ -123,17 +127,27 @@ export function WatchView({
     let unlisten: (() => void) | undefined
     try {
       const appWindow = getCurrentWindow()
-      void appWindow.onResized(() => {
-        if (disposed || !useAppStore.getState().osFullscreen) return
-        if (Date.now() - osFullscreenEnteredAt.current < 400) return
+      const verifyFullscreen = (allowExit: boolean): void => {
+        const seq = fullscreenSeq.current
         void appWindow.isFullscreen().then((full) => {
-          if (disposed || full) return
+          if (disposed || fullscreenSeq.current !== seq) return
+          if (full) {
+            confirmedOsFullscreen.current = true
+            return
+          }
+          if (!allowExit) return
+          if (!confirmedOsFullscreen.current && Date.now() - osFullscreenEnteredAt.current < 1200) return
           const app = useAppStore.getState()
           if (app.osFullscreen) {
             app.setOsFullscreen(false)
             app.setCinema(false)
           }
         }).catch(() => {})
+      }
+      if (useAppStore.getState().osFullscreen) verifyFullscreen(false)
+      void appWindow.onResized(() => {
+        if (disposed || !useAppStore.getState().osFullscreen) return
+        verifyFullscreen(true)
       }).then((stop) => {
         if (disposed) stop()
         else unlisten = stop

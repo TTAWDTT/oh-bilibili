@@ -1,11 +1,19 @@
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Slider } from '../../shared/ui/Slider'
 import { AudioEffectsButton } from './AudioEffectsButton'
 import { MediaButton } from './MediaButton'
 import { usePlayerStore } from './playerStore'
 import './volume-control.css'
 
-export function VolumeControl({ compact = false, effectsBelow = 'sm' }: { compact?: boolean; effectsBelow?: 'sm' | 'lg' }) {
+export function VolumeControl({
+  compact = false,
+  effectsBelow = 'sm',
+  onEffectsOpenChange,
+}: {
+  compact?: boolean
+  effectsBelow?: 'sm' | 'lg'
+  onEffectsOpenChange?: (open: boolean) => void
+}) {
   const volume = usePlayerStore((state) => state.snapshot?.volume ?? 0.7)
   const setVolume = usePlayerStore((state) => state.setVolume)
   const toggleMute = usePlayerStore((state) => state.toggleMute)
@@ -13,6 +21,10 @@ export function VolumeControl({ compact = false, effectsBelow = 'sm' }: { compac
   const [draft, setDraft] = useState<number | null>(null)
   const [pointerOver, setPointerOver] = useState(false)
   const [effectsOpen, setEffectsOpen] = useState(false)
+  const handleEffectsOpen = useCallback((open: boolean) => {
+    setEffectsOpen(open)
+    onEffectsOpenChange?.(open)
+  }, [onEffectsOpenChange])
   const shown = draft ?? volume
   const percentage = `${Math.round(shown * 100)}%`
 
@@ -55,7 +67,7 @@ export function VolumeControl({ compact = false, effectsBelow = 'sm' }: { compac
           ariaValueText={percentage}
         />
         {compact && <span data-volume-value aria-hidden="true">{percentage}</span>}
-        {compact && <span className={`col-span-2 border-t border-[var(--volume-edge,var(--line))] ${effectsBelow === 'lg' ? 'lg:hidden' : 'sm:hidden'}`}><AudioEffectsButton labeled onOpenChange={setEffectsOpen} /></span>}
+        {compact && <span className={`col-span-2 border-t border-[var(--volume-edge,var(--line))] ${effectsBelow === 'lg' ? 'lg:hidden' : 'sm:hidden'}`}><AudioEffectsButton labeled onOpenChange={handleEffectsOpen} /></span>}
       </div>
     </div>
   )

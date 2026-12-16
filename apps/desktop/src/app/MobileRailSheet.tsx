@@ -30,7 +30,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
       if (!panel.current) return
       const focusable = [...panel.current.querySelectorAll<HTMLElement>(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      )].filter((element) => element.getClientRects().length > 0)
+      )].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
       const first = focusable[0]
       const last = focusable.at(-1)
       if (!first || !last) return

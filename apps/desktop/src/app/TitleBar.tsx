@@ -303,6 +303,7 @@ export function TitleBar() {
       })
       .catch((cause) => {
         if (openSeq.current !== seq) return
+        if (inputRef.current?.value.trim() !== word || useAppStore.getState().view !== previousView) return
         toastFailure('打开视频链接', cause)
       })
       .finally(() => {
@@ -415,7 +416,7 @@ export function TitleBar() {
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
-            if (!focused || target) return
+            if (!focused) return
             event.preventDefault()
             event.stopPropagation()
             inputRef.current?.focus({ preventScroll: true })
@@ -447,6 +448,8 @@ export function TitleBar() {
             ref={inputRef}
             value={text}
             onChange={(e) => {
+              openSeq.current += 1
+              setOpening('')
               setText(e.target.value)
               setFocused(true)
             }}
@@ -463,6 +466,8 @@ export function TitleBar() {
               aria-label="清空搜索"
               title="清空"
               onClick={() => {
+                openSeq.current += 1
+                setOpening('')
                 setText('')
                 inputRef.current?.focus()
               }}

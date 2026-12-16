@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { formatCount, formatTime } from '../../shared/lib/format'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import { Icon } from '../../shared/ui/Icon'
@@ -39,17 +40,39 @@ export function WatchEndOverlay({
   onCoin,
   onFav,
 }: WatchEndOverlayProps) {
+  const hoveredRef = useRef(false)
+  const focusedRef = useRef(false)
+  const onHoverChangeRef = useRef(onHoverChange)
+  onHoverChangeRef.current = onHoverChange
+  const syncHold = (): void => onHoverChangeRef.current(hoveredRef.current || focusedRef.current)
+  useEffect(() => () => {
+    hoveredRef.current = false
+    focusedRef.current = false
+    onHoverChangeRef.current(false)
+  }, [])
   return (
     <div className="absolute inset-0 z-20 flex flex-col items-center overflow-y-auto bg-black/80 px-6 py-5 text-white backdrop-blur-[2px]">
       <div className="my-auto flex w-full flex-col items-center gap-4">
       {nextUp ? (
         <div
           className="w-full max-w-[520px] text-left"
-          onPointerEnter={() => onHoverChange(true)}
-          onPointerLeave={() => onHoverChange(false)}
-          onFocus={() => onHoverChange(true)}
+          onPointerEnter={() => {
+            hoveredRef.current = true
+            syncHold()
+          }}
+          onPointerLeave={() => {
+            hoveredRef.current = false
+            syncHold()
+          }}
+          onFocus={() => {
+            focusedRef.current = true
+            syncHold()
+          }}
           onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onHoverChange(false)
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              focusedRef.current = false
+              syncHold()
+            }
           }}
         >
           <div className="mb-2 flex items-center justify-between text-[12px] text-white/55">

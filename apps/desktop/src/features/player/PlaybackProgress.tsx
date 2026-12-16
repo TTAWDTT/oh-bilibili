@@ -45,11 +45,13 @@ export function PlaybackProgress() {
     return () => window.clearInterval(timer)
   }, [])
 
+  const anyTrackKey = snapshot?.track?.key ?? null
+
   // 换曲目/重载清单时，上一首的拖动手势和预览都不能留到新曲目上。
   useEffect(() => {
     setScrub(null)
     setHover(null)
-  }, [trackKey, cid, duration])
+  }, [anyTrackKey, cid, duration])
 
   const ratio = scrub ?? (duration > 0 ? Math.min(1, now / duration) : 0)
   const preview = scrub ?? hover ?? (focused ? ratio : null)

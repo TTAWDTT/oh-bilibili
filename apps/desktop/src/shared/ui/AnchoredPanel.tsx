@@ -26,6 +26,8 @@ export function AnchoredPanel({
   children: ReactNode
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [top, setTop] = useState<number | null>(null)
   const hadAnchor = useRef(false)
   const focusBeforeOpen = useRef<HTMLElement | null>(null)
@@ -41,7 +43,7 @@ export function AnchoredPanel({
     const panel = panelRef.current
     const restoreTarget = anchor.trigger ?? focusBeforeOpen.current
     let closedByPointerOutside = false
-    const close = (): void => onClose()
+    const close = (): void => onCloseRef.current()
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (!isTopOverlay(panelRef.current)) return
@@ -74,7 +76,7 @@ export function AnchoredPanel({
         restoreTarget.focus({ preventScroll: true })
       }
     }
-  }, [anchor, onClose])
+  }, [anchor])
 
   useLayoutEffect(() => {
     if (!anchor) return

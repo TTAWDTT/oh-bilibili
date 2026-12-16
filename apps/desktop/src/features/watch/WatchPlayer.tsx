@@ -28,6 +28,7 @@ import { AudioEffectOptions } from '../player/AudioEffectsButton'
 import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon, type IconName } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
+import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { WatchPoster } from './WatchPoster'
 import { useTimelineZoom } from './useTimelineZoom'
@@ -382,6 +383,10 @@ export function WatchPlayer({
   const sendColor = useDanmakuSettings((s) => s.sendColor)
   const danmakuMergeSame = useDanmakuSettings((s) => s.mergeSame)
   useEffect(() => {
+    if (!cinema && menu === 'pages') setMenu(null)
+  }, [cinema, menu])
+
+  useEffect(() => {
     if (!menu) return
     const frame = requestAnimationFrame(() => {
       const container = menuButton.current?.closest('[data-watch-menu]')
@@ -394,12 +399,16 @@ export function WatchPlayer({
       target.focus({ preventScroll: true })
     })
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      if (document.querySelector('[data-shot-menu]')) return
-      const modalOpen = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
-        (el) => el.getClientRects().length > 0,
-      )
-      if (modalOpen) return
+      if (event.key !== 'Escape' || menu === 'danmaku') return
+      const dialog = menuButton.current?.closest('[data-watch-menu]')?.querySelector<HTMLElement>('[role="dialog"]') ?? null
+      if (dialog && !isTopOverlay(dialog)) return
+      if (!dialog) {
+        if (document.querySelector('[data-shot-menu]')) return
+        const modalOpen = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
+          (el) => el.getClientRects().length > 0,
+        )
+        if (modalOpen) return
+      }
       event.preventDefault()
       event.stopPropagation()
       setMenu(null)
@@ -488,7 +497,11 @@ export function WatchPlayer({
 
   // 播完自动进下一个：倒计时期间随时可以手动跳或关掉自动连播。
   useEffect(() => {
-    if (!ended) nextFired.current = false
+    if (!ended) {
+      nextFired.current = false
+      countdownHovered.current = false
+      setCountdownHover(false)
+    }
   }, [ended])
 
   useEffect(() => {
@@ -945,11 +958,12 @@ export function WatchPlayer({
 
   /** 正在拖动进度条时指针所在的百分比；null 表示没在拖。 */
   const [scrub, setScrub] = useState<number | null>(null)
+  const [volumeEffectsOpen, setVolumeEffectsOpen] = useState(false)
   // WebKit 卸载正被聚焦的菜单项时不会发送 blur。
   useLayoutEffect(() => {
     if (focusedControl && !frameRef.current?.contains(document.activeElement)) setFocusedControl(false)
   })
-  const controlsVisible = !playing || controls || overControls || focusedControl || scrub !== null ||
+  const controlsVisible = !playing || controls || overControls || focusedControl || scrub !== null || volumeEffectsOpen ||
     (menu !== null && (cinema || menu !== 'danmaku'))
   const {
     subTrack,
@@ -1105,6 +1119,13 @@ export function WatchPlayer({
   /** 右键菜单的位置；null 表示没开。 */
   const [shotMenu, setShotMenu] = useState<{ x: number; y: number } | null>(null)
   const shotMenuRef = useRef<HTMLDivElement | null>(null)
+  const shotMenuPrevFocus = useRef<HTMLElement | null>(null)
+  const closeShotMenu = (restoreFocus = false): void => {
+    const previous = shotMenuPrevFocus.current
+    shotMenuPrevFocus.current = null
+    setShotMenu(null)
+    if (restoreFocus && previous?.isConnected) previous.focus({ preventScroll: true })
+  }
   const [helpOpen, setHelpOpen] = useState(false)
   const shortcutBindings = useShortcutSettings()
   const playKey = bindingLabel(shortcutBindings.playPause, isMacOS)
@@ -1126,18 +1147,19 @@ export function WatchPlayer({
           if (dismissedMenuTarget.current === target) dismissedMenuTarget.current = null
         })
       }
-      setShotMenu(null)
+      closeShotMenu(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
+      if (shotMenuRef.current && !isTopOverlay(shotMenuRef.current)) return
       event.preventDefault()
       event.stopPropagation()
       dismissedMenuTarget.current = null
-      setShotMenu(null)
+      closeShotMenu(true)
     }
     const onBlur = (): void => {
       dismissedMenuTarget.current = null
-      setShotMenu(null)
+      closeShotMenu(false)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
@@ -1177,7 +1199,7 @@ export function WatchPlayer({
   }
 
   const copyWatchLink = (): void => {
-    setShotMenu(null)
+    closeShotMenu(true)
     void copyText(watchUrl(track.key, currentPage)).then((ok) => {
       if (ok) toastDone('已复制视频链接')
       else toastFailure('复制链接', { class: 'internal', message: '剪贴板不可用' })
@@ -1185,7 +1207,7 @@ export function WatchPlayer({
   }
 
   const copyCurrentTime = (): void => {
-    setShotMenu(null)
+    closeShotMenu(true)
     void copyText(formatTime(Math.round(localPlayhead()))).then((ok) => {
       if (ok) toastDone('已复制当前时间')
       else toastFailure('复制时间', { class: 'internal', message: '剪贴板不可用' })
@@ -1207,7 +1229,7 @@ export function WatchPlayer({
   }
 
   const captureHighlight = (): void => {
-    setShotMenu(null)
+    closeShotMenu(true)
     try {
       const { frame, atMs } = captureFrame()
       setHighlightDraft({
@@ -1219,7 +1241,7 @@ export function WatchPlayer({
   useImperativeHandle(highlightRef, () => captureHighlight)
 
   const captureShot = async (): Promise<void> => {
-    setShotMenu(null)
+    closeShotMenu(true)
     try {
       const { frame, atMs } = captureFrame()
       const blob = await canvasPng(frame)
@@ -1310,6 +1332,7 @@ export function WatchPlayer({
         const keyboard = event.clientX === 0 && event.clientY === 0
         const rawX = keyboard ? (box.width - menuWidth) / 2 : event.clientX - box.left
         const rawY = keyboard ? (box.height - menuHeight) / 2 : event.clientY - box.top
+        shotMenuPrevFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
         setShotMenu({
           x: Math.max(8, Math.min(rawX, Math.max(8, box.width - menuWidth))),
           y: Math.max(8, Math.min(rawY, Math.max(8, box.height - menuHeight))),
@@ -1506,7 +1529,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               togglePlay()
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1518,7 +1541,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setLoopOne(!loopOne)
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1530,7 +1553,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setMirror(!mirror)
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1543,7 +1566,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               toggleWebFullscreen()
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1558,7 +1581,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               const full = cinema && osFullscreen
               setStageMode(!full, !full)
             }}
@@ -1603,7 +1626,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setStatsOn(!statsOn)
             }}
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1615,7 +1638,7 @@ export function WatchPlayer({
             type="button"
             role="menuitem"
             onClick={() => {
-              setShotMenu(null)
+              closeShotMenu(true)
               setHelpOpen(true)
             }}
             className="t flex w-full items-center justify-between gap-6 border-t border-white/10 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
@@ -1831,7 +1854,7 @@ export function WatchPlayer({
             title={playing ? `暂停（${playKey}）` : `播放（${playKey}）`} onClick={togglePlay} />
           {nextUp && <MediaButton icon="next" label={nextUp.page ? '下一 P' : '下一个视频'} title={nextUp.title}
             className="media-watch-next" onClick={onNext} />}
-          <VolumeControl compact />
+          <VolumeControl compact onEffectsOpenChange={setVolumeEffectsOpen} />
           <span data-watch-time className="num shrink-0 whitespace-nowrap text-[12px] text-white/90">
             {formatTime(shownTime)}
             <span className="text-white/70"> / {formatTime(duration)}</span>

@@ -11,6 +11,7 @@ import {
   type ShortcutBinding,
 } from '../features/settings/shortcutSettings'
 import { useAppStore } from './appStore'
+import { OVERLAY_SELECTOR } from '../shared/ui/dialogStack'
 
 const TEXT_INPUT_TYPES = new Set([
   '',
@@ -115,7 +116,7 @@ export function useShortcuts(): void {
       // 用 getClientRects 判断可见；听歌舞台本身支持空格/方向键/M/D，排除出 overlayOpen，但计入 modalOpen。
       const app = useAppStore.getState()
       const overlays = [
-        ...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], [role="listbox"]'),
+        ...document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR),
       ].filter((el) => el.getClientRects().length > 0 && !el.classList.contains('stage'))
       const overlayOpen = overlays.length > 0
       const modalOpen = app.stage || overlays.some((el) => el.getAttribute('aria-modal') === 'true')
@@ -156,8 +157,8 @@ export function useShortcuts(): void {
         return
       }
       if (action === 'search') {
-        // 模态盖着整页时全局快捷键让路，焦点不能穿到遮罩后的搜索框。
-        if (modalOpen || (target === 'text' && !binding.ctrl && !binding.meta)) return
+        // 模态或浮层打开时全局快捷键让路，焦点不能穿到遮罩后的搜索框。
+        if (modalOpen || overlayOpen || (target === 'text' && !binding.ctrl && !binding.meta)) return
         event.preventDefault()
         app.focusSearch()
         return

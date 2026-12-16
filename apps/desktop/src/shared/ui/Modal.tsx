@@ -36,7 +36,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
       const panel = panelRef.current
       if (!panel) return []
       return [...panel.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
-        .filter((el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0)
+        .filter((el) => !el.hasAttribute('disabled') && el.tabIndex >= 0 && el.getClientRects().length > 0)
     }
 
     const onKey = (event: KeyboardEvent): void => {

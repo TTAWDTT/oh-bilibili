@@ -23,6 +23,7 @@ function authorCardOf(mid: number): Promise<AuthorCard> {
 export type AuthorHover = {
   user: Followed
   trigger: HTMLElement
+  dismiss?: () => void
 }
 
 /** 名片贴在被悬停的头像右侧；右边放不下就翻到左侧，再夹进窗口。 */
@@ -75,13 +76,19 @@ export function useAuthorHover(): {
     }
   }, [])
 
+  const hideNow = useCallback((): void => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    timerRef.current = null
+    setHover(null)
+  }, [])
+
   const show = useCallback((user: Followed, el: HTMLElement): void => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current)
     // 鼠标扫过整列时会一路触发，留一帧的延迟避免名片疯狂闪
     timerRef.current = window.setTimeout(() => {
-      setHover({ user, trigger: el })
+      setHover({ user, trigger: el, dismiss: hideNow })
     }, document.activeElement === el ? 0 : 40)
-  }, [])
+  }, [hideNow])
 
   const hide = useCallback((): void => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current)
@@ -129,6 +136,7 @@ export function AuthorHoverCard({
 
   useEffect(() => {
     if (!hover) return
+    const dismiss = hover.dismiss ?? onHide
     const handleKey = (event: KeyboardEvent): void => {
       const inCard = panelRef.current?.contains(event.target as Node)
       if (!inCard && event.target !== hover.trigger) return
@@ -136,27 +144,28 @@ export function AuthorHoverCard({
         event.preventDefault()
         event.stopPropagation()
         hover.trigger.focus({ preventScroll: true })
-        onHide()
+        dismiss()
       } else if (!inCard && (event.key === 'ArrowRight' || (event.key === 'Tab' && !event.shiftKey))) {
         event.preventDefault()
         panelRef.current?.querySelector('button')?.focus({ preventScroll: true })
       } else if (inCard && event.key === 'Tab') {
         hover.trigger.focus({ preventScroll: true })
         if (event.shiftKey) event.preventDefault()
-        onHide()
+        dismiss()
       }
     }
     const onScroll = (event: Event): void => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
-      onHide()
+      dismiss()
     }
+    const onResize = (): void => dismiss()
     document.addEventListener('keydown', handleKey, true)
     window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', onHide)
+    window.addEventListener('resize', onResize)
     return () => {
       document.removeEventListener('keydown', handleKey, true)
       window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', onHide)
+      window.removeEventListener('resize', onResize)
     }
   }, [hover, onHide])
 
@@ -165,6 +174,7 @@ export function AuthorHoverCard({
     <div
       ref={panelRef}
       role="dialog"
+      data-hover-card
       aria-label={`${hover.user.name}的名片`}
       /* 名片本身可点：指针从卡片移进名片时不能收起来，否则里面的入口永远按不到 */
       onPointerEnter={onKeep}

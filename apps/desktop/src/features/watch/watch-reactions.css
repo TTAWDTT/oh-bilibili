@@ -116,6 +116,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .bili-tri-btn.press:active,
   .bili-tri-btn:active {
     transform: none;
   }
