@@ -7,13 +7,19 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
  * 用户看到的是「应用坏了」，开发者拿不到任何线索。
  */
 export class CrashNote extends Component<
-  { children: ReactNode },
+  { children: ReactNode; resetKey?: string },
   { error: Error | null; componentStack: string }
 > {
   state: { error: Error | null; componentStack: string } = { error: null, componentStack: '' }
 
   static getDerivedStateFromError(error: Error): { error: Error } {
     return { error }
+  }
+
+  componentDidUpdate(prevProps: { children: ReactNode; resetKey?: string }): void {
+    if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null, componentStack: '' })
+    }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {

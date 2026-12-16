@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import type { AuthSnapshot, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
-import { toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
 import { useAuthStore } from '../auth/authStore'
 
@@ -128,7 +127,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
       } catch (cause) {
         if (epoch === reactionEpoch && requests.latest === sequence) {
           set((state) => ({ liked: { ...state.liked, [key]: requests.confirmed } }))
-          if (mode === 'single') toastFailure(next ? '点赞' : '取消点赞', cause)
+          if (mode === 'single') reportActionError(next ? '点赞' : '取消点赞', cause)
         }
         return null
       } finally {
@@ -203,7 +202,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
         if (mode === 'triple') {
           set((state) => ({ faved: { ...state.faved, [key]: previous } }))
         } else {
-          toastFailure(next ? '收藏' : '取消收藏', cause)
+          reportActionError(next ? '收藏' : '取消收藏', cause)
         }
       }
       return null

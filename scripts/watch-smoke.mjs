@@ -5515,7 +5515,10 @@ async function main() {
       const exit = [...document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('退出网页全屏'))
       const video = document.querySelector('video')
       const fit = video ? getComputedStyle(video).objectFit : ''
-      return { exit, fit, composer: !!document.querySelector('input[placeholder*="弹幕"]') }
+      const composer =
+        !!document.querySelector('.watch-cinema-discussion input[placeholder*="弹幕"]') ||
+        [...document.querySelectorAll('.watch-cinema-discussion button')].some((b) => (b.textContent || '').trim() === '登录后发弹幕')
+      return { exit, fit, composer }
     })()`)
     check('网页全屏有退出入口', cinema.exit)
     check('网页全屏画面等比（contain）', cinema.fit === 'contain')

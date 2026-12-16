@@ -60,6 +60,8 @@ export function HistoryView() {
   const hasMoreRef = useRef(historyMemory.hasMore)
   /** 本地删改/翻页的次数：异步合并在返回时据此判断列表是否已经被改过。 */
   const revision = useRef(0)
+  const loadGen = useRef(0)
+  const refreshTimer = useRef<number | null>(null)
   /** 删掉当前焦点所在的一行之后，把焦点交给下一行；null 表示没有相邻行。 */
   const focusRequest = useRef<{ key: string | null } | null>(null)
   /** 回到历史时把上次看的那一行放回视口顶部，不依赖滚动事件有没有送达。 */
@@ -70,13 +72,13 @@ export function HistoryView() {
     historyMemory.scrollTop = box.scrollTop
   }
 
-  const applyFirstPage = async (list: Entry[]): Promise<void> => {
+  const applyFirstPage = async (list: Entry[], gen: number): Promise<void> => {
     // 回来时先刷新第一页：这段时间播过的新歌、改过的进度都要反映出来。
     // 旧尾巴只有在和第一页接得上时才拼回去，中间隔着新记录就宁可重来。
     const remembered = entriesRef.current
     const startRevision = revision.current
     const merged = await mergeFirstPage(remembered, list)
-    if (revision.current !== startRevision) return
+    if (gen !== loadGen.current || revision.current !== startRevision) return
     setError(null)
     if (merged === null) {
       setEntries(list)
@@ -92,20 +94,28 @@ export function HistoryView() {
   }
 
   useEffect(() => {
-    let cancelled = false
+    const gen = ++loadGen.current
     setError(null)
     void ipc
       .libraryHistoryTimed(HISTORY_PAGE)
       .then((list) => {
-        return applyFirstPage(list)
+        if (gen !== loadGen.current) return
+        return applyFirstPage(list, gen)
       })
       .catch((e) => {
-        if (!cancelled) setError(toWireError(e))
+        if (gen === loadGen.current) setError(toWireError(e))
       })
     return () => {
-      cancelled = true
+      loadGen.current += 1
     }
   }, [attempt])
+
+  useEffect(() => () => {
+    if (refreshTimer.current !== null) {
+      window.clearTimeout(refreshTimer.current)
+      refreshTimer.current = null
+    }
+  }, [])
 
   useEffect(() => {
     historyMemory.entries = entries ?? []
@@ -342,7 +352,9 @@ export function HistoryView() {
                       // 这一条刚被播过，played_at 和进度都变了；把第一页拉回来，
                       // 它会按真实记录挪到「今天」。
                       // 历史由引擎的 watchdog 写入，等它落库再拉一次，并盯住这一行。
-                      window.setTimeout(() => {
+                      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
+                      refreshTimer.current = window.setTimeout(() => {
+                        refreshTimer.current = null
                         // 用户可能已经换了目标（点别的行、点封面、去侧栏）；
                         // 只有播放器还停在这一条、焦点也没离开这一行时才交回来。
                         const active = document.activeElement as HTMLElement | null
@@ -356,10 +368,15 @@ export function HistoryView() {
                         if (mine) {
                           focusRequest.current = { key: entry.track.key }
                         }
+                        const gen = ++loadGen.current
                         void ipc
                           .libraryHistoryTimed(HISTORY_PAGE)
-                          .then(applyFirstPage)
-                          .catch((cause) => setError(toWireError(cause)))
+                          .then((list) => {
+                            if (gen === loadGen.current) return applyFirstPage(list, gen)
+                          })
+                          .catch((cause) => {
+                            if (gen === loadGen.current) setError(toWireError(cause))
+                          })
                       }, 900)
                     })
                 }}

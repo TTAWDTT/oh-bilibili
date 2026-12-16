@@ -26,6 +26,12 @@ export function AnchoredPanel({
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [top, setTop] = useState<number | null>(null)
+  const hadAnchor = useRef(false)
+  const focusBeforeOpen = useRef<HTMLElement | null>(null)
+  if (anchor && !hadAnchor.current) {
+    focusBeforeOpen.current = document.activeElement as HTMLElement | null
+  }
+  hadAnchor.current = anchor !== null
 
   useEffect(() => {
     if (!anchor) return
@@ -38,7 +44,7 @@ export function AnchoredPanel({
       event.preventDefault()
       event.stopPropagation()
       close()
-      anchor.trigger?.focus({ preventScroll: true })
+      ;(anchor.trigger ?? focusBeforeOpen.current)?.focus({ preventScroll: true })
     }
     const onScroll = (event: Event): void => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
@@ -62,7 +68,7 @@ export function AnchoredPanel({
   }, [anchor, onClose])
 
   useLayoutEffect(() => {
-    if (!anchor?.trigger) return
+    if (!anchor) return
     const panel = panelRef.current
     const first = panel?.querySelector<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled)')
     ;(first ?? panel)?.focus({ preventScroll: true })

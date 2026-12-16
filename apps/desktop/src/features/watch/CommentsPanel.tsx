@@ -2,6 +2,8 @@ import { createContext, memo, useCallback, useMemo, useContext, useEffect, useEf
 import { openPhoto } from '../../shared/ui/ImageViewer'
 import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { copyText } from '../../shared/lib/clipboard'
+import { reportActionError } from '../../shared/lib/actionError'
+import { toastDone, toastFailure } from '../../app/notice'
 import type { ReactNode } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
@@ -336,6 +338,15 @@ const CommentRow = memo(function CommentRow({
   const textRef = useRef<HTMLParagraphElement | null>(null)
   const likingRef = useRef(false)
   const hatingRef = useRef(false)
+  const repliesSeq = useRef(0)
+  const repliesBusy = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      repliesSeq.current += 1
+      repliesBusy.current = false
+    }
+  }, [trackKey, c.id])
 
   useEffect(() => {
     if (expanded) return
@@ -381,10 +392,11 @@ const CommentRow = memo(function CommentRow({
     setLikes((count) => Math.max(0, count + (next ? 1 : -1)))
     try {
       await ipc.commentLike(trackKey, c.id, next)
-    } catch {
+    } catch (cause) {
       setLiked(!next)
       if (next) setDisliked(wasDisliked)
       setLikes((count) => Math.max(0, count + (next ? -1 : 1)))
+      reportActionError(next ? '点赞评论' : '取消点赞评论', cause)
     } finally {
       likingRef.current = false
     }
@@ -402,23 +414,27 @@ const CommentRow = memo(function CommentRow({
     }
     try {
       await ipc.commentHate(trackKey, c.id, next)
-    } catch {
+    } catch (cause) {
       setDisliked(!next)
       if (next && wasLiked) {
         setLiked(true)
         setLikes((count) => count + 1)
       }
+      reportActionError(next ? '点踩评论' : '取消点踩评论', cause)
     } finally {
       hatingRef.current = false
     }
   }
 
   const loadReplies = async (cursor: string | null): Promise<void> => {
-    if (repliesLoading) return
+    if (repliesBusy.current) return
+    repliesBusy.current = true
+    const seq = ++repliesSeq.current
     setRepliesLoading(true)
     setRepliesError(false)
     try {
       const res = await ipc.watchReplies(trackKey, c.id, cursor)
+      if (seq !== repliesSeq.current) return
       setLoadedReplies((prev) => (cursor === null ? res.items : [...prev, ...res.items]))
       setRepliesCursor(res.next)
       setRepliesHasMore(res.has_more)
@@ -426,9 +442,13 @@ const CommentRow = memo(function CommentRow({
       // 只有首次展开才顺带开楼；收起期间返回的下一页不该把它掰回来。
       if (cursor === null) setRepliesOpen(true)
     } catch {
+      if (seq !== repliesSeq.current) return
       setRepliesError(true)
     } finally {
-      setRepliesLoading(false)
+      if (seq === repliesSeq.current) {
+        repliesBusy.current = false
+        setRepliesLoading(false)
+      }
     }
   }
 
@@ -461,7 +481,15 @@ const CommentRow = memo(function CommentRow({
     <li
       data-comment-id={c.id}
       onContextMenu={event => showContextMenu(event, [
-        { label: '复制评论', run: () => { void copyText(c.text) } },
+        {
+          label: '复制评论',
+          run: () => {
+            void copyText(c.text).then((ok) => {
+              if (ok) toastDone('已复制评论')
+              else toastFailure('复制评论', { class: 'internal', message: '剪贴板不可用' })
+            })
+          },
+        },
         ...(onReply ? [{ label: '回复', run: () => onReply(c, rootId) }] : []),
       ])}
       data-comment-mid={c.mid}
@@ -746,7 +774,15 @@ function DialogRow({
 }) {
   return (
     <li tabIndex={-1} className="flex items-start gap-2" onContextMenu={event =>
-      showContextMenu(event, [{ label: '复制评论', run: () => { void copyText(c.text) } }])}>
+      showContextMenu(event, [{
+        label: '复制评论',
+        run: () => {
+          void copyText(c.text).then((ok) => {
+            if (ok) toastDone('已复制评论')
+            else toastFailure('复制评论', { class: 'internal', message: '剪贴板不可用' })
+          })
+        },
+      }])}>
       <span className="mt-0.5 shrink-0">
         <Avatar src={c.avatar} alt={c.author} size={24} />
       </span>
@@ -852,14 +888,17 @@ function DialogModal({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   const loadingRef = useRef(false)
+  const seqRef = useRef(0)
 
   const load = async (next: string | null): Promise<void> => {
     if (loadingRef.current) return
+    const seq = ++seqRef.current
     loadingRef.current = true
     setLoading(true)
     setError(false)
     try {
       const page = await ipc.watchDialog(trackKey, root, anchor, next)
+      if (seq !== seqRef.current) return
       setItems((prev) => (next === null ? page.items : [...prev, ...page.items]))
       setCursor(page.next)
       // B 站偶尔在最后一条之后还给一个 next_offset，下一页是空的。
@@ -869,20 +908,29 @@ function DialogModal({
       // 满一页才认为可能还有下一页。
       setHasMore(page.has_more && page.items.length >= DIALOG_PAGE_SIZE)
     } catch {
+      if (seq !== seqRef.current) return
       setError(true)
     } finally {
-      loadingRef.current = false
-      setLoading(false)
+      if (seq === seqRef.current) {
+        loadingRef.current = false
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     if (!open) return
+    seqRef.current += 1
+    loadingRef.current = false
     setItems([])
     setCursor(null)
     setHasMore(false)
     setError(false)
     void load(null)
+    return () => {
+      seqRef.current += 1
+      loadingRef.current = false
+    }
     // load 依赖的参数都在这里，open 一变就重新取第一页。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, trackKey, root, anchor])
@@ -1182,7 +1230,6 @@ export function CommentsPanel({
     const text = draft.trim()
     if (!text || sending) return
     setSending(true)
-    setError(null)
     try {
       // 回复一级评论时 root 就是它自己；回楼中楼时要挂在原来的根下面。
       const target = replyTo
@@ -1232,7 +1279,7 @@ export function CommentsPanel({
         setTotal((prev) => prev + 1)
       }
     } catch (e) {
-      setError(toWireError(e).message)
+      reportActionError('发表评论', e)
     } finally {
       setSending(false)
     }
@@ -1253,7 +1300,7 @@ export function CommentsPanel({
       }
       setTotal((previous) => Math.max(0, previous - 1))
     } catch (e) {
-      setError(toWireError(e).message)
+      reportActionError('删除评论', e)
     }
   }
 

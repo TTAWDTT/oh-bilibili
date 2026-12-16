@@ -155,6 +155,13 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
       setPage(result.page)
       setCursor(result.next_cursor)
       setHasMore(result.has_more)
+      if (next === 1 && accountMid) {
+        void ipc.messageUnread().then((unread) => {
+          if (useAuthStore.getState().auth?.user?.mid === accountMid) {
+            useAppStore.getState().setMessageUnread(unread)
+          }
+        }).catch(() => {})
+      }
     } catch (cause) {
       if (sequence !== request.current) return
       const failure = toWireError(cause)
@@ -165,7 +172,7 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
         setLoading(false)
       }
     }
-  }, [kind])
+  }, [kind, accountMid])
 
   useEffect(() => {
     if (!initialCached || initialCached.page === 0) {

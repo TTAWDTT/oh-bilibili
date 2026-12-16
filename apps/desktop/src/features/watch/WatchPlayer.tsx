@@ -357,7 +357,7 @@ export function WatchPlayer({
   const sleepRemaining = useSleepRemainingSeconds()
   /** 「播完当前」生效后的这一次 ended 不起自动连播，也不单集循环。 */
   const sleepStopped = ended && sleepFired === 'end_of_track'
-  const signedIn = useAuthStore((state) => state.auth !== null)
+  const signedIn = useAuthStore((state) => Boolean(state.auth?.logged_in))
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const onNextRef = useRef(onNext)
   onNextRef.current = onNext
@@ -1157,16 +1157,18 @@ export function WatchPlayer({
 
   const copyWatchLink = (): void => {
     setShotMenu(null)
-    void copyText(watchUrl(track.key, currentPage)).then((ok) =>
-      toastDone(ok ? '已复制视频链接' : '复制失败'),
-    )
+    void copyText(watchUrl(track.key, currentPage)).then((ok) => {
+      if (ok) toastDone('已复制视频链接')
+      else toastFailure('复制链接', { class: 'internal', message: '剪贴板不可用' })
+    })
   }
 
   const copyCurrentTime = (): void => {
     setShotMenu(null)
-    void copyText(formatTime(Math.round(localPlayhead()))).then((ok) =>
-      toastDone(ok ? '已复制当前时间' : '复制失败'),
-    )
+    void copyText(formatTime(Math.round(localPlayhead()))).then((ok) => {
+      if (ok) toastDone('已复制当前时间')
+      else toastFailure('复制时间', { class: 'internal', message: '剪贴板不可用' })
+    })
   }
 
   const [highlightDraft, setHighlightDraft] = useState<HighlightDraft | null>(null)

@@ -455,7 +455,7 @@ function WatchLaterRow({
   return (
     <div
       data-watchlater-row={track.key}
-      className="group flex items-start gap-3 px-3 py-3 hover:bg-[var(--panel-alt)]"
+      className="group flex flex-wrap items-start gap-2.5 px-3 py-3 hover:bg-[var(--panel-alt)] sm:flex-nowrap sm:gap-3"
     >
       {checked !== null && <input type="checkbox" aria-label={`选择 ${track.title}`} checked={checked}
         disabled={disabled} onChange={onToggle} className="self-center" />}
@@ -464,7 +464,7 @@ function WatchLaterRow({
         onClick={onOpen}
         data-focus-id={`card:${track.key}`}
         aria-label={`观看 ${track.title}`}
-        className="relative aspect-video w-[136px] shrink-0 overflow-hidden rounded-[6px] bg-[var(--panel-alt)] sm:w-[168px]"
+        className="relative aspect-video w-[116px] shrink-0 overflow-hidden rounded-[6px] bg-[var(--panel-alt)] sm:w-[168px]"
       >
         <Cover cover={track.cover} title={track.title} width={220} className="h-full w-full" />
         {track.duration_ms ? (
@@ -508,7 +508,7 @@ function WatchLaterRow({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 self-center">
+      <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto sm:self-center">
         <button
           type="button"
           onClick={onStart}

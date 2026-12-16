@@ -341,9 +341,13 @@ export function WatchView({
   const pagePos = Object.fromEntries((data?.page_progress ?? []).map((part) => [part.page, part.position_ms]))
 
   const mid = data?.owner_mid ?? null
+  const midRef = useRef(mid)
+  midRef.current = mid
+  const followBusy = useRef(false)
 
   useEffect(() => {
     let cancelled = false
+    followBusy.current = false
     setCard(null)
     setFollowed(null)
     setFansDelta(0)
@@ -366,16 +370,22 @@ export function WatchView({
   }, [mid])
 
   const toggleFollow = (): void => {
-    if (!mid) return
+    if (!mid || followBusy.current) return
+    const targetMid = mid
     const next = followed !== true
+    followBusy.current = true
     void ipc
-      .followSet(mid, next)
+      .followSet(targetMid, next)
       .then(() => {
+        if (midRef.current !== targetMid) return
         setFollowed(next)
         setFansDelta((n) => n + (next ? 1 : -1))
         toastDone(next ? '已关注' : '已取消关注')
       })
-      .catch(() => toastDone(next ? '关注失败' : '取消关注失败', '登录后再试'))
+      .catch((cause) => reportActionError(next ? '关注' : '取消关注', cause))
+      .finally(() => {
+        if (midRef.current === targetMid) followBusy.current = false
+      })
   }
 
   const like = (): void => {
@@ -747,7 +757,9 @@ export function WatchView({
       .then((list) => {
         if (!cancelled) setRelated(list)
       })
-      .catch(() => setRelated([]))
+      .catch(() => {
+        if (!cancelled) setRelated([])
+      })
     return () => {
       cancelled = true
     }
@@ -1000,7 +1012,15 @@ export function WatchView({
                 重试
               </button>
               {session ? (
-                <button type="button" onClick={skipThis} className="t shrink-0 text-[var(--text-3)] hover:text-[var(--text-1)]">
+                <button
+                  type="button"
+                  onClick={skipThis}
+                  className={
+                    cinema
+                      ? 't shrink-0 text-white/75 hover:text-white' // ui-audit-ok
+                      : 't shrink-0 text-[var(--text-3)] hover:text-[var(--text-1)]'
+                  }
+                >
                   跳过
                 </button>
               ) : null}

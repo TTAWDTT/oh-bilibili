@@ -75,6 +75,7 @@ function keyTarget(element: Element | null): 'text' | 'activation' | 'radio' | '
     return 'text'
   }
   const role = element.getAttribute('role')
+  if (role === 'slider') return 'range'
   if (role === 'radio') return 'radio'
   if (NATIVE_ACTIVATION.has(element.tagName) || (role !== null && ACTIVATION_ROLES.has(role))) {
     return 'activation'

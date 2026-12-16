@@ -190,11 +190,12 @@ export function PlayerBar() {
   const navigate = useAppStore((state) => state.navigate)
   const [adding, setAdding] = useState(false)
   const queued = usePlayerStore((state) => state.queue?.items.length ?? 0)
+  const clearUndo = usePlayerStore((state) => state.clearUndo)
   const track = snapshot?.track ?? null
   const canWatch = Boolean(track && !snapshot?.local && /^BV[0-9A-Za-z]+$/.test(track.key))
   // 提前 return 必须放在所有 hook 之后：从「隐藏」切到「显示」时，
   // 少调用的 hook 会让 React 抛 #310，整页白屏。看视频起播正好会触发这个切换。
-  if (!listening || !hasSession) return null
+  if (!listening || (!hasSession && clearUndo === null)) return null
 
   return (
     // 三等分列宽让控制区真正落在窗口中线，两侧对称才不会显得偏。
@@ -234,7 +235,7 @@ export function PlayerBar() {
           <SpeedButton />
         </span>
         <span className="media-bar-volume"><VolumeControl compact /></span>
-        <span className="hidden h-5 w-px bg-[var(--line)] md:block" />
+        <span className="hidden h-5 w-px bg-[var(--line)] lg:block" />
         <button
           type="button"
           aria-label="加入歌单"
@@ -242,7 +243,7 @@ export function PlayerBar() {
           disabled={!track}
           onClick={() => setAdding(true)}
           className={[
-            't press hidden h-8 w-8 items-center justify-center rounded-[4px] md:flex',
+            't press hidden h-8 w-8 items-center justify-center rounded-[4px] lg:flex',
             track ? 'text-[var(--text-2)] hover:text-[var(--accent)]' : 'cursor-default text-[var(--text-2)]',
           ].join(' ')}
         >
@@ -251,9 +252,9 @@ export function PlayerBar() {
         <span className="hidden md:block">
           <RailToggle tab="lyrics" active={rail === 'lyrics'} enabled={track !== null} />
         </span>
-        <span className="hidden sm:inline-flex"><AudioEffectsButton /></span>
+        <span className="hidden lg:inline-flex"><AudioEffectsButton /></span>
         <SleepTimerButton />
-        <RailToggle tab="queue" active={rail === 'queue'} count={queued} enabled={queued > 0} />
+        <RailToggle tab="queue" active={rail === 'queue'} count={queued} enabled={queued > 0 || clearUndo !== null} />
       </div>
     </section>
   )

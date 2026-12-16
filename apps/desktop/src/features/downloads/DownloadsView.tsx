@@ -190,7 +190,7 @@ export function DownloadsView() {
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-2 border-b border-hairline px-4 pb-2 text-[12px] uppercase tracking-[0.2em] text-[var(--text-2)]">
+            <div className="flex items-center gap-2 border-b border-hairline px-3 pb-2 text-[12px] uppercase tracking-[0.2em] text-[var(--text-2)] sm:px-4">
               <span className="flex-1">曲目</span>
               <span className="w-10 text-right sm:w-16">进度</span>
             </div>
@@ -199,7 +199,8 @@ export function DownloadsView() {
               const watchTarget = watchTargetForDownload(item)
               const active = item.state === 'queued' || item.state === 'running'
               return (
-                <div key={item.key} className="group flex items-center gap-2 border-b border-hairline px-4 py-3">
+                <div key={item.key} className="group flex flex-col gap-2 border-b border-hairline px-3 py-3 sm:flex-row sm:items-center sm:px-4">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                   <Cover
                     cover={item.cover}
                     title={item.title}
@@ -213,7 +214,7 @@ export function DownloadsView() {
                       <span className={`shrink-0 text-[12px] ${meta.tone}`}>{meta.label}</span>
                     </div>
                     {item.state === 'running' ? (
-                      <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(item.progress * 100)}
+                      <div role="progressbar" aria-label="下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.progress * 100)}
                         className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--ga2)]">
                         {/* 进度用 scaleX 而不是 width，跑进度时不触发布局 */}
                         <div
@@ -245,6 +246,8 @@ export function DownloadsView() {
                       </div>
                     ) : null}
                   </div>
+                  </div>
+                  <div className="flex shrink-0 items-center justify-between gap-2 pl-12 sm:justify-end sm:pl-0">
                   <span className="flex shrink-0 items-center gap-1">
                     {item.state === 'failed' || item.state === 'missing' ? (
                       <button
@@ -347,6 +350,7 @@ export function DownloadsView() {
                       <span className="num font-mono text-[12px] text-[var(--text-2)]">{Math.round(item.progress * 100)}%</span>
                     )}
                   </span>
+                  </div>
                 </div>
               )
             })}

@@ -43,11 +43,17 @@
 .dm-empty { text-align: center; }
 .dm-compose { padding: 8px 12px; border-top: 1px solid var(--line); }
 .dm-compose textarea { display: block; width: 100%; min-height: 48px; resize: none; border-radius: 4px; padding: 4px; font-size: 15px; }
-.dm-compose-actions { display: flex; align-items: center; gap: 8px; }
+.dm-compose-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dm-compose-actions .dm-error { padding: 4px; }
 .dm-send { flex: none; margin-left: auto; min-height: 32px; padding: 3px 16px; border-radius: 6px; background: var(--accent-fill); color: var(--accent-on-fill); font-size: 14px; }
 .dm-send:disabled { background: var(--ga0); color: var(--text-3); }
 .dm-back { display: none; }
+@media (max-width: 900px) {
+  .dm-shell {
+    padding: 12px;
+    grid-template-columns: clamp(190px, 30%, 250px) minmax(0, 1fr);
+  }
+}
 .dm-shell[data-compact="true"] { display: flex; padding: 0; }
 .dm-shell[data-compact="true"] :is(.dm-contacts, .dm-thread) { flex: 1; border: 0; border-radius: 0; }
 .dm-shell[data-compact="true"][data-thread-open="true"] .dm-contacts,

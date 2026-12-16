@@ -27,6 +27,7 @@ export function AuthModal() {
   const [issuedAt, setIssuedAt] = useState(0)
   const [now, setNow] = useState(() => Date.now())
   const runId = useRef(0)
+  const closeTimer = useRef<number | null>(null)
   const loggedIn = auth?.logged_in === true
 
   const start = useCallback(async (): Promise<void> => {
@@ -53,31 +54,76 @@ export function AuthModal() {
     void start()
   }, [open, loggedIn, start])
 
+  const challengeKey = challenge?.key ?? null
+  const terminalRef = useRef(false)
+  terminalRef.current = phase === 'confirmed' || phase === 'expired' || phase === 'error'
+
   useEffect(() => {
-    if (!open || !challenge) return
-    if (phase !== 'waiting' && phase !== 'scanned') return
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+    return () => {
+      if (closeTimer.current !== null) {
+        window.clearTimeout(closeTimer.current)
+        closeTimer.current = null
+      }
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open || !challengeKey) return
+    let cancelled = false
+    let inFlight = false
     const timer = window.setInterval(() => {
+      if (cancelled || inFlight) return
+      if (terminalRef.current) {
+        window.clearInterval(timer)
+        return
+      }
+      inFlight = true
       void ipc
-        .authPoll(challenge.key)
+        .authPoll(challengeKey)
         .then(async (result) => {
+          if (cancelled) return
           setPhase(result.state)
+          if (result.state === 'expired') {
+            window.clearInterval(timer)
+            return
+          }
           if (result.state === 'confirmed') {
+            window.clearInterval(timer)
             try {
-              useAuthStore.getState().apply(await ipc.authStatus())
+              const latest = await ipc.authStatus()
+              if (cancelled) return
+              useAuthStore.getState().apply(latest)
             } catch {
+              if (cancelled) return
               if (result.auth) useAuthStore.getState().apply(result.auth)
             }
             toastDone('已登录', '点赞与收藏现在会同步到 B 站。')
-            window.setTimeout(() => useAppStore.getState().setAuthOpen(false), 1200)
+            if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+            closeTimer.current = window.setTimeout(() => {
+              closeTimer.current = null
+              useAppStore.getState().setAuthOpen(false)
+            }, 1200)
           }
         })
         .catch((cause: unknown) => {
+          if (cancelled) return
+          window.clearInterval(timer)
           setError(toWireError(cause))
           setPhase('error')
         })
+        .finally(() => {
+          inFlight = false
+        })
     }, 1600)
-    return () => window.clearInterval(timer)
-  }, [open, challenge, phase])
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [open, challengeKey])
 
   useEffect(() => {
     if (!open) return

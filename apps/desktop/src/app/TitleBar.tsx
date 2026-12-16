@@ -341,9 +341,9 @@ export function TitleBar() {
   return (
     <div
       onMouseDown={overlayTitleBar || windowsCaption ? dragTitleBar : undefined}
-      className={`safe-top relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-[var(--panel-alt)] pr-3 md:gap-4 ${overlayTitleBar ? 'pl-[74px] md:pl-[80px]' : 'pl-3'}`}
+      className={`safe-top relative z-20 flex h-12 shrink-0 items-center gap-1.5 border-b border-hairline bg-[var(--panel-alt)] pr-2 sm:gap-2 sm:pr-3 md:gap-4 ${overlayTitleBar ? 'pl-[74px] md:pl-[80px]' : 'pl-2 sm:pl-3'}`}
     >
-      <div className="flex min-w-16 shrink-0 items-center gap-2 sm:min-w-32 md:gap-4 lg:min-w-52">
+      <div className="flex min-w-0 shrink-0 items-center gap-1 sm:min-w-32 sm:gap-2 md:gap-4 lg:min-w-52">
         {canGoBack || viewing ? (
           <button
             type="button"
@@ -413,7 +413,7 @@ export function TitleBar() {
             e.preventDefault()
             submit()
           }}
-          className="bili-focus-scale flex h-9 w-full min-w-0 items-center gap-2 rounded-[8px] border border-[var(--line)] bg-[var(--ga1)] px-3 focus-within:border-[var(--accent)]"
+          className="bili-focus-scale flex h-9 w-full min-w-0 items-center gap-1.5 rounded-[8px] border border-[var(--line)] bg-[var(--ga1)] px-2 focus-within:border-[var(--accent)] sm:gap-2 sm:px-3"
         >
           <Icon name="search" size={15} className="shrink-0 text-[var(--text-3)]" />
           <input
@@ -452,7 +452,7 @@ export function TitleBar() {
             type="submit"
             disabled={opening !== '' && opening === text.trim()}
             className={[
-              'bili-press flex h-7 shrink-0 items-center rounded-[6px] px-3 text-[13px]',
+              'bili-press flex h-7 shrink-0 items-center justify-center rounded-[6px] px-2 text-[12px] sm:min-w-16 sm:px-3 sm:text-[13px]',
               focused || text.trim()
                 ? 'bg-[var(--accent-fill)] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]'
                 : 'text-[var(--text-2)] hover:bg-[var(--ga2)] hover:text-[var(--text-1)]',
@@ -470,7 +470,7 @@ export function TitleBar() {
         ) : null}
       </div>
 
-      <div className="pointer-events-none ml-auto flex shrink-0 items-center gap-2 [&>*]:pointer-events-auto">
+      <div className="pointer-events-none ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2 [&>*]:pointer-events-auto">
         <button
           type="button"
           onClick={() => navigate({ kind: 'messages' })}

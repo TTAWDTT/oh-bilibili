@@ -76,6 +76,8 @@ export function Select<T extends string | number>({
       if (found >= 0) {
         if (!open) show(event.currentTarget)
         setActive(found)
+      } else if (!open) {
+        return
       }
     } else {
       return
