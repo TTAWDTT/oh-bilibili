@@ -11,6 +11,7 @@ import * as ipc from '../../shared/lib/ipc'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Cover } from '../../shared/ui/Cover'
+import { useAppStore } from '../../app/appStore'
 import { usePlayerStore } from '../player/playerStore'
 import { PageTitle } from '../../shared/ui/PageTitle'
 import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
@@ -42,7 +43,9 @@ export function HistoryView() {
   const [error, setError] = useState<WireError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [confirmingClear, setConfirmingClear] = useState(false)
+  const [filter, setFilter] = useState('')
   const [hasMore, setHasMore] = useState(restored ? historyMemory.hasMore : true)
+  const navigate = useAppStore((state) => state.navigate)
   const [loadingMore, setLoadingMore] = useState(false)
   /** 下一页从这一条之后取：播放过的条目会跳到最前，offset 会重复或漏项。 */
   const [cursor, setCursor] = useState<{ played_at: number; id: number } | null>(
@@ -261,8 +264,20 @@ export function HistoryView() {
     }
   }
 
+  const needle = filter.trim().toLocaleLowerCase()
+  const filtering = needle.length > 0
+  const filteredEntries = useMemo(() => {
+    if (entries === null) return null
+    if (!filtering) return entries
+    return entries.filter(
+      (entry) =>
+        entry.track.title.toLocaleLowerCase().includes(needle) ||
+        entry.track.artist.toLocaleLowerCase().includes(needle),
+    )
+  }, [entries, filtering, needle])
+
   const groups = (() => {
-    if (entries === null) return [] as { key: string; label: string; items: Entry[] }[]
+    if (filteredEntries === null) return [] as { key: string; label: string; items: Entry[] }[]
     const startOfDay = (ms: number): number => {
       const d = new Date(ms)
       d.setHours(0, 0, 0, 0)
@@ -271,7 +286,7 @@ export function HistoryView() {
     const today = startOfDay(Date.now())
     const year = new Date(today).getFullYear()
     const buckets = new Map<string, { key: string; label: string; items: Entry[] }>()
-    for (const entry of entries) {
+    for (const entry of filteredEntries) {
       const day = startOfDay(entry.played_at)
       const date = new Date(day)
       const key = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
@@ -360,6 +375,47 @@ export function HistoryView() {
         )}
       </div>
 
+      <div className="mb-3 flex items-center gap-2">
+        <div className="relative flex w-full max-w-[280px] items-center">
+          <Icon name="search" size={14} className="pointer-events-none absolute left-2.5 text-[var(--text-3)]" />
+          <input
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="筛选播放历史"
+            aria-label="筛选播放历史"
+            className="h-8 w-full rounded-[6px] border border-[var(--line)] bg-[var(--panel)] pl-8 pr-7 text-[13px] text-[var(--text-1)] outline-none placeholder:text-[var(--text-3)] focus:border-[var(--accent)]"
+          />
+          {filter ? (
+            <button
+              type="button"
+              aria-label="清除历史筛选"
+              onClick={() => setFilter('')}
+              className="t absolute right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
+            >
+              <Icon name="close" size={11} />
+            </button>
+          ) : null}
+        </div>
+        {filtering ? (
+          <span className="num text-[12px] text-[var(--text-3)]">
+            匹配 {filteredEntries?.length ?? 0}/{entries.length} 条
+          </span>
+        ) : null}
+      </div>
+
+      {filtering && groups.length === 0 ? (
+        <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
+          没有匹配「{filter.trim()}」的历史记录。
+          <button
+            type="button"
+            onClick={() => setFilter('')}
+            className="t text-[var(--accent)] hover:underline"
+          >
+            清除筛选
+          </button>
+        </div>
+      ) : null}
+
       {groups.map((group) => (
         <section key={group.key} className="mb-6">
           <div className="mb-3">
@@ -412,6 +468,15 @@ export function HistoryView() {
                       }, 900)
                     })
                 }}
+                onWatch={/^BV[0-9A-Za-z]+$/.test(entry.track.key)
+                  ? (page, atMs) =>
+                      navigate({
+                        kind: 'watch',
+                        track: entry.track,
+                        ...(page > 1 ? { page } : {}),
+                        ...(atMs !== undefined ? { atMs } : {}),
+                      })
+                  : undefined}
                 onDelete={() => removeOne(entry.track.key)}
               />
             ))}
@@ -439,12 +504,14 @@ function HistoryRow({
   active,
   playing,
   onPlay,
+  onWatch,
   onDelete,
 }: {
   entry: Entry
   active: boolean
   playing: boolean
   onPlay: (resume: ipc.PlaybackResume) => void
+  onWatch?: ((page: number, atMs?: number) => void) | undefined
   onDelete: () => Promise<boolean>
 }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null)
@@ -507,6 +574,17 @@ function HistoryRow({
       <div className="hidden w-[140px] shrink-0 sm:block">
         <HistoryProgress saved={saved} live={active} playing={playing} />
       </div>
+      {onWatch ? (
+        <button
+          type="button"
+          aria-label={`观看视频 ${title}`}
+          title="观看视频"
+          onClick={() => onWatch(saved.page, finished ? undefined : saved.position)}
+          className="t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-raised)] hover:text-[var(--accent)]"
+        >
+          <Icon name="biliTv" size={14} />
+        </button>
+      ) : null}
       <button
         ref={triggerRef}
         type="button"

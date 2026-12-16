@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useMemo, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { openPhoto } from '../../shared/ui/ImageViewer'
 import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { copyText } from '../../shared/lib/clipboard'
@@ -8,11 +8,10 @@ import type { ReactNode } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import { usePlayerStore } from '../player/playerStore'
-import type { Comment, CommentMedal, CommentPage } from '../../shared/lib/contract'
+import type { Comment, CommentPage } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { findCommentTimes } from './commentTime'
-import type { CommentAnchor, NotePage } from './commentTime'
-import { CommentTimeLink } from './CommentTimeLink'
+import type { CommentAnchor } from './commentTime'
 import { NoteReader } from './NoteReader'
 import type { CommentNote } from './NoteReader'
 import { formatCount, formatRelative } from '../../shared/lib/format'
@@ -22,15 +21,10 @@ import { AuthorHoverCard, useAuthorHover } from '../../shared/ui/AuthorHoverCard
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { LevelBadge } from '../../shared/ui/LevelBadge'
-import { Modal } from '../../shared/ui/Modal'
 import { useAuthStore } from '../auth/authStore'
 import { clearRecentEmote, readRecentEmote, type RecentEmote, writeRecentEmote } from './recentEmote'
-
-const TimeSource = createContext<{ trackKey: string; pages: NotePage[] }>({ trackKey: '', pages: [] })
-type SeekTime = (ms: number, page?: number) => void
-
-/** 对话页大小，与后端 `reply/dialog/cursor` 的 `size` 参数一致。 */
-const DIALOG_PAGE_SIZE = 20
+import { CommentMedalBadge, CommentText, TimeSource, type SeekTime } from './CommentRichText'
+import { CommentDialogModal } from './CommentDialogModal'
 
 /** 评论排序是用户偏好，切视频、重启后都应该沿用。 */
 const COMMENT_SORT_KEY = 'oh-bilibili:comments:hot'
@@ -72,209 +66,6 @@ function saveCommentHot(hot: boolean): void {
   } catch {
     // 隐私模式写不进去，只影响这次会话
   }
-}
-
-/** 把一段纯文字里的 @名字 换成可点链接；名字必须出现在接口给的 members 里。 */
-function mentionNodes(
-  text: string,
-  mentions: [string, number][],
-  open: (name: string, mid: number) => void,
-  keyBase: number,
-): ReactNode[] {
-  // URL 整段保留，@ 只在非 URL 段落里找，避免把链接路径里的 @ 拆开。
-  const parts = text.split(/(https?:\/\/[^\s]+)/g)
-  const nodes: ReactNode[] = []
-  parts.forEach((part, index) => {
-    if (/^https?:\/\//.test(part)) {
-      const url = part.replace(/[.,;:!?，。；、）…]+$/, '')
-      const trailing = part.slice(url.length)
-      nodes.push(
-        <button
-          key={`${keyBase}-url-${index}`}
-          type="button"
-          onClick={() => void ipc.openExternal(url).catch(() => {})}
-          className="t break-all text-left text-[var(--accent)] hover:underline"
-        >
-          {url}
-        </button>,
-      )
-      if (trailing) nodes.push(trailing)
-      return
-    }
-    if (mentions.length === 0) {
-      nodes.push(part)
-      return
-    }
-    nodes.push(...mentionLinks(part, mentions, open, keyBase * 100 + index))
-  })
-  return nodes
-}
-
-/** 在纯文字里找已知用户名的 @；前后都留边界，避免 @foo 命中 @foobar。 */
-function mentionLinks(
-  text: string,
-  mentions: [string, number][],
-  open: (name: string, mid: number) => void,
-  keyBase: number,
-): ReactNode[] {
-  const names = [...mentions]
-    .sort((a, b) => b[0].length - a[0].length)
-    .map(([name]) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  const pattern = new RegExp(
-    `(^|[^/@])@(${names.join('|')})(?![\\p{L}\\p{N}_])`,
-    'gu',
-  )
-  const nodes: ReactNode[] = []
-  let last = 0
-  for (const match of text.matchAll(pattern)) {
-    const prefix = match[1] ?? ''
-    const at = (match.index ?? 0) + prefix.length
-    if (at > last) nodes.push(text.slice(last, at))
-    const name = match[2] ?? ''
-    const mid = mentions.find(([value]) => value === name)?.[1] ?? 0
-    nodes.push(
-      <button
-        key={`${keyBase}-${at}`}
-        type="button"
-        onClick={() => open(name, mid)}
-        className="t text-[var(--accent)] hover:underline"
-      >
-        @{name}
-      </button>,
-    )
-    last = (match.index ?? 0) + match[0].length
-  }
-  if (last < text.length) {
-    nodes.push(text.slice(last))
-  }
-  return nodes
-}
-
-/** 把评论里的 [表情] 代号换成 B 站表情图，@用户 换成可点链接，其余文字原样保留。 */
-function CommentRichText({
-  text,
-  emotes,
-  mentions,
-}: {
-  text: string
-  emotes: [string, string][]
-  mentions: [string, number][]
-}) {
-  if (emotes.length === 0 && mentions.length === 0) {
-    return (
-      <>
-        {mentionNodes(
-          text,
-          mentions,
-          (name, mid) => useAppStore.getState().navigate({ kind: 'author', name, mid }),
-          0,
-        )}
-      </>
-    )
-  }
-  const map = new Map(emotes)
-  const nodes: ReactNode[] = []
-  let buffer = ''
-  let chunk = 0
-  const flush = (): void => {
-    if (!buffer) return
-    nodes.push(
-      ...mentionNodes(
-        buffer,
-        mentions,
-        (name, mid) => useAppStore.getState().navigate({ kind: 'author', name, mid }),
-        chunk,
-      ),
-    )
-    buffer = ''
-    chunk += 1
-  }
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === '[') {
-      const end = text.indexOf(']', i)
-      const code = end > i ? text.slice(i, end + 1) : ''
-      const url = code ? map.get(code) : undefined
-      if (url) {
-        flush()
-        nodes.push(
-          <img
-            key={`${i}-${code}`}
-            src={url}
-            alt={code}
-            title={code}
-            referrerPolicy="no-referrer"
-            className="mx-[1px] inline-block h-[20px] w-auto align-[-4px]"
-          />,
-        )
-        i = end
-        continue
-      }
-    }
-    buffer += text[i]
-  }
-  flush()
-  return <>{nodes}</>
-}
-
-function CommentText({
-  text, emotes, mentions, onSeek, anchors,
-}: {
-  text: string
-  emotes: [string, string][]
-  mentions: [string, number][]
-  onSeek?: SeekTime | undefined
-  anchors?: CommentAnchor[]
-}) {
-  const { trackKey, pages } = useContext(TimeSource)
-  const times = anchors ?? findCommentTimes(text, pages, trackKey)
-  if (!onSeek || times.length === 0) {
-    if (!emotes.length && !mentions.length && !/https?:\/\//.test(text)) return text
-    return <CommentRichText text={text} emotes={emotes} mentions={mentions} />
-  }
-  const nodes: ReactNode[] = []
-  let last = 0
-  for (const anchor of times) {
-    if (anchor.start > last) {
-      nodes.push(<CommentRichText key={`text:${last}`} text={text.slice(last, anchor.start)} emotes={emotes} mentions={mentions} />)
-    }
-    nodes.push(
-      <CommentTimeLink key={`time:${anchor.start}`} anchor={anchor} pages={pages} onSeek={onSeek}>
-        {text.slice(anchor.start, anchor.end)}
-      </CommentTimeLink>,
-    )
-    last = anchor.end
-  }
-  if (last < text.length) nodes.push(<CommentRichText key={`text:${last}`} text={text.slice(last)} emotes={emotes} mentions={mentions} />)
-  return <>{nodes}</>
-}
-
-/** 接口给的是 0xAARRGGBB，取低 24 位当 CSS 颜色。 */
-function medalColor(value: number): string {
-  return `#${(value & 0xffffff).toString(16).padStart(6, '0')}`
-}
-
-/** B 站粉丝牌：名字一段渐变胶囊，右侧等级块。 */
-function CommentMedalBadge({ medal }: { medal: CommentMedal }) {
-  return (
-    <span
-      className="flex h-4 shrink-0 items-center overflow-hidden whitespace-nowrap rounded-[2px] border text-[10px] leading-[14px]"
-      style={{
-        borderColor: medalColor(medal.color_border),
-        background: `linear-gradient(90deg, ${medalColor(medal.color)}, ${medalColor(medal.color_end)})`,
-      }}
-      title={`${medal.name} ${medal.level}`}
-    >
-      <span className="px-1" style={{ color: medalColor(medal.color_name) }}>
-        {medal.name}
-      </span>
-      <span
-        className="flex h-full items-center px-1"
-        style={{ background: medalColor(medal.level_bg), color: medalColor(medal.color_level) }}
-      >
-        {medal.level}
-      </span>
-    </span>
-  )
 }
 
 type ReplyChanges = ReadonlyMap<string, Comment | null>
@@ -756,232 +547,6 @@ const CommentRow = memo(function CommentRow({
  * 分页按需加载，滚动到底部自动取下一页。取不到内容时给明确文案，
  * 不白屏，也不影响看视频。
  */
-/** 对话里的一条。比列表里的评论少一排操作，只保留作者、等级、粉丝牌和正文。 */
-function DialogRow({
-  c,
-  ownerMid,
-  onPhoto,
-  onSeek,
-  onAuthorHover,
-  onAuthorHide,
-}: {
-  c: Comment
-  ownerMid: number | null
-  onPhoto?: ((pictures: string[], index: number) => void) | undefined
-  onSeek?: SeekTime | undefined
-  onAuthorHover?: ((c: Comment, el: HTMLElement) => void) | undefined
-  onAuthorHide?: (() => void) | undefined
-}) {
-  return (
-    <li tabIndex={-1} className="flex items-start gap-2" onContextMenu={event =>
-      showContextMenu(event, [{
-        label: '复制评论',
-        run: () => {
-          void copyText(c.text).then((ok) => {
-            if (ok) toastDone('已复制评论')
-            else toastFailure('复制评论', { class: 'internal', message: '剪贴板不可用' })
-          })
-        },
-      }])}>
-      <span className="mt-0.5 shrink-0">
-        <Avatar src={c.avatar} alt={c.author} size={24} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          {c.medal ? <CommentMedalBadge medal={c.medal} /> : null}
-          {c.mid > 0 ? (
-            <button
-              type="button"
-              onClick={() => useAppStore.getState().navigate({ kind: 'author', name: c.author, mid: c.mid })}
-              onMouseEnter={(event) => onAuthorHover?.(c, event.currentTarget)}
-              onMouseLeave={onAuthorHide}
-              onFocus={(event) => onAuthorHover?.(c, event.currentTarget)}
-              onBlur={onAuthorHide}
-              title={`看 ${c.author} 的空间`}
-              className="t min-w-0 truncate text-left text-[12px] text-[var(--text-2)] hover:text-[var(--accent)]"
-            >
-              {c.author}
-            </button>
-          ) : (
-            <span className="truncate text-[12px] text-[var(--text-2)]">{c.author}</span>
-          )}
-          {c.level > 0 ? <LevelBadge level={c.level} /> : null}
-          {c.vip ? (
-            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
-              大会员
-            </span>
-          ) : null}
-          {ownerMid !== null && c.mid === ownerMid ? (
-            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
-              UP主
-            </span>
-          ) : null}
-          <span className="num ml-auto shrink-0 text-[11px] text-[var(--text-3)]">{formatRelative(c.at)}</span>
-          {c.location ? (
-            <span className="num hidden shrink-0 text-[11px] text-[var(--text-3)] sm:inline">
-              {c.location}
-            </span>
-          ) : null}
-        </div>
-        <p className="selectable mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-[var(--text-1)]">
-          <CommentText
-            text={c.text}
-            emotes={c.emotes}
-            mentions={c.mentions}
-            onSeek={onSeek}
-          />
-        </p>
-        {c.pictures?.length ? (
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {c.pictures.slice(0, 9).map((src, index) => (
-              <button
-                key={`${src}-${index}`}
-                type="button"
-                onClick={() => onPhoto?.(c.pictures, index)}
-                className="h-16 w-16 overflow-hidden rounded-[4px] bg-[var(--panel-alt)]"
-                aria-label={`查看第 ${index + 1} 张对话图片`}
-              >
-                <img
-                  src={src}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </li>
-  )
-}
-
-/** 查看对话：`dialog/cursor` 按一条对话分支翻页，和楼中楼列表是两支接口。 */
-function DialogModal({
-  open,
-  trackKey,
-  ownerMid,
-  root,
-  anchor,
-  onClose,
-  onPhoto,
-  onSeek,
-  onAuthorHover,
-  onAuthorHide,
-}: {
-  open: boolean
-  trackKey: string
-  ownerMid: number | null
-  root: string
-  anchor: string
-  onClose: () => void
-  onPhoto?: ((pictures: string[], index: number) => void) | undefined
-  onSeek?: SeekTime | undefined
-  onAuthorHover?: ((c: Comment, el: HTMLElement) => void) | undefined
-  onAuthorHide?: (() => void) | undefined
-}) {
-  const [items, setItems] = useState<Comment[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [hasMore, setHasMore] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(false)
-  const loadingRef = useRef(false)
-  const seqRef = useRef(0)
-
-  const load = async (next: string | null): Promise<void> => {
-    if (loadingRef.current) return
-    const seq = ++seqRef.current
-    loadingRef.current = true
-    setLoading(true)
-    setError(false)
-    try {
-      const page = await ipc.watchDialog(trackKey, root, anchor, next)
-      if (seq !== seqRef.current) return
-      setItems((prev) => (next === null ? page.items : [...prev, ...page.items]))
-      setCursor(page.next)
-      // B 站偶尔在最后一条之后还给一个 next_offset，下一页是空的。
-      // 空页就当到底，否则「展开更多」点一下什么都不发生，按钮才消失。
-      // B 站会在这条对话已经说完时照样给一个 next_offset，下一页是空的
-      // （实测一条 5 条的对话：点「展开更多」多打一次请求、一条也没多）。
-      // 满一页才认为可能还有下一页。
-      setHasMore(page.has_more && page.items.length >= DIALOG_PAGE_SIZE)
-    } catch {
-      if (seq !== seqRef.current) return
-      setError(true)
-    } finally {
-      if (seq === seqRef.current) {
-        loadingRef.current = false
-        setLoading(false)
-      }
-    }
-  }
-
-  useEffect(() => {
-    if (!open) return
-    seqRef.current += 1
-    loadingRef.current = false
-    setItems([])
-    setCursor(null)
-    setHasMore(false)
-    setError(false)
-    void load(null)
-    return () => {
-      seqRef.current += 1
-      loadingRef.current = false
-    }
-    // load 依赖的参数都在这里，open 一变就重新取第一页。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, trackKey, root, anchor])
-
-  return (
-    <Modal open={open} title="对话" description={null} onClose={onClose} width="max-w-[560px]">
-      <ul className="max-h-[58vh] space-y-3 overflow-y-auto pr-1">
-        {items.map((c) => (
-          <DialogRow
-            key={c.id}
-            c={c}
-            ownerMid={ownerMid}
-            onPhoto={onPhoto}
-            onSeek={onSeek}
-            onAuthorHover={onAuthorHover}
-            onAuthorHide={onAuthorHide}
-          />
-        ))}
-      </ul>
-      {loading ? (
-        <div className="mt-3">
-          <BiliLoader compact label="正在取对话…" />
-        </div>
-      ) : null}
-      {error ? (
-        <div className="mt-3 text-[12px] text-[var(--text-3)]">
-          <button
-            type="button"
-            onClick={() => void load(cursor)}
-            className="t press text-[var(--accent)] hover:underline"
-          >
-            对话没取到，重试
-          </button>
-        </div>
-      ) : null}
-      {hasMore && !loading && !error ? (
-        <button
-          type="button"
-          onClick={() => void load(cursor)}
-          className="t press mt-3 text-[12px] text-[var(--accent)] hover:underline"
-        >
-          展开更多
-        </button>
-      ) : null}
-      {!loading && items.length === 0 && !error ? (
-        <p className="py-4 text-center text-[12px] text-[var(--text-3)]">这条对话没有更多内容。</p>
-      ) : null}
-    </Modal>
-  )
-}
-
 export function CommentsPanel({
   trackKey,
   ownerMid = null,
@@ -1585,7 +1150,7 @@ export function CommentsPanel({
         ) : null}
         <div ref={sentinelRef} className="h-1" />
       </div>
-      <DialogModal
+      <CommentDialogModal
         open={shown && dialog !== null}
         trackKey={trackKey}
         ownerMid={ownerMid}

@@ -11,6 +11,7 @@ import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone, toastFailure } from '../../app/notice'
 import { useReactionStore } from '../reactions/reactionStore'
 import { useDownloadsStore } from '../downloads/downloadsStore'
+import { usePlayerStore } from '../player/playerStore'
 import { useVideoNoteStore } from './videoNoteStore'
 import { parseBookmarks } from './bookmarkNotes'
 import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
@@ -589,6 +590,14 @@ export function WatchInfo({
         >
           <Icon name="watchLater" size={20} />
           {saved ? '已加入' : '稍后再看'}
+        </button>
+        <button
+          type="button"
+          onClick={() => void usePlayerStore.getState().appendToQueue([track])}
+          className={`${action(false)} watch-personal`}
+        >
+          <Icon name="queue" size={20} />
+          加入队列
         </button>
       </div>
       <AnchoredPanel anchor={coinAt} onClose={() => closeCoin(false)} label="投币">

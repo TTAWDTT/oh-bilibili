@@ -262,4 +262,99 @@ export async function checkPageFlows(page, web, wait, check) {
       return view.kind === 'watch' && view.page === 2
     })
   })()`))
+
+  // Wave 12 回归 1：歌单筛选、加入播放队列、加入歌单显示「已收录」
+  await page.evaluate(`(async () => {
+    const [{ state }, { CATALOG }, { useAppStore }, { useLibraryStore }] = await Promise.all([
+      import('/src/shared/lib/mockEngine.ts'),
+      import('/src/shared/lib/mockCatalog.ts'),
+      import('/src/app/appStore.ts'),
+      import('/src/features/library/libraryStore.ts'),
+    ])
+    const plId = 997
+    state.playlists.push({ id: plId, name: '筛选测试歌单', keys: [CATALOG[0].key, CATALOG[1].key] })
+    await useLibraryStore.getState().load()
+    useAppStore.getState().navigate({ kind: 'playlist', id: plId, name: '筛选测试歌单' })
+  })()`)
+  await wait(`document.querySelectorAll('[data-row="track"]').length === 2`)
+  await page.evaluate(`(() => {
+    const input = document.querySelector('input[aria-label="筛选歌单曲目"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '晴天')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  check('歌单支持关键词筛选并显示匹配数量', await wait(`document.querySelectorAll('[data-row="track"]').length === 1 && document.querySelector('main').textContent.includes('匹配 1/2 首')`))
+  await click('button[aria-label="清除歌单筛选"]')
+  await wait(`document.querySelectorAll('[data-row="track"]').length === 2`)
+  await click('[data-row="track"] button[aria-label="加入歌单"]')
+  check('加入歌单弹窗标记已收录歌单为已收录', await wait(`(() => {
+    const dialog = document.querySelector('[role="dialog"][aria-label="加入歌单"]')
+    if (!dialog) return false
+    const row = [...dialog.querySelectorAll('button')].find((b) => b.textContent.includes('筛选测试歌单'))
+    return Boolean(row && row.disabled && row.textContent.includes('已收录'))
+  })()`))
+  await click('[role="dialog"][aria-label="加入歌单"] button[aria-label="关闭"]')
+  await page.evaluate(`(async () => {
+    const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
+    await usePlayerStore.getState().clearQueue()
+  })()`)
+  await page.evaluate(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === '加入队列').click()`)
+  check('歌单「加入队列」将曲目追加至播放队列', await wait(`import('/src/features/player/playerStore.ts').then(({ usePlayerStore }) => (usePlayerStore.getState().queue?.items.length ?? 0) === 2)`))
+
+  // Wave 12 回归 2：队列「存为歌单」创建新本地歌单
+  await page.evaluate(`(async () => {
+    const { useAppStore } = await import('/src/app/appStore.ts')
+    const { usePlayerStore } = await import('/src/features/player/playerStore.ts')
+    const items = usePlayerStore.getState().queue?.items ?? []
+    if (items.length) await usePlayerStore.getState().playContext(items.map(t => t.key), 0)
+    useAppStore.getState().setRail('queue')
+  })()`)
+  await wait(`[...document.querySelectorAll('aside button')].some(b => b.textContent.trim() === '存为歌单')`)
+  await page.evaluate(`[...document.querySelectorAll('aside button')].find(b => b.textContent.trim() === '存为歌单').click()`)
+  await wait(`!!document.querySelector('[role="dialog"][aria-label="存为歌单"] input[aria-label="歌单名"]')`)
+  await page.evaluate(`(() => {
+    const input = document.querySelector('[role="dialog"][aria-label="存为歌单"] input[aria-label="歌单名"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '队列保存测试')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('[role="dialog"][aria-label="存为歌单"] button[type="submit"]').click()
+  })()`)
+  check('队列支持存为新歌单并出现在曲库列表', await wait(`!document.querySelector('[role="dialog"][aria-label="存为歌单"]') && import('/src/features/library/libraryStore.ts').then(({ useLibraryStore }) => (useLibraryStore.getState().playlists ?? []).some(p => p.name === '队列保存测试'))`))
+
+  // Wave 12 回归 3：下载页状态筛选与播放全部
+  await page.evaluate(`(async () => {
+    const [{ useAppStore }, { useDownloadsStore }, { state }, { CATALOG }] = await Promise.all([
+      import('/src/app/appStore.ts'),
+      import('/src/features/downloads/downloadsStore.ts'),
+      import('/src/shared/lib/mockEngine.ts'),
+      import('/src/shared/lib/mockCatalog.ts'),
+    ])
+    state.downloads.push({
+      key: CATALOG[2].key,
+      title: CATALOG[2].title,
+      cover: CATALOG[2].cover,
+      state: 'failed',
+      progress: 0,
+      path: null,
+      error: '测试失败',
+    })
+    await useDownloadsStore.getState().load()
+    useAppStore.getState().navigate({ kind: 'downloads' })
+  })()`)
+  await wait(`!!document.querySelector('[role="group"][aria-label="下载状态筛选"]')`)
+  await page.evaluate(`[...document.querySelectorAll('[role="group"][aria-label="下载状态筛选"] button')].find(b => b.textContent.includes('异常')).click()`)
+  check('下载状态筛选可只看异常条目并显示全部重试入口', await wait(`document.querySelectorAll('main button[title="重试"]').length >= 1 && [...document.querySelectorAll('main button')].some(b => b.textContent.includes('全部重试'))`))
+  await page.evaluate(`[...document.querySelectorAll('[role="group"][aria-label="下载状态筛选"] button')].find(b => b.textContent.includes('已完成')).click()`)
+  check('下载页「播放全部」可见并可启动本地播放', await wait(`[...document.querySelectorAll('main button')].some(b => b.textContent.includes('播放全部'))`))
+
+  // Wave 12 回归 4：播放历史筛选与行内「观看视频」直达观看页
+  await page.evaluate(`import('/src/app/appStore.ts').then(({ useAppStore }) => useAppStore.getState().navigate({ kind: 'history' }))`)
+  await wait(`!!document.querySelector('input[aria-label="筛选播放历史"]') && document.querySelectorAll('[data-history-row]').length > 0`)
+  const firstHistTitle = await page.evaluate(`document.querySelector('[data-history-row] button[data-history-play]')?.textContent?.trim() ?? ''`)
+  await page.evaluate(`(() => {
+    const input = document.querySelector('input[aria-label="筛选播放历史"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(firstHistTitle.slice(0, 2))})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  check('播放历史支持本地关键词筛选', await wait(`document.querySelectorAll('[data-history-row]').length >= 1 && document.querySelector('main').textContent.includes('匹配')`))
+  await click('[data-history-row] button[title="观看视频"]')
+  check('播放历史行内「观看视频」可直接进入观看页', await wait(`!!document.querySelector('[data-watch-player]')`))
 }

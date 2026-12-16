@@ -9,6 +9,7 @@ import { ReactionButtons } from '../../shared/ui/ReactionButtons'
 import { useAppStore } from '../../app/appStore'
 import { DownloadButton } from '../downloads/DownloadButton'
 import { AddToPlaylistModal } from '../library/AddToPlaylist'
+import { usePlayerStore } from '../player/playerStore'
 
 /** 行高固定，既给窗口化一个准确的分页单位，也让 hover 不可能改变行高。 */
 export const TRACK_ROW_HEIGHT = 40
@@ -50,6 +51,7 @@ export function TrackRow({
     { label: '播放', run: onPlay },
     { label: '观看视频', run: () => navigate({ kind: 'watch', track }, undefined, `row:${track.key}`) },
     { label: '加入歌单', run: () => setAdding(true) },
+    { label: '加入播放队列', run: () => void usePlayerStore.getState().appendToQueue([track]) },
     ...(onMove && prevKey !== null ? [{ label: '上移', run: () => onMove(track.key, prevKey) }] : []),
     ...(onMove && afterNextKey !== undefined ? [{ label: '下移', run: () => onMove(track.key, afterNextKey) }] : []),
     ...(onRemove ? [{ label: '从歌单移除', run: onRemove }] : []),

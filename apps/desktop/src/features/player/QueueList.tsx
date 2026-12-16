@@ -10,6 +10,10 @@ import { Equalizer } from '../../shared/ui/Equalizer'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { VirtualList } from '../../shared/ui/VirtualList'
 import { showContextMenu } from '../../shared/ui/ContextMenu'
+import { Modal } from '../../shared/ui/Modal'
+import { toastDone, toastFailure, toastWarn } from '../../app/notice'
+import { AddToPlaylistModal } from '../library/AddToPlaylist'
+import { useLibraryStore } from '../library/libraryStore'
 import { usePlayerStore } from './playerStore'
 
 // 虚拟列表要求固定行高，所以这个值就是行的实际高度。
@@ -25,6 +29,8 @@ function QueueRow({
   playing,
   afterKey,
   onPlay,
+  onWatch,
+  onAddPlaylist,
   onMove,
   onRemove,
 }: {
@@ -34,6 +40,8 @@ function QueueRow({
   playing: boolean
   afterKey: string | null
   onPlay: () => void
+  onWatch?: (() => void) | undefined
+  onAddPlaylist: () => void
   onMove: (from: string, before: string | null) => void
   onRemove: (viaKeyboard: boolean) => void
 }) {
@@ -44,6 +52,8 @@ function QueueRow({
     <div
       onContextMenu={event => showContextMenu(event, [
         { label: '播放', run: onPlay },
+        ...(onWatch ? [{ label: '观看视频', run: onWatch }] : []),
+        { label: '加入歌单', run: onAddPlaylist },
         { label: '从队列移除', run: () => onRemove(true) },
       ])}
       aria-current={active ? 'true' : undefined}
@@ -149,6 +159,11 @@ export function QueueList() {
   const undoClearQueue = usePlayerStore((state) => state.undoClearQueue)
   const clearUndo = usePlayerStore((state) => state.clearUndo)
   const [restore, setRestore] = useState<[number, number] | null>(null)
+  const [addingTrack, setAddingTrack] = useState<Track | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveName, setSaveName] = useState('')
+  const [saveBusy, setSaveBusy] = useState(false)
+  const navigate = useAppStore((state) => state.navigate)
   const listRef = useRef<HTMLDivElement | null>(null)
   const emptyRef = useRef<HTMLDivElement | null>(null)
   const focusTimer = useRef(0)
@@ -244,16 +259,62 @@ export function QueueList() {
       playing={playing}
       afterKey={queue.items[index + 1]?.key ?? null}
       onPlay={() => void playQueueIndex(index)}
+      onWatch={/^BV[0-9A-Za-z]+$/.test(track.key) ? () => navigate({ kind: 'watch', track }) : undefined}
+      onAddPlaylist={() => setAddingTrack(track)}
       onMove={(from, to) => void moveInQueue(from, to)}
       onRemove={(viaKeyboard) => void removeAndFocus(track.key, index, viaKeyboard)}
     />
   )
+
+  const openSaveModal = (): void => {
+    setSaveName(`队列歌单 ${new Date().toLocaleDateString('zh-CN')}`)
+    setSaving(true)
+  }
+
+  const saveAsPlaylist = async (): Promise<void> => {
+    const trimmed = saveName.trim()
+    if (!trimmed || saveBusy || queue.items.length === 0) return
+    setSaveBusy(true)
+    try {
+      const created = await useLibraryStore.getState().create(trimmed)
+      if (!created) return
+      let added = 0
+      let failed = 0
+      for (const item of queue.items) {
+        try {
+          await ipc.libraryAdd(created.id, item.key)
+          added += 1
+        } catch {
+          failed += 1
+        }
+      }
+      useLibraryStore.getState().refresh()
+      setSaving(false)
+      if (failed > 0) {
+        toastWarn(`已存入《${created.name}》`, `${added} 首成功，${failed} 首未加入`)
+      } else {
+        toastDone(`已存为歌单《${created.name}》`, `${added} 首`)
+      }
+    } catch (cause) {
+      toastFailure('存为歌单', cause)
+    } finally {
+      setSaveBusy(false)
+    }
+  }
 
   return (
     <div ref={listRef} className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between px-5 pb-2 pt-4 text-[12px] tracking-[0.14em] text-[var(--text-2)]">
         <span className="flex items-center gap-2">
           接下来 · {queue.items.length} 首
+          <button
+            type="button"
+            onClick={openSaveModal}
+            title="将当前队列保存为歌单"
+            className="text-[11px] text-[var(--text-3)] hover:text-[var(--accent)]"
+          >
+            存为歌单
+          </button>
           <button
             type="button"
             onClick={() => void clearQueue()}
@@ -282,6 +343,39 @@ export function QueueList() {
           ))}
         </div>
       )}
+      <AddToPlaylistModal track={addingTrack} open={addingTrack !== null} onClose={() => setAddingTrack(null)} />
+      <Modal
+        open={saving}
+        title="存为歌单"
+        description={`将当前队列中的 ${queue.items.length} 首曲目保存为本地歌单。`}
+        onClose={() => setSaving(false)}
+        width="max-w-sm"
+      >
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveAsPlaylist()
+          }}
+        >
+          <input
+            aria-label="歌单名"
+            autoFocus
+            required
+            maxLength={32}
+            value={saveName}
+            onChange={(event) => setSaveName(event.target.value)}
+            className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="submit"
+            disabled={saveBusy || !saveName.trim()}
+            className="t press rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
+          >
+            保存
+          </button>
+        </form>
+      </Modal>
     </div>
   )
 }

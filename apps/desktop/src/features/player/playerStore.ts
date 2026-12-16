@@ -3,7 +3,7 @@ import type { PageRef, PlayerSnapshot, QueueView, RepeatMode, Track } from '../.
 import * as ipc from '../../shared/lib/ipc'
 import { syncPlayhead } from '../../shared/lib/playhead'
 import { setLevel } from '../../shared/lib/level'
-import { toastFailure } from '../../app/notice'
+import { toastDone, toastFailure } from '../../app/notice'
 
 /** 只认最后一次发起的命令，迟到的响应不能覆盖用户更晚的操作。 */
 let ticket = 0
@@ -36,6 +36,7 @@ type PlayerStore = {
   setAudioEffect: (effect: 'normalize' | 'voice', enabled: boolean) => Promise<void>
   cycleRepeat: () => Promise<void>
   setShuffle: (on: boolean) => void
+  appendToQueue: (tracks: Track[]) => Promise<void>
   moveInQueue: (from: string, to: string | null) => Promise<void>
   removeFromQueue: (key: string) => Promise<void>
   clearQueue: () => Promise<void>
@@ -237,6 +238,22 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     },
     setShuffle: (on) => {
       void run('随机播放', () => ipc.playerShuffle(on))
+    },
+    appendToQueue: async (tracks) => {
+      if (tracks.length === 0) return
+      try {
+        const before = get().queue?.items.length ?? 0
+        const next = await ipc.queueAppend(tracks)
+        set({ queue: next })
+        const added = Math.max(0, next.items.length - before)
+        if (added > 0) {
+          toastDone('已加入播放队列', tracks.length === 1 ? `《${tracks[0]!.title}》` : `${added} 首`)
+        } else {
+          toastDone('已在播放队列中')
+        }
+      } catch (cause) {
+        toastFailure('加入播放队列', cause)
+      }
     },
     moveInQueue: async (from, to) => {
       // 乐观更新：先动本地顺序，接口失败再回滚，拖拽不会卡顿。

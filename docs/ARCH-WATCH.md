@@ -1,3 +1,6 @@
+> [!NOTE]
+> 历史设计归档：本文记录视频播放架构引入阶段的设计方案，部分文件路径与实现细节已演进。当前架构与模块边界请以 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [HANDOFF.md](HANDOFF.md) 为准。
+
 # 视频 + 听视频的架构设计
 
 > 这份是设计期的方案记录。文中的 `ChannelBar.tsx` 后来被 `app/Sidebar.tsx` 取代，

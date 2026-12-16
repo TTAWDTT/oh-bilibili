@@ -1,3 +1,6 @@
+> [!NOTE]
+> 历史设计归档：本文记录「视频 + 听视频」功能扩展期的阶段计划，当前实现、模块拆分与验证命令请以 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [README.md](../README.md) 为准。
+
 # B 站客户端计划：把音乐应用扩成「视频 + 听视频」
 
 > 这份是计划期的记录。文中的 `ChannelBar.tsx` 后来被 `app/Sidebar.tsx` 取代，

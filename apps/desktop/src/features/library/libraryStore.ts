@@ -85,6 +85,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   add: async (playlist, key) => {
     try {
       await ipc.libraryAdd(playlist.id, key)
+      set((state) => ({ revision: state.revision + 1 }))
       toastDone('已加入歌单', `《${playlist.name}》`)
       return true
     } catch (cause) {
@@ -95,6 +96,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   removeTrack: async (playlistId, key) => {
     try {
       await ipc.libraryRemoveTrack(playlistId, key)
+      set((state) => ({ revision: state.revision + 1 }))
       toastDone('已从歌单移除')
       return true
     } catch (cause) {

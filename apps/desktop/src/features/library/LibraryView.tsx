@@ -161,6 +161,7 @@ function PlaylistCard({
   const { id, name } = playlist
   const navigate = useAppStore((state) => state.navigate)
   const playContext = usePlayerStore((state) => state.playContext)
+  const appendToQueue = usePlayerStore((state) => state.appendToQueue)
   const [trackRead, setTrackRead] = useState<readonly Track[] | 'failed'>()
   const [retryCount, setRetryCount] = useState(0)
   const failed = trackRead === 'failed'
@@ -190,11 +191,18 @@ function PlaylistCard({
     )
   }
 
+  const appendPlaylist = async (): Promise<void> => {
+    const list = tracks ? [...tracks] : await ipc.libraryTracks(id).catch(() => [])
+    if (list.length === 0) return
+    await appendToQueue(list)
+  }
+
   return (
     <article
       data-playlist-name={name}
       onContextMenu={(event) => showContextMenu(event, [
         { label: '播放全部', run: () => void playPlaylist() },
+        { label: '加入播放队列', run: () => void appendPlaylist() },
         { label: '重命名歌单', run: onRename },
         { label: '删除歌单', run: onDelete },
       ])}

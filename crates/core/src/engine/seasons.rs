@@ -1,0 +1,347 @@
+//! 合集追更与整季未听离线下载。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use bilimusic_model::TrackKey;
+
+use super::{download_space, lock, unix_time_ms, Engine};
+use crate::wire::{AppEvent, WireError};
+
+struct SeasonDownloadGuard {
+    engine: Arc<Engine>,
+    id: u64,
+}
+
+impl Drop for SeasonDownloadGuard {
+    fn drop(&mut self) {
+        lock(&self.engine.season_downloads).remove(&self.id);
+    }
+}
+
+impl Engine {
+    /// 这一稿所属的合集目录。详情带 `ugc_season` 才有内容，走同一份详情缓存。
+    ///
+    /// 列表页只在用户明确点开「所属合集」时调用，不在滚动时逐稿请求。
+    pub async fn season_of(
+        &self,
+        key: &TrackKey,
+    ) -> Result<Option<crate::wire::SeasonView>, WireError> {
+        let detail = self.source.detail(key).await?;
+        Ok(season_view(detail.season.as_ref(), key))
+    }
+
+    fn season_history(
+        &self,
+        follows: &[crate::season_follow::StoredSeasonFollow],
+    ) -> Result<HashMap<String, u64>, WireError> {
+        let keys = follows
+            .iter()
+            .flat_map(|follow| follow.episodes.iter())
+            .map(|episode| episode.key.clone())
+            .collect::<Vec<_>>();
+        Ok(self
+            .library
+            .history_positions(&keys)?
+            .into_iter()
+            .collect())
+    }
+
+    fn season_summaries(
+        &self,
+        follows: &[crate::season_follow::StoredSeasonFollow],
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let history = self.season_history(follows)?;
+        for follow in follows {
+            for episode in &follow.episodes {
+                let track = crate::season_follow::episode_track(follow, episode);
+                self.remember_persisted(&track);
+            }
+        }
+        Ok(follows
+            .iter()
+            .map(|follow| crate::season_follow::summary(follow, &history))
+            .collect())
+    }
+
+    pub async fn season_follow_list(
+        &self,
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let follows = crate::season_follow::load(&self.library)?;
+        self.season_summaries(&follows)
+    }
+
+    pub async fn season_follow(
+        &self,
+        key: &TrackKey,
+    ) -> Result<crate::season_follow::SeasonFollowDetail, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let detail = self.source.detail(key).await?;
+        let season = season_view(detail.season.as_ref(), key)
+            .ok_or_else(|| WireError::input("key", "这一稿没有可追更的合集"))?;
+        let cover = detail
+            .track
+            .cover
+            .as_deref()
+            .or_else(|| season.episodes.iter().find_map(|episode| episode.cover.as_deref()));
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let follow = crate::season_follow::upsert(
+            &mut follows,
+            &season,
+            &detail.track.artist,
+            cover,
+            key.as_opaque(),
+            unix_time_ms(),
+        )?;
+        let history = self.season_history(std::slice::from_ref(follow))?;
+        let result = crate::season_follow::detail(follow, &history);
+        self.season_summaries(std::slice::from_ref(follow))?;
+        crate::season_follow::save(&self.library, &follows)?;
+        Ok(result)
+    }
+
+    pub async fn season_follow_remove(
+        &self,
+        id: u64,
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        crate::season_follow::remove(&mut follows, id);
+        crate::season_follow::save(&self.library, &follows)?;
+        self.season_summaries(&follows)
+    }
+
+    pub async fn season_follow_refresh_all(
+        &self,
+    ) -> Result<crate::season_follow::SeasonFollowRefresh, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let now = unix_time_ms();
+        let mut changed = false;
+        let mut failed = Vec::new();
+        for follow in &mut follows {
+            let key = TrackKey::from_provider(follow.anchor_key.clone());
+            match self.source.refresh_detail(&key).await {
+                Ok(detail) => {
+                    if let Some(season) = season_view(detail.season.as_ref(), &key) {
+                        if crate::season_follow::refresh(follow, &season, now) {
+                            changed = true;
+                        } else {
+                            failed.push(follow.id);
+                        }
+                    } else {
+                        failed.push(follow.id);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("合集 {} 更新检查失败：{}", follow.id, error);
+                    failed.push(follow.id);
+                }
+            }
+        }
+        if changed {
+            crate::season_follow::save(&self.library, &follows)?;
+            self.trim_older_downloads(&follows, self.download_policy()?.keep_recent)?;
+        }
+        Ok(crate::season_follow::SeasonFollowRefresh {
+            items: self.season_summaries(&follows)?,
+            failed,
+        })
+    }
+
+    pub async fn season_follow_open(
+        &self,
+        id: u64,
+    ) -> Result<crate::season_follow::SeasonFollowOpen, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let index = follows
+            .iter()
+            .position(|follow| follow.id == id)
+            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+        let key = TrackKey::from_provider(follows[index].anchor_key.clone());
+        let season = match self.source.refresh_detail(&key).await {
+            Ok(detail) => season_view(detail.season.as_ref(), &key),
+            Err(error) => {
+                eprintln!("合集 {id} 目录刷新失败，使用本地快照：{error}");
+                None
+            }
+        };
+        let history = self.season_history(&follows)?;
+        let open = crate::season_follow::open(
+            &mut follows[index],
+            season.as_ref(),
+            unix_time_ms(),
+            &history,
+        );
+        if open.refreshed {
+            crate::season_follow::save(&self.library, &follows)?;
+            self.trim_older_downloads(&follows, self.download_policy()?.keep_recent)?;
+        }
+        self.season_summaries(std::slice::from_ref(&follows[index]))?;
+        Ok(open)
+    }
+
+    pub async fn season_follow_ack(
+        &self,
+        id: u64,
+        episode_keys: &[String],
+    ) -> Result<Vec<crate::season_follow::SeasonFollowSummary>, WireError> {
+        let _guard = self.season_follow_gate.lock().await;
+        let mut follows = crate::season_follow::load(&self.library)?;
+        let follow = follows
+            .iter_mut()
+            .find(|follow| follow.id == id)
+            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+        crate::season_follow::acknowledge(follow, episode_keys, unix_time_ms());
+        crate::season_follow::save(&self.library, &follows)?;
+        self.season_summaries(&follows)
+    }
+
+    pub async fn season_follow_download_remaining(
+        self: &Arc<Self>,
+        id: u64,
+    ) -> Result<usize, WireError> {
+        let helper = crate::download::find_helper()
+            .ok_or_else(|| WireError::internal("找不到 yt-dlp，请检查应用安装或 PATH"))?;
+        self.season_follow_download_remaining_in(id, helper, self.downloads_dir.clone())
+            .await
+    }
+
+    pub(super) async fn season_follow_download_remaining_in(
+        self: &Arc<Self>,
+        id: u64,
+        helper: PathBuf,
+        dir: PathBuf,
+    ) -> Result<usize, WireError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        if !lock(&self.season_downloads).insert(id) {
+            return Ok(0);
+        }
+        let guard = SeasonDownloadGuard {
+            engine: self.clone(),
+            id,
+        };
+        let follows = crate::season_follow::load(&self.library)?;
+        let follow = follows
+            .iter()
+            .find(|follow| follow.id == id)
+            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+        let history = self.season_history(std::slice::from_ref(follow))?;
+        let active_keys = self
+            .downloads()
+            .iter()
+            .filter(|download| matches!(download.state.as_str(), "done" | "queued" | "running"))
+            .map(|download| download.key.clone())
+            .collect();
+        let mut tracks = crate::season_follow::download_selection(follow, &history, &active_keys);
+        let keep = self.download_policy()?.keep_recent;
+        let older = download_space::older_episodes(&follows, keep);
+        tracks.retain(|track| !older.contains(track.key.as_opaque()));
+        for track in &tracks {
+            self.remember_persisted(track);
+        }
+        if tracks.is_empty() {
+            return Ok(0);
+        }
+        let engine = self.clone();
+        let count = tracks.len();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let mut events = engine.subscribe();
+            for track in tracks {
+                if engine.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let expected = track.key.as_opaque().to_string();
+                let view = match engine.enqueue_download_in(&track.key, helper.clone(), dir.clone())
+                {
+                    Ok(view) => view,
+                    Err(error) => {
+                        eprintln!("合集第 {} 集下载未能启动：{}", track.key.as_opaque(), error);
+                        engine.emit(AppEvent::Notice {
+                            error,
+                            op: "下载合集音频".into(),
+                        });
+                        continue;
+                    }
+                };
+                if matches!(view.state.as_str(), "done" | "failed" | "missing") {
+                    continue;
+                }
+                loop {
+                    if engine.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        events.recv(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(AppEvent::Download { view }))
+                            if view.key == expected
+                                && matches!(view.state.as_str(), "done" | "failed" | "missing") =>
+                        {
+                            break;
+                        }
+                        Ok(Ok(_)) => {}
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) | Err(_) => {
+                            let finished = lock(&engine.downloads)
+                                .iter()
+                                .find(|download| download.key == expected)
+                                .map(|download| {
+                                    matches!(
+                                        download.state.as_str(),
+                                        "done" | "failed" | "missing"
+                                    )
+                                })
+                                .unwrap_or(true);
+                            if finished {
+                                break;
+                            }
+                        }
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                    }
+                }
+            }
+        });
+        Ok(count)
+    }
+
+    pub fn season_follow_download_active(&self, id: u64) -> bool {
+        lock(&self.season_downloads).contains(&id)
+    }
+}
+
+/// 详情里的合集目录转成界面契约。观看页与「所属合集」入口共用这一份，
+/// 两处的集数、标题与「当前这一集」判定不会各说各话。
+pub(super) fn season_view(
+    season: Option<&bilimusic_bili::SeasonRef>,
+    key: &TrackKey,
+) -> Option<crate::wire::SeasonView> {
+    let season = season?;
+    Some(crate::wire::SeasonView {
+        work_count: season.work_count,
+        id: season.id,
+        title: season.title.clone(),
+        episodes: season
+            .episodes
+            .iter()
+            .map(|episode| crate::wire::SeasonEpisodeView {
+                published_at: episode.published_at,
+                key: episode.bvid.clone(),
+                title: episode.title.clone(),
+                cover: episode.cover.clone(),
+                duration_ms: episode.duration_ms,
+                views: episode.views,
+                current: episode.bvid == key.as_opaque(),
+            })
+            .collect(),
+    })
+}
