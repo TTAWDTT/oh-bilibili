@@ -299,14 +299,17 @@
   text-align: start;
 }
 
-.navigation-row { position: relative; }
-.navigation-row:where(:not(:disabled)):hover { background-color: var(--panel-hover); }
-.navigation-row:is([aria-current], [aria-pressed="true"]) {
+.navigation-row {
+  position: relative;
+  transition: transform 160ms var(--spring);
+}
+.navigation-row:where(:not(:disabled)):not(.navigation-row-active):hover { background-color: var(--panel-hover); }
+.navigation-row.navigation-row-active {
   background-color: var(--accent-soft);
   color: var(--accent-strong-hover);
 }
-.navigation-row:disabled[aria-current] { opacity: 1; }
-.navigation-row:is([aria-current], [aria-pressed="true"])::before {
+.navigation-row:disabled.navigation-row-active { opacity: 1; }
+.navigation-row.navigation-row-active::before {
   position: absolute;
   inset-inline-start: 0;
   inset-block: 22%;
@@ -337,7 +340,8 @@
 @media (prefers-reduced-motion: reduce) {
   .bili-sidebar[data-toggled='true'],
   .bili-sidebar-label,
-  .bili-sidebar-chevron {
+  .bili-sidebar-chevron,
+  .navigation-row {
     transition: none;
   }
 }
@@ -702,7 +706,7 @@ button:where(:not(:disabled)),
   cursor: pointer;
 }
 
-:where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press)) {
+:where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press, .navigation-row)) {
   transition:
     transform 160ms var(--spring),
     color 160ms var(--ease),

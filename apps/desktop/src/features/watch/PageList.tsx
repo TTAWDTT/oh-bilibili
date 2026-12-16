@@ -132,7 +132,9 @@ export function PageList({
                   aria-pressed={active}
                   onClick={() => onPage(page.no)}
                   title={page.title}
-                  className="navigation-row t flex w-full items-start gap-2 rounded-[6px] px-2 py-1.5 text-left"
+                  className={`navigation-row flex w-full items-start gap-2 rounded-[6px] px-2 py-1.5 text-left ${
+                    active ? 'navigation-row-active' : 'bg-transparent'
+                  }`}
                 >
                   <span
                     className={`num w-6 shrink-0 pt-0.5 text-[11px] ${

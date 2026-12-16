@@ -14,7 +14,7 @@
     "typecheck": "npm run typecheck -w @bilimusic/desktop",
     "ui:audit": "node scripts/ui-audit.mjs",
     "fetch:yt-dlp:windows": "node scripts/fetch-yt-dlp-windows.mjs",
-    "verify": "cargo test --workspace --locked --quiet && npm run typecheck && npm run ui:audit && node scripts/ipc-audit.mjs && npm run test:unit",
+    "verify": "cargo check --locked -p bilimusic && cargo test --workspace --locked --quiet && npm run typecheck && npm run ui:audit && node scripts/ipc-audit.mjs && npm run test:unit",
     "test:unit": "npm run test:ui-audit && npm run test:ipc-audit && npm run test:sources && npm run test:watch-session && node scripts/playhead-test.mjs && npm run test:bookmarks && npm run test:recent-positions && npm run test:subtitle-tools && npm run test:shortcuts && npm run test:local-search && npm run test:following-inbox && npm run test:comment-time && npm run test:fav-pages && npm run test:danmaku-merge && npm run test:note-reader && npm run test:season-mark && npm run test:page-spine && npm run test:danmaku-filter && npm run test:watch-helpers",
     "smoke:all": "node scripts/run-all-smokes.mjs",
     "test:ui-audit": "node scripts/ui-audit-test.mjs",
