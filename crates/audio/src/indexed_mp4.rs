@@ -40,8 +40,10 @@ impl SegmentIndex {
 
             let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
             let atom_start = init.len();
-            let end = atom_start + size;
-            if size < header.len() || end > MAX_INIT_BYTES || end as u64 > total {
+            let end = atom_start
+                .checked_add(size)
+                .filter(|&end| end <= MAX_INIT_BYTES)?;
+            if size < header.len() || end as u64 > total {
                 return None;
             }
             init.extend_from_slice(&header);

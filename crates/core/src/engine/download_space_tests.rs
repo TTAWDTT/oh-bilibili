@@ -39,6 +39,8 @@ fn download_space_uses_actual_files_and_renamed_audio_survives_restart() {
         3 * audio_fixture().len() as u64
     );
     assert!(engine.rename_download("BVSPACE_p2", "../越界").is_err());
+    assert!(engine.rename_download("BVSPACE_p2", "CON").is_err());
+    assert!(engine.rename_download("BVSPACE_p2", "nul.audio").is_err());
     assert!(engine.rename_download("BVSPACE_p2", "课程").is_err());
     engine
         .rename_download("BVSPACE_p2", "我的课后练习")
@@ -138,22 +140,16 @@ fn download_space_retains_newest_publications_and_leaves_unrelated_files() {
 #[tokio::test]
 async fn download_space_enforces_remaining_limit_for_parallel_writes() {
     use crate::engine::download_space::DownloadPolicy;
-    use std::sync::OnceLock;
-    static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-    let helper = HELPER
-        .get_or_init(|| {
-            static_helper(
-                "by-url",
-                br#"#!/bin/sh
+    let helper = TempHelper::new(
+        "by-url",
+        br#"#!/bin/sh
 set -eu
 for word in "$@"; do last="$word"; done
 name="${last##*/}.m4a"
 cp ../../sample.m4a "$name"
 printf '"%s"\n' "$name"
 "#,
-            )
-        })
-        .clone();
+    );
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("library.sqlite");
     let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
@@ -167,12 +163,12 @@ printf '"%s"\n' "$name"
     let mut bytes = audio_fixture().to_vec();
     bytes.resize(700_000, 0);
     std::fs::write(&fixture, bytes).unwrap();
-    for key in ["BVAUDIO1", "BVAUDIO2"] {
+    for key in ["BV1AUDIO0001", "BV1AUDIO0002"] {
         engine.remember(&track(key));
         engine
             .enqueue_download_in(
                 &TrackKey::from_provider(key),
-                helper.clone(),
+                helper.path(),
                 dir.path().to_owned(),
             )
             .unwrap();
@@ -214,30 +210,24 @@ async fn download_space_applies_retention_changed_during_transfer() {
 #[cfg(unix)]
 async fn change_policy_before_file_is_written(limit: bool) {
     use crate::engine::download_space::DownloadPolicy;
-    use std::sync::OnceLock;
-    static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-    let helper = HELPER
-        .get_or_init(|| {
-            static_helper(
-                "gated",
-                br#"#!/bin/sh
+    let helper = TempHelper::new(
+        "gated",
+        br#"#!/bin/sh
 set -eu
 touch ../../started
 while [ ! -f ../../proceed ]; do sleep 0.05; done
 cp ../../track.m4s BVA.m4a
 printf '"BVA.m4a"\n'
 "#,
-            )
-        })
-        .clone();
+    );
     let d = tempfile::tempdir().unwrap();
     let mut bytes = audio_fixture().to_vec();
     bytes.resize(1_200_000, 0);
     std::fs::write(d.path().join("track.m4s"), bytes).unwrap();
     let engine = Engine::open_offline(&d.path().join("db.sqlite"), d.path().to_owned()).unwrap();
-    let old = track("BVREVIEWOLD");
+    let old = track("BV1REVIEWOLD");
     engine.remember(&old);
-    let episodes = [("BVREVIEWOLD", 10), ("BVREVIEWNEW", 20)]
+    let episodes = [("BV1REVIEWOLD", 10), ("BV1REVIEWNEW", 20)]
         .map(|(k, t)| crate::wire::SeasonEpisodeView {
             key: k.into(),
             title: k.into(),
@@ -255,10 +245,10 @@ printf '"BVA.m4a"\n'
         episodes,
     };
     let mut follows = vec![];
-    crate::season_follow::upsert(&mut follows, &season, "UP", None, "BVREVIEWNEW", 1000).unwrap();
+    crate::season_follow::upsert(&mut follows, &season, "UP", None, "BV1REVIEWNEW", 1000).unwrap();
     crate::season_follow::save(&engine.library, &follows).unwrap();
     engine
-        .enqueue_download_in(&old.key, helper, d.path().to_owned())
+        .enqueue_download_in(&old.key, helper.path(), d.path().to_owned())
         .unwrap();
     wait_for(|| d.path().join("started").exists()).await;
     engine
@@ -288,22 +278,16 @@ printf '"BVA.m4a"\n'
 #[cfg(unix)]
 #[tokio::test]
 async fn download_space_prevents_another_track_claiming_a_renamed_file() {
-    use std::sync::OnceLock;
-    static HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
-    let helper = HELPER
-        .get_or_init(|| {
-            static_helper(
-                "claim-renamed",
-                br#"#!/bin/sh
+    let helper = TempHelper::new(
+        "claim-renamed",
+        br#"#!/bin/sh
 set -eu
 name="$(cat ../../target_name)"
 cp ../../source.m4a "$name"
 printf '"%s"\n' "$name"
 "#,
-            )
-        })
-        .clone();
-    for renamed_stem in ["访谈 [BVB]", "我的重命名音频"] {
+    );
+    for renamed_stem in ["访谈 [BV1B00000002]", "我的重命名音频"] {
         let d = tempfile::tempdir().unwrap();
         let db = d.path().join("fixture.sqlite");
         let src = d.path().join("onlyA.m4a");
@@ -312,14 +296,14 @@ printf '"%s"\n' "$name"
         std::fs::write(d.path().join("target_name"), format!("{renamed_stem}.m4a")).unwrap();
         Library::open(&db)
             .unwrap()
-            .save_download(&track("BVA"), src.to_str(), "done", None)
+            .save_download(&track("BV1A00000001"), src.to_str(), "done", None)
             .unwrap();
         let engine = Engine::open_offline(&db, d.path().to_owned()).unwrap();
-        engine.rename_download("BVA", renamed_stem).unwrap();
-        let b = track("BVB");
+        engine.rename_download("BV1A00000001", renamed_stem).unwrap();
+        let b = track("BV1B00000002");
         engine.remember(&b);
         engine
-            .enqueue_download_in(&b.key, helper.clone(), d.path().to_owned())
+            .enqueue_download_in(&b.key, helper.path(), d.path().to_owned())
             .unwrap();
         wait_for(|| {
             !engine
@@ -329,8 +313,8 @@ printf '"%s"\n' "$name"
         })
         .await;
         let entries = engine.downloads();
-        let first = entries.iter().find(|f| f.key == "BVA").unwrap();
-        let second = entries.iter().find(|f| f.key == "BVB").unwrap();
+        let first = entries.iter().find(|f| f.key == "BV1A00000001").unwrap();
+        let second = entries.iter().find(|f| f.key == "BV1B00000002").unwrap();
         assert_eq!(second.state, "failed", "{renamed_stem}: 不能抢占另一条下载的文件");
         assert!(
             second.error.as_deref().unwrap_or("").contains("另一条下载"),

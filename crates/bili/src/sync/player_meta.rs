@@ -81,6 +81,9 @@ impl Client {
     /// 注意字段是 `like` 不是 `liked`，`favorite` 也在这个接口里，
     /// 所以不需要再打 `fav/video/favoured`——少一次请求，状态之间也不会不一致。
     pub async fn relation_state(&self, bvid: &str) -> Result<(bool, bool, u32), BiliError> {
+        if !crate::is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let rel = self
             .get_json(
                 &format!("{API}/x/web-interface/archive/relation?bvid={bvid}"),
@@ -163,6 +166,9 @@ impl Client {
 
     /// 视频标签。公开接口，不需要 WBI。
     pub async fn video_tags(&self, bvid: &str) -> Result<Vec<String>, BiliError> {
+        if !crate::is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let v = self
             .get_json(
                 &format!("{API}/x/tag/archive/tags?bvid={bvid}"),
@@ -203,6 +209,9 @@ impl Client {
     /// 进度条悬停预览的雪碧图。按 cid 取，一次给整条视频的全部缩略图。
     /// 只有用户第一次把鼠标移到进度条上时前端才会调，平时不占请求。
     pub async fn video_shots(&self, bvid: &str, cid: u64) -> Result<VideoShots, BiliError> {
+        if !crate::is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let v = self
             .get_json(
                 &format!("{API}/x/player/videoshot?bvid={bvid}&cid={cid}&index=1"),

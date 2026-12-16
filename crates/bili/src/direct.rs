@@ -163,6 +163,12 @@ impl Source {
         } else {
             20 * 1024 * 1024
         };
+        let max_encoded_len = ((limit + 2) / 3) * 4 + 64;
+        if encoded.is_empty() || encoded.len() > max_encoded_len {
+            return Err(BiliError::Parse(
+                "图片为空或超过大小限制（GIF 1 MB，其他图片 20 MB）".into(),
+            ));
+        }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .map_err(|_| BiliError::Parse("无法读取所选图片".into()))?;

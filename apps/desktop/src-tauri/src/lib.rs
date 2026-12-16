@@ -685,11 +685,14 @@ async fn player_play(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_play_local(
+async fn player_play_local(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<PlayerSnapshot, WireError> {
-    engine.play_local(&TrackKey::from_provider(key))
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.play_local(&TrackKey::from_provider(key)))
+        .await
+        .map_err(|error| WireError::internal(format!("播放本地音频任务中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -875,8 +878,14 @@ fn history_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<(), WireError>
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn local_search_catalog(engine: tauri::State<'_, Arc<Engine>>, note_keys: Vec<String>) -> Result<bilimusic_core::wire::LocalSearchCatalog, WireError> {
-    engine.local_search_catalog(note_keys)
+async fn local_search_catalog(
+    engine: tauri::State<'_, Arc<Engine>>,
+    note_keys: Vec<String>,
+) -> Result<bilimusic_core::wire::LocalSearchCatalog, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.local_search_catalog(note_keys))
+        .await
+        .map_err(|error| WireError::internal(format!("读取本地搜索目录中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -891,10 +900,7 @@ fn library_history_timed(
     before_played_at: Option<i64>,
     before_id: Option<i64>,
 ) -> Result<Vec<HistoryEntry>, WireError> {
-    let before = before_played_at
-        .zip(before_id)
-        .map(|(played_at, id)| (played_at, id as u64));
-    engine.history_with_time(limit, before)
+    engine.history_with_time(limit, before_played_at.zip(before_id))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1467,8 +1473,11 @@ async fn download_cancel(
 
 /// 删文件是单独的意图：界面只有在用户确认删除音频后才调用它。
 #[tauri::command]
-fn download_space(engine: tauri::State<'_, Arc<Engine>>) -> Result<DownloadSpace, WireError> {
-    engine.download_space()
+async fn download_space(engine: tauri::State<'_, Arc<Engine>>) -> Result<DownloadSpace, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.download_space())
+        .await
+        .map_err(|error| WireError::internal(format!("统计下载空间中断：{error}")))?
 }
 
 #[tauri::command]
@@ -1477,16 +1486,26 @@ fn download_set_policy(engine: tauri::State<'_, Arc<Engine>>, policy: DownloadPo
 }
 
 #[tauri::command]
-fn download_rename(engine: tauri::State<'_, Arc<Engine>>, key: String, name: String) -> Result<(), WireError> {
-    engine.rename_download(&key, &name)
+async fn download_rename(
+    engine: tauri::State<'_, Arc<Engine>>,
+    key: String,
+    name: String,
+) -> Result<(), WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.rename_download(&key, &name))
+        .await
+        .map_err(|error| WireError::internal(format!("下载文件改名中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn download_delete_audio(
+async fn download_delete_audio(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<Vec<DownloadView>, WireError> {
-    engine.download_delete_audio(&key)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.download_delete_audio(&key))
+        .await
+        .map_err(|error| WireError::internal(format!("删除下载音频中断：{error}")))?
 }
 
 /// 在系统文件管理器里定位这个文件。路径来自下载记录，不接受前端传任意路径。
@@ -1632,19 +1651,35 @@ async fn save_original_image(app: tauri::AppHandle, engine: tauri::State<'_, Arc
     Ok(path.to_string_lossy().into_owned())
 }
 
+const MAX_SCREENSHOT_BYTES: usize = 32 * 1024 * 1024;
+
 #[tauri::command(rename_all = "snake_case")]
-fn save_screenshot(app: tauri::AppHandle, bytes: Vec<u8>, name: String) -> Result<String, WireError> {
+async fn save_screenshot(
+    app: tauri::AppHandle,
+    bytes: Vec<u8>,
+    name: String,
+) -> Result<String, WireError> {
     if bytes.is_empty() {
         return Err(WireError::input("bytes", "截图是空的"));
     }
-    let dir = app.path().picture_dir()
-        .map_err(|e| WireError::internal(format!("找不到图片目录：{e}")))?
-        .join("oh-bilibili");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| WireError::internal(format!("建不了截图目录：{e}")))?;
-    let path = dir.join(format!("{}.png", screenshot_stem(&name)));
-    std::fs::write(&path, bytes).map_err(|e| WireError::internal(format!("写不了截图：{e}")))?;
-    Ok(path.to_string_lossy().into_owned())
+    if bytes.len() > MAX_SCREENSHOT_BYTES {
+        return Err(WireError::input("bytes", "截图体积超过上限"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app
+            .path()
+            .picture_dir()
+            .map_err(|e| WireError::internal(format!("找不到图片目录：{e}")))?
+            .join("oh-bilibili");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| WireError::internal(format!("建不了截图目录：{e}")))?;
+        let path = dir.join(format!("{}.png", screenshot_stem(&name)));
+        std::fs::write(&path, bytes)
+            .map_err(|e| WireError::internal(format!("写不了截图：{e}")))?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("保存截图任务中断：{error}")))?
 }
 
 /// 笔记和字幕都落在文稿目录的 `oh-bilibili` 文件夹里，建不出来就一起报错。
@@ -1658,7 +1693,7 @@ fn documents_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, WireError
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn save_note_markdown(
+async fn save_note_markdown(
     app: tauri::AppHandle,
     name: String,
     content: String,
@@ -1666,16 +1701,20 @@ fn save_note_markdown(
     if content.trim().is_empty() {
         return Err(WireError::input("content", "笔记是空的"));
     }
-    let dir = documents_dir(&app)?;
-    let path = dir.join(format!("{}.md", screenshot_stem(&name)));
-    std::fs::write(&path, content)
-        .map_err(|e| WireError::internal(format!("写不了笔记：{e}")))?;
-    Ok(path.to_string_lossy().into_owned())
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = documents_dir(&app)?;
+        let path = dir.join(format!("{}.md", screenshot_stem(&name)));
+        std::fs::write(&path, content)
+            .map_err(|e| WireError::internal(format!("写不了笔记：{e}")))?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("保存笔记任务中断：{error}")))?
 }
 
 /// 字幕导出：目录与文件名清洗和笔记共用，扩展名只认 SRT 和纯文本。
 #[tauri::command(rename_all = "snake_case")]
-fn save_subtitle_text(
+async fn save_subtitle_text(
     app: tauri::AppHandle,
     name: String,
     content: String,
@@ -1687,15 +1726,24 @@ fn save_subtitle_text(
     if content.trim().is_empty() {
         return Err(WireError::input("content", "没有可导出的字幕"));
     }
-    let path = documents_dir(&app)?.join(format!("{}.{}", screenshot_stem(&name), extension));
-    std::fs::write(&path, content)
-        .map_err(|e| WireError::internal(format!("写不了字幕：{e}")))?;
-    Ok(path.to_string_lossy().into_owned())
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = documents_dir(&app)?.join(format!("{}.{}", screenshot_stem(&name), extension));
+        std::fs::write(&path, content)
+            .map_err(|e| WireError::internal(format!("写不了字幕：{e}")))?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("保存字幕任务中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn downloads_list(engine: tauri::State<'_, Arc<Engine>>) -> Vec<DownloadView> {
-    engine.downloads()
+async fn downloads_list(
+    engine: tauri::State<'_, Arc<Engine>>,
+) -> Result<Vec<DownloadView>, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.downloads())
+        .await
+        .map_err(|error| WireError::internal(format!("读取下载列表中断：{error}")))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1763,10 +1811,16 @@ pub fn run() {
                 eprintln!("设置启动主题失败：{error}");
             }
             let themed_window = window.clone();
+            let theme_engine = engine.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::ThemeChanged(theme) = event {
-                    if let Err(error) = themed_window.set_background_color(Some(theme_background(*theme))) {
-                        eprintln!("切换窗口背景失败：{error}");
+                    let pref = theme_engine
+                        .theme_preference(None)
+                        .unwrap_or_else(|_| "system".into());
+                    if pref == "system" {
+                        if let Err(error) = themed_window.set_background_color(Some(theme_background(*theme))) {
+                            eprintln!("切换窗口背景失败：{error}");
+                        }
                     }
                 }
             });
@@ -1790,7 +1844,27 @@ pub fn run() {
                     let event = match rx.recv().await {
                         Ok(event) => event,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            power.update(&power_engine.snapshot());
+                            rx = rx.resubscribe();
+                            let snapshot = power_engine.snapshot();
+                            power.update(&snapshot);
+                            let _ = handle.emit(
+                                CHANNEL,
+                                &bilimusic_core::wire::AppEvent::State { snapshot },
+                            );
+                            let _ = handle.emit(
+                                CHANNEL,
+                                &bilimusic_core::wire::AppEvent::AuthChanged {
+                                    auth: power_engine.auth(),
+                                },
+                            );
+                            let _ = handle.emit(
+                                CHANNEL,
+                                &bilimusic_core::wire::AppEvent::DownloadsChanged,
+                            );
+                            let _ = handle.emit(
+                                CHANNEL,
+                                &bilimusic_core::wire::AppEvent::LibraryChanged,
+                            );
                             continue;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

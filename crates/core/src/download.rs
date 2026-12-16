@@ -334,39 +334,18 @@ mod helper_tests {
             .unwrap()
     }
 
-    fn fnv1a_64(bytes: &[u8]) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
+    struct TempHelper {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
     }
 
-    fn fake_helper(body: &str) -> PathBuf {
+    fn fake_helper(body: &str) -> TempHelper {
+        let dir = temp_dir("helper");
+        let path = dir.path().join("yt-dlp.sh");
         let script = format!("#!/bin/sh\n{body}\n");
-        let bytes = script.as_bytes();
-        let hash = fnv1a_64(bytes);
-        let path = std::env::temp_dir().join(format!("oh-bilibili-test-dl-helper-{hash:016x}.sh"));
-        let ready = |p: &std::path::Path| {
-            std::fs::metadata(p)
-                .map(|m| m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-                && std::fs::read(p).ok().as_deref() == Some(bytes)
-        };
-        if !ready(&path) {
-            let tmp = std::env::temp_dir().join(format!(
-                "oh-bilibili-test-dl-helper-{hash:016x}-{}.tmp",
-                std::process::id()
-            ));
-            std::fs::write(&tmp, bytes).unwrap();
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-            if let Err(err) = std::fs::rename(&tmp, &path) {
-                let _ = std::fs::remove_file(&tmp);
-                assert!(ready(&path), "写入下载测试脚本失败：{err}");
-            }
-        }
-        path
+        std::fs::write(&path, script.as_bytes()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        TempHelper { _dir: dir, path }
     }
 
     #[test]
@@ -377,7 +356,7 @@ mod helper_tests {
         );
         let jobs = DownloadJobs::default();
         let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
-        let path = audio(&jobs, job_id, &helper, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap();
+        let path = audio(&jobs, job_id, &helper.path, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap();
         assert_eq!(
             path.file_name().and_then(|n| n.to_str()),
             Some("晴天 [BV1xx411c7mD].m4a")
@@ -393,7 +372,7 @@ mod helper_tests {
         );
         let jobs = DownloadJobs::default();
         let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
-        let _ = audio(&jobs, job_id, &helper, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap();
+        let _ = audio(&jobs, job_id, &helper.path, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap();
         let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
         assert!(
             args.lines().any(|line| line == "ba[acodec^=mp4a]/ba[ext=m4a]"),
@@ -407,7 +386,7 @@ mod helper_tests {
         let helper = fake_helper("echo 'HTTP 403' >&2\nexit 1");
         let jobs = DownloadJobs::default();
         let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
-        let err = audio(&jobs, job_id, &helper, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap_err();
+        let err = audio(&jobs, job_id, &helper.path, dir.path(), "https://example.com/BV1xx411c7mD", None).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("HTTP 403"), "失败原因要可读：{message}");
     }
@@ -420,7 +399,7 @@ mod helper_tests {
         let (job_id, _) = jobs.begin("BV1CANCEL01").unwrap();
         let jobs_bg = jobs.clone();
         let dir_bg = dir.path().to_owned();
-        let helper_bg = helper.clone();
+        let helper_bg = helper.path.clone();
         let handle = std::thread::spawn(move || {
             let mut outcome = None;
             jobs_bg.run_job("BV1CANCEL01".into(), job_id, || {

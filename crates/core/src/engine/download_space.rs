@@ -64,6 +64,25 @@ pub(super) fn older_episodes(
     older
 }
 
+fn windows_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+}
+
 impl Engine {
     pub(super) fn download_policy(&self) -> Result<DownloadPolicy, WireError> {
         match self.library.get_setting(SETTING)? {
@@ -170,6 +189,7 @@ impl Engine {
         let name = name.trim();
         if name.is_empty()
             || name.ends_with('.')
+            || windows_device_name(name)
             || name
                 .chars()
                 .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))

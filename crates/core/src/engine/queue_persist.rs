@@ -34,8 +34,12 @@ impl Engine {
     pub(super) fn select_listen_track(&self, track: &Track) {
         let mut queue = lock(&self.queue);
         if !queue.jump_by_key(&track.key) {
+            let was_empty = queue.is_empty();
             let id = queue.push_back(track.clone());
             queue.jump(id);
+            if was_empty && *lock(&self.shuffle_pref) {
+                queue.set_shuffle(true);
+            }
         }
     }
 
@@ -172,6 +176,9 @@ impl Engine {
             let start = saved_index.min(saved_tracks.len().saturating_sub(1));
             let mut q = lock(&self.queue);
             q.replace_from_tracks(&saved_tracks, start);
+            if *lock(&self.shuffle_pref) {
+                q.set_shuffle(true);
+            }
             q.restore_offline_flags(&offline);
             let key = &saved_tracks[start].key;
             *lock(&self.pending_resume) = Some((key.clone(), saved_ms));
@@ -183,6 +190,9 @@ impl Engine {
             let start = saved_index.min(tracks.len().saturating_sub(1));
             let mut q = lock(&self.queue);
             q.replace_from_tracks(&tracks, start);
+            if *lock(&self.shuffle_pref) {
+                q.set_shuffle(true);
+            }
             q.restore_offline_flags(&offline);
         }
         let saved_key = TrackKey::from_provider(keys[saved_index.min(keys.len() - 1)].clone());
@@ -228,12 +238,13 @@ impl Engine {
                     }
                     let Some(engine) = weak.upgrade() else { return };
                     let filled = engine.tracks_for(&keys);
-                    replace_queue_if_untouched(
-                        &mut lock(&engine.queue),
-                        generation,
-                        &filled,
-                        saved_index,
-                    );
+                    let mut q = lock(&engine.queue);
+                    if replace_queue_if_untouched(&mut q, generation, &filled, saved_index)
+                        && *lock(&engine.shuffle_pref)
+                    {
+                        q.set_shuffle(true);
+                    }
+                    drop(q);
                     *lock(&engine.restoring) = None;
                 });
             });
@@ -248,11 +259,15 @@ impl Engine {
 
     pub fn queue_append(&self, tracks: Vec<Track>) -> QueueView {
         let mut queue = lock(&self.queue);
+        let was_empty = queue.is_empty();
         for track in tracks {
             if queue.entry_id_of(track.key.as_opaque()).is_none() {
                 self.remember_persisted(&track);
                 queue.push_back(track);
             }
+        }
+        if was_empty && !queue.is_empty() && *lock(&self.shuffle_pref) {
+            queue.set_shuffle(true);
         }
         drop(queue);
         self.persist_queue();
@@ -611,6 +626,12 @@ mod queue_restore_tests {
         assert!(snap.shuffle, "随机播放应在重启后保留");
         reopened.queue_clear().unwrap();
         assert!(reopened.snapshot().shuffle, "清空队列后随机偏好仍应保持");
+        reopened.queue_append(vec![a.clone(), b.clone(), track("BV3")]);
+        assert!(
+            super::lock(&reopened.queue).shuffle(),
+            "空队列开启随机后再追加曲目必须真正构建随机排列"
+        );
+        reopened.queue_clear().unwrap();
         reopened.queue_undo_clear().unwrap();
         assert!(reopened.snapshot().shuffle, "撤销清空后随机状态仍应保持");
         reopened.shutdown();

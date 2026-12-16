@@ -32,7 +32,6 @@ pub struct Tickets {
 
 #[derive(Default)]
 struct TicketBook {
-    next: u64,
     live: HashMap<String, Ticket>,
     last_watch_read: Option<(u64, Instant)>,
 }
@@ -68,8 +67,7 @@ impl Tickets {
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         book.clear_expired(now);
-        book.next += 1;
-        let handle = format!("t{}", book.next);
+        let handle = format!("t{}", uuid::Uuid::new_v4().simple());
         book.live.insert(handle.clone(), Ticket { payload, minted_at: now, watch });
         handle
     }
@@ -162,6 +160,16 @@ mod tests {
         assert!(t.redeem_at(&ordinary, watch, at(58)).is_none());
         assert!(t.redeem_at(&video, watch, at(88)).is_none());
         assert_eq!(t.len(), 0);
+    }
+
+    #[test]
+    fn 票据句柄随机且带_t_前缀() {
+        let first = Tickets::new().mint("https://example.invalid/a");
+        let second = Tickets::new().mint("https://example.invalid/a");
+        assert!(first.starts_with('t'));
+        assert_eq!(first.len(), 33);
+        assert!(first[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(first, second, "不同实例铸出的首张票也不能可预测重复");
     }
 
     #[test]

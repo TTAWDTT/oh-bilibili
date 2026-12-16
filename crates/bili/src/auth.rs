@@ -110,9 +110,10 @@ impl Client {
 
     /// 轮询。`Confirmed` 时 cookie 已经落进罐里，调用方接着刷 nav。
     pub async fn qrcode_poll(&self, key: &str) -> Result<QrStatus, BiliError> {
+        let encoded_key = crate::wbi::encode_uri_component(key);
         let url = self.endpoint(
             PASSPORT,
-            &format!("/x/passport-login/web/qrcode/poll?qrcode_key={key}"),
+            &format!("/x/passport-login/web/qrcode/poll?qrcode_key={encoded_key}"),
         );
         let v = self.get_json(&url, Duration::from_millis(300)).await?;
         let code = v["data"]["code"].as_i64().unwrap_or(-1);

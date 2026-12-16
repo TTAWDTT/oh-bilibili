@@ -183,8 +183,7 @@ async fn 引擎能搜到歌并真的开始播放() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "真实网络与声卡"]
 async fn 起播等待期可以暂停且位置不前进() {
-    let dir = std::env::temp_dir().join(format!("bilimusic-pause-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("临时目录");
+    let dir = TestDir::new("pause");
     let engine = Engine::new(&dir.join("library.sqlite")).expect("引擎");
     engine.set_volume(0.0);
 

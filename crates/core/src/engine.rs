@@ -38,8 +38,6 @@ mod watch_gate;
 pub use downloads::downloads_dir;
 pub use next_page::VideoHint;
 pub use output_route::OutputRoute;
-#[cfg(test)]
-use covers::fnv1a_64;
 use downloads::{download_part, open_download_file};
 use queue_persist::QueueBookmark;
 use seasons::season_view;
@@ -196,6 +194,8 @@ pub struct Engine {
     sleep: Mutex<Option<SleepTimer>>,
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
+    image_http: reqwest::Client,
+    allow_loopback_images: Arc<AtomicBool>,
     downloads: Mutex<Vec<DownloadView>>,
     download_jobs: crate::download::DownloadJobs,
     season_follow_gate: tokio::sync::Mutex<()>,
@@ -278,13 +278,29 @@ impl Engine {
             _ => "off",
         };
         let initial_shuffle = library.get_setting("player_shuffle")?.as_deref() == Some("1");
-        let mut initial_queue = Queue::default();
-        if initial_shuffle {
-            initial_queue.set_shuffle(true);
-        }
         let cookie_file = db_path.with_file_name("cookies.json");
         load_cookies(&source, &cookie_file);
         let (events, _) = tokio::sync::broadcast::channel(256);
+        let allow_loopback_images = Arc::new(AtomicBool::new(cfg!(test)));
+        let redirect_allow_loopback = allow_loopback_images.clone();
+        let image_http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("图片重定向次数过多")
+                } else if covers::is_allowed_image_url(
+                    attempt.url(),
+                    redirect_allow_loopback.load(Ordering::Relaxed),
+                ) {
+                    attempt.follow()
+                } else {
+                    attempt.error("不支持的图片重定向地址")
+                }
+            }))
+            .build()
+            .map_err(|error| WireError::internal(error.to_string()))?;
+
         Ok(Arc::new(Engine {
             cookie_file,
             downloads_dir,
@@ -292,7 +308,7 @@ impl Engine {
             library,
             database_backup,
             player: Mutex::new(Player::default()),
-            queue: Mutex::new(initial_queue),
+            queue: Mutex::new(Queue::default()),
             state: Mutex::new(PlayerState::Idle),
             local_track: Mutex::new(None),
             known: Mutex::new(HashMap::new()),
@@ -316,6 +332,8 @@ impl Engine {
                 .timeout(std::time::Duration::from_secs(12))
                 .build()
                 .map_err(|error| WireError::internal(error.to_string()))?,
+            image_http,
+            allow_loopback_images,
             downloads: Mutex::new(Vec::new()),
             download_jobs: crate::download::DownloadJobs::default(),
             season_follow_gate: tokio::sync::Mutex::new(()),
@@ -537,6 +555,11 @@ impl Engine {
         token
     }
 
+    #[doc(hidden)]
+    pub fn allow_loopback_images_for_test(&self) {
+        self.allow_loopback_images.store(true, Ordering::Relaxed);
+    }
+
     /// 播放一首，或换到某一首。取流失败会落进 Faulted 并发 notice。
     pub async fn play_key(self: &Arc<Self>, key: &TrackKey) -> Result<PlayerSnapshot, WireError> {
         self.play_queue_track(key, None).await
@@ -552,9 +575,13 @@ impl Engine {
         self.restore_queue_bookmark();
         if !lock(&self.queue).jump_by_key(key) {
             let mut queue = lock(&self.queue);
+            let was_empty = queue.is_empty();
             queue.set_offline(false);
             let id = queue.insert_next(track.clone());
             queue.jump(id);
+            if was_empty && *lock(&self.shuffle_pref) {
+                queue.set_shuffle(true);
+            }
         }
         if lock(&self.queue).current().is_some_and(|entry| entry.offline) {
             let resume_ms = self.offline_queue_resume_ms(key, resume);
@@ -1812,13 +1839,6 @@ impl Engine {
     }
 
     pub async fn next(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
-        // 单曲循环：播完重放同一首，而不是走到下一首。
-        if *lock(&self.repeat) == "one" && lock(&self.local_track).is_none() {
-            let current = lock(&self.queue).current().map(|e| e.track.key.clone());
-            if let Some(key) = current {
-                return self.play_key(&key).await;
-            }
-        }
         let snapshot = self.snapshot();
         if let Some(track) = snapshot.track {
             if !snapshot.local && self.watch_autoplay_for(&track.key).is_some() {
@@ -1914,8 +1934,10 @@ impl Engine {
         // 分片标记的总时长可能比最后一帧稍晚，右端保留一秒交给解码器自然播完。
         let target = if local && duration > 0 {
             position_ms.min(duration - 1)
-        } else if duration > 1000 && position_ms >= duration - 1000 {
-            duration - 1000
+        } else if duration > 1000 {
+            position_ms.min(duration - 1000)
+        } else if duration > 0 {
+            0
         } else {
             position_ms
         };
@@ -1962,7 +1984,9 @@ impl Engine {
     }
 
     pub fn set_volume(&self, volume: f32) -> PlayerSnapshot {
-        self.update_output_volume(|output| output.level = volume.clamp(0.0, 1.0));
+        if volume.is_finite() {
+            self.update_output_volume(|output| output.level = volume.clamp(0.0, 1.0));
+        }
         self.snapshot()
     }
 
@@ -1974,6 +1998,9 @@ impl Engine {
 
     /// 设置播放倍速 0.5..=2.0。
     pub fn set_speed(&self, speed: f32) -> Result<PlayerSnapshot, WireError> {
+        if !speed.is_finite() {
+            return Err(WireError::input("speed", "播放倍速无效"));
+        }
         self.change_audio_profile(|profile| profile.speed = speed.clamp(0.5, 2.0))
     }
 
@@ -1987,6 +2014,9 @@ impl Engine {
     }
 
     pub fn import_default_speed(&self, speed: f32) -> Result<PlayerSnapshot, WireError> {
+        if !speed.is_finite() {
+            return Err(WireError::input("speed", "默认倍速无效"));
+        }
         {
             let mut profiles = lock(&self.audio_profiles);
             profiles.import_speed(speed.clamp(0.5, 2.0));
@@ -2413,13 +2443,58 @@ impl Engine {
             *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
             drop(st);
             self.emit_state();
-        } else if let Err(error) = self.next().await {
-            self.emit(AppEvent::Notice {
-                error,
-                op: "播放下一首".into(),
-            });
-            let mut st = lock(&self.state);
-            *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+        } else if repeat_one && local.is_none() {
+            let before_token = lock(&self.state).token();
+            let current = lock(&self.queue).current().map(|e| e.track.key.clone());
+            match current {
+                Some(key) => {
+                    if let Err(error) = self.play_key(&key).await {
+                        let still_same = {
+                            let mut st = lock(&self.state);
+                            if st.token() == before_token {
+                                *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if still_same {
+                            self.emit(AppEvent::Notice {
+                                error,
+                                op: "重播当前曲目".into(),
+                            });
+                            self.emit_state();
+                        }
+                    }
+                }
+                None => {
+                    lock(&self.player).pause();
+                    let mut st = lock(&self.state);
+                    *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+                    drop(st);
+                    self.emit(AppEvent::Stopped);
+                }
+            }
+        } else {
+            let before_token = lock(&self.state).token();
+            if let Err(error) = self.next().await {
+                let still_same = {
+                    let mut st = lock(&self.state);
+                    if st.token() == before_token {
+                        *st = std::mem::replace(&mut *st, PlayerState::Idle).ended();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if still_same {
+                    self.emit(AppEvent::Notice {
+                        error,
+                        op: "播放下一首".into(),
+                    });
+                    self.emit_state();
+                }
+            }
         }
     }
 
@@ -2644,11 +2719,9 @@ impl Engine {
     pub fn history_with_time(
         &self,
         limit: u32,
-        before: Option<(i64, u64)>,
+        before: Option<(i64, i64)>,
     ) -> Result<Vec<HistoryEntry>, WireError> {
-        let entries = self
-            .library
-            .history_with_time(limit, before.map(|(played_at, id)| (played_at, id as i64)))?;
+        let entries = self.library.history_with_time(limit, before)?;
         for entry in &entries {
             self.remember_persisted(&entry.track);
         }

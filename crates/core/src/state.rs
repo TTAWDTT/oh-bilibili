@@ -108,8 +108,19 @@ impl Queue {
             watch_autoplay: None,
             offline: false,
         });
-        if let Some(ShuffleOrder { perm, .. }) = self.order.as_mut() {
-            perm.push(id);
+        if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
+            if perm.is_empty() {
+                perm.push(id);
+                *at = 0;
+            } else {
+                let after = (*at + 1).min(perm.len());
+                let span = perm.len() - after + 1;
+                let mut hasher = RandomState::new().build_hasher();
+                hasher.write_u64(self.generation);
+                hasher.write_u64(id.0);
+                let offset = (hasher.finish() as usize) % span;
+                perm.insert(after + offset, id);
+            }
         }
         if self.cursor.is_none() {
             self.cursor = Some(id);
@@ -185,7 +196,7 @@ impl Queue {
         };
         let was_current = self.cursor == Some(id);
         self.entries.remove(pos);
-        if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
+        let next_shuffled = if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if let Some(i) = perm.iter().position(|e| *e == id) {
                 perm.remove(i);
                 if i < *at {
@@ -194,9 +205,23 @@ impl Queue {
                     *at = perm.len() - 1;
                 }
             }
+            if perm.is_empty() {
+                None
+            } else {
+                perm.get(*at).copied()
+            }
+        } else {
+            None
+        };
+        if self.entries.is_empty() {
+            self.order = None;
         }
         if was_current {
-            self.cursor = self.entries.get(pos.min(self.entries.len().saturating_sub(1))).map(|e| e.id);
+            self.cursor = next_shuffled.or_else(|| {
+                self.entries
+                    .get(pos.min(self.entries.len().saturating_sub(1)))
+                    .map(|e| e.id)
+            });
             if let (Some(next_id), Some(ShuffleOrder { perm, at })) = (self.cursor, self.order.as_mut()) {
                 if let Some(i) = perm.iter().position(|e| *e == next_id) {
                     *at = i;
@@ -254,7 +279,7 @@ impl Queue {
 
     pub fn set_shuffle(&mut self, on: bool) {
         if on {
-            if self.order.is_none() {
+            if self.order.is_none() && !self.entries.is_empty() {
                 let mut perm: Vec<EntryId> = self.entries.iter().map(|e| e.id).collect();
                 // 当前曲目固定放在 perm[0]，只洗剩余部分，这样从当前曲目往下顺序
                 // 播完整个 perm 不会漏掉原本排在光标之前的曲目。
@@ -775,8 +800,24 @@ mod tests {
 
         // 空队列 insert_next 也应初始化光标。
         let mut empty = Queue::default();
+        empty.set_shuffle(true);
+        assert!(!empty.shuffle(), "空队列开启随机时不生成空排列");
         empty.insert_next(track(7));
         assert_eq!(empty.current().unwrap().track.key.as_opaque(), "BV7");
+    }
+
+    #[test]
+    fn 随机模式下移除当前项落到随机排列的下一项() {
+        let mut q = Queue::from_tracks(&[track(1), track(2), track(3), track(4), track(5)], 0);
+        q.set_shuffle(true);
+        let expected_next = q.clone().advance(false).unwrap().id;
+        let current = q.current().unwrap().id;
+        assert!(q.remove(current));
+        assert_eq!(
+            q.current().unwrap().id,
+            expected_next,
+            "随机模式下删掉当前项后应落到随机顺序的下一项而非原列表相邻项"
+        );
     }
 
     #[test]
