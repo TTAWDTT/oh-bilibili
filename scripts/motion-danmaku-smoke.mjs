@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -8,7 +8,9 @@ import { browserPath } from './smoke-browser.mjs'
 
 const web = process.env.SMOKE_WEB ?? 'http://127.0.0.1:1420/'
 const port = Number(process.env.SMOKE_CDP_PORT ?? 9224)
-const profile = await mkdtemp(join(tmpdir(), 'bilimusic-motion-'))
+const profile = process.env.SMOKE_PROFILE_DIR
+  ? (await mkdir(process.env.SMOKE_PROFILE_DIR, { recursive: true }), process.env.SMOKE_PROFILE_DIR)
+  : await mkdtemp(join(tmpdir(), 'bilimusic-motion-'))
 const chrome = spawn(browserPath, [
   '--headless=new', '--disable-gpu', '--mute-audio', '--no-first-run', '--no-default-browser-check',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
@@ -18,6 +20,18 @@ const exited = new Promise((resolve) => {
   chrome.once('exit', resolve)
   chrome.once('error', resolve)
 })
+const abortAndExit = async (code) => {
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    chrome.kill('SIGTERM')
+    await exited
+  }
+  await rm(profile, { recursive: true, force: true }).catch(() => {})
+  process.exit(code)
+}
+const onSigint = () => { void abortAndExit(130) }
+const onSigterm = () => { void abortAndExit(143) }
+process.once('SIGINT', onSigint)
+process.once('SIGTERM', onSigterm)
 
 let socket
 let passed = 0
@@ -221,6 +235,8 @@ try {
   await check('继续播放后同一条弹幕继续向左走', `window.line.isConnected && window.line.getBoundingClientRect().x < ${pausedAt - 4}`)
   console.log(`动效与弹幕通过 ${passed} 项`)
 } finally {
+  process.off('SIGINT', onSigint)
+  process.off('SIGTERM', onSigterm)
   socket?.close()
   chrome.kill()
   await exited

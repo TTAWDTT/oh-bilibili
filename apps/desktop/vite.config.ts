@@ -22,22 +22,27 @@ export default defineConfig({
             {
               name: 'vendor',
               test: /node_modules/,
-              priority: 30,
+              priority: 40,
+            },
+            {
+              name: 'foundation',
+              test: /src\/shared\/lib\/(contract|discoveryRegions|errors|format|playhead|realCovers|runtime|theme|thumb)\.ts$/,
+              priority: 35,
             },
             {
               name: 'mock',
               test: /src\/shared\/lib\/mock/,
-              priority: 20,
+              priority: 30,
+            },
+            {
+              name: 'core',
+              test: /src\/(shared|app\/(?!App\.tsx))/,
+              priority: 25,
             },
             {
               name: 'watch',
               test: /src\/features\/watch\//,
               priority: 15,
-            },
-            {
-              name: 'core',
-              test: /src\/(shared|app)\//,
-              priority: 10,
             },
           ],
         },
