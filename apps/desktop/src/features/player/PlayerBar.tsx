@@ -234,7 +234,7 @@ export function PlayerBar() {
         <span className="hidden items-center gap-2 md:flex">
           <SpeedButton />
         </span>
-        <span className="media-bar-volume"><VolumeControl compact /></span>
+        <span className="media-bar-volume"><VolumeControl compact effectsBelow="lg" /></span>
         <span className="hidden h-5 w-px bg-[var(--line)] lg:block" />
         <button
           type="button"

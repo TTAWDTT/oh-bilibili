@@ -337,6 +337,18 @@ export function WatchInfo({
     return () => window.clearTimeout(timer)
   }, [noteOpen])
 
+  const closeCoin = (restoreFocus = false): void => {
+    const trigger = coinAt?.trigger
+    setCoinAt(null)
+    if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
+
+  const closeShare = (restoreFocus = false): void => {
+    const trigger = shareAt?.trigger
+    setShareAt(null)
+    if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
+
   const openCoin = (event: React.MouseEvent<HTMLButtonElement>): void => {
     if (coinAt) {
       setCoinAt(null)
@@ -484,6 +496,8 @@ export function WatchInfo({
           type="button"
           aria-pressed={coins > 0}
           aria-label="投币"
+          aria-haspopup="dialog"
+          aria-expanded={coinAt !== null}
           onClick={openCoin}
           className={`${action(coins > 0)} bili-tri-btn`}
           title="投币"
@@ -510,6 +524,8 @@ export function WatchInfo({
           type="button"
           title="分享"
           aria-label="分享"
+          aria-haspopup="dialog"
+          aria-expanded={shareAt !== null}
           onClick={(event) => {
             if (shareAt) {
               setShareAt(null)
@@ -575,14 +591,14 @@ export function WatchInfo({
           {saved ? '已加入' : '稍后再看'}
         </button>
       </div>
-      <AnchoredPanel anchor={coinAt} onClose={() => setCoinAt(null)} label="投币">
+      <AnchoredPanel anchor={coinAt} onClose={() => closeCoin(false)} label="投币">
         <div className="p-3">
             <div className="flex items-center justify-between">
               <span className="text-[13px] text-[var(--text-2)]">给 UP 主投上硬币</span>
               <button
                 type="button"
                 aria-label="关闭"
-                onClick={() => setCoinAt(null)}
+                onClick={() => closeCoin(true)}
                 className="t text-[var(--text-3)] hover:text-[var(--text-1)]"
               >
                 <Icon name="close" size={12} />
@@ -621,7 +637,7 @@ export function WatchInfo({
               <button
                 type="button"
                 onClick={() => {
-                  setCoinAt(null)
+                  closeCoin(true)
                   onCoin(coinPick, alsoLike)
                 }}
                 className="t press h-8 flex-1 rounded-[4px] bg-[var(--accent-fill)] text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
@@ -630,7 +646,7 @@ export function WatchInfo({
               </button>
               <button
                 type="button"
-                onClick={() => setCoinAt(null)}
+                onClick={() => closeCoin(true)}
                 className="t shrink-0 px-2 text-[13px] text-[var(--text-3)] hover:text-[var(--accent)]"
               >
                 下次一定
@@ -638,8 +654,8 @@ export function WatchInfo({
             </div>
         </div>
       </AnchoredPanel>
-      <AnchoredPanel anchor={shareAt} onClose={() => setShareAt(null)} label="分享" width={520}>
-        <SharePanel track={track} page={data.current_page} onClose={() => setShareAt(null)} />
+      <AnchoredPanel anchor={shareAt} onClose={() => closeShare(false)} label="分享" width={520}>
+        <SharePanel track={track} page={data.current_page} onClose={() => closeShare(true)} />
       </AnchoredPanel>
       <Modal
         open={noteOpen}

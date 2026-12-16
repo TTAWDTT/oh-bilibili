@@ -61,6 +61,8 @@ export function HistoryView() {
   /** 本地删改/翻页的次数：异步合并在返回时据此判断列表是否已经被改过。 */
   const revision = useRef(0)
   const loadGen = useRef(0)
+  const loadingMoreToken = useRef(0)
+  const mountedRef = useRef(true)
   const refreshTimer = useRef<number | null>(null)
   /** 删掉当前焦点所在的一行之后，把焦点交给下一行；null 表示没有相邻行。 */
   const focusRequest = useRef<{ key: string | null } | null>(null)
@@ -95,6 +97,8 @@ export function HistoryView() {
 
   useEffect(() => {
     const gen = ++loadGen.current
+    loadingMoreToken.current += 1
+    setLoadingMore(false)
     setError(null)
     void ipc
       .libraryHistoryTimed(HISTORY_PAGE)
@@ -110,10 +114,15 @@ export function HistoryView() {
     }
   }, [attempt])
 
-  useEffect(() => () => {
-    if (refreshTimer.current !== null) {
-      window.clearTimeout(refreshTimer.current)
-      refreshTimer.current = null
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      loadGen.current += 1
+      if (refreshTimer.current !== null) {
+        window.clearTimeout(refreshTimer.current)
+        refreshTimer.current = null
+      }
     }
   }, [])
 
@@ -161,10 +170,12 @@ export function HistoryView() {
   /** 再取一页更早的记录。用上一页最旧一条的 (played_at, id) 作边界。 */
   const loadOlder = async (): Promise<void> => {
     if (!cursor || loadingMore) return
+    const gen = ++loadGen.current
+    const token = ++loadingMoreToken.current
     setLoadingMore(true)
-    loadGen.current += 1
     try {
       const older = await ipc.libraryHistoryTimed(HISTORY_PAGE, cursor)
+      if (!mountedRef.current || gen !== loadGen.current) return
       revision.current += 1
       setEntries((prev) => {
         const seen = new Set((prev ?? []).map((entry) => entry.track.key))
@@ -174,9 +185,9 @@ export function HistoryView() {
       if (last) setCursor({ played_at: last.played_at, id: last.id })
       setHasMore(older.length === HISTORY_PAGE)
     } catch (e) {
-      reportActionError('加载更早记录', e)
+      if (mountedRef.current && gen === loadGen.current) reportActionError('加载更早记录', e)
     } finally {
-      setLoadingMore(false)
+      if (mountedRef.current && token === loadingMoreToken.current) setLoadingMore(false)
     }
   }
 
@@ -185,6 +196,7 @@ export function HistoryView() {
   const removeOne = async (key: string): Promise<boolean> => {
     try {
       await ipc.historyDelete(key)
+      if (!mountedRef.current) return true
       revision.current += 1
       loadGen.current += 1
       if (refreshTimer.current !== null) {
@@ -198,19 +210,20 @@ export function HistoryView() {
       if (next.length === 0 && hasMore) {
         // 已加载的删光了，但数据源还有更早的记录：从最新一页重新读，
         // 不能把「还没有播放记录」提前亮出来。
-        setLoadingMore(true)
+        const token = ++loadingMoreToken.current
         const gen = ++loadGen.current
+        setLoadingMore(true)
         try {
           const list = await ipc.libraryHistoryTimed(HISTORY_PAGE)
-          if (gen !== loadGen.current) return true
+          if (!mountedRef.current || gen !== loadGen.current) return true
           setEntries(list)
           const last = list[list.length - 1]
           setCursor(last ? { played_at: last.played_at, id: last.id } : null)
           setHasMore(list.length === HISTORY_PAGE)
         } catch (loadError) {
-          if (gen === loadGen.current) reportActionError('加载更早记录', loadError)
+          if (mountedRef.current && gen === loadGen.current) reportActionError('加载更早记录', loadError)
         } finally {
-          if (gen === loadGen.current) setLoadingMore(false)
+          if (mountedRef.current && token === loadingMoreToken.current) setLoadingMore(false)
         }
       } else {
         setEntries(next)
@@ -218,7 +231,7 @@ export function HistoryView() {
       return true
     } catch (e) {
       focusRequest.current = null
-      reportActionError('删除记录', e)
+      if (mountedRef.current) reportActionError('删除记录', e)
       return false
     }
   }
@@ -227,8 +240,11 @@ export function HistoryView() {
   const clearAll = async (): Promise<void> => {
     try {
       await ipc.historyClear()
+      if (!mountedRef.current) return
       revision.current += 1
       loadGen.current += 1
+      loadingMoreToken.current += 1
+      setLoadingMore(false)
       if (refreshTimer.current !== null) {
         window.clearTimeout(refreshTimer.current)
         refreshTimer.current = null
@@ -241,7 +257,7 @@ export function HistoryView() {
       setConfirmingClear(false)
       toastDone('历史已清空')
     } catch (e) {
-      reportActionError('清空历史', e)
+      if (mountedRef.current) reportActionError('清空历史', e)
     }
   }
 
@@ -358,16 +374,19 @@ export function HistoryView() {
                 playing={snapshot?.phase === 'playing'}
                 onPlay={(resume) => {
                   const keys = group.items.map((item) => item.track.key)
+                  const playGen = loadGen.current
                   void usePlayerStore
                     .getState()
                     .playContext(keys, index, resume)
                     .then(() => {
+                      if (!mountedRef.current || loadGen.current !== playGen) return
                       // 这一条刚被播过，played_at 和进度都变了；把第一页拉回来，
                       // 它会按真实记录挪到「今天」。
                       // 历史由引擎的 watchdog 写入，等它落库再拉一次，并盯住这一行。
                       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
                       refreshTimer.current = window.setTimeout(() => {
                         refreshTimer.current = null
+                        if (!mountedRef.current || loadGen.current !== playGen) return
                         // 用户可能已经换了目标（点别的行、点封面、去侧栏）；
                         // 只有播放器还停在这一条、焦点也没离开这一行时才交回来。
                         const active = document.activeElement as HTMLElement | null
@@ -385,10 +404,10 @@ export function HistoryView() {
                         void ipc
                           .libraryHistoryTimed(HISTORY_PAGE)
                           .then((list) => {
-                            if (gen === loadGen.current) return applyFirstPage(list, gen)
+                            if (mountedRef.current && gen === loadGen.current) return applyFirstPage(list, gen)
                           })
                           .catch((cause) => {
-                            if (gen === loadGen.current) setError(toWireError(cause))
+                            if (mountedRef.current && gen === loadGen.current) setError(toWireError(cause))
                           })
                       }, 900)
                     })

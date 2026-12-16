@@ -150,14 +150,20 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       .catch(() => {})
   }, [])
 
+  const usersRef = useRef(users)
+  usersRef.current = users
+
   useEffect(() => {
     followedSeq.current += 1
     followingPending.current.clear()
     setFollowedMids(new Set())
+    if (loggedIn && usersRef.current.length > 0) {
+      loadFollowed(usersRef.current)
+    }
     return () => {
       followedSeq.current += 1
     }
-  }, [accountKey, loggedIn])
+  }, [accountKey, loggedIn, loadFollowed])
 
   useLayoutEffect(() => {
     const el = scrollerRef.current

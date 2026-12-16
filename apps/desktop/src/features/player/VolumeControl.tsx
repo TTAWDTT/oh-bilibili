@@ -5,7 +5,7 @@ import { MediaButton } from './MediaButton'
 import { usePlayerStore } from './playerStore'
 import './volume-control.css'
 
-export function VolumeControl({ compact = false }: { compact?: boolean }) {
+export function VolumeControl({ compact = false, effectsBelow = 'sm' }: { compact?: boolean; effectsBelow?: 'sm' | 'lg' }) {
   const volume = usePlayerStore((state) => state.snapshot?.volume ?? 0.7)
   const setVolume = usePlayerStore((state) => state.setVolume)
   const toggleMute = usePlayerStore((state) => state.toggleMute)
@@ -54,7 +54,7 @@ export function VolumeControl({ compact = false }: { compact?: boolean }) {
           ariaValueText={percentage}
         />
         {compact && <span data-volume-value aria-hidden="true">{percentage}</span>}
-        {compact && <span className="col-span-2 border-t border-[var(--volume-edge,var(--line))] sm:hidden"><AudioEffectsButton labeled /></span>}
+        {compact && <span className={`col-span-2 border-t border-[var(--volume-edge,var(--line))] ${effectsBelow === 'lg' ? 'lg:hidden' : 'sm:hidden'}`}><AudioEffectsButton labeled /></span>}
       </div>
     </div>
   )

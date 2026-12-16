@@ -71,8 +71,8 @@ export function Select<T extends string | number>({
     } else if (key.length === 1) {
       const now = performance.now()
       const prefix = (now - typed.current.at < 600 ? typed.current.text : '') + key.toLocaleLowerCase()
-      typed.current = { text: prefix, at: now }
       const found = options.findIndex(option => !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix))
+      if (found >= 0 || open) typed.current = { text: prefix, at: now }
       if (found >= 0) {
         if (!open) show(event.currentTarget)
         setActive(found)

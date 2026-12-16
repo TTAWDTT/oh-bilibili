@@ -83,7 +83,7 @@ export function ShortcutTable() {
                 data-shortcut-action={row.action}
                 className="border-t border-hairline first:border-t-0"
               >
-                <td className="min-w-[76px] whitespace-nowrap py-1 pr-3 align-middle sm:min-w-[88px] sm:pr-4">
+                <td className="w-[76px] whitespace-nowrap py-1 pr-3 align-middle sm:w-[88px] sm:pr-4">
                   {isListening ? (
                     <span className="text-[12px] text-[var(--accent)]">按下组合键…</span>
                   ) : (

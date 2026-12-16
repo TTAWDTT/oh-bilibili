@@ -425,21 +425,21 @@ export async function checkUiCraft(page, web, wait, check) {
   })()`) && (await page.evaluate(`import('/src/features/player/danmakuSettings.ts').then(({useDanmakuSettings}) => useDanmakuSettings.getState().enabled)`)) !== dmBefore)
   await page.evaluate(`import('/src/features/player/danmakuSettings.ts').then(({useDanmakuSettings}) => useDanmakuSettings.getState().setEnabled(${JSON.stringify(dmBefore)}))`)
 
-  // Wave 11 回归 2：当前无曲目时清空队列，播放队列入口与撤销条在撤销窗口内仍可达。
+  // Wave 11 回归 2：当前无曲目时清空队列，播放队列入口与撤销条在撤销窗口内仍可达，撤销后队列保持打开且恢复曲目。
   await page.evaluate(`Promise.all([import('/src/features/player/playerStore.ts'), import('/src/shared/lib/mockCatalog.ts')])
     .then(async ([{usePlayerStore}, {CATALOG}]) => {
       const store = usePlayerStore.getState()
       await store.playContext(CATALOG.slice(0, 2).map(track => track.key), 0)
       await store.clearQueue()
       const current = usePlayerStore.getState().snapshot
-      if (current) usePlayerStore.setState({ snapshot: { ...current, phase: 'idle', track: null } })
+      if (current) usePlayerStore.setState({ snapshot: { ...current, phase: 'stopped', track: null } })
     })`)
   const queueToggle = one('button[aria-label="播放队列"]:not([disabled])')
   await wait(queueToggle)
   await click(queueToggle)
   check('无当前曲目时撤销窗口仍可打开队列并显示撤销条', await wait(`${one('[data-queue-undo]')}?.textContent.includes('撤销')`))
   await click(one('[data-queue-undo] button'))
-  check('点击撤销后恢复队列曲目', await wait(`!${one('[data-queue-undo]')} && document.querySelectorAll('[data-queue-remove]').length >= 2`))
+  check('点击撤销后恢复队列曲目且右栏保持打开', await wait(`!${one('[data-queue-undo]')} && document.querySelectorAll('[data-queue-remove]').length >= 2 && document.querySelector('.rail-slot')?.dataset.open === 'true'`))
 
   // Wave 11 回归 3：未登录态观看页不应把非空 auth 对象误判为已登录，弹幕栏显示「登录后发弹幕」。
   await load({})
