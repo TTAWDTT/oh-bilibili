@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { thumbWide } from '../lib/thumb'
 
 const MAX_LOADED_COVERS = 800
 const loadedCovers = new Set<string>()
 
 function rememberLoadedCover(url: string): void {
-  if (loadedCovers.has(url)) return
+  if (loadedCovers.has(url)) {
+    loadedCovers.delete(url)
+    loadedCovers.add(url)
+    return
+  }
   if (loadedCovers.size >= MAX_LOADED_COVERS) {
     const oldest = loadedCovers.values().next().value
     if (oldest !== undefined) loadedCovers.delete(oldest)
@@ -28,12 +32,10 @@ type CoverProps = {
 }
 
 export function Cover({ cover, title, className, width }: CoverProps) {
-  const [broken, setBroken] = useState(false)
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
   const src = cover ? (width ? thumbWide(cover, width * 2) ?? cover : cover) : null
-
-  useEffect(() => {
-    setBroken(false)
-  }, [cover])
+  const broken = src !== null && brokenSrc === src
+  const cached = src !== null && loadedCovers.has(src)
 
   const initCover = useCallback(
     (image: HTMLImageElement | null) => {
@@ -63,6 +65,9 @@ export function Cover({ cover, title, className, width }: CoverProps) {
         /* B 站图床对非 bilibili 的 Referer 一律 403，webview 默认会带页面来源，
            所以必须显式不发 Referer。缺这一条，封面在真机上全部裂图。 */
         referrerPolicy="no-referrer"
+        // 已加载过的封面切回视图时直接 eager 命中缓存，避免 WKWebView 懒加载滞留占位态；
+        // 未加载过的长列表卡片仍保持 lazy，避免一次性发上百条图床请求。
+        loading={cached ? 'eager' : 'lazy'}
         // 解码放到别的线程：一屏几十张封面时，同步解码会卡住滚动的那一帧。
         decoding="async"
         className={`${className} cover-frame object-cover`}
@@ -70,7 +75,10 @@ export function Cover({ cover, title, className, width }: CoverProps) {
           rememberLoadedCover(src)
           delete event.currentTarget.dataset.coverLoading
         }}
-        onError={() => setBroken(true)}
+        onError={() => {
+          loadedCovers.delete(src)
+          setBrokenSrc(src)
+        }}
       />
     )
   }

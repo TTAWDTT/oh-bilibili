@@ -262,7 +262,7 @@ impl Engine {
     }
 
     #[cfg(test)]
-    pub fn open_offline(db_path: &Path, downloads_dir: PathBuf) -> Result<Arc<Engine>, WireError> {
+    pub(crate) fn open_offline(db_path: &Path, downloads_dir: PathBuf) -> Result<Arc<Engine>, WireError> {
         Self::open_offline_with_source(db_path, Source::unreachable_fixture(), downloads_dir)
     }
 

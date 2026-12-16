@@ -102,7 +102,7 @@ export function Sidebar() {
           'bili-sidebar-row navigation-row bili-icon-btn relative h-9 rounded-lg text-[14px]',
           active
             ? 'navigation-row-active font-semibold'
-            : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--panel-raised)] hover:text-[var(--text-1)]',
+            : 'bg-transparent text-[var(--text-2)] hover:text-[var(--text-1)]',
         ].join(' ')}
       >
         <span className="relative flex h-6 w-6 items-center justify-center justify-self-center">
