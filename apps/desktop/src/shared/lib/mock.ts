@@ -1595,6 +1595,8 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       }
       return null
     }
+    case 'health':
+      return { ok: true, version: '0.1.0', engine: 'browser-mock', platform: 'web' }
     case 'open_external':
       return null
     case 'save_screenshot':

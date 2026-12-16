@@ -14,8 +14,6 @@ const ROOT = join(import.meta.dirname, '../apps/desktop/src')
 
 // 这些文件整体是深色语境（全屏视频浮层、banner 深色遮罩），浅色字合法
 const DARK_CONTEXT_FILES = [
-  // 观看页的提示文字压在视频画面上，底色是黑的
-  'features/watch/WatchView.tsx',
   // 播放器控制条浮在画面上，文字与描边都压在黑色视频画面上
   'features/watch/WatchPlayer.tsx',
   'features/watch/WatchEndOverlay.tsx',

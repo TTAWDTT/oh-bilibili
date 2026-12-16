@@ -1,35 +1,489 @@
 #!/usr/bin/env node
-// 检查前端能调的命令都真的注册在 Tauri 里。
+// 检查前端能调的命令都真的注册在 Tauri 里、没有未使用的死命令、都有 mock、且事件通道一致。
 //
 // 这类问题在浏览器预览里完全看不出来（走的是 mock），只有真机点下去才会
 // 报「命令不存在」。之前 UserHitView 少字段就是这么漏出去的，所以加一道静态闸门。
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-const root = path.resolve(import.meta.dirname, '..')
-const ipcSrc = fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/ipc.ts'), 'utf8')
-const libSrc = fs.readFileSync(path.join(root, 'apps/desktop/src-tauri/src/lib.rs'), 'utf8')
+const REGEX_PREV_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'yield', 'await', 'new', 'else', 'do',
+])
 
-const called = new Set([...ipcSrc.matchAll(/call<[^>]*>\('([a-z0-9_]+)'/g)].map((m) => m[1]))
-const handlerBlock = libSrc.match(/generate_handler!\[([\s\S]*?)\]/)
-if (!handlerBlock) {
-  console.error('✗ 找不到 generate_handler! 列表：lib.rs 结构变了？')
-  process.exit(1)
+/** 剥离 Rust 中的 // 与嵌套 /* ... *\/ 注释，同时正确保留原始字符串、普通字符串、字符字面量与生命周期。 */
+export function stripRustComments(src) {
+  let out = ''
+  let i = 0
+  while (i < src.length) {
+    const ch = src[i]
+    const next = src[i + 1]
+
+    if (ch === '/' && next === '/') {
+      i += 2
+      while (i < src.length && src[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1
+      i += 2
+      while (i < src.length && depth > 0) {
+        if (src[i] === '/' && src[i + 1] === '*') {
+          depth += 1
+          i += 2
+        } else if (src[i] === '*' && src[i + 1] === '/') {
+          depth -= 1
+          i += 2
+        } else {
+          i += 1
+        }
+      }
+      out += ' '
+      continue
+    }
+
+    // 原始字符串：r"...", r#"..."#, br#"..."#, cr#"..."#
+    const prev = i > 0 ? src[i - 1] : ''
+    if (!/[A-Za-z0-9_]/.test(prev)) {
+      let rPos = -1
+      if (ch === 'r') rPos = i
+      else if ((ch === 'b' || ch === 'c') && next === 'r') rPos = i + 1
+      if (rPos >= 0) {
+        let j = rPos + 1
+        while (j < src.length && src[j] === '#') j += 1
+        if (src[j] === '"') {
+          const hashes = j - (rPos + 1)
+          const close = '"' + '#'.repeat(hashes)
+          const end = src.indexOf(close, j + 1)
+          if (end >= 0) {
+            out += src.slice(i, end + close.length)
+            i = end + close.length
+            continue
+          }
+        }
+      }
+    }
+
+    if (ch === '"') {
+      let j = i + 1
+      while (j < src.length) {
+        if (src[j] === '\\') {
+          j += 2
+          continue
+        }
+        if (src[j] === '"') {
+          j += 1
+          break
+        }
+        j += 1
+      }
+      out += src.slice(i, j)
+      i = j
+      continue
+    }
+
+    // 字符或字节字面量（如 'a'、'\''、'\u{1f600}'），不要把生命周期 'static / '_ 当成引号
+    if (ch === "'") {
+      if (next === '\\') {
+        let j = i + 2
+        if (j < src.length) {
+          j += 1
+          while (j < src.length && src[j] !== "'" && src[j] !== '\n' && j - i <= 16) j += 1
+          if (src[j] === "'") {
+            out += src.slice(i, j + 1)
+            i = j + 1
+            continue
+          }
+        }
+      } else if (next && next !== "'" && next !== '\n' && src[i + 2] === "'") {
+        out += src.slice(i, i + 3)
+        i += 3
+        continue
+      }
+    }
+
+    out += ch
+    i += 1
+  }
+  return out
 }
-const registered = new Set([...handlerBlock[1].matchAll(/([a-z0-9_]+)\s*,/g)].map((m) => m[1]))
 
-const missing = [...called].filter((name) => !registered.has(name)).sort()
-if (missing.length > 0) {
-  console.error(`✗ 前端调用了没注册的命令：${missing.join(', ')}`)
-  console.error('  在 apps/desktop/src-tauri/src/lib.rs 的 generate_handler! 里补上，否则真机会报「命令不存在」。')
-  process.exit(1)
+/** 剥离 JS/TS 中的 // 与 /* ... *\/ 注释，同时正确识别字符串、模板字符串（含 ${...}）与正则字面量。 */
+export function stripJsComments(src) {
+  let out = ''
+  let i = 0
+  // 下一个 `/` 是否应当按正则字面量开头解析
+  let expectRegex = true
+  // 模板字符串内嵌 `${...}` 的花括号深度栈
+  const templateBraceDepths = []
+
+  const scanTemplateChunk = () => {
+    while (i < src.length) {
+      const ch = src[i]
+      if (ch === '\\' && i + 1 < src.length) {
+        out += src.slice(i, i + 2)
+        i += 2
+        continue
+      }
+      if (ch === '`') {
+        out += ch
+        i += 1
+        expectRegex = false
+        return
+      }
+      if (ch === '$' && src[i + 1] === '{') {
+        out += '${'
+        i += 2
+        templateBraceDepths.push(0)
+        expectRegex = true
+        return
+      }
+      out += ch
+      i += 1
+    }
+  }
+
+  while (i < src.length) {
+    const ch = src[i]
+    const next = src[i + 1]
+
+    if (ch === '/' && next === '/') {
+      i += 2
+      while (i < src.length && src[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1
+      i += 2
+      out += ' '
+      continue
+    }
+
+    if (ch === "'" || ch === '"') {
+      const q = ch
+      let j = i + 1
+      while (j < src.length) {
+        if (src[j] === '\\') {
+          j += 2
+          continue
+        }
+        if (src[j] === q) {
+          j += 1
+          break
+        }
+        j += 1
+      }
+      out += src.slice(i, j)
+      i = j
+      expectRegex = false
+      continue
+    }
+
+    if (ch === '`') {
+      out += ch
+      i += 1
+      scanTemplateChunk()
+      continue
+    }
+
+    if (ch === '/' && expectRegex) {
+      let j = i + 1
+      let inClass = false
+      while (j < src.length) {
+        const c = src[j]
+        if (c === '\\') {
+          j += 2
+          continue
+        }
+        if (c === '[') inClass = true
+        else if (c === ']') inClass = false
+        else if (c === '/' && !inClass) {
+          j += 1
+          while (j < src.length && /[a-z]/i.test(src[j])) j += 1
+          break
+        } else if (c === '\n') {
+          break
+        }
+        j += 1
+      }
+      out += src.slice(i, j)
+      i = j
+      expectRegex = false
+      continue
+    }
+
+    if (ch === '{') {
+      if (templateBraceDepths.length > 0) {
+        templateBraceDepths[templateBraceDepths.length - 1] += 1
+      }
+      out += ch
+      i += 1
+      expectRegex = true
+      continue
+    }
+
+    if (ch === '}') {
+      if (templateBraceDepths.length > 0) {
+        const top = templateBraceDepths[templateBraceDepths.length - 1]
+        if (top === 0) {
+          templateBraceDepths.pop()
+          out += ch
+          i += 1
+          scanTemplateChunk()
+          continue
+        }
+        templateBraceDepths[templateBraceDepths.length - 1] = top - 1
+      }
+      out += ch
+      i += 1
+      expectRegex = true
+      continue
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1
+      while (j < src.length && /[A-Za-z0-9_$]/.test(src[j])) j += 1
+      const word = src.slice(i, j)
+      out += word
+      i = j
+      expectRegex = REGEX_PREV_KEYWORDS.has(word)
+      continue
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1
+      while (j < src.length && /[0-9A-Za-z_.]/.test(src[j])) j += 1
+      out += src.slice(i, j)
+      i = j
+      expectRegex = false
+      continue
+    }
+
+    if (/\s/.test(ch)) {
+      out += ch
+      i += 1
+      continue
+    }
+
+    if (ch === ')' || ch === ']') {
+      out += ch
+      i += 1
+      expectRegex = false
+      continue
+    }
+
+    out += ch
+    i += 1
+    expectRegex = true
+  }
+  return out
 }
 
-const mockSrc = fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mock.ts'), 'utf8')
-const mocked = new Set([...mockSrc.matchAll(/case '([a-z0-9_]+)'/g)].map((m) => m[1]))
-// queue_* / player_* 由 mockPlayer 按前缀统一接掉，不在 switch 的 case 列表里。
-const unmocked = [...called]
-  .filter((name) => !mocked.has(name) && !/^(player_|queue_)/.test(name))
-  .sort()
+/**
+ * 提取 ipc.ts 中全部 `call<...>('cmd'` / `call('cmd'` / `invoke<...>('cmd'` / `invoke('cmd'` 调用名。
+ * 跳过字符串字面量，并使用平衡 `<...>` 扫描处理嵌套泛型与箭头类型。
+ */
+export function extractCalledCommands(rawIpcSrc) {
+  const src = stripJsComments(rawIpcSrc)
+  const called = new Set()
+  let i = 0
+  let prevWord = ''
+  let prevChar = ''
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch
+      i += 1
+      while (i < src.length) {
+        if (src[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (src[i] === q) {
+          i += 1
+          break
+        }
+        i += 1
+      }
+      prevWord = ''
+      prevChar = q
+      continue
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1
+      while (j < src.length && /[A-Za-z0-9_$]/.test(src[j])) j += 1
+      const word = src.slice(i, j)
+      if ((word === 'call' || word === 'invoke') && prevWord !== 'function' && prevChar !== '.') {
+        let k = j
+        while (k < src.length && /\s/.test(src[k])) k += 1
+        let ok = true
+        if (src[k] === '<') {
+          let depth = 0
+          let quote = null
+          while (k < src.length) {
+            const c = src[k]
+            if (quote) {
+              if (c === '\\') {
+                k += 2
+                continue
+              }
+              if (c === quote) quote = null
+              k += 1
+              continue
+            }
+            if (c === "'" || c === '"' || c === '`') {
+              quote = c
+              k += 1
+              continue
+            }
+            if (c === '=' && src[k + 1] === '>') {
+              k += 2
+              continue
+            }
+            if (c === '<') depth += 1
+            else if (c === '>') {
+              depth -= 1
+              if (depth === 0) {
+                k += 1
+                break
+              }
+            }
+            k += 1
+          }
+          if (depth !== 0) ok = false
+          while (ok && k < src.length && /\s/.test(src[k])) k += 1
+        }
+        if (ok && src[k] === '(') {
+          k += 1
+          while (k < src.length && /\s/.test(src[k])) k += 1
+          const q = src[k]
+          if (q === "'" || q === '"') {
+            const start = k + 1
+            const end = src.indexOf(q, start)
+            if (end > start) {
+              const name = src.slice(start, end)
+              if (/^[a-z0-9_]+$/.test(name)) {
+                called.add(name)
+              }
+            }
+          }
+        }
+      }
+      prevWord = word
+      prevChar = word[word.length - 1]
+      i = j
+      continue
+    }
+    if (!/\s/.test(ch)) {
+      prevWord = ''
+      prevChar = ch
+    }
+    i += 1
+  }
+  return called
+}
 
-console.log(`✓ ${called.size} 个命令都已注册${unmocked.length > 0 ? `；预览未 mock：${unmocked.join(', ')}` : '，且都有 mock'}`)
+function parseRegisteredHandlers(cleanLib) {
+  const startMatch = cleanLib.match(/generate_handler!\s*\[/)
+  if (!startMatch || startMatch.index === undefined) return null
+  const openIdx = startMatch.index + startMatch[0].length
+  let depth = 1
+  let i = openIdx
+  while (i < cleanLib.length && depth > 0) {
+    if (cleanLib[i] === '[') depth += 1
+    else if (cleanLib[i] === ']') depth -= 1
+    i += 1
+  }
+  if (depth !== 0) return null
+  const body = cleanLib.slice(openIdx, i - 1)
+  const registered = new Set()
+  for (const rawEntry of body.split(',')) {
+    const cleaned = rawEntry.replace(/#\[[^\]]*\]/g, '').trim()
+    if (!cleaned) continue
+    const leaf = cleaned.split('::').pop()?.trim() ?? ''
+    if (/^[a-z][a-z0-9_]*$/.test(leaf)) {
+      registered.add(leaf)
+    }
+  }
+  return registered
+}
+
+export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc }) {
+  const errors = []
+  const called = extractCalledCommands(ipcSrc)
+
+  const cleanLib = stripRustComments(libSrc)
+  const registered = parseRegisteredHandlers(cleanLib)
+  if (!registered) {
+    errors.push('找不到 generate_handler! 列表：lib.rs 结构变了？')
+    return { ok: false, called, registered: new Set(), mocked: new Set(), missing: [], dead: [], unmocked: [], errors }
+  }
+
+  const mocked = new Set()
+  for (const src of [mockSrc, mockPlayerSrc]) {
+    for (const m of stripJsComments(src).matchAll(/\bcase\s+['"]([a-z0-9_]+)['"]\s*:/g)) {
+      mocked.add(m[1])
+    }
+  }
+
+  const missing = [...called].filter((name) => !registered.has(name)).sort()
+  if (missing.length > 0) {
+    errors.push(
+      `前端调用了没注册的命令：${missing.join(', ')}\n  在 apps/desktop/src-tauri/src/lib.rs 的 generate_handler! 里补上，否则真机会报「命令不存在」。`,
+    )
+  }
+
+  const dead = [...registered].filter((name) => !called.has(name)).sort()
+  if (dead.length > 0) {
+    errors.push(`后端注册了前端从未调用的命令：${dead.join(', ')}`)
+  }
+
+  const unmocked = [...called].filter((name) => !mocked.has(name)).sort()
+  if (unmocked.length > 0) {
+    errors.push(`前端命令缺少浏览器 mock（请检查 mock.ts / mockPlayer.ts）：${unmocked.join(', ')}`)
+  }
+
+  const rustChannel = cleanLib.match(/\bconst\s+CHANNEL\s*:\s*&str\s*=\s*"([^"]+)"/)?.[1]
+  const tsChannel = stripJsComments(contractSrc).match(/\bexport\s+const\s+EVENT_CHANNEL\s*=\s*['"]([^'"]+)['"]/)?.[1]
+  if (!rustChannel || !tsChannel) {
+    errors.push(`事件通道常量缺失：Rust CHANNEL=${rustChannel ?? '缺失'}，TS EVENT_CHANNEL=${tsChannel ?? '缺失'}`)
+  } else if (rustChannel !== tsChannel) {
+    errors.push(`事件通道不一致：Rust CHANNEL="${rustChannel}" vs TS EVENT_CHANNEL="${tsChannel}"`)
+  }
+
+  return {
+    ok: errors.length === 0,
+    called,
+    registered,
+    mocked,
+    missing,
+    dead,
+    unmocked,
+    errors,
+  }
+}
+
+function main() {
+  const root = path.resolve(import.meta.dirname, '..')
+  const result = auditIpc({
+    ipcSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/ipc.ts'), 'utf8'),
+    libSrc: fs.readFileSync(path.join(root, 'apps/desktop/src-tauri/src/lib.rs'), 'utf8'),
+    mockSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mock.ts'), 'utf8'),
+    mockPlayerSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/mockPlayer.ts'), 'utf8'),
+    contractSrc: fs.readFileSync(path.join(root, 'apps/desktop/src/shared/lib/contract.ts'), 'utf8'),
+  })
+
+  if (!result.ok) {
+    for (const err of result.errors) {
+      console.error(`✗ ${err}`)
+    }
+    process.exit(1)
+  }
+
+  console.log(`✓ ${result.called.size} 个命令全部注册、无死命令、均有 mock，且事件通道一致`)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main()
+}

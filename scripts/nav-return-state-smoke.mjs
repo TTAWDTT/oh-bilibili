@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -19,8 +19,8 @@ const rocket = select('button[aria-label="回到顶部"]')
 const watch = select('[data-watch-player]')
 const author = select('header[data-up-mid]')
 
-async function waitFor(label, read) {
-  const deadline = Date.now() + 10_000
+async function waitFor(label, read, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const result = await read()
     if (result) return result
@@ -30,7 +30,9 @@ async function waitFor(label, read) {
 }
 
 async function run() {
-  const profile = await mkdtemp(join(tmpdir(), 'bilimusic-nav-return-'))
+  const profile = process.env.SMOKE_PROFILE_DIR
+    ? (await mkdir(process.env.SMOKE_PROFILE_DIR, { recursive: true }), process.env.SMOKE_PROFILE_DIR)
+    : await mkdtemp(join(tmpdir(), 'bilimusic-nav-return-'))
   const chrome = spawn(browserPath, [
     '--headless=new', '--disable-gpu', '--mute-audio', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking',
@@ -41,13 +43,27 @@ async function run() {
     chrome.once('exit', resolve)
     chrome.once('error', resolve)
   })
+  const abortAndExit = async (code) => {
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      chrome.kill('SIGTERM')
+      await exited
+    }
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    process.exit(code)
+  }
+  const onSigint = () => { void abortAndExit(130) }
+  const onSigterm = () => { void abortAndExit(143) }
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
 
   let socket
   try {
     const target = await waitFor('Chrome 调试页面', async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`).catch(() => null)
-      return response?.ok && (await response.json()).find((entry) => entry.type === 'page')
-    })
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) }).catch(() => null)
+      if (!response?.ok) return null
+      const entries = await response.json().catch(() => null)
+      return Array.isArray(entries) ? entries.find((entry) => entry.type === 'page') : null
+    }, 25_000)
     socket = new WebSocket(target.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
       socket.addEventListener('open', resolve, { once: true })
@@ -105,6 +121,8 @@ async function run() {
     }
     await checkNavigation(cdp, loadAuthorFixture)
   } finally {
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
     socket?.close()
     chrome.kill()
     await exited

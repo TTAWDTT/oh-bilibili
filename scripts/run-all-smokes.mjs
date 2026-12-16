@@ -117,27 +117,65 @@ async function waitForWeb(url) {
   throw new Error(`Vite 没能在 20 秒内就绪：${url}`)
 }
 
-function runSuite(suite, webUrl, cdpPort) {
+function killTree(child, signal) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  if (process.platform !== 'win32' && typeof child.pid === 'number') {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      // 进程组不存在时回退单进程终止
+    }
+  }
+  try {
+    child.kill(signal)
+  } catch {
+    // ignore
+  }
+}
+
+function runSuite(suite, webUrl, cdpPort, profileDir) {
+  const envTimeout = Number(process.env.SMOKE_TIMEOUT_MS)
+  const timeoutMs =
+    Number.isFinite(envTimeout) && envTimeout > 0
+      ? envTimeout
+      : suite.name === 'watch-core'
+        ? 600_000
+        : 120_000
   return new Promise((resolve) => {
     const started = Date.now()
     const child = spawn(process.execPath, [suite.script, ...suite.args], {
       cwd: REPO_ROOT,
+      detached: process.platform !== 'win32',
       env: {
         ...process.env,
         SMOKE_WEB: webUrl,
         SMOKE_CDP_PORT: String(cdpPort),
+        SMOKE_PROFILE_DIR: profileDir,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     activeChild = child
     let output = ''
     let settled = false
+    let timedOut = false
+    let killTimer = null
     const finish = (result) => {
       if (settled) return
       settled = true
+      clearTimeout(suiteTimer)
+      if (killTimer) clearTimeout(killTimer)
       if (activeChild === child) activeChild = null
       resolve(result)
     }
+    const suiteTimer = setTimeout(() => {
+      timedOut = true
+      output += `\n套件超时（超过 ${(timeoutMs / 1000).toFixed(0)} 秒），正在终止进程组`
+      killTree(child, 'SIGTERM')
+      killTimer = setTimeout(() => {
+        killTree(child, 'SIGKILL')
+      }, 3000)
+    }, timeoutMs)
     child.stdout.on('data', (chunk) => { output += chunk.toString() })
     child.stderr.on('data', (chunk) => { output += chunk.toString() })
     child.on('error', (error) => {
@@ -153,9 +191,9 @@ function runSuite(suite, webUrl, cdpPort) {
     child.on('close', (code, signal) => {
       finish({
         suite,
-        ok: code === 0 && !signal,
+        ok: !timedOut && code === 0 && !signal,
         code,
-        signal,
+        signal: timedOut ? 'TIMEOUT' : signal,
         ms: Date.now() - started,
         output,
       })
@@ -187,9 +225,7 @@ if (!webUrl) {
 }
 
 const cleanup = () => {
-  if (activeChild && !activeChild.killed) {
-    activeChild.kill('SIGTERM')
-  }
+  killTree(activeChild, 'SIGTERM')
   if (vite && !vite.killed) {
     vite.kill('SIGTERM')
   }
@@ -203,23 +239,19 @@ try {
   console.log(`准备运行 ${selected.length} 组冒烟（${webUrl}）`)
   for (const [index, suite] of selected.entries()) {
     const cdpPort = await freePort()
-    const profileDir =
-      suite.script === 'scripts/watch-smoke.mjs'
-        ? join(tmpdir(), `oh-bilibili-smoke-${cdpPort}`)
-        : null
+    const profileDir = join(tmpdir(), `oh-bilibili-smoke-${cdpPort}`)
     let result
     try {
-      result = await runSuite(suite, webUrl, cdpPort)
+      result = await runSuite(suite, webUrl, cdpPort, profileDir)
     } finally {
-      if (profileDir) {
-        await rm(profileDir, { recursive: true, force: true }).catch(() => {})
-      }
+      await rm(profileDir, { recursive: true, force: true }).catch(() => {})
     }
     const secs = (result.ms / 1000).toFixed(1)
     if (result.ok) {
       console.log(`✓ [${index + 1}/${selected.length}] ${suite.name} (${secs}s)`)
     } else {
-      console.log(`✗ [${index + 1}/${selected.length}] ${suite.name} (${secs}s, code=${result.code ?? result.signal})`)
+      const reason = result.signal === 'TIMEOUT' ? 'TIMEOUT' : `code=${result.code ?? result.signal}`
+      console.log(`✗ [${index + 1}/${selected.length}] ${suite.name} (${secs}s, ${reason})`)
       const tail = result.output.trim().split('\n').slice(-25).join('\n')
       if (tail) console.log(tail)
       failures.push(result)

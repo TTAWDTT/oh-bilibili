@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -30,11 +30,29 @@ async function until(predicate, timeout = 3000) {
 assert(existsSync(browserPath), `找不到浏览器 ${browserPath}`)
 const response = await fetch(web)
 assert(response.ok, `Vite 返回 HTTP ${response.status}`)
-const profile = mkdtempSync(join(tmpdir(), 'oh-bilibili-triple-comments-'))
+const profile = process.env.SMOKE_PROFILE_DIR
+  ? (mkdirSync(process.env.SMOKE_PROFILE_DIR, { recursive: true }), process.env.SMOKE_PROFILE_DIR)
+  : mkdtempSync(join(tmpdir(), 'oh-bilibili-triple-comments-'))
 const chrome = spawn(browserPath, [
   '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
   `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore' })
+const exited = new Promise((resolve) => {
+  chrome.once('exit', resolve)
+  chrome.once('error', resolve)
+})
+const abortAndExit = async (code) => {
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    chrome.kill('SIGTERM')
+    await exited
+  }
+  rmSync(profile, { recursive: true, force: true })
+  process.exit(code)
+}
+const onSigint = () => { void abortAndExit(130) }
+const onSigterm = () => { void abortAndExit(143) }
+process.once('SIGINT', onSigint)
+process.once('SIGTERM', onSigterm)
 let socket
 try {
   let debuggerUrl
@@ -418,10 +436,12 @@ export async function mockInvoke(command, args) {
   console.log(`${passed} 项通过，${failed} 项失败`)
   assert.equal(failed, 0)
 } finally {
+  process.off('SIGINT', onSigint)
+  process.off('SIGTERM', onSigterm)
   socket?.close()
   if (chrome.exitCode === null && chrome.signalCode === null) {
     chrome.kill()
-    await once(chrome, 'exit')
+    await exited
   }
-  execFileSync('python3', ['-c', 'import shutil, sys; shutil.rmtree(sys.argv[1])', profile])
+  rmSync(profile, { recursive: true, force: true })
 }

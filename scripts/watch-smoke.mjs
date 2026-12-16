@@ -6,6 +6,7 @@ import { chooseOption } from './select-option.mjs'
 // 它不依赖真机窗口，锁屏时也能跑；视觉与真机验收仍然要在 app 里做。
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { browserPath as CHROME } from './smoke-browser.mjs'
@@ -25,6 +26,19 @@ const followingOnly = process.argv.includes('--following-only')
 const PORT = Number(process.env.SMOKE_CDP_PORT || (DYNAMIC_RETURN ? 9324 : 9224))
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function waitWithTimeout(promise, ms) {
+  let timer = null
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+  try {
+    await Promise.race([promise, timeout])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
 
 function luminance(color) {
   const channels = color.match(/\d+(?:\.\d+)?/g).slice(0, 3).map(Number)
@@ -52,6 +66,7 @@ async function reachable(url) {
 
 /** 极简 CDP 客户端：只需要「开页面、执行表达式」。 */
 async function connect() {
+  const profileDir = process.env.SMOKE_PROFILE_DIR || join(tmpdir(), `oh-bilibili-smoke-${PORT}`)
   const chrome = spawn(
     CHROME,
     [
@@ -68,76 +83,155 @@ async function connect() {
         : []),
       '--no-default-browser-check',
       `--remote-debugging-port=${PORT}`,
-      `--user-data-dir=${join(tmpdir(), `oh-bilibili-smoke-${PORT}`)}`,
+      `--user-data-dir=${profileDir}`,
       'about:blank',
     ],
     { stdio: 'ignore', detached: false },
   )
-  let version = null
-  for (let i = 0; i < 40 && !version; i += 1) {
-    await sleep(250)
-    try {
-      version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()
-    } catch {
-      // 还没起来
+  const exited = new Promise((resolve) => {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      resolve()
+      return
     }
-  }
-  if (!version) {
-    chrome.kill()
-    throw new Error('无头 Chrome 起不来')
+    chrome.once('exit', () => resolve())
+    chrome.once('error', () => resolve())
+  })
+
+  let ws = null
+  let keepActive = null
+  const pending = new Map()
+  let closed = false
+  const rejectPending = (reason) => {
+    for (const entry of pending.values()) {
+      entry.reject(reason)
+    }
+    pending.clear()
   }
 
-  const ws = new WebSocket(version.webSocketDebuggerUrl)
-  let id = 0
-  const pending = new Map()
-  const errors = []
-  await new Promise((res, rej) => {
-    ws.onopen = res
-    ws.onerror = rej
-  })
-  ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data)
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const detail = msg.params.exceptionDetails
-      errors.push(detail.exception?.description ?? detail.text)
+  let onSigint = null
+  let onSigterm = null
+  const close = async () => {
+    if (closed) return
+    closed = true
+    if (onSigint) process.off('SIGINT', onSigint)
+    if (onSigterm) process.off('SIGTERM', onSigterm)
+    if (keepActive !== null) clearInterval(keepActive)
+    rejectPending(new Error('CDP 会话已关闭'))
+    if (ws) {
+      try {
+        ws.close()
+      } catch {
+        // ignore
+      }
     }
-    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-      errors.push(msg.params.args.map((arg) => arg.description ?? arg.value).join(' '))
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      try {
+        chrome.kill('SIGTERM')
+      } catch {
+        // ignore
+      }
+      await waitWithTimeout(exited, 3000)
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        try {
+          chrome.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+        await waitWithTimeout(exited, 2000)
+      }
     }
-    const done = msg.id ? pending.get(msg.id) : null
-    if (done) {
-      pending.delete(msg.id)
-      done(msg)
-    }
+    await rm(profileDir, { recursive: true, force: true }).catch(() => {})
   }
+
+  onSigint = () => { void close().finally(() => process.exit(130)) }
+  onSigterm = () => { void close().finally(() => process.exit(143)) }
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+
+  const errors = []
+  let id = 0
+  let sid = null
+  let nativeScale = 1
   const send = (method, params = {}, sessionId) =>
-    new Promise((res) => {
+    new Promise((resolve, reject) => {
+      if (closed || !ws || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP 连接不可用（${method}）`))
+        return
+      }
       const mid = ++id
-      pending.set(mid, res)
+      pending.set(mid, { resolve, reject })
       ws.send(JSON.stringify({ id: mid, method, params, sessionId }))
     })
 
-  const target = await send('Target.createTarget', { url: 'about:blank' })
-  await send('Target.activateTarget', { targetId: target.result.targetId })
-  const attached = await send('Target.attachToTarget', { targetId: target.result.targetId, flatten: true })
-  const sid = attached.result.sessionId
-  await send('Runtime.enable', {}, sid)
-  // 无头 Chrome 仍可能被 chrome://settings/help 抢走前台，页面一隐藏 WAAPI 就停住。
-  const keepActive = setInterval(() => {
-    void send('Page.setWebLifecycleState', { state: 'active' }, sid).then((result) => {
-      if (result.error) return
-      void send('Target.getTargets').then((targets) => {
-        for (const info of targets.result?.targetInfos ?? []) {
-          if (info.type === 'page' && info.url.startsWith('chrome://settings')) {
-            void send('Target.closeTarget', { targetId: info.targetId })
-          }
-        }
-      })
+  try {
+    let version = null
+    for (let i = 0; i < 40 && !version; i += 1) {
+      await sleep(250)
+      try {
+        version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()
+      } catch {
+        // 还没起来
+      }
+    }
+    if (!version) {
+      throw new Error('无头 Chrome 起不来')
+    }
+
+    ws = new WebSocket(version.webSocketDebuggerUrl)
+    await new Promise((res, rej) => {
+      ws.onopen = res
+      ws.onerror = rej
     })
-  }, 1500)
-  const typography = process.argv.includes('--typography-only')
-  const nativeScale = typography ? (await send('Runtime.evaluate', { expression: 'devicePixelRatio' }, sid)).result.result.value : 1
-  await send('Emulation.setDeviceMetricsOverride', { width: 1320, height: 900, deviceScaleFactor: nativeScale, mobile: false }, sid)
+    ws.onclose = () => {
+      if (!closed) rejectPending(new Error('CDP WebSocket 连接已意外断开'))
+    }
+    ws.onerror = () => {
+      if (!closed) rejectPending(new Error('CDP WebSocket 发生错误'))
+    }
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data)
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const detail = msg.params.exceptionDetails
+        errors.push(detail.exception?.description ?? detail.text)
+      }
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+        errors.push(msg.params.args.map((arg) => arg.description ?? arg.value).join(' '))
+      }
+      const done = msg.id ? pending.get(msg.id) : null
+      if (done) {
+        pending.delete(msg.id)
+        done.resolve(msg)
+      }
+    }
+
+    const target = await send('Target.createTarget', { url: 'about:blank' })
+    await send('Target.activateTarget', { targetId: target.result.targetId })
+    const attached = await send('Target.attachToTarget', { targetId: target.result.targetId, flatten: true })
+    sid = attached.result.sessionId
+    await send('Runtime.enable', {}, sid)
+    // 无头 Chrome 仍可能被 chrome://settings/help 抢走前台，页面一隐藏 WAAPI 就停住。
+    keepActive = setInterval(() => {
+      if (closed || !ws || ws.readyState !== WebSocket.OPEN) return
+      void send('Page.setWebLifecycleState', { state: 'active' }, sid)
+        .then((result) => {
+          if (result.error) return
+          return send('Target.getTargets').then((targets) => {
+            for (const info of targets.result?.targetInfos ?? []) {
+              if (info.type === 'page' && info.url.startsWith('chrome://settings')) {
+                void send('Target.closeTarget', { targetId: info.targetId }).catch(() => {})
+              }
+            }
+          })
+        })
+        .catch(() => {})
+    }, 1500)
+    const typography = process.argv.includes('--typography-only')
+    nativeScale = typography ? (await send('Runtime.evaluate', { expression: 'devicePixelRatio' }, sid)).result.result.value : 1
+    await send('Emulation.setDeviceMetricsOverride', { width: 1320, height: 900, deviceScaleFactor: nativeScale, mobile: false }, sid)
+  } catch (err) {
+    await close()
+    throw err
+  }
 
   const viewport = async (width, height) => {
     await send(
@@ -221,11 +315,7 @@ async function connect() {
     keyEvent: (params) => send('Input.dispatchKeyEvent', params, sid),
     clickText,
     clickExactText,
-    close: () => {
-      clearInterval(keepActive)
-      ws.close()
-      chrome.kill()
-    },
+    close,
   }
 }
 
@@ -7008,7 +7098,7 @@ async function main() {
 
     await checkListErrors(page)
   } finally {
-    page.close()
+    await page.close()
     if (checks.some((c) => !c.ok)) process.exitCode = 1
   }
 }

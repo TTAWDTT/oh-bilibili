@@ -57,8 +57,7 @@ export function doubleClickIntervalMs(): Promise<number> {
 }
 
 export function health(): Promise<Health> {
-  if (isTauri) return invoke<Health>('health')
-  return Promise.resolve({ ok: true, version: '0.1.0', engine: 'browser-mock', platform: 'web' })
+  return call<Health>('health', {})
 }
 
 export async function searchPage(
