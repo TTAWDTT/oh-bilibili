@@ -1,12 +1,19 @@
 import { create } from 'zustand'
 import type { PageRef, PlayerSnapshot, QueueView, RepeatMode, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
-import { syncPlayhead } from '../../shared/lib/playhead'
+import { readPlayhead, syncPlayhead } from '../../shared/lib/playhead'
 import { setLevel } from '../../shared/lib/level'
 import { toastDone, toastFailure } from '../../app/notice'
 
-/** 只认最后一次发起的命令，迟到的响应不能覆盖用户更晚的操作。 */
+/** 只认最后一次发起的播放/定位命令，迟到的响应不能覆盖用户更晚的操作。 */
 let ticket = 0
+type ConfigLane = 'speed' | 'effects' | 'repeat' | 'shuffle'
+const configTickets: Record<ConfigLane, number> = {
+  speed: 0,
+  effects: 0,
+  repeat: 0,
+  shuffle: 0,
+}
 let initPromise: Promise<void> | null = null
 /** 队列写操作串行化，防止并发追加/移除/清空相互覆盖或算错新增条数。 */
 let queueChain: Promise<void> = Promise.resolve()
@@ -147,6 +154,37 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     return false
   }
 
+  /** 倍速、音效、循环、随机只改自身配置字段，不打断进行中的播放/定位请求。 */
+  const runConfig = async <K extends keyof PlayerSnapshot>(
+    lane: ConfigLane,
+    op: string,
+    keys: readonly K[],
+    task: () => Promise<PlayerSnapshot>,
+  ): Promise<boolean> => {
+    const currentTicket = ++configTickets[lane]
+    try {
+      const next = await task()
+      if (currentTicket !== configTickets[lane]) return false
+      const current = get().snapshot
+      if (!current) {
+        apply(next)
+        return true
+      }
+      const patched: PlayerSnapshot = { ...current }
+      for (const key of keys) {
+        patched[key] = next[key]
+      }
+      set({ snapshot: patched })
+      if (lane === 'speed') {
+        syncPlayhead(readPlayhead(), patched.phase === 'playing', patched.duration_ms, patched.speed)
+      }
+      return true
+    } catch (cause) {
+      if (currentTicket === configTickets[lane]) toastFailure(op, cause)
+    }
+    return false
+  }
+
   const refreshQueue = async (): Promise<void> => {
     try {
       set({ queue: await ipc.queueState() })
@@ -166,12 +204,21 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       initPromise = (async () => {
         try {
           const [snapshot, queue] = await Promise.all([ipc.playerState(), ipc.queueState()])
-          apply(snapshot)
+          if (ticket === 0) apply(snapshot)
           set({ queue })
           try {
             const legacySpeed = localStorage.getItem(SPEED_KEY)
             if (legacySpeed !== null && Number.isFinite(Number(legacySpeed))) {
-              apply(await ipc.playerSetSpeed(Number(legacySpeed), true))
+              const migrated = await ipc.playerSetSpeed(Number(legacySpeed), true)
+              if (configTickets.speed === 0) {
+                const current = get().snapshot
+                if (current) {
+                  set({ snapshot: { ...current, speed: migrated.speed } })
+                  syncPlayhead(readPlayhead(), current.phase === 'playing', current.duration_ms, migrated.speed)
+                } else {
+                  apply(migrated)
+                }
+              }
               localStorage.removeItem(SPEED_KEY)
             }
           } catch {
@@ -179,7 +226,15 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           }
           const savedVolume = loadVolume()
           if (savedVolume !== null && Math.abs((snapshot.volume ?? 0.7) - savedVolume) > 0.001) {
-            void ipc.playerVolume(savedVolume).then(apply).catch(() => {})
+            void ipc
+              .playerVolume(savedVolume)
+              .then((next) => {
+                const current = get().snapshot
+                if (current && requestedVolume === null) {
+                  set({ snapshot: { ...current, volume: next.volume } })
+                }
+              })
+              .catch(() => {})
           }
         } catch (cause) {
           initPromise = null
@@ -220,13 +275,13 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     seek: (positionMs) => run('调整进度', () => ipc.playerSeek(positionMs)),
     replay: () => run('重新播放', ipc.playerReplay),
     setSpeed: async (speed) => {
-      await run('调整倍速', () => ipc.playerSetSpeed(speed))
+      await runConfig('speed', '调整倍速', ['speed'], () => ipc.playerSetSpeed(speed))
     },
     holdSpeed: async (held) => {
-      await run('临时倍速', () => ipc.playerHoldSpeed(held))
+      await runConfig('speed', '临时倍速', ['speed'], () => ipc.playerHoldSpeed(held))
     },
     setAudioEffect: async (effect, enabled) => {
-      await run('调整音效', () => ipc.playerAudioEffect(effect, enabled))
+      await runConfig('effects', '调整音效', ['normalize', 'voice'], () => ipc.playerAudioEffect(effect, enabled))
     },
     setVolume: async (volume, persist = true) => {
       const value = Math.min(1, Math.max(0, volume))
@@ -245,10 +300,10 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       const order: readonly RepeatMode[] = ['off', 'all', 'one']
       const current = get().snapshot?.repeat ?? 'off'
       const next = order[(order.indexOf(current) + 1) % order.length] ?? 'off'
-      await run('循环模式', () => ipc.playerRepeat(next))
+      await runConfig('repeat', '循环模式', ['repeat'], () => ipc.playerRepeat(next))
     },
     setShuffle: (on) => {
-      void run('随机播放', () => ipc.playerShuffle(on))
+      void runConfig('shuffle', '随机播放', ['shuffle'], () => ipc.playerShuffle(on))
     },
     appendToQueue: async (tracks) => {
       if (tracks.length === 0) return

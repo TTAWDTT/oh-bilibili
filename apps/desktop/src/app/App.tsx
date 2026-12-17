@@ -406,7 +406,7 @@ export default function App() {
         {musicView && listening ? <DanmakuStrip /> : null}
       </div>
 
-      <BackToTop targetId="scroll-main" />
+      {view.kind === 'watch' && (cinema || osFullscreen) ? null : <BackToTop targetId="scroll-main" />}
       <PlayerBar />
       {/* 影院与系统全屏是沉浸态：底部主导航收起，退出后回到原标签。 */}
       {view.kind === 'watch' && (cinema || osFullscreen) ? null : <MobileTabBar />}

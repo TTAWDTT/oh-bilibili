@@ -41,7 +41,8 @@ import { rememberPageCount } from '../tracks/pageSpineLabel'
 import { rememberSeason } from '../tracks/seasonMark'
 import { WatchStats, WatchInfo } from './WatchInfo'
 import { WatchPoster } from './WatchPoster'
-import { WatchPlayer, type NextUp } from './WatchPlayer'
+import { WatchPlayer } from './WatchPlayer'
+import { resolveWatchNextUp } from './watchNextUp'
 import { setBookmarkHandler, setWatchFavHandler, setWatchPartSwitching, setWatchSeekHandler } from './watchActions'
 import { FavPicker } from '../library/FavPicker'
 import { withLocalEchoes } from '../player/danmakuMerge'
@@ -586,82 +587,43 @@ export function WatchView({
     return () => { watchingPart.current = null }
   }, [part])
   const chapters = metaChapters.map((chapter) => ({ at: chapter.at_ms, title: chapter.title }))
-  const pageIndex = data?.pages.findIndex((entry) => entry.no === currentPageNo) ?? -1
   const hasDirectory = data !== null
   const hasPageDirectory = data !== null && (data.pages.length > 1 || data.season !== null)
   const directoryLabel = data?.season && data.pages.length > 1 ? '本视频分 P' : '分集'
-  const nextPage = pageIndex >= 0 ? data?.pages[pageIndex + 1] ?? null : null
   const session = currentWatchSession(track.key)
   const sessionNext = session ? peekWatchSessionNext(track.key) : null
-  // 连续观看按启动时的片单前进，合集里的其他稿件不属于这份片单。
   const seasonEpisodes = data?.season?.episodes ?? []
-  const seasonIndex = seasonEpisodes.findIndex((ep) => ep.key === track.key)
-  const nextSeasonEp = !session && seasonIndex >= 0 ? seasonEpisodes[seasonIndex + 1] ?? null : null
-  const nextUp: NextUp | null = nextPage
-    ? {
-        title: nextPage.title || `第 ${nextPage.no} P`,
-        owner: track.artist,
-        cover: track.cover,
-        views: null,
-        durationMs: nextPage.duration_ms,
-        page: nextPage.no,
-      }
-    : nextSeasonEp
-      ? {
-          title: nextSeasonEp.title,
-          owner: data?.owner ?? track.artist,
-          cover: nextSeasonEp.cover,
-          views: nextSeasonEp.views ?? null,
-          durationMs: nextSeasonEp.duration_ms || null,
-          page: null,
-        }
-      : session
-        ? sessionNext
-          ? {
-              title: sessionNext.title,
-              owner: sessionNext.artist,
-              cover: sessionNext.cover,
-              views: sessionNext.views ?? null,
-              durationMs: sessionNext.duration_ms,
-              page: null,
-            }
-          : null
-      : related[0]
-      ? {
-          title: related[0].title,
-          owner: related[0].artist,
-          cover: related[0].cover,
-          views: related[0].views ?? null,
-          durationMs: related[0].duration_ms,
-          page: null,
-        }
-      : null
+  const nextAction = resolveWatchNextUp({
+    pages: data?.pages ?? [],
+    currentPageNo,
+    track,
+    owner: data?.owner,
+    seasonEpisodes,
+    hasSession: session !== null,
+    sessionNext,
+    related,
+  })
+  const nextUp = nextAction?.nextUp ?? null
   const playNext = (): void => {
-    if (nextPage) {
-      changePage(nextPage.no)
-      return
+    if (!nextAction) return
+    switch (nextAction.kind) {
+      case 'page':
+        changePage(nextAction.pageNo)
+        return
+      case 'season':
+      case 'related':
+        replace({ kind: 'watch', track: nextAction.track })
+        return
+      case 'session': {
+        const next = advanceWatchSession(track.key)
+        if (next) replace({ kind: 'watch', track: next })
+        return
+      }
+      default: {
+        const _exhaustive: never = nextAction
+        return _exhaustive
+      }
     }
-    if (nextSeasonEp) {
-      replace({
-        kind: 'watch',
-        track: {
-          key: nextSeasonEp.key,
-          title: nextSeasonEp.title,
-          artist: '',
-          duration_ms: nextSeasonEp.duration_ms || null,
-          cover: nextSeasonEp.cover,
-          views: nextSeasonEp.views,
-        },
-      })
-      return
-    }
-    if (session) {
-      const next = advanceWatchSession(track.key)
-      if (next) replace({ kind: 'watch', track: next })
-      return
-    }
-    const nextRelated = related[0]
-    if (nextRelated) replace({ kind: 'watch', track: nextRelated })
   }
 
   useEffect(() => {
@@ -833,7 +795,8 @@ export function WatchView({
     saveRecentPosition(current.current_page, at)
     const following = followingWatchTracks(track.key, seasonEpisodes, current.owner)
     try {
-      await ipc.setMode('listen', at, track.key, { following, autoplay: useAutoplay.getState().enabled })
+      const next = await ipc.setMode('listen', at, track.key, { following, autoplay: useAutoplay.getState().enabled })
+      usePlayerStore.getState().applySnapshot(next)
       void usePlayerStore.getState().refreshQueue()
       if (watchSessionId.current === id && useAppStore.getState().view === view) returnAfterListening()
     } catch (cause) {

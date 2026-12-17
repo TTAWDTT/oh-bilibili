@@ -285,11 +285,11 @@ export function TitleBar() {
       return
     }
     const previousView = useAppStore.getState().view
-    const page = link.page ?? 1
-    const atMs = link.atMs ?? 0
     if (previousView.kind === 'watch' && previousView.track.key === link.bvid) {
       setOpening('')
-      seekCurrentWatch(atMs, page)
+      if (link.page !== undefined || link.atMs !== undefined) {
+        seekCurrentWatch(link.atMs ?? 0, link.page)
+      }
       setText(currentQuery)
       return
     }
@@ -298,7 +298,12 @@ export function TitleBar() {
       .then((track) => {
         if (openSeq.current !== seq) return
         if (inputRef.current?.value.trim() !== word || useAppStore.getState().view !== previousView) return
-        navigate({ kind: 'watch', track, page, atMs })
+        navigate({
+          kind: 'watch',
+          track,
+          ...(link.page !== undefined ? { page: link.page } : {}),
+          ...(link.atMs !== undefined ? { atMs: link.atMs } : {}),
+        })
         setText(currentQuery)
       })
       .catch((cause) => {

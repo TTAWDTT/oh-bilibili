@@ -15,7 +15,7 @@
     "ui:audit": "node scripts/ui-audit.mjs",
     "fetch:yt-dlp:windows": "node scripts/fetch-yt-dlp-windows.mjs",
     "verify": "cargo check --locked -p bilimusic && cargo test --workspace --locked --quiet && npm run typecheck && npm run ui:audit && node scripts/ipc-audit.mjs && npm run test:unit",
-    "test:unit": "npm run test:ui-audit && npm run test:ipc-audit && npm run test:sources && npm run test:watch-session && node scripts/playhead-test.mjs && npm run test:bookmarks && npm run test:recent-positions && npm run test:subtitle-tools && npm run test:shortcuts && npm run test:local-search && npm run test:following-inbox && npm run test:comment-time && npm run test:fav-pages && npm run test:danmaku-merge && npm run test:note-reader && npm run test:season-mark && npm run test:page-spine && npm run test:danmaku-filter && npm run test:watch-helpers",
+    "test:unit": "npm run test:ui-audit && npm run test:ipc-audit && npm run test:sources && npm run test:watch-session && node scripts/playhead-test.mjs && npm run test:watch-sync && npm run test:bookmarks && npm run test:recent-positions && npm run test:subtitle-tools && npm run test:shortcuts && npm run test:local-search && npm run test:following-inbox && npm run test:comment-time && npm run test:fav-pages && npm run test:danmaku-merge && npm run test:note-reader && npm run test:season-mark && npm run test:page-spine && npm run test:danmaku-filter && npm run test:watch-helpers",
     "smoke:all": "node scripts/run-all-smokes.mjs",
     "test:ui-audit": "node scripts/ui-audit-test.mjs",
     "test:ipc-audit": "node scripts/ipc-audit-test.mjs",
@@ -34,6 +34,7 @@
     "test:page-spine": "node scripts/page-spine-test.mjs",
     "test:danmaku-filter": "node scripts/danmaku-filter-test.mjs",
     "test:following-inbox": "node scripts/following-inbox-test.mjs",
-    "test:watch-helpers": "node scripts/watch-helpers-test.mjs"
+    "test:watch-helpers": "node scripts/watch-helpers-test.mjs",
+    "test:watch-sync": "node --test scripts/watch-sync-test.mjs"
   }
 }

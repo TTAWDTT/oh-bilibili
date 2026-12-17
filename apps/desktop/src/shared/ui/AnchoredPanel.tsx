@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { isTopOverlay } from './dialogStack'
+import { shouldDismissOnScroll } from './popoverDismiss'
 
 export type Anchor = { left: number; top: number; anchorTop: number; trigger?: HTMLElement }
 
@@ -52,7 +53,7 @@ export function AnchoredPanel({
       close()
     }
     const onScroll = (event: Event): void => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
+      if (!shouldDismissOnScroll(event.target, panelRef.current, anchor.trigger)) return
       close()
     }
     const onOutside = (event: PointerEvent): void => {
@@ -61,12 +62,12 @@ export function AnchoredPanel({
       closedByPointerOutside = true
       close()
     }
-    if (anchor.trigger) document.addEventListener('pointerdown', onOutside)
+    if (anchor.trigger) document.addEventListener('pointerdown', onOutside, true)
     document.addEventListener('keydown', onKey)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', close)
     return () => {
-      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('pointerdown', onOutside, true)
       document.removeEventListener('keydown', onKey)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', close)

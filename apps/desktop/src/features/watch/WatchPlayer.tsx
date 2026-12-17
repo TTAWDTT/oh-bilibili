@@ -41,27 +41,20 @@ import { useWatchGestures } from './useWatchGestures'
 import './watch-player.css'
 import { isMacOS } from '../../shared/lib/runtime'
 import { describePlaybackError, isExpiredMedia, type PlaybackError, type ShakaGlobal, type ShakaPlayer } from './shaka'
-
-/**
- * 音画偏差的三段处理。
- *
- * 硬 seek 会让 MSE 丢掉已缓冲的分片、立刻重新拉流，观感就是「一顿」。
- * 所以只有偏差大到看得出来（>1.2 秒）才 seek；几百毫秒的偏差靠轻微改变
- * 画面播放速度慢慢追，观众察觉不到，缓冲区也不会被打断。
- */
-const DRIFT_SEEK_MS = 1200
-const DRIFT_NUDGE_MS = 80
-const DRIFT_ALIGNED_MS = 40
-/**
- * 画面落后声音多少才值得 seek。
- *
- * 画面跑快时**不能** seek：那会把已经缓冲好的分片全丢掉，再重新拉一遍，
- * 观感就是一顿。让它原地等一下声音就行。只有画面落后太多（跳转、解码卡顿）
- * 才值得往前追。
- */
-const DRIFT_LAG_SEEK_MS = 1500
-/** 追偏差时最多把画面速度改这么多，再多就看得出来变速了。 */
-const NUDGE_RATIO = 0.06
+import {
+  DRIFT_LAG_SEEK_MS,
+  HAVE_CURRENT_DATA,
+  decideVideoSync,
+  isFirstFrameReady,
+} from './watchSync'
+import {
+  findLowerQualityHeight,
+  findLowerQualityOption,
+  matchQualityForVariant,
+  selectVariantForQuality,
+} from './watchQuality'
+import type { NextUp } from './watchNextUp'
+export type { NextUp } from './watchNextUp'
 
 type PlayerMenu = 'danmaku' | 'subtitles' | 'pages' | 'quality' | 'speed' | 'sleep' | 'settings'
 
@@ -211,16 +204,6 @@ type WatchProbe = {
 }
 
 /** 播完后那张「即将播放」卡要用的字段。 */
-export type NextUp = {
-  title: string
-  owner: string
-  cover: string | null
-  views: number | null
-  durationMs: number | null
-  /** 多 P 时是下一 P 的序号；相关推荐为 null。 */
-  page: number | null
-}
-
 export function WatchPlayer({
   highlightRef,
   track,
@@ -330,7 +313,13 @@ export function WatchPlayer({
   const osFullscreen = useAppStore((state) => state.osFullscreen)
   const setOsFullscreen = useAppStore((state) => state.setOsFullscreen)
   const toggleWebFullscreenStore = useAppStore((state) => state.toggleWebFullscreen)
-  const dismissedMenuTarget = useRef<EventTarget | null>(null)
+  const dismissedMenuEvent = useRef<PointerEvent | null>(null)
+  const suppressVideoPointer = (event: PointerEvent): void => {
+    dismissedMenuEvent.current = event
+    window.setTimeout(() => {
+      if (dismissedMenuEvent.current === event) dismissedMenuEvent.current = null
+    }, 0)
+  }
   const [playing, setPlaying] = useState(false)
   const audioLoading = usePlayerStore((state) => state.snapshot?.track?.key === track.key && state.snapshot.phase === 'loading')
   /** 播到结尾就掀开三连面板。 */
@@ -417,10 +406,7 @@ export function WatchPlayer({
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Element && !event.target.closest('[data-watch-menu]')) {
         if (event.isPrimary && event.button === 0 && event.target === videoRef.current) {
-          dismissedMenuTarget.current = event.target
-          queueMicrotask(() => {
-            if (dismissedMenuTarget.current === event.target) dismissedMenuTarget.current = null
-          })
+          suppressVideoPointer(event)
         }
         setMenu(null)
       }
@@ -687,31 +673,29 @@ export function WatchPlayer({
         audioLive.current = true
         if (Math.abs(v.currentTime * 1000 - reported) > DRIFT_LAG_SEEK_MS) v.currentTime = reported / 1000
       }
-      const head = readPlayhead()
-      const drift = v.currentTime * 1000 - head
-      // 重播时画面还停在片尾、声音已从头走：这个差距等不回来，直接拉回声音位置。
-      if (drift > 5000) {
-        nudging = false
-        v.currentTime = head / 1000
+      const decision = decideVideoSync({
+        videoTimeSec: v.currentTime,
+        videoDurationSec: v.duration,
+        videoPaused: v.paused,
+        videoEnded: v.ended,
+        videoPlaybackRate: v.playbackRate,
+        playheadMs: readPlayhead(),
+        speed,
+        nudging,
+      })
+      nudging = decision.nudging
+      if (decision.kind === 'seek-and-play') {
+        v.currentTime = decision.targetSec
+        v.playbackRate = decision.playbackRate
         void v.play().catch(() => {})
         return
       }
-      // 画面比声音快：停下来等声音。seek 回去会把缓冲区丢掉，等于用一次卡顿换对齐。
-      if (drift > DRIFT_SEEK_MS) {
+      if (decision.kind === 'pause') {
         if (!v.paused) v.pause()
         return
       }
-      if (v.paused) void v.play().catch(() => {})
-      // 画面落后太多才 seek 追上；小落后靠加速慢慢追。
-      if (drift < -DRIFT_LAG_SEEK_MS) {
-        nudging = false
-        v.currentTime = head / 1000
-        v.playbackRate = speed
-        return
-      }
-      nudging = Math.abs(drift) > (nudging ? DRIFT_ALIGNED_MS : DRIFT_NUDGE_MS)
-      const wanted = nudging ? speed * (1 - Math.sign(drift) * NUDGE_RATIO) : speed
-      if (Math.abs(v.playbackRate - wanted) > 0.001) v.playbackRate = wanted
+      if (decision.shouldPlay) void v.play().catch(() => {})
+      if (decision.playbackRate !== null) v.playbackRate = decision.playbackRate
     }, 250)
     return () => window.clearInterval(timer)
   }, [ready, track.key, speed, data.manifest_url])
@@ -762,19 +746,37 @@ export function WatchPlayer({
     const startTime = (wantHeight.current ? localPlayhead() : data.resume_ms) / 1000
     const waiting = { target: startTime, explicit: false, loaded: false }
     waitingForFrame.current = waiting
-    const showFrame = (): void => {
-      if (waitingForFrame.current !== waiting || !waiting.loaded || video.seeking ||
-        video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
-      const target = Number.isFinite(video.duration) ? Math.min(waiting.target, video.duration) : waiting.target
-      const offset = video.currentTime - target
-      if (offset < -0.05 || (waiting.explicit && offset > 0.05)) return
-      waitingForFrame.current = null
+    const removeFrameListeners = (): void => {
       video.removeEventListener('loadeddata', showFrame)
+      video.removeEventListener('canplay', showFrame)
+      video.removeEventListener('playing', showFrame)
+      video.removeEventListener('timeupdate', showFrame)
       video.removeEventListener('seeked', showFrame)
+    }
+    const showFrame = (): void => {
+      if (waitingForFrame.current !== waiting) return
+      if (
+        !isFirstFrameReady({
+          loaded: waiting.loaded,
+          seeking: video.seeking,
+          readyState: video.readyState,
+          currentTime: video.currentTime,
+          duration: video.duration,
+          target: waiting.target,
+          explicit: waiting.explicit,
+        })
+      ) {
+        return
+      }
+      waitingForFrame.current = null
+      removeFrameListeners()
       if (previousFrame.current) previousFrame.current.hidden = true
       setFirstFrameMs(Math.round(performance.now() - startedAt))
     }
     video.addEventListener('loadeddata', showFrame)
+    video.addEventListener('canplay', showFrame)
+    video.addEventListener('playing', showFrame)
+    video.addEventListener('timeupdate', showFrame)
     video.addEventListener('seeked', showFrame)
     const failed = (detail: PlaybackError | null, canLower: boolean): void => {
       if (cancelled || handledFailure) return
@@ -782,17 +784,20 @@ export function WatchPlayer({
       const expired = isExpiredMedia(detail)
       if (expired && refreshExpiredMedia()) return
       if (canLower || expired) {
-        const heights = [...new Set(data.qualities.map((q) => q.height))].sort((a, b) => b - a)
-        const active = playerRef.current?.getVariantTracks().find((track) => track.active)
-        const height = active?.height || currentHeight.current || wantHeight.current || heights[0] || 0
-        const lower = heights.find((candidate) => candidate < height)
-        if (lower !== undefined) {
+        const active = playerRef.current?.getVariantTracks().find((variant) => variant.active)
+        const fallbackHeight = data.qualities.reduce((max, option) => Math.max(max, option.height), 0)
+        const height = active?.height || currentHeight.current || wantHeight.current || fallbackHeight
+        const lower = findLowerQualityHeight(data.qualities, height)
+        if (lower !== null) {
           currentHeight.current = 0
           wantHeight.current = lower
           setRetry((n) => n + 1)
           return
         }
       }
+      waitingForFrame.current = null
+      removeFrameListeners()
+      if (previousFrame.current) previousFrame.current.hidden = true
       setError(describePlaybackError(detail))
     }
     void (async () => {
@@ -810,9 +815,7 @@ export function WatchPlayer({
           const active = player.getVariantTracks().find((variant) => variant.active)
           if (!active) return
           currentHeight.current = active.height
-          const bandwidth = active.bandwidth ?? 0
-          const match = data.qualities.filter((q) => q.height === active.height)
-            .sort((a, b) => Math.abs(a.bandwidth - bandwidth) - Math.abs(b.bandwidth - bandwidth))[0]
+          const match = matchQualityForVariant(data.qualities, active)
           setActiveId(match?.id ?? null)
         }
         player.addEventListener('adaptation', syncActiveVariant)
@@ -848,21 +851,12 @@ export function WatchPlayer({
         const preferred =
           wantHeight.current || (loadQualityAuto() ? 0 : preferredQuality?.height || loadQualityHeight())
         if (preferred > 0) {
-          const variants = player.getVariantTracks().filter((t) => (t.height ?? 0) > 0)
-          const exact = variants
-            .filter((t) => t.height === preferred)
-            .sort((a, b) => {
-              if (!preferredQuality) return (b.bandwidth ?? 0) - (a.bandwidth ?? 0)
-              return (
-                Math.abs((a.bandwidth ?? 0) - preferredQuality.bandwidth) -
-                Math.abs((b.bandwidth ?? 0) - preferredQuality.bandwidth)
-              )
-            })[0]
-          // 这条视频没有那一档（上次选了 1080P、这条最高 720P）就退到不超过它的最高档。
-          const lower = variants
-            .filter((t) => (t.height ?? 0) < preferred)
-            .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]
-          const match = exact ?? lower
+          const match = selectVariantForQuality(
+            player.getVariantTracks(),
+            preferred,
+            preferredQuality?.bandwidth ?? null,
+            true,
+          )
           if (match) {
             player.configure?.({ abr: { enabled: false } })
             player.selectVariantTrack(match, true)
@@ -880,13 +874,12 @@ export function WatchPlayer({
       cancelled = true
       waitingForFrame.current = null
       video.removeEventListener('playing', onPlaying)
-      video.removeEventListener('loadeddata', showFrame)
-      video.removeEventListener('seeked', showFrame)
+      removeFrameListeners()
       const player = playerRef.current
       playerRef.current = null
       if (player) {
         const frame = previousFrame.current
-        if (frame && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+        if (frame && video.readyState >= HAVE_CURRENT_DATA && video.videoWidth > 0) {
           frame.width = Math.min(video.videoWidth, 1280)
           frame.height = Math.round(frame.width * video.videoHeight / video.videoWidth)
           const context = frame.getContext('2d')
@@ -913,16 +906,12 @@ export function WatchPlayer({
   const pickQuality = (q: QualityOption): void => {
     const player = playerRef.current
     if (!player) return
-    const same = player.getVariantTracks().filter((t) => t.height === q.height)
-    if (same.length === 0) return
-    const best =
-      q.bandwidth > 0
-        ? same.sort(
-            (a, b) =>
-              Math.abs((a.bandwidth ?? 0) - q.bandwidth) -
-              Math.abs((b.bandwidth ?? 0) - q.bandwidth),
-          )[0]
-        : same.sort((a, b) => (b.bandwidth ?? 0) - (a.bandwidth ?? 0))[0]
+    const best = selectVariantForQuality(
+      player.getVariantTracks(),
+      q.height,
+      q.bandwidth > 0 ? q.bandwidth : null,
+      false,
+    )
     if (!best) return
     player.configure?.({ abr: { enabled: false } })
     player.selectVariantTrack(best, true)
@@ -1050,10 +1039,10 @@ export function WatchPlayer({
     togglePlay,
     toggleWebFullscreen,
     skipBy,
-    () => {
-      const dismissed = dismissedMenuTarget.current
-      dismissedMenuTarget.current = null
-      return dismissed !== null && dismissed === videoRef.current
+    (event) => {
+      if (dismissedMenuEvent.current !== event) return false
+      dismissedMenuEvent.current = null
+      return true
     },
   )
   useWatchMouseShortcuts((action) => {
@@ -1142,10 +1131,7 @@ export function WatchPlayer({
       const target = event.target
       if (target instanceof Element && target.closest('[data-shot-menu]')) return
       if (event.isPrimary && event.button === 0 && target === videoRef.current) {
-        dismissedMenuTarget.current = target
-        queueMicrotask(() => {
-          if (dismissedMenuTarget.current === target) dismissedMenuTarget.current = null
-        })
+        suppressVideoPointer(event)
       }
       closeShotMenu(false)
     }
@@ -1154,11 +1140,11 @@ export function WatchPlayer({
       if (shotMenuRef.current && !isTopOverlay(shotMenuRef.current)) return
       event.preventDefault()
       event.stopPropagation()
-      dismissedMenuTarget.current = null
+      dismissedMenuEvent.current = null
       closeShotMenu(true)
     }
     const onBlur = (): void => {
-      dismissedMenuTarget.current = null
+      dismissedMenuEvent.current = null
       closeShotMenu(false)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -1183,8 +1169,12 @@ export function WatchPlayer({
     onRecover(backup, Math.round(at), startPaused)
   }
   const activeHeight = statsOn ? playerRef.current?.getVariantTracks().find((variant) => variant.active)?.height : undefined
-  const lowerQuality = statsOn ? [...data.qualities].sort((a, b) => b.height - a.height)
-    .find((q) => q.height < (activeHeight || currentHeight.current || data.qualities[0]?.height || 0)) : undefined
+  const lowerQuality = statsOn
+    ? findLowerQualityOption(
+        data.qualities,
+        activeHeight || currentHeight.current || data.qualities[0]?.height || 0,
+      ) ?? undefined
+    : undefined
   const lower = (): void => {
     if (!lowerQuality) return
     if (ready && !error && playerRef.current?.getVariantTracks().some((variant) => variant.height === lowerQuality.height)) {

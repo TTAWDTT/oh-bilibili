@@ -47,7 +47,11 @@ export function Slider({
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (disabled || event.button !== 0) return
     event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // 合成指针事件或窗口失焦时捕获可能失败，仍允许本次拖动继续工作。
+    }
     dragging.current = true
     onChange(ratioAt(event.clientX))
   }

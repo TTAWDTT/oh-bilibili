@@ -53,11 +53,22 @@ function ZoomablePhoto({ src }: { src: string }) {
       onPointerDown={event => {
         if (!zoom || event.button !== 0) return
         drag.current = { x: event.clientX - offset.x, y: event.clientY - offset.y }
-        event.currentTarget.setPointerCapture(event.pointerId)
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // 合成事件不支持指针捕获时，靠 pointerup / pointercancel 结束拖动。
+        }
       }}
       onPointerMove={event => {
         if (drag.current) move(event.clientX - drag.current.x, event.clientY - drag.current.y, scales[zoom]!)
       }}
+      onPointerUp={event => {
+        drag.current = null
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      }}
+      onPointerCancel={() => { drag.current = null }}
       onLostPointerCapture={() => { drag.current = null }}
       onDoubleClick={() => changeZoom(zoom ? 0 : 2)}>
       {failed ? <span>图片加载失败</span> : <img ref={img} src={src} alt="原图" draggable={false}
