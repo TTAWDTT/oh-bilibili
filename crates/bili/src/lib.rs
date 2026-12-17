@@ -57,13 +57,56 @@ pub fn is_valid_video_id(id: &str) -> bool {
     }
 }
 
-/// 从字幕列表里筛掉无效地址，并按指定语言 -> 中文优先 -> 首条可用轨挑出 https 地址。
-fn pick_subtitle_url(list: &[serde_json::Value], lan: Option<&str>) -> Option<String> {
+/// RFC 3986 标准查询参数百分号编码（不删 `!'()*`，用于非 WBI 签名的游标与令牌）。
+pub(crate) fn percent_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 3);
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn is_allowed_subtitle_url(url: &str, allowed_test_origin: Option<&str>) -> bool {
+    if allowed_test_origin.is_some_and(|origin| url.starts_with(origin)) {
+        return true;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    parsed.domain().is_some_and(|host| {
+        host == "hdslb.com"
+            || host.ends_with(".hdslb.com")
+            || host == "biliimg.com"
+            || host.ends_with(".biliimg.com")
+            || host == "bilibili.com"
+            || host.ends_with(".bilibili.com")
+    })
+}
+
+/// 从字幕列表里筛掉无效与非 B 站域地址，并按指定语言 -> 中文优先 -> 首条可用轨挑出 https 地址。
+fn pick_subtitle_url(
+    list: &[serde_json::Value],
+    lan: Option<&str>,
+    allowed_test_origin: Option<&str>,
+) -> Option<String> {
     let usable: Vec<(&serde_json::Value, String)> = list
         .iter()
         .filter_map(|s| {
-            let url = s["subtitle_url"].as_str().and_then(clean_https_url)?;
-            Some((s, url))
+            let raw = s["subtitle_url"].as_str()?;
+            let url = if allowed_test_origin.is_some_and(|origin| raw.trim().starts_with(origin)) {
+                raw.trim().to_owned()
+            } else {
+                clean_https_url(raw)?
+            };
+            is_allowed_subtitle_url(&url, allowed_test_origin).then_some((s, url))
         })
         .collect();
     let picked = match lan {
@@ -769,7 +812,7 @@ impl Source {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let Some(absolute) = pick_subtitle_url(&list, lan) else {
+        let Some(absolute) = pick_subtitle_url(&list, lan, self.client.test_origin()) else {
             return Ok(Vec::new());
         };
         // 正文在 CDN 上，是静态 JSON，不跟 B 站接口挤同一条串行闸门。
@@ -914,11 +957,7 @@ impl Source {
         let Some(list) = value["data"]["subtitle"]["subtitles"].as_array() else {
             return Ok(Vec::new());
         };
-        let Some(absolute) = list
-            .iter()
-            .filter_map(|s| s["subtitle_url"].as_str())
-            .find_map(clean_https_url)
-        else {
+        let Some(absolute) = pick_subtitle_url(list, None, self.client.test_origin()) else {
             return Ok(Vec::new());
         };
         // 字幕正文在 CDN 上（aisubtitle.hdslb.com），是静态 JSON，
@@ -1003,18 +1042,17 @@ impl Source {
             .map_err(|_| BiliError::Parse("评论编号无效".into()))?;
         let detail = self.detail(key).await?;
         let offset = cursor.unwrap_or("");
-        let pagination = crate::wbi::encode_uri_component(
-            &serde_json::json!({ "offset": offset }).to_string(),
-        );
+        let pagination =
+            crate::percent_encode(&serde_json::json!({ "offset": offset }).to_string());
         let value = self
             .client
             .get_json(
-                &format!(
-                    "{}/x/v2/reply/detail?type=1&oid={}&root={}&pagination_str={}&plat=1",
+                &self.client.endpoint(
                     client::API,
-                    detail.aid,
-                    root_id,
-                    pagination
+                    &format!(
+                        "/x/v2/reply/detail?type=1&oid={}&root={}&pagination_str={}&plat=1",
+                        detail.aid, root_id, pagination
+                    ),
                 ),
                 std::time::Duration::from_millis(400),
             )
@@ -1042,19 +1080,17 @@ impl Source {
             .map_err(|_| BiliError::Parse("对话编号无效".into()))?;
         let detail = self.detail(key).await?;
         let offset = cursor.unwrap_or("");
-        let pagination = crate::wbi::encode_uri_component(
-            &serde_json::json!({ "offset": offset }).to_string(),
-        );
+        let pagination =
+            crate::percent_encode(&serde_json::json!({ "offset": offset }).to_string());
         let value = self
             .client
             .get_json(
-                &format!(
-                    "{}/x/v2/reply/dialog/cursor?type=1&oid={}&root={}&dialog={}&size=20&pagination_str={}&plat=1",
+                &self.client.endpoint(
                     client::API,
-                    detail.aid,
-                    root_id,
-                    dialog_id,
-                    pagination
+                    &format!(
+                        "/x/v2/reply/dialog/cursor?type=1&oid={}&root={}&dialog={}&size=20&pagination_str={}&plat=1",
+                        detail.aid, root_id, dialog_id, pagination
+                    ),
                 ),
                 std::time::Duration::from_millis(400),
             )
@@ -1366,25 +1402,35 @@ impl Source {
     async fn danmaku_by_cid(&self, cid: u64) -> Result<Vec<DanmakuLine>, BiliError> {
         // x/v1/dm/list.so 现在返回一张 HTML 页，拿不到弹幕了（实测 3.4KB 的登录页）。
         // comment.bilibili.com 的 XML 还在，且一次给全量。
+        const MAX_DANMAKU_XML_BYTES: usize = 16 * 1024 * 1024;
         let url = self.client.endpoint("https://comment.bilibili.com", &format!("/{cid}.xml"));
         let raw = self
             .client
-            .get_bytes(&url, std::time::Duration::from_millis(300))
+            .get_bytes_bounded(
+                &url,
+                std::time::Duration::from_millis(300),
+                MAX_DANMAKU_XML_BYTES,
+            )
             .await?;
-        // B 站弹幕接口返回 deflate 压缩的 XML，不先解压拿到的是二进制。
-        const MAX_DANMAKU_XML_BYTES: usize = 16 * 1024 * 1024;
+        // B 站弹幕接口返回 deflate 压缩的 XML，放到阻塞线程池解压解析，避免拖住 Tokio worker。
+        tokio::task::spawn_blocking(move || Self::decode_danmaku_xml(raw, MAX_DANMAKU_XML_BYTES))
+            .await
+            .map_err(|error| BiliError::Parse(format!("弹幕解析线程中断：{error}")))?
+    }
+
+    fn decode_danmaku_xml(raw: Vec<u8>, max_bytes: usize) -> Result<Vec<DanmakuLine>, BiliError> {
         let body = {
             use std::io::Read;
             let mut decoder = flate2::read::DeflateDecoder::new(raw.as_slice())
-                .take((MAX_DANMAKU_XML_BYTES + 1) as u64);
+                .take((max_bytes + 1) as u64);
             let mut decoded = Vec::new();
             match decoder.read_to_end(&mut decoded) {
-                Ok(_) if decoded.len() > MAX_DANMAKU_XML_BYTES => {
+                Ok(_) if decoded.len() > max_bytes => {
                     return Err(BiliError::Parse("弹幕数据超过体积限制".into()));
                 }
                 Ok(_) => String::from_utf8_lossy(&decoded).into_owned(),
                 Err(_) => {
-                    if raw.len() > MAX_DANMAKU_XML_BYTES {
+                    if raw.len() > max_bytes {
                         return Err(BiliError::Parse("弹幕数据超过体积限制".into()));
                     }
                     String::from_utf8_lossy(&raw).into_owned()
@@ -1958,18 +2004,27 @@ mod tests {
     fn 字幕选轨跳过无效地址并修复协议相对前缀() {
         let list = vec![
             serde_json::json!({ "lan": "zh-CN", "subtitle_url": "  //  " }),
+            serde_json::json!({ "lan": "zh-CN", "subtitle_url": "https://evil.example.com/zh.json" }),
             serde_json::json!({ "lan": "zh-Hans", "subtitle_url": "//aisubtitle.hdslb.com/bfs/zh.json" }),
             serde_json::json!({ "lan": "en-US", "subtitle_url": "http://aisubtitle.hdslb.com/bfs/en.json" }),
         ];
         assert_eq!(
-            crate::pick_subtitle_url(&list, None).as_deref(),
+            crate::pick_subtitle_url(&list, None, None).as_deref(),
             Some("https://aisubtitle.hdslb.com/bfs/zh.json")
         );
         assert_eq!(
-            crate::pick_subtitle_url(&list, Some("en-US")).as_deref(),
+            crate::pick_subtitle_url(&list, Some("en-US"), None).as_deref(),
             Some("https://aisubtitle.hdslb.com/bfs/en.json")
         );
-        assert_eq!(crate::pick_subtitle_url(&list, Some("zh-CN")), None);
+        assert_eq!(crate::pick_subtitle_url(&list, Some("zh-CN"), None), None);
+    }
+
+    #[test]
+    fn 非_wbi_百分号编码保留特殊符号而不删除() {
+        assert_eq!(
+            crate::percent_encode("a!b'c(d)e*f&g"),
+            "a%21b%27c%28d%29e%2Af%26g"
+        );
     }
 
     #[test]
@@ -2014,5 +2069,21 @@ mod offline_guard_tests {
             Err(BiliError::NeedsLogin(_)) => {}
             other => panic!("预期 NeedsLogin，实际 {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn 受限流读取会在超出上限时提前拒绝() {
+        let client = crate::client::http_tests::local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/big.xml" => (200, vec![], "x".repeat(256)),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        let url = client.endpoint("https://comment.bilibili.com", "/big.xml");
+        let err = client
+            .get_bytes_bounded(&url, std::time::Duration::ZERO, 64)
+            .await
+            .expect_err("超过上限必须直接拒绝");
+        assert!(matches!(err, BiliError::Parse(ref msg) if msg.contains("体积限制")));
     }
 }

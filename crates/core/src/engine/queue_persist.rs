@@ -228,13 +228,12 @@ impl Engine {
                             if let Ok(detail) = engine.source.detail(&track_key).await {
                                 engine.remember(&detail.track);
                             }
+                            done = (done + 1).min(total);
+                            *lock(&engine.restoring) = Some((done, total));
                             drop(engine);
                             // 限速队列本身会排队，这里只需要给彼此留点间隔。
                             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                         }
-                        let Some(engine) = weak.upgrade() else { return };
-                        done += 1;
-                        *lock(&engine.restoring) = Some((done, total));
                     }
                     let Some(engine) = weak.upgrade() else { return };
                     let filled = engine.tracks_for(&keys);

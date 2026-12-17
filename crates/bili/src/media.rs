@@ -78,12 +78,80 @@ impl MediaPrefix {
         })
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn from_bytes_for_test(bytes: Vec<u8>, total: u64) -> Self {
+        Self {
+            bytes: bytes.into(),
+            total,
+        }
+    }
+
     pub fn range(&self, range: &str) -> Option<(u64, u64, u64)> {
+        let last = self.total.checked_sub(1)?;
         let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
         let start: u64 = start.parse().ok()?;
-        let end: u64 = end.parse::<u64>().ok()?.min(self.total - 1);
+        let end: u64 = if end.is_empty() {
+            last
+        } else {
+            end.parse::<u64>().ok()?.min(last)
+        };
         (start <= end && start < self.bytes.len() as u64).then_some((start, end, self.total))
     }
+}
+
+fn is_local_or_link_local_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_unspecified() || v4.is_link_local()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    || v6.to_ipv4_mapped().is_some_and(|v4| {
+                        v4.is_loopback() || v4.is_unspecified() || v4.is_link_local()
+                    })
+            }
+        };
+    }
+    false
+}
+
+/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网地址跳往本机或链路本地地址。
+pub fn is_allowed_media_redirect(origin: &reqwest::Url, next: &reqwest::Url) -> bool {
+    if !matches!(next.scheme(), "http" | "https")
+        || !next.username().is_empty()
+        || next.password().is_some()
+        || next.host_str().is_none()
+    {
+        return false;
+    }
+    if !is_local_or_link_local_host(origin) && is_local_or_link_local_host(next) {
+        return false;
+    }
+    true
+}
+
+pub fn safe_media_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("重定向次数过多");
+        }
+        let origin = attempt.previous().first().unwrap_or_else(|| attempt.url());
+        if !is_allowed_media_redirect(origin, attempt.url()) {
+            return attempt.error("上游重定向目标不被允许");
+        }
+        attempt.follow()
+    })
 }
 
 impl RemoteMedia {
@@ -101,6 +169,7 @@ impl RemoteMedia {
     ) -> Result<RemoteMedia, String> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
+            .redirect(safe_media_redirect_policy())
             .build()
             .map_err(|e| e.to_string())?;
 
@@ -152,8 +221,11 @@ impl RemoteMedia {
             req = req.header(k.as_str(), v.as_str());
         }
         let end = match self.total {
-            Some(total) if self.pos < total => (self.pos + CHUNK_SIZE - 1).min(total - 1),
-            _ => self.pos + CHUNK_SIZE - 1,
+            Some(total) if self.pos < total => self
+                .pos
+                .saturating_add(CHUNK_SIZE - 1)
+                .min(total.saturating_sub(1)),
+            _ => self.pos.saturating_add(CHUNK_SIZE - 1),
         };
         let body = req
             .header("Range", format!("bytes={}-{}", self.pos, end))
@@ -465,5 +537,42 @@ mod reconnect_tests {
         let mut buf = [0u8; 128];
         let err = media.read(&mut buf).expect_err("断流不能被当成 EOF");
         assert_eq!(err.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
+
+    #[test]
+    fn media_prefix_支持开放区间并在总长为零时不溢崩() {
+        let prefix = MediaPrefix {
+            bytes: Arc::from(vec![1u8, 2, 3, 4]),
+            total: 10,
+        };
+        assert_eq!(prefix.range("bytes=0-"), Some((0, 9, 10)));
+        assert_eq!(prefix.range("bytes=2-"), Some((2, 9, 10)));
+        assert_eq!(prefix.range("bytes=4-"), None);
+
+        let empty = MediaPrefix {
+            bytes: Arc::from(Vec::<u8>::new()),
+            total: 0,
+        };
+        assert_eq!(empty.range("bytes=0-"), None);
+        assert_eq!(empty.range("bytes=0-0"), None);
+    }
+
+    #[test]
+    fn 媒体重定向策略阻止公网跳往本机或非法协议() {
+        let public = reqwest::Url::parse("https://upos-sz-mirror.bilivideo.com/a.m4s").unwrap();
+        let cdn = reqwest::Url::parse("https://xy.bilivideo.com/b.m4s").unwrap();
+        let loopback = reqwest::Url::parse("http://127.0.0.1:8080/secret").unwrap();
+        let metadata = reqwest::Url::parse("http://169.254.169.254/latest/meta-data").unwrap();
+        let v6_mapped = reqwest::Url::parse("http://[::ffff:127.0.0.1]/secret").unwrap();
+        let file = reqwest::Url::parse("file:///etc/passwd").unwrap();
+        let local_origin = reqwest::Url::parse("http://127.0.0.1:18080/a").unwrap();
+        let local_next = reqwest::Url::parse("http://127.0.0.1:18080/b").unwrap();
+
+        assert!(is_allowed_media_redirect(&public, &cdn));
+        assert!(!is_allowed_media_redirect(&public, &loopback));
+        assert!(!is_allowed_media_redirect(&public, &metadata));
+        assert!(!is_allowed_media_redirect(&public, &v6_mapped));
+        assert!(!is_allowed_media_redirect(&public, &file));
+        assert!(is_allowed_media_redirect(&local_origin, &local_next));
     }
 }

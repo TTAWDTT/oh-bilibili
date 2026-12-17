@@ -345,3 +345,63 @@ pub(super) fn season_view(
             .collect(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn season_view_标记当前集并保留完整集数() {
+        let season = bilimusic_bili::SeasonRef {
+            id: 77,
+            title: "精选合集".into(),
+            work_count: Some(2),
+            episodes: vec![
+                bilimusic_bili::SeasonEpisode {
+                    bvid: "BV1EP0000001".into(),
+                    title: "第一集".into(),
+                    cover: None,
+                    duration_ms: 10_000,
+                    views: Some(100),
+                    published_at: Some(1),
+                },
+                bilimusic_bili::SeasonEpisode {
+                    bvid: "BV1EP0000002".into(),
+                    title: "第二集".into(),
+                    cover: None,
+                    duration_ms: 20_000,
+                    views: Some(200),
+                    published_at: Some(2),
+                },
+            ],
+        };
+        let view = season_view(Some(&season), &TrackKey::from_provider("BV1EP0000002")).unwrap();
+        assert_eq!(view.id, 77);
+        assert_eq!(view.work_count, Some(2));
+        assert!(!view.episodes[0].current);
+        assert!(view.episodes[1].current);
+    }
+
+    #[test]
+    fn season_download_guard_退出作用域时自动清除活动状态() {
+        let dir = tempfile::Builder::new()
+            .prefix("bilimusic-season-guard-")
+            .tempdir()
+            .unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+            .unwrap();
+        assert!(!engine.season_follow_download_active(99));
+        {
+            lock(&engine.season_downloads).insert(99);
+            let _guard = SeasonDownloadGuard {
+                engine: engine.clone(),
+                id: 99,
+            };
+            assert!(engine.season_follow_download_active(99));
+        }
+        assert!(
+            !engine.season_follow_download_active(99),
+            "SeasonDownloadGuard 离开作用域后应释放占用标记"
+        );
+    }
+}

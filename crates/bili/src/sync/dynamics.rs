@@ -95,11 +95,12 @@ impl Client {
         offset: Option<String>,
     ) -> Result<DynamicPage, BiliError> {
         let cursor = offset.as_deref().unwrap_or_default();
-        let mut url = format!("{API}/x/polymer/web-dynamic/v1/feed/{feed}&features=itemOpusStyle");
+        let mut path = format!("/x/polymer/web-dynamic/v1/feed/{feed}&features=itemOpusStyle");
         if !cursor.is_empty() {
-            url.push_str("&offset=");
-            url.push_str(&crate::wbi::encode_uri_component(cursor));
+            path.push_str("&offset=");
+            path.push_str(&crate::percent_encode(cursor));
         }
+        let url = self.endpoint(API, &path);
         let response = self
             .get_json(&url, std::time::Duration::from_millis(400))
             .await?;

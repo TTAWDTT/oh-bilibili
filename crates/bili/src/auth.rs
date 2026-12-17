@@ -110,7 +110,7 @@ impl Client {
 
     /// 轮询。`Confirmed` 时 cookie 已经落进罐里，调用方接着刷 nav。
     pub async fn qrcode_poll(&self, key: &str) -> Result<QrStatus, BiliError> {
-        let encoded_key = crate::wbi::encode_uri_component(key);
+        let encoded_key = crate::percent_encode(key);
         let url = self.endpoint(
             PASSPORT,
             &format!("/x/passport-login/web/qrcode/poll?qrcode_key={encoded_key}"),
@@ -193,6 +193,17 @@ impl Client {
 
     pub fn logged_in_mid(&self) -> Option<u64> {
         self.nav_snapshot().mid
+    }
+
+    pub(crate) async fn require_mid(&self) -> Result<u64, BiliError> {
+        match self.logged_in_mid() {
+            Some(mid) => Ok(mid),
+            None => self
+                .refresh_nav()
+                .await?
+                .mid
+                .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into())),
+        }
     }
 
     pub fn csrf(&self) -> Option<String> {
@@ -434,5 +445,20 @@ mod tests {
             }
             other => panic!("预期解析错误，实际 {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn 扫码轮询对特殊字符做标准百分号编码而不是删除() {
+        let client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => {
+                (200, vec![], r#"{"code":0,"data":{"b_3":"guest"}}"#.into())
+            }
+            "/x/passport-login/web/qrcode/poll?qrcode_key=k%21%27%28%29%2A" => {
+                (200, vec![], r#"{"code":0,"data":{"code":86101}}"#.into())
+            }
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        assert_eq!(client.qrcode_poll("k!'()*").await.unwrap(), QrStatus::Waiting);
     }
 }

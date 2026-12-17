@@ -308,13 +308,16 @@ pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &
     stdout.seek(SeekFrom::Start(0))?;
     let mut output = Vec::new();
     stdout.read_to_end(&mut output)?;
+    let canonical_dir = std::fs::canonicalize(dir)?;
     let output_path = output
         .split(|&byte| byte == b'\n')
         .rev()
         .find_map(|line| {
             let name: PathBuf = serde_json::from_slice(line).ok()?;
-            let path = dir.join(name);
-            (path.parent() == Some(dir) && path.is_file()).then_some(path)
+            let candidate = dir.join(name);
+            let canonical = std::fs::canonicalize(&candidate).ok()?;
+            (canonical.parent() == Some(canonical_dir.as_path()) && canonical.is_file())
+                .then_some(canonical)
         });
     output_path.ok_or_else(|| io::Error::other(if available.is_some() {
         "未下载音频，请检查剩余下载空间"
@@ -417,5 +420,55 @@ mod helper_tests {
         let err = handle.join().unwrap().unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "取消应在 2 秒内结束子进程");
+    }
+
+    #[test]
+    fn 符号链接目录中返回规范绝对路径时仍能识别下载文件() {
+        let real = temp_dir("real");
+        let link_root = temp_dir("link");
+        let symlink_dir = link_root.path().join("alias");
+        std::os::unix::fs::symlink(real.path(), &symlink_dir).unwrap();
+        let helper = fake_helper(
+            "printf 'audio' > '晴天 [BV1xx411c7mD].m4a'\nprintf '\"%s/晴天 [BV1xx411c7mD].m4a\"\\n' \"$(pwd -P)\"",
+        );
+        let jobs = DownloadJobs::default();
+        let (job_id, _) = jobs.begin("BV1xx411c7mD").unwrap();
+        let path = audio(
+            &jobs,
+            job_id,
+            &helper.path,
+            &symlink_dir,
+            "https://example.com/BV1xx411c7mD",
+            None,
+        )
+        .expect("符号链接目录下的真实文件路径应被识别");
+        assert_eq!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("晴天 [BV1xx411c7mD].m4a")
+        );
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn 目录内指向外部文件的符号链接会被拒绝() {
+        let outside = temp_dir("outside");
+        let secret = outside.path().join("secret.m4a");
+        std::fs::write(&secret, b"secret").unwrap();
+        let dir = temp_dir("escape");
+        let escape_link = dir.path().join("escape.m4a");
+        std::os::unix::fs::symlink(&secret, &escape_link).unwrap();
+        let helper = fake_helper("printf '\"escape.m4a\"\\n'");
+        let jobs = DownloadJobs::default();
+        let (job_id, _) = jobs.begin("BV1ESCAPE01").unwrap();
+        let err = audio(
+            &jobs,
+            job_id,
+            &helper.path,
+            dir.path(),
+            "https://example.com/BV1ESCAPE01",
+            None,
+        )
+        .expect_err("指向下载目录外部的符号链接必须被拒绝");
+        assert!(err.to_string().contains("未返回下载文件"));
     }
 }

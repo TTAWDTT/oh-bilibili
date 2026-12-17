@@ -431,7 +431,7 @@ pub(super) fn open_download_file(path: Option<&str>) -> Option<File> {
     File::open(path).ok()
 }
 
-fn same_existing_path(a: &Path, b: &Path) -> bool {
+pub(super) fn same_existing_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }

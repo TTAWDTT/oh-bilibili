@@ -1155,9 +1155,9 @@ impl Engine {
             } else {
                 at_ms
             };
-            let snapshot = self.play_key(&t).await?;
+            let mut snapshot = self.play_key(&t).await?;
             if let Some(at) = at_ms.filter(|v| *v > 0) {
-                self.seek_async(at).await?;
+                snapshot = self.seek_async(at).await?;
             }
             self.emit_state();
             return Ok(snapshot);
@@ -1706,7 +1706,7 @@ impl Engine {
             (state.phase(), failed, refresh_watch)
         };
         if refresh_watch {
-            return self.refresh_online_audio(self.snapshot()).await;
+            return self.refresh_online_audio(self.snapshot(), None).await;
         }
         if phase == "ended" {
             return self.replay().await;
@@ -1717,7 +1717,7 @@ impl Engine {
                 if snapshot.local {
                     return self.start_local(&track.key, true);
                 }
-                return self.refresh_online_audio(snapshot).await;
+                return self.refresh_online_audio(snapshot, None).await;
             }
         }
         if let Some(key) = failed {
@@ -1890,9 +1890,12 @@ impl Engine {
 
     pub fn seek(&self, position_ms: u64) -> PlayerSnapshot {
         match self.request_seek(position_ms).and_then(|request| request.map(DecoderSeek::wait).transpose()) {
-            Ok(Some((token, restart))) => self.confirm_seek(token, restart),
+            Ok(Some((token, restart))) => {
+                self.confirm_seek(token, restart);
+                self.emit_state();
+            }
             Err(error) => self.emit(AppEvent::Notice { error, op: "调整进度".into() }),
-            Ok(None) => {}
+            Ok(None) => self.emit_state(),
         }
         self.snapshot()
     }
@@ -1904,7 +1907,11 @@ impl Engine {
                 .map_err(|error| WireError::internal(error.to_string()))??;
             self.confirm_seek(token, restart);
         }
-        Ok(self.snapshot())
+        let snapshot = self.snapshot();
+        self.emit(AppEvent::State {
+            snapshot: snapshot.clone(),
+        });
+        Ok(snapshot)
     }
 
     fn confirm_seek(&self, token: LoadToken, restart: bool) {
@@ -2310,6 +2317,7 @@ impl Engine {
                 };
                 // 卡住的计数：连续几次发现「在播但时钟停了」才动手，避免误判
                 let mut stalled = 0u32;
+                let mut stalled_token: Option<LoadToken> = None;
                 // 每 5 秒把当前位置写回历史，卡片上的进度条才不会永远停在起点。
                 let mut ticks = 0u32;
                 loop {
@@ -2336,16 +2344,24 @@ impl Engine {
                     if engine.reached_track_end() {
                         rt.block_on(engine.finish_track());
                         stalled = 0;
+                        stalled_token = None;
                         continue;
                     }
                     // 没到末尾却停了，说明是卡住（网络断、解码出错）。
                     // 从当前位置原地续播，而不是当成播完跳下一首。
                     if lock(&engine.last_transport_at).elapsed() < std::time::Duration::from_secs(5) {
                         stalled = 0;
+                        stalled_token = None;
                         continue;
                     }
-                    if !engine.stalled_midway() || lock(&engine.local_track).is_some() {
+                    let Some(token) = engine.stalled_midway().filter(|_| lock(&engine.local_track).is_none()) else {
                         stalled = 0;
+                        stalled_token = None;
+                        continue;
+                    };
+                    if stalled_token != Some(token) {
+                        stalled_token = Some(token);
+                        stalled = 1;
                         continue;
                     }
                     stalled += 1;
@@ -2353,7 +2369,8 @@ impl Engine {
                         continue;
                     }
                     stalled = 0;
-                    let _ = rt.block_on(engine.refresh_online_audio(engine.snapshot()));
+                    stalled_token = None;
+                    let _ = rt.block_on(engine.refresh_online_audio(engine.snapshot(), Some(token)));
                 }
             });
         if let Err(e) = spawned {
@@ -2364,7 +2381,18 @@ impl Engine {
     async fn refresh_online_audio(
         self: &Arc<Self>,
         snapshot: PlayerSnapshot,
+        expected_playing: Option<LoadToken>,
     ) -> Result<PlayerSnapshot, WireError> {
+        if let Some(expected_token) = expected_playing {
+            let still_playing = {
+                let state = lock(&self.state);
+                matches!(*state, PlayerState::Playing { token, .. } if token == expected_token)
+                    && lock(&self.local_track).is_none()
+            };
+            if !still_playing {
+                return Ok(self.snapshot());
+            }
+        }
         let Some(track) = snapshot.track else {
             return Ok(self.snapshot());
         };
@@ -2376,7 +2404,26 @@ impl Engine {
         if let Some(page) = &snapshot.page {
             self.discard_preloaded_page(&track.key, page.cid);
         }
-        *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
+        {
+            let still_playing = match expected_playing {
+                Some(expected_token) => {
+                    let state = lock(&self.state);
+                    let ok = matches!(*state, PlayerState::Playing { token, .. } if token == expected_token)
+                        && lock(&self.local_track).is_none();
+                    if ok {
+                        *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
+                    }
+                    ok
+                }
+                None => {
+                    *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
+                    true
+                }
+            };
+            if !still_playing {
+                return Ok(self.snapshot());
+            }
+        }
         let next = self.start_playback(
             &track,
             line.map(|_| Millis(snapshot.duration_ms)),
@@ -2620,13 +2667,14 @@ impl Engine {
     }
 
     /// 状态说在播、时钟却停了，而且离末尾还远——这是卡住，不是播完。
-    fn stalled_midway(&self) -> bool {
-        if lock(&self.state).phase() != "playing" {
-            return false;
-        }
+    fn stalled_midway(&self) -> Option<LoadToken> {
+        let state = lock(&self.state);
+        let PlayerState::Playing { token, .. } = *state else {
+            return None;
+        };
         let player = lock(&self.player);
         // 时钟还在走就不是卡住；自然播完也不算卡住（那条走 reached_track_end）
-        !player.clock().is_playing() && !player.peek_ended()
+        (!player.clock().is_playing() && !player.peek_ended()).then_some(token)
     }
 
     /// 播放历史，最近的在前。

@@ -13,6 +13,7 @@ mod series_audio;
 pub mod state;
 pub mod wire;
 
+pub use bilimusic_bili::media::safe_media_redirect_policy;
 pub use engine::Engine;
 pub use lyrics::{LyricDoc, LyricLine};
 pub use state::{Fault, LoadToken, PlayerState, Prepared, Queue, QueueEntry};

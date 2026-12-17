@@ -60,14 +60,7 @@ impl Client {
     /// 走 web 端的 `created/list`（`list-all` 不带封面）：一次请求就能给每个夹子配一张图，
     /// 列表页不用先给用户看一片灰格子。四宫格拼图由 `fav_covers` 在后台补。
     pub async fn fav_folders(&self, all: bool) -> Result<Vec<FavFolder>, BiliError> {
-        let mid = match self.logged_in_mid() {
-            Some(mid) => mid,
-            None => self
-                .refresh_nav()
-                .await?
-                .mid
-                .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?,
-        };
+        let mid = self.require_mid().await?;
         let url = if all {
             self.endpoint(
                 API,
@@ -114,9 +107,12 @@ impl Client {
     ) -> Result<(Vec<serde_json::Value>, bool), BiliError> {
         let v = self
             .get_json(
-                &format!(
-                    "{API}/x/v3/fav/resource/list?media_id={folder_id}&ps={ps}&pn={}&platform=web",
-                    page.max(1)
+                &self.endpoint(
+                    API,
+                    &format!(
+                        "/x/v3/fav/resource/list?media_id={folder_id}&ps={ps}&pn={}&platform=web",
+                        page.max(1)
+                    ),
                 ),
                 min_interval,
             )
@@ -253,12 +249,10 @@ impl Client {
     pub async fn liked_videos(&self) -> Result<Vec<bilimusic_model::Track>, BiliError> {
         use bilimusic_model::{Millis, Track, TrackKey};
 
-        let mid = self
-            .logged_in_mid()
-            .ok_or_else(|| BiliError::NeedsLogin("还没有登录".into()))?;
+        let mid = self.require_mid().await?;
         let v = self
             .get_json(
-                &format!("{API}/x/space/like/video?vmid={mid}&pn=1&ps=50"),
+                &self.endpoint(API, &format!("/x/space/like/video?vmid={mid}&pn=1&ps=50")),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -464,5 +458,100 @@ impl Client {
         )
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use crate::client::http_tests::local_client;
+
+    #[tokio::test]
+    async fn liked_videos_在启动未完成_nav_刷新时会自动补拉_mid() {
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = paths.clone();
+        let client = local_client(move |path, _, _| {
+            seen.lock().unwrap().push(path.to_owned());
+            match path {
+                "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+                "/x/web-interface/nav" => (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"isLogin":true,"mid":42,"uname":"测试","wbi_img":{"img_url":"https://i0.hdslb.com/a.png","sub_url":"https://i0.hdslb.com/b.png"}}}"#
+                        .into(),
+                ),
+                "/x/space/like/video?vmid=42&pn=1&ps=50" => (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"list":[{"bvid":"BV1xx411c7mD","title":"晴天","duration":260,"pic":"//i0.hdslb.com/c.jpg","owner":{"name":"周杰伦","mid":7}}]}}"#
+                        .into(),
+                ),
+                other => panic!("unexpected path: {other}"),
+            }
+        })
+        .await;
+        let tracks = client.liked_videos().await.expect("应通过 refresh_nav 补齐 mid");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].key.as_opaque(), "BV1xx411c7mD");
+        assert!(paths.lock().unwrap().iter().any(|p| p == "/x/web-interface/nav"));
+    }
+
+    #[tokio::test]
+    async fn fav_tracks_会过滤失效稿件并保留分页状态() {
+        let client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/x/v3/fav/resource/list?media_id=99&ps=40&pn=1&platform=web" => (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"has_more":true,"medias":[
+                    {"bvid":"BV1valid00001","title":"有效稿","attr":0,"duration":120,"upper":{"name":"UP1","mid":1}},
+                    {"bvid":"BV1gone000002","title":"已失效视频","attr":9,"duration":120,"upper":{"name":"UP2","mid":2}}
+                ]}}"#
+                    .into(),
+            ),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        let page = client.fav_tracks(99, 1).await.expect("fav_tracks");
+        assert!(page.has_more);
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(page.tracks[0].key.as_opaque(), "BV1valid00001");
+    }
+
+    #[tokio::test]
+    async fn relation_followed_many_按_40_条分批并识别互关位掩码() {
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = requests.clone();
+        let client = local_client(move |path, _, _| {
+            seen.lock().unwrap().push(path.to_owned());
+            if path == "/x/frontend/finger/spi" {
+                return (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into());
+            }
+            if path.starts_with("/x/relation/relations?fids=") {
+                return (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"1":{"attribute":2},"2":{"attribute":6},"3":{"attribute":0},"45":{"attribute":2}}}"#
+                        .into(),
+                );
+            }
+            panic!("unexpected path: {path}");
+        })
+        .await;
+        let mids: Vec<u64> = (1..=45).collect();
+        let followed = client.relation_followed_many(&mids).await.expect("batch relation");
+        let relation_calls = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with("/x/relation/relations?fids="))
+            .count();
+        assert_eq!(relation_calls, 2, "45 个 mid 应拆成 2 批请求");
+        assert_eq!(followed.len(), 45);
+        assert!(followed.contains(&(1, true)));
+        assert!(followed.contains(&(2, true)), "attribute 6（互关）应被视为已关注");
+        assert!(followed.contains(&(3, false)));
+        assert!(followed.contains(&(45, true)));
     }
 }

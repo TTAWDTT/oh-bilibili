@@ -120,6 +120,16 @@ async fn follow_playback(
             Some(result) = covers.join_next(), if !covers.is_empty() => {
                 cover_url = result.ok().flatten();
                 if cover_url.is_some() {
+                    if let Some(prev) = snapshot.as_mut() {
+                        let live = engine.snapshot();
+                        if prev.track.is_some()
+                            && live.track.as_ref().map(|t| &t.key)
+                                == prev.track.as_ref().map(|t| &t.key)
+                            && live.phase == prev.phase
+                        {
+                            *prev = live;
+                        }
+                    }
                     apply(snapshot.as_ref(), cover_url.as_deref());
                 }
                 continue;
@@ -367,12 +377,11 @@ fn seek_by(engine: Arc<Engine>, direction: SeekDirection, step: Duration) {
 fn seek_to(engine: Arc<Engine>, position: Duration) {
     tauri::async_runtime::spawn(async move {
         let position_ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
-        match engine.seek_async(position_ms).await {
-            Ok(snapshot) => engine.emit_public(AppEvent::State { snapshot }),
-            Err(error) => engine.emit_public(AppEvent::Notice {
+        if let Err(error) = engine.seek_async(position_ms).await {
+            engine.emit_public(AppEvent::Notice {
                 error,
                 op: "调整播放进度".into(),
-            }),
+            });
         }
     });
 }

@@ -64,8 +64,8 @@ impl WbiKeys {
     }
 }
 
-/// 与 JavaScript 的 `encodeURIComponent` 等价，并去掉 B 站要求过滤的字符。
-pub fn encode_uri_component(raw: &str) -> String {
+/// 与 JavaScript 的 `encodeURIComponent` 等价，并去掉 B 站要求过滤的字符（仅限 WBI 签名）。
+pub(crate) fn encode_uri_component(raw: &str) -> String {
     let filtered = raw.replace(['!', '\'', '(', ')', '*'], "");
     let mut out = String::with_capacity(filtered.len() * 3);
     for byte in filtered.bytes() {

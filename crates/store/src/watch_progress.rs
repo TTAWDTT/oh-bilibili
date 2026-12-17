@@ -107,3 +107,92 @@ impl Library {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bilimusic_model::{Millis, Track, TrackKey};
+
+    #[test]
+    fn import_watch_progress_合并冲突保留已完成与非零断点并支持完播标记() {
+        let lib = Library::open_in_memory().unwrap();
+        let track = Track {
+            key: TrackKey::from_provider("BV1WP0000001"),
+            title: "多 P 教程".into(),
+            artist: "UP".into(),
+            duration: Some(Millis(60_000)),
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: Some(2),
+        };
+        let track_id = lib.upsert_track(&track).unwrap();
+        lib.push_history(track_id, 15_000, Some((1, 60_000))).unwrap();
+
+        let mut first = HashMap::new();
+        first.insert(
+            "BV1WP0000001".to_string(),
+            WatchProgress {
+                last_page: Some(2),
+                parts: vec![
+                    WatchPart {
+                        page: 1,
+                        position_ms: 0,
+                        duration_ms: Some(60_000),
+                        finished: true,
+                    },
+                    WatchPart {
+                        page: 2,
+                        position_ms: 25_000,
+                        duration_ms: Some(90_000),
+                        finished: false,
+                    },
+                ],
+            },
+        );
+        lib.import_watch_progress(&first).unwrap();
+
+        // 再次导入零进度不覆盖已有的 P2 断点，也不取消 P1 已完成状态
+        let mut second = HashMap::new();
+        second.insert(
+            "BV1WP0000001".to_string(),
+            WatchProgress {
+                last_page: Some(1),
+                parts: vec![
+                    WatchPart {
+                        page: 1,
+                        position_ms: 5_000,
+                        duration_ms: None,
+                        finished: false,
+                    },
+                    WatchPart {
+                        page: 2,
+                        position_ms: 0,
+                        duration_ms: None,
+                        finished: false,
+                    },
+                ],
+            },
+        );
+        lib.import_watch_progress(&second).unwrap();
+
+        let got = lib
+            .watch_progress(&["BV1WP0000001".into(), "BV1WP0000001".into()])
+            .unwrap();
+        let entry = got.get("BV1WP0000001").unwrap();
+        assert_eq!(entry.parts.len(), 2);
+        assert!(entry.parts[0].finished);
+        assert_eq!(entry.parts[1].position_ms, 25_000);
+
+        lib.finish_watch_part("BV1WP0000001", 2).unwrap();
+        let after = lib.watch_progress(&["BV1WP0000001".into()]).unwrap();
+        let p2 = &after.get("BV1WP0000001").unwrap().parts[1];
+        assert!(p2.finished);
+        assert_eq!(p2.position_ms, 0);
+    }
+}
