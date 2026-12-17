@@ -53,6 +53,13 @@ function resetFollowingMemory(accountMid: number | null): void {
 const worksCache = new Map<number, { tracks: Track[]; at: number }>()
 const WORKS_TTL = 60_000
 
+useAuthStore.subscribe((next) => {
+  if (next.auth?.logged_in === false) {
+    resetFollowingMemory(null)
+    worksCache.clear()
+  }
+})
+
 function AuthorMarks({ user }: { user: Followed }) {
   return (
     <>
@@ -122,10 +129,13 @@ export function FollowingView() {
     return () => media.removeEventListener('change', sync)
   }, [])
 
+  const lastAccountRef = useRef<number | null | undefined>(undefined)
+
   useEffect(() => {
     if (!authReady) return
     if (!booted) {
       setBooted(true)
+      lastAccountRef.current = accountMid
       if (followingMemory.accountMid === accountMid) {
         setQuery(followingMemory.query)
         setRelation(followingMemory.relation)
@@ -139,7 +149,8 @@ export function FollowingView() {
           : followingMemory.listTop
       return
     }
-    if (followingMemory.accountMid !== accountMid) {
+    if (lastAccountRef.current !== accountMid) {
+      lastAccountRef.current = accountMid
       resetFollowingMemory(accountMid)
       setQuery('')
       setRelation('all')

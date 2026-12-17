@@ -81,9 +81,10 @@ export function useFollowingIndex(accountMid: number | null, enabled: boolean): 
         const [list, total] = await ipc.following(page)
         if (epochRef.current !== epoch || midRef.current !== owner) return
         totalRef.current = total
+        const before = itemsRef.current.size
         for (const user of list) itemsRef.current.set(user.mid, user)
         const items = [...itemsRef.current.values()]
-        const complete = list.length === 0 || items.length >= total
+        const complete = list.length === 0 || items.length === before || items.length >= total
         nextRef.current = page + 1
         setState({
           items,

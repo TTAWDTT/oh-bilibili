@@ -41,7 +41,7 @@ export function useDirectPages<T extends { at: number }>(
       if (generation.current !== ticket) return
       setPage((old) => {
         const keys = new Set(result.items.map(keyOf))
-        const overlap = cursor === null && old.items.some((item) => keys.has(keyOf(item)))
+        const overlap = cursor === null && old.loaded && old.items.some((item) => keys.has(keyOf(item)))
         // 离开期间若新消息超过一页，用新游标补齐中间的记录。
         return {
           items: merge(old.items, result.items, newestFirst === (cursor === null)),

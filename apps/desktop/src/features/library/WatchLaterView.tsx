@@ -37,6 +37,10 @@ const toolbarControl = 't rounded border border-[var(--line)] bg-[var(--panel)] 
 type LaterMemory = { bucket: Bucket; group: string; sort: string; query: string; top: number }
 const laterMemory = new Map<number | undefined, LaterMemory>()
 
+useAuthStore.subscribe((next) => {
+  if (next.auth?.logged_in === false) laterMemory.clear()
+})
+
 function bucketOf(track: Track): Exclude<Bucket, 'all'> {
   const ms = track.duration_ms
   if (ms === null || ms <= 0) return 'unknown'
@@ -81,6 +85,18 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   const retry = () => setAttempt((n) => n + 1)
   const restored = useRef(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
+  const groupRef = useRef(group)
+  groupRef.current = group
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useLayoutEffect(() => {
     memory.group = group
@@ -98,6 +114,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     const failed: string[] = []
     let message = ''
     for (const key of keys) {
+      if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== account) break
       try {
         await ipc.watchLaterSet(key, false)
         removed.add(key)
@@ -105,6 +122,22 @@ function WatchLaterList({ account }: { account: number | undefined }) {
         failed.push(key)
         message ||= toWireError(cause).message
       }
+    }
+    if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== account) {
+      if (removed.size > 0) {
+        const persisted = loadLaterGroups(account)
+        if (persisted.some((entry) => entry.keys.some((key) => removed.has(key)))) {
+          const remaining = persisted
+            .map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
+            .filter((entry) => entry.keys.length > 0)
+          try {
+            saveLaterGroups(account, remaining)
+          } catch {
+            // 离开或切号后静默清理失败不弹错误。
+          }
+        }
+      }
+      return
     }
     setTracks((prev) => (prev ?? []).filter((track) => !removed.has(track.key)))
     setSelected(failed)
@@ -115,11 +148,13 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     } else {
       toastDone(`已从稍后再看移除 ${removed.size} 个`)
     }
-    if (groups.some((entry) => entry.keys.some((key) => removed.has(key)))) {
-      const remaining = groups
+    const latestGroups = groupsRef.current
+    const activeGroup = groupRef.current
+    if (latestGroups.some((entry) => entry.keys.some((key) => removed.has(key)))) {
+      const remaining = latestGroups
         .map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
         .filter((entry) => entry.keys.length > 0)
-      if (saveGroups(remaining) && group && !remaining.some((entry) => entry.name === group)) {
+      if (saveGroups(remaining) && activeGroup && !remaining.some((entry) => entry.name === activeGroup)) {
         setGroup('')
       }
     }

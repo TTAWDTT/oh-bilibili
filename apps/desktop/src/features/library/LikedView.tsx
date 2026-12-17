@@ -15,6 +15,10 @@ import { usePlayerStore } from '../player/playerStore'
 /** 从观看页回来时保留查找词与滚动位置；按账号隔离，切账号不串状态。 */
 const likedMemory = new Map<number | 'guest', { query: string; top: number }>()
 
+useAuthStore.subscribe((next) => {
+  if (next.auth?.logged_in === false) likedMemory.clear()
+})
+
 function memoryFor(accountKey: number | 'guest'): { query: string; top: number } {
   let entry = likedMemory.get(accountKey)
   if (!entry) {

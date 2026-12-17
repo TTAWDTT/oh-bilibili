@@ -26,7 +26,7 @@ export function AuthorCatalog({ view, mid }: Props) {
     void spaceCatalogOrder(mid).then(ids => { if (active) setOrder(ids) }).catch(() => {})
     return () => { active = false }
   }, [mid])
-  return <CatalogContent key={JSON.stringify([view.catalog, view.catalogChild?.id, view.catalogPage])} view={view} mid={mid} order={order} />
+  return <CatalogContent key={JSON.stringify([view.catalog, view.catalogChild?.id])} view={view} mid={mid} order={order} />
 }
 
 function CatalogContent({ view, mid, order }: Props & { order: number[] }) {
@@ -43,6 +43,7 @@ function CatalogContent({ view, mid, order }: Props & { order: number[] }) {
 
   useEffect(() => {
     let active = true
+    setResult(null)
     void spaceCatalog(mid, child ?? { kind: catalog }, page, offset)
       .then(data => { if (active) setResult(data) })
       .catch(() => { if (active) setResult('error') })

@@ -87,12 +87,14 @@ export function HistoryView() {
     if (gen !== loadGen.current || revision.current !== startRevision) return
     setError(null)
     if (merged === null) {
+      entriesRef.current = list
       setEntries(list)
       const last = list[list.length - 1]
       setCursor(last ? { played_at: last.played_at, id: last.id } : null)
       setHasMore(list.length === HISTORY_PAGE)
       return
     }
+    entriesRef.current = merged
     setEntries(merged)
     const last = merged[merged.length - 1]
     setCursor(last ? { played_at: last.played_at, id: last.id } : null)
@@ -183,7 +185,9 @@ export function HistoryView() {
       revision.current += 1
       setEntries((prev) => {
         const seen = new Set((prev ?? []).map((entry) => entry.track.key))
-        return [...(prev ?? []), ...older.filter((entry) => !seen.has(entry.track.key))]
+        const next = [...(prev ?? []), ...older.filter((entry) => !seen.has(entry.track.key))]
+        entriesRef.current = next
+        return next
       })
       const last = older[older.length - 1]
       if (last) setCursor({ played_at: last.played_at, id: last.id })
@@ -212,6 +216,7 @@ export function HistoryView() {
   const removeOne = async (key: string): Promise<boolean> => {
     try {
       await ipc.historyDelete(key)
+      historyMemory.entries = historyMemory.entries.filter((entry) => entry.track.key !== key)
       if (!mountedRef.current) return true
       revision.current += 1
       loadGen.current += 1
@@ -219,32 +224,48 @@ export function HistoryView() {
         window.clearTimeout(refreshTimer.current)
         refreshTimer.current = null
       }
-      const list = entries ?? []
-      const visibleList = filtering ? (filteredEntries ?? []) : list
+      const list = entriesRef.current
+      const visibleList = filtering
+        ? list.filter(
+            (entry) =>
+              entry.track.title.toLocaleLowerCase().includes(needle) ||
+              entry.track.artist.toLocaleLowerCase().includes(needle),
+          )
+        : list
       const index = visibleList.findIndex((entry) => entry.track.key === key)
       const nextVisible = visibleList.filter((e) => e.track.key !== key)
       const next = list.filter((e) => e.track.key !== key)
+      entriesRef.current = next
       focusRequest.current = { key: nextVisible[index]?.track.key ?? nextVisible[index - 1]?.track.key ?? null }
-      if (next.length === 0 && hasMore) {
-        // 已加载的删光了，但数据源还有更早的记录：从最新一页重新读，
-        // 不能把「还没有播放记录」提前亮出来。
+      if (next.length === 0 && hasMoreRef.current) {
+        // 已加载的删光了，但数据源还有更早的记录：先清掉已删条目再重读一页，
+        // 即使补页失败也不让已删记录留在屏幕上。
         const token = ++loadingMoreToken.current
         const gen = ++loadGen.current
+        setEntries(null)
         setLoadingMore(true)
         try {
-          const list = await ipc.libraryHistoryTimed(HISTORY_PAGE)
+          const refilled = await ipc.libraryHistoryTimed(HISTORY_PAGE)
           if (!mountedRef.current || gen !== loadGen.current) return true
-          setEntries(list)
-          const last = list[list.length - 1]
+          entriesRef.current = refilled
+          setEntries(refilled)
+          const last = refilled[refilled.length - 1]
           setCursor(last ? { played_at: last.played_at, id: last.id } : null)
-          setHasMore(list.length === HISTORY_PAGE)
+          setHasMore(refilled.length === HISTORY_PAGE)
         } catch (loadError) {
-          if (mountedRef.current && gen === loadGen.current) reportActionError('加载更早记录', loadError)
+          if (mountedRef.current && gen === loadGen.current) {
+            setError(toWireError(loadError))
+            reportActionError('加载更早记录', loadError)
+          }
         } finally {
           if (mountedRef.current && token === loadingMoreToken.current) setLoadingMore(false)
         }
       } else {
-        setEntries(next)
+        setEntries((prev) => {
+          const updated = (prev ?? []).filter((entry) => entry.track.key !== key)
+          entriesRef.current = updated
+          return updated
+        })
       }
       return true
     } catch (e) {
@@ -258,7 +279,12 @@ export function HistoryView() {
   const clearAll = async (): Promise<void> => {
     try {
       await ipc.historyClear()
+      historyMemory.entries = []
+      historyMemory.cursor = null
+      historyMemory.hasMore = false
+      historyMemory.focusKey = null
       if (!mountedRef.current) return
+      entriesRef.current = []
       revision.current += 1
       loadGen.current += 1
       loadingMoreToken.current += 1

@@ -149,6 +149,7 @@ async function connect() {
   process.once('SIGTERM', onSigterm)
 
   const errors = []
+  const exceptions = []
   let id = 0
   let sid = null
   let nativeScale = 1
@@ -192,7 +193,9 @@ async function connect() {
       const msg = JSON.parse(event.data)
       if (msg.method === 'Runtime.exceptionThrown') {
         const detail = msg.params.exceptionDetails
-        errors.push(detail.exception?.description ?? detail.text)
+        const message = detail.exception?.description ?? detail.text
+        errors.push(message)
+        exceptions.push(message)
       }
       if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
         errors.push(msg.params.args.map((arg) => arg.description ?? arg.value).join(' '))
@@ -307,6 +310,7 @@ async function connect() {
     cdp: (method, params) => send(method, params, sid),
     nativeScale,
     errors,
+    exceptions,
     runtimeErrors: errors,
     viewport,
     emulateMedia: (features) => send('Emulation.setEmulatedMedia', { media: '', features }, sid),
@@ -4751,15 +4755,7 @@ async function checkCommentPauseIntent(page) {
 
 async function main() {
   if (!existsSync(CHROME)) {
-    if (process.argv.includes('--visual-consistency-only')) throw new Error('找不到 Chrome：' + CHROME)
-    if (process.argv.includes('--desktop-native-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (process.argv.includes('--watch-gestures-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (['--watch-interactions-only', '--page-flows-only', '--browse-layout-only', '--watch-cover-motion-only', '--ui-craft-only'].some(flag => process.argv.includes(flag))) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (process.argv.includes('--highlights-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    if (process.argv.includes('--download-space-only') || process.argv.includes('--subtitle-priority-only') || process.argv.includes('--watch-later-organize-only') || process.argv.includes('--following-inbox-only') || process.argv.includes('--local-search-only') || process.argv.includes('--diagnostics-only') || process.argv.includes('--media-controls-only') || process.argv.includes('--preload-only') || process.argv.includes('--timeline-zoom-only') || libraryPartialOnly || process.argv.includes('--typography-only') || process.argv.includes('--social-only') || process.argv.includes('--space-catalog-only') || process.argv.includes('--season-follow-only') || process.argv.includes('--bookmarks-only') || process.argv.includes('--recent-positions-only') || process.argv.includes('--sleep-timer-only') || process.argv.includes('--subtitle-only') || process.argv.includes('--shortcuts-only') || process.argv.includes('--audio-effects-only') || process.argv.includes('--listening-devices-only')) throw new Error(`找不到 Chrome：${CHROME}`)
-    console.log('没装 Chrome，跳过')
-    if (DYNAMIC_RETURN) process.exitCode = 1
-    return
+    throw new Error(`找不到 Chrome：${CHROME}`)
   }
   if (!(await reachable(WEB))) {
     console.log('dev 服务器没起：先跑 npm run web')
@@ -7103,6 +7099,16 @@ async function main() {
     await checkListErrors(page)
   } finally {
     await page.close()
+    if (checks.length === 0) {
+      console.error('✗ 冒烟未执行任何断言（checks.length === 0）')
+      process.exitCode = 1
+    }
+    if (page.exceptions.length > 0) {
+      for (const message of page.exceptions) {
+        console.error(`✗ 页面存在未捕获异常：${message}`)
+      }
+      process.exitCode = 1
+    }
     if (checks.some((c) => !c.ok)) process.exitCode = 1
   }
 }

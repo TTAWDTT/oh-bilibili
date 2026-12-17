@@ -113,7 +113,12 @@ function DynamicFeed({ account }: { account: number | null }) {
           (item) => item.kind === tab || (tab === 'opus' && item.kind === 'article') || (tab === 'inbox' && item.kind === 'video' && item.bvid),
         )
   const visible = author === null ? byTab : byTab.filter((item) => item.mid === author)
-  const pickedName = author === null ? null : (following?.find((u) => u.mid === author)?.name ?? null)
+  const pickedName =
+    author === null
+      ? null
+      : (following?.find((u) => u.mid === author)?.name ??
+          items.find((item) => item.mid === author)?.author ??
+          `UID ${author}`)
 
   const load = useCallback(async (next: string | null, append: boolean): Promise<void> => {
     if (pending.current && append) return

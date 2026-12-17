@@ -78,6 +78,9 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const mountedRef = useRef(true)
   const pickedIdRef = useRef<number | null>(pickedId)
   pickedIdRef.current = pickedId
+  const tracksRef = useRef<Track[] | null>(tracks)
+  tracksRef.current = tracks
+  const removedByFolder = useRef(new Map<number, Set<string>>())
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -138,6 +141,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   /** 第一页。失败单独记，不能当成空夹。 */
   const startFirstPage = async (id: number): Promise<void> => {
     const ticket = ++requestTicket.current
+    removedByFolder.current.delete(id)
     setTracks(null)
     setTrackError(null)
     setPage(1)
@@ -252,20 +256,23 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   /** 加载收藏夹的下一页。B 站每页 40 条。 */
   const loadMore = async (force = false): Promise<void> => {
     if (!picked || busy.current || prepBusy.current || exhausted || (failed && !force)) return
+    const folderId = picked.id
     const ticket = requestTicket.current
     busy.current = true
     setLoadingMore(true)
     setFailed(false)
     try {
-      const next = await ipc.favTracks(picked.id, page + 1)
+      const next = await ipc.favTracks(folderId, page + 1)
       if (requestTicket.current !== ticket) return
-      const previous = tracks ?? []
-      const merged = appendFavPage(previous, next.tracks)
+      const removed = removedByFolder.current.get(folderId)
+      const incoming = removed ? next.tracks.filter((track) => !removed.has(track.key)) : next.tracks
+      const previous = tracksRef.current ?? []
+      const merged = appendFavPage(previous, incoming)
       if (next.has_more && next.tracks.length > 0 && merged.length === previous.length) {
         setFailed(true)
         return
       }
-      setTracks(merged)
+      setTracks((current) => appendFavPage(current ?? [], incoming))
       setPage(page + 1)
       setExhausted(!next.has_more)
     } catch {
@@ -284,9 +291,30 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
     const folderId = picked.id
     try {
       await ipc.unfavFrom(track.key, folderId)
-      if (!mountedRef.current) return
+      let removed = removedByFolder.current.get(folderId)
+      if (!removed) {
+        removed = new Set()
+        removedByFolder.current.set(folderId, removed)
+      }
+      removed.add(track.key)
+      const activeAccount = useAuthStore.getState().auth?.user?.mid ?? 'guest'
+      if (activeAccount === accountKey) {
+        const visitSnap = visitsByAccount.get(accountKey)
+        const cachedVisit = visitSnap?.folders.get(folderId)
+        if (cachedVisit?.tracks) {
+          visitSnap!.folders.set(folderId, {
+            ...cachedVisit,
+            tracks: cachedVisit.tracks.filter((t) => t.key !== track.key),
+          })
+        }
+      }
+      if (!mountedRef.current || activeAccount !== accountKey) return
       if (pickedIdRef.current === folderId) {
-        setTracks((prev) => (prev ?? []).filter((t) => t.key !== track.key))
+        setTracks((prev) => {
+          const next = (prev ?? []).filter((t) => t.key !== track.key)
+          tracksRef.current = next
+          return next
+        })
       } else {
         const cached = memory.current.get(folderId)
         if (cached?.tracks) {
@@ -321,26 +349,37 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
       }
       return
     }
+    const folderId = picked.id
+    const filterRemoved = (list: Track[]): Track[] => {
+      const removed = removedByFolder.current.get(folderId)
+      return removed ? list.filter((track) => !removed.has(track.key)) : list
+    }
     prepBusy.current = true
     const ticket = ++prepTicket.current
-    setPrep({ loaded: tracks.length, page })
+    const initialTracks = filterRemoved(tracksRef.current ?? tracks)
+    setPrep({ loaded: initialTracks.length, page })
     try {
-      const result = exhausted ? { tracks, complete: true } : await collectFavTracks(
-        (nextPage) => ipc.favTracks(picked.id, nextPage),
+      const result = exhausted ? { tracks: initialTracks, complete: true } : await collectFavTracks(
+        async (nextPage) => {
+          const res = await ipc.favTracks(folderId, nextPage)
+          return { ...res, tracks: filterRemoved(res.tracks) }
+        },
         {
-          initial: tracks,
+          initial: initialTracks,
           fromPage: page + 1,
           stopped: () => prepTicket.current !== ticket,
           onProgress: (loaded, nextPage, complete) => {
-            setTracks(loaded)
+            const visibleLoaded = filterRemoved(loaded)
+            tracksRef.current = visibleLoaded
+            setTracks(visibleLoaded)
             setPage(nextPage)
             setExhausted(complete)
-            setPrep({ loaded: loaded.length, page: nextPage })
+            setPrep({ loaded: visibleLoaded.length, page: nextPage })
           },
         },
       )
       if (prepTicket.current !== ticket) return
-      const all = result.tracks
+      const all = filterRemoved(result.tracks)
       if (!result.complete) {
         toastWarn('收藏夹分页没有继续', `已读 ${all.length} 个可播视频，原队列已保留`)
         return
@@ -422,10 +461,27 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setQuery('')
+                }
+              }}
               placeholder="搜索已加载的视频"
               aria-label="在已加载的收藏里搜索"
               className="min-w-0 flex-1 bg-transparent outline-none [&::-webkit-search-cancel-button]:appearance-none"
             />
+            {query ? (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                onClick={() => setQuery('')}
+                className="t flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-3)] hover:text-[var(--text-1)]"
+              >
+                <Icon name="close" size={12} />
+              </button>
+            ) : null}
           </label>
           {prep ? (
             <span className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-3)]">
