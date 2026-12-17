@@ -91,15 +91,15 @@ export function StageView() {
     }
   }, [open, trackKey, cid, lyricsAttempt])
 
-  // 相关推荐只在舞台打开时拉，关掉就不再请求。
+  // 相关推荐只在舞台打开或切歌时拉，快照字段更新不重复请求。
   useEffect(() => {
-    if (!open || !track || local) {
+    if (!open || !trackKey || local) {
       setRelated([])
       return
     }
     let cancelled = false
     void ipc
-      .related(track.key)
+      .related(trackKey)
       .then((list) => {
         if (!cancelled) setRelated(list.slice(0, 8))
       })
@@ -109,7 +109,12 @@ export function StageView() {
     return () => {
       cancelled = true
     }
-  }, [open, track, local])
+  }, [open, trackKey, local])
+
+  // 舞台打开时若曲目被清空，及时同步关闭 stage 状态，避免挡住全局快捷键。
+  useEffect(() => {
+    if (open && !track) setStage(false)
+  }, [open, track, setStage])
 
   useEffect(() => {
     if (!open) return

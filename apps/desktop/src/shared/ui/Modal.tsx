@@ -77,10 +77,15 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     const timer = window.setTimeout(() => {
       if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus()
     }, 0)
+    const panel = panelRef.current
     return () => {
       document.removeEventListener('keydown', onKey)
       window.clearTimeout(timer)
-      previous?.focus?.()
+      const active = document.activeElement
+      const lostFocus = !active || active === document.body || (panel !== null && panel.contains(active))
+      if (lostFocus && previous?.isConnected) {
+        previous.focus({ preventScroll: true })
+      }
     }
   }, [open])
 

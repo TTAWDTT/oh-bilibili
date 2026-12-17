@@ -39,6 +39,7 @@ type Flight = {
   animation: Animation | null
   stageAnimation: Animation | null
   stopEnter: (() => void) | null
+  stopExit: (() => void) | null
   done: boolean
 }
 
@@ -246,6 +247,8 @@ function settle(flight: Flight): void {
   flight.done = true
   flight.stopEnter?.()
   flight.stopEnter = null
+  flight.stopExit?.()
+  flight.stopExit = null
   flight.animation?.cancel()
   flight.stageAnimation?.cancel()
   flight.stage.style.opacity = ''
@@ -358,6 +361,7 @@ export function useStageCoverMorph({
       animation: null,
       stageAnimation: null,
       stopEnter: null,
+      stopExit: null,
       done: false,
     }
     flight.stageAnimation = animateStage(stage, 0, 1, ENTER_MS)
@@ -463,6 +467,7 @@ export function useStageCoverMorph({
         animation: null,
         stageAnimation: null,
         stopEnter: null,
+        stopExit: null,
         done: false,
       }
       flightRef.current = flight
@@ -488,13 +493,22 @@ export function useStageCoverMorph({
       EXIT_MS,
     )
     flight.stageAnimation = animateStage(stage, Number.isFinite(stageFrom) ? stageFrom : 1, 0, EXIT_MS)
-    flight.animation.onfinish = () => {
+    let exitSettled = false
+    const completeExit = (): void => {
+      if (exitSettled) return
+      exitSettled = true
+      flight.stopExit?.()
+      flight.stopExit = null
       if (flightRef.current !== flight) return
       flightRef.current = null
       settle(flight)
       closingRef.current = false
       onExit()
     }
+    const fallbackTimer = window.setTimeout(completeExit, EXIT_MS + 150)
+    flight.stopExit = () => window.clearTimeout(fallbackTimer)
+    flight.animation.onfinish = completeExit
+    flight.animation.oncancel = completeExit
   }, [onExit, stageRef, vinylRef])
 
   const closeNow = useCallback(() => {

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { Icon } from './Icon'
+import { shouldDismissOnScroll } from './popoverDismiss'
 
 type Choice<T> = { value: T; label: string; disabled?: boolean; group?: string }
 
@@ -87,17 +88,19 @@ export function Select<T extends string | number>({
   }
 
   useEffect(() => {
-    if (!open) return
+    if (!anchor) return
     const menu = list.current!
     const close = () => menu.hidePopover()
-    const scroll = (event: Event) => { if (!(event.target instanceof Node && menu.contains(event.target))) close() }
+    const scroll = (event: Event) => {
+      if (shouldDismissOnScroll(event.target, menu, anchor)) close()
+    }
     window.addEventListener('resize', close)
     window.addEventListener('scroll', scroll, true)
     return () => {
       window.removeEventListener('resize', close)
       window.removeEventListener('scroll', scroll, true)
     }
-  }, [open])
+  }, [anchor])
 
   useEffect(() => {
     if (open) document.getElementById(id + '-' + active)?.scrollIntoView({ block: 'nearest' })

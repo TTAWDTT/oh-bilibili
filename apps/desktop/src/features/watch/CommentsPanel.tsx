@@ -128,8 +128,7 @@ const CommentRow = memo(function CommentRow({
   const [expanded, setExpanded] = useState(false)
   const [canExpand, setCanExpand] = useState(false)
   const textRef = useRef<HTMLParagraphElement | null>(null)
-  const likingRef = useRef(false)
-  const hatingRef = useRef(false)
+  const votingRef = useRef(false)
   const repliesSeq = useRef(0)
   const repliesBusy = useRef(false)
 
@@ -175,46 +174,48 @@ const CommentRow = memo(function CommentRow({
   }, [c.text, expanded])
 
   const toggleLike = async (): Promise<void> => {
-    if (likingRef.current) return
-    likingRef.current = true
-    const next = !liked
-    const wasDisliked = disliked
+    if (votingRef.current) return
+    votingRef.current = true
+    const prevLiked = liked
+    const prevDisliked = disliked
+    const prevLikes = likes
+    const next = !prevLiked
     setLiked(next)
     if (next) setDisliked(false)
-    setLikes((count) => Math.max(0, count + (next ? 1 : -1)))
+    setLikes(Math.max(0, prevLikes + (next ? 1 : -1)))
     try {
       await ipc.commentLike(trackKey, c.id, next)
     } catch (cause) {
-      setLiked(!next)
-      if (next) setDisliked(wasDisliked)
-      setLikes((count) => Math.max(0, count + (next ? -1 : 1)))
+      setLiked(prevLiked)
+      setDisliked(prevDisliked)
+      setLikes(prevLikes)
       reportActionError(next ? '点赞评论' : '取消点赞评论', cause)
     } finally {
-      likingRef.current = false
+      votingRef.current = false
     }
   }
 
   const toggleDislike = async (): Promise<void> => {
-    if (hatingRef.current) return
-    hatingRef.current = true
-    const next = !disliked
-    const wasLiked = liked
+    if (votingRef.current) return
+    votingRef.current = true
+    const prevLiked = liked
+    const prevDisliked = disliked
+    const prevLikes = likes
+    const next = !prevDisliked
     setDisliked(next)
-    if (next && wasLiked) {
+    if (next && prevLiked) {
       setLiked(false)
-      setLikes((count) => Math.max(0, count - 1))
+      setLikes(Math.max(0, prevLikes - 1))
     }
     try {
       await ipc.commentHate(trackKey, c.id, next)
     } catch (cause) {
-      setDisliked(!next)
-      if (next && wasLiked) {
-        setLiked(true)
-        setLikes((count) => count + 1)
-      }
+      setLiked(prevLiked)
+      setDisliked(prevDisliked)
+      setLikes(prevLikes)
       reportActionError(next ? '点踩评论' : '取消点踩评论', cause)
     } finally {
-      hatingRef.current = false
+      votingRef.current = false
     }
   }
 
@@ -597,6 +598,7 @@ export function CommentsPanel({
   const [mine, setMine] = useState<Set<string>>(new Set())
   /** 表情面板：代号 → 图片。第一次点开才取。 */
   const [emotes, setEmotes] = useState<[string, string][] | null>(null)
+  const [emotesFailed, setEmotesFailed] = useState(false)
   /** 图挂了的代号。表情图来自远端，个别 404 时不该在面板里留一个碎图。 */
   const [brokenEmotes, setBrokenEmotes] = useState<ReadonlySet<string>>(new Set())
   const [emojiOpen, setEmojiOpen] = useState(false)
@@ -608,6 +610,7 @@ export function CommentsPanel({
   /** 下一批的游标；null 表示还没开始或已经到底。 */
   const cursorRef = useRef<string | null>(null)
   const seqRef = useRef(0)
+  const contextSeqRef = useRef(0)
   /** 「只看 UP 主」已经自动补翻了几页；到上限就交回手动按钮。 */
   const scannedRef = useRef(0)
   const me = useAuthStore((s) => s.auth?.user ?? null)
@@ -660,13 +663,18 @@ export function CommentsPanel({
   }, [emojiOpen])
 
   useEffect(() => {
-    if (!emojiOpen || emotes !== null) return
+    if (!emojiOpen) {
+      setEmotesFailed(false)
+      return
+    }
+    if (emotes !== null || emotesFailed) return
     const mid = me?.mid ?? 0
     let alive = true
     void ipc
       .commentEmotes()
       .then((list) => {
         if (!alive) return
+        setEmotesFailed(false)
         setEmotes(list)
         // 只有拿到了有效列表才校对：请求失败时的空列表不能当成「表情下架」。
         if (list.length === 0 || mid <= 0) return
@@ -686,18 +694,19 @@ export function CommentsPanel({
         }
       })
       .catch(() => {
-        if (alive) setEmotes([])
+        if (alive) setEmotesFailed(true)
       })
     return () => {
       alive = false
     }
-  }, [emojiOpen, emotes, me?.mid])
+  }, [emojiOpen, emotes, emotesFailed, me?.mid])
 
   // 换号、登出先清掉上一位账号的面板和入口图；各自账号的记录留在本地，回来还能取到。
   useEffect(() => {
     setRecent(readRecentEmote(me?.mid ?? null))
     setRecentBroken(false)
     setEmotes(null)
+    setEmotesFailed(false)
     setBrokenEmotes(new Set())
   }, [me?.mid])
 
@@ -733,8 +742,10 @@ export function CommentsPanel({
   const loadPage = useEffectEvent(load)
 
   useEffect(() => {
+    contextSeqRef.current += 1
     requestState.current = 'idle'
     scannedRef.current = 0
+    setSending(false)
     setItems([])
     setReplyChanges(new Map())
     setReplyTo(null)
@@ -742,7 +753,10 @@ export function CommentsPanel({
     cursorRef.current = null
     setHasMore(false)
     void loadPage()
-    return () => { seqRef.current += 1 }
+    return () => {
+      seqRef.current += 1
+      contextSeqRef.current += 1
+    }
   }, [trackKey, hot])
 
   useEffect(() => {
@@ -784,7 +798,7 @@ export function CommentsPanel({
     return () => observer.disconnect()
   }, [shown, hasMore, loading, error, retry, onlyUp, flow, items])
 
-  const changeReply = (root: string, id: string, reply: Comment | null): void => {
+  const changeReply = useCallback((root: string, id: string, reply: Comment | null): void => {
     setReplyChanges((previous) => {
       const thread = new Map(previous.get(root))
       thread.set(id, reply)
@@ -793,11 +807,12 @@ export function CommentsPanel({
     setItems((previous) => previous.map((comment) => comment.id === root
       ? { ...comment, reply_count: Math.max(0, comment.reply_count + (reply ? 1 : -1)) }
       : comment))
-  }
+  }, [])
 
   const submit = async (): Promise<void> => {
     const text = draft.trim()
     if (!text || sending) return
+    const contextSeq = contextSeqRef.current
     setSending(true)
     try {
       // 回复一级评论时 root 就是它自己；回楼中楼时要挂在原来的根下面。
@@ -805,6 +820,7 @@ export function CommentsPanel({
       // B 站会把「回复 @某人 :」写进正文，服务端不会替客户端补这一段。
       const body = target ? `回复 @${target.author} :${text}` : text
       const rpid = await ipc.commentAdd(trackKey, body, target?.root, target?.id)
+      if (contextSeq !== contextSeqRef.current) return
       setDraft('')
       setReplyTo(null)
       setEmojiOpen(false)
@@ -848,15 +864,17 @@ export function CommentsPanel({
         setTotal((prev) => prev + 1)
       }
     } catch (e) {
-      reportActionError('发表评论', e)
+      if (contextSeq === contextSeqRef.current) reportActionError('发表评论', e)
     } finally {
-      setSending(false)
+      if (contextSeq === contextSeqRef.current) setSending(false)
     }
   }
 
-  const remove = async (c: Comment, root: string): Promise<void> => {
+  const remove = useCallback(async (c: Comment, root: string): Promise<void> => {
+    const contextSeq = contextSeqRef.current
     try {
       await ipc.commentDel(trackKey, c.id)
+      if (contextSeq !== contextSeqRef.current) return
       setMine((prev) => {
         const next = new Set(prev)
         next.delete(c.id)
@@ -869,9 +887,14 @@ export function CommentsPanel({
       }
       setTotal((previous) => Math.max(0, previous - 1))
     } catch (e) {
-      reportActionError('删除评论', e)
+      if (contextSeq === contextSeqRef.current) reportActionError('删除评论', e)
     }
-  }
+  }, [changeReply, trackKey])
+
+  const deleteFor = useMemo(
+    () => (mine.size ? (target: Comment) => (mine.has(target.id) ? remove : undefined) : undefined),
+    [mine, remove],
+  )
 
   const seekToTime = useCallback((ms: number, page?: number): void => {
     if (onSeek) {
@@ -963,7 +986,18 @@ export function CommentsPanel({
               aria-label="表情"
               className="absolute bottom-10 -right-10 z-30 w-[min(304px,calc(100vw-32px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]"
             >
-              {emotes === null ? (
+              {emotesFailed ? (
+                <div className="flex items-center justify-between gap-2 px-2 py-3 text-[12px] text-[var(--text-3)]">
+                  <span>表情没取到</span>
+                  <button
+                    type="button"
+                    onClick={() => setEmotesFailed(false)}
+                    className="text-[var(--accent)] hover:underline"
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : emotes === null ? (
                 <BiliLoader compact label="正在读表情…" />
               ) : emotes.length === 0 ? (
                 <p className="px-2 py-3 text-[12px] text-[var(--text-3)]">表情没取到</p>
@@ -1123,14 +1157,14 @@ export function CommentsPanel({
               ownerMid={ownerMid}
               onReply={openReply}
               onDelete={mine.has(c.id) ? remove : undefined}
-              deleteFor={mine.size ? (target) => (mine.has(target.id) ? remove : undefined) : undefined}
+              deleteFor={deleteFor}
               onPhoto={openPhoto}
               onSeek={seekToTime}
               onReadNote={onNote}
               onAuthorHover={showAuthorCard}
               onAuthorHide={hideAuthor}
               replyComposer={replyTo?.id === c.id ? composer(replyTo) : undefined}
-              replyComposerFor={replyTo
+              replyComposerFor={replyTo && replyTo.root === c.id && replyTo.id !== c.id
                 ? (target) => (replyTo.id === target.id ? composer(replyTo) : undefined)
                 : undefined}
               onDialog={openDialog}

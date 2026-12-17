@@ -7,6 +7,7 @@ import type { AuthorCard } from '../lib/ipc'
 import { Avatar } from './Avatar'
 import { Icon } from './Icon'
 import { LevelBadge } from './LevelBadge'
+import { shouldDismissOnScroll } from './popoverDismiss'
 
 const cards = new Map<number, Promise<AuthorCard>>()
 
@@ -155,7 +156,7 @@ export function AuthorHoverCard({
       }
     }
     const onScroll = (event: Event): void => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
+      if (!shouldDismissOnScroll(event.target, panelRef.current, hover.trigger)) return
       dismiss()
     }
     const onResize = (): void => dismiss()

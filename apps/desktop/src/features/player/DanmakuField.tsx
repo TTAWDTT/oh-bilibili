@@ -97,6 +97,7 @@ export function DanmakuField({
       const largeJump = advance < -SEEK_TOLERANCE_MS || advance > expected + SEEK_TOLERANCE_MS
       if (justPaused && !largeJump) {
         previous = now
+        if (advance > 0) setFrame((frame) => ({ ...frame, now }))
         return
       }
       const seek = (stayedPaused && Math.abs(advance) > 1) || largeJump
