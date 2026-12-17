@@ -147,11 +147,24 @@ impl Engine {
         url: &str,
         range: &str,
     ) -> Option<(u64, u64, u64, impl Read)> {
-        let prefix = lock(&self.preloaded_page)
-            .as_ref()?
-            .video_prefixes
-            .get(url)?
-            .clone();
+        self.preloaded_video_range_at(client, url, range, Instant::now())
+    }
+
+    fn preloaded_video_range_at(
+        &self,
+        client: &reqwest::blocking::Client,
+        url: &str,
+        range: &str,
+        now: Instant,
+    ) -> Option<(u64, u64, u64, impl Read)> {
+        let prefix = {
+            let guard = lock(&self.preloaded_page);
+            let page = guard.as_ref()?;
+            if now.saturating_duration_since(page.created) >= Duration::from_secs(300) {
+                return None;
+            }
+            page.video_prefixes.get(url)?.clone()
+        };
         prefix_reader(client, url, self.source.stream_headers(), prefix, range)
     }
 }
@@ -353,5 +366,48 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn 过期的预加载视频分片不会被代理继续复用() {
+        let dir = tempfile::Builder::new()
+            .prefix("bilimusic-preload-ttl-")
+            .tempdir()
+            .unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+            .unwrap();
+        let url = "https://cdn.example.com/v.m4s".to_string();
+        let mut prefixes = HashMap::new();
+        prefixes.insert(url.clone(), MediaPrefix::from_bytes_for_test(vec![1u8; 64], 64));
+        let created = Instant::now();
+        let page = PreloadedPage {
+            key: TrackKey::from_provider("BV1TTL000001"),
+            cid: 77,
+            created,
+            hint: None,
+            video: Vec::new(),
+            audio: AudioStream {
+                url: "https://cdn.example.com/a.m4s".into(),
+                quality: bilimusic_model::Quality::K132,
+                backup: None,
+                bandwidth: 128_000,
+            },
+            audio_prefix: None,
+            video_prefixes: prefixes,
+        };
+        *lock(&engine.preloaded_page) = Some(page);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        assert!(
+            engine
+                .preloaded_video_range_at(&client, &url, "bytes=0-15", created + Duration::from_secs(299))
+                .is_some(),
+            "未超过 300 秒的预加载分片应命中缓存"
+        );
+        assert!(
+            engine
+                .preloaded_video_range_at(&client, &url, "bytes=0-15", created + Duration::from_secs(300))
+                .is_none(),
+            "达到 300 秒的预加载分片必须失效"
+        );
     }
 }

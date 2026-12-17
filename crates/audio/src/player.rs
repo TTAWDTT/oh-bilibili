@@ -73,6 +73,7 @@ enum Cmd {
     /// 播放倍速，0.5..=2.0。
     SetSpeed(PlaybackSpeed),
     Stop,
+    Ping,
     Shutdown,
 }
 
@@ -236,11 +237,15 @@ impl Player {
         self.reconnect_with(default_output)
     }
 
+    fn lock_output(&self) -> std::sync::MutexGuard<'_, Option<Sender<Cmd>>> {
+        self.output.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn reconnect_with(
         &self,
         device: fn() -> Option<cpal::Device>,
     ) -> Receiver<Result<(), AudioError>> {
-        if let Some(tx) = self.output.lock().unwrap().as_ref() {
+        if let Some(tx) = self.lock_output().as_ref() {
             return request_output(tx, true, device);
         }
         let (done, ready) = channel();
@@ -249,14 +254,23 @@ impl Player {
     }
 
     fn connect(&self, device: fn() -> Option<cpal::Device>) -> Result<Sender<Cmd>, AudioError> {
-        let mut output = self.output.lock().unwrap();
+        let mut output = self.lock_output();
         if let Some(tx) = output.as_ref() {
-            if !self.available.load(Ordering::Acquire) {
-                request_output(tx, false, device)
-                    .recv()
-                    .map_err(|error| AudioError::Device(error.to_string()))??;
+            if tx.send(Cmd::Ping).is_err() {
+                *output = None;
+                self.available.store(false, Ordering::Release);
+            } else if !self.available.load(Ordering::Acquire) {
+                match request_output(tx, false, device).recv() {
+                    Ok(Ok(())) => return Ok(tx.clone()),
+                    Ok(Err(error)) => return Err(error),
+                    Err(_) => {
+                        *output = None;
+                        self.available.store(false, Ordering::Release);
+                    }
+                }
+            } else {
+                return Ok(tx.clone());
             }
-            return Ok(tx.clone());
         }
         let (tx, rx) = channel();
         let (ready_tx, ready_rx) = channel();
@@ -279,7 +293,7 @@ impl Player {
     }
 
     fn send(&self, cmd: Cmd) {
-        if let Some(tx) = self.output.lock().unwrap().as_ref() {
+        if let Some(tx) = self.lock_output().as_ref() {
             let _ = tx.send(cmd);
         }
     }
@@ -404,11 +418,15 @@ impl Player {
     /// 设置播放倍速。0.5 到 2.0，超范围会被夹住。
     pub fn set_speed(&self, speed: f64) {
         let speed = PlaybackSpeed::new(speed);
-        if let Some(tx) = self.output.lock().unwrap().as_ref() {
-            let _ = tx.send(Cmd::SetSpeed(speed));
-        } else {
-            self.clock.set_playback_speed(speed);
+        let mut output = self.lock_output();
+        if let Some(tx) = output.as_ref() {
+            if tx.send(Cmd::SetSpeed(speed)).is_ok() {
+                return;
+            }
+            *output = None;
+            self.available.store(false, Ordering::Release);
         }
+        self.clock.set_playback_speed(speed);
     }
 
     pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
@@ -1047,6 +1065,7 @@ fn run_engine(
             Some(output)
         }
         Err(error) => {
+            available.store(false, Ordering::Release);
             let _ = ready.send(Err(error));
             return;
         }
@@ -1057,7 +1076,12 @@ fn run_engine(
     let mut speed = clock.speed();
 
     loop {
-        while let Ok(cmd) = rx.try_recv() {
+        loop {
+            let cmd = match rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            };
             let flush = matches!(
                 cmd,
                 Cmd::Load { .. } | Cmd::Seek(..) | Cmd::SeekResume(..) | Cmd::Stop
@@ -1195,6 +1219,7 @@ fn run_engine(
                     clock.set_playing(false);
                     clock.seek_to_ms(0);
                 }
+                Cmd::Ping => {}
                 Cmd::Shutdown => return,
             }
             if flush {
@@ -1361,8 +1386,9 @@ impl Playback {
         if chunk.channels == 0 {
             return false;
         }
-        let mut rate_changed = false;
-        if chunk.sample_rate > 0 && chunk.sample_rate != self.sample_rate {
+        let rate_changed = chunk.sample_rate > 0 && chunk.sample_rate != self.sample_rate;
+        let channels_changed = self.channels > 0 && chunk.channels != self.channels;
+        if rate_changed || channels_changed {
             let buffered_frames = if self.channels > 0 {
                 self.first_frame + self.samples.len() / self.channels
             } else {
@@ -1372,12 +1398,13 @@ impl Playback {
                 ((buffered_frames as u128 * 1_000_000_000) / u128::from(self.sample_rate.max(1)))
                     .min(u128::from(u64::MAX)) as u64,
             );
-            self.sample_rate = chunk.sample_rate;
+            if rate_changed {
+                self.sample_rate = chunk.sample_rate;
+            }
             self.samples.clear();
             self.first_frame = 0;
             self.origin_ns = decoded_ns;
             self.stretch = TimeStretch::new(0, speed.ratio(), self.sample_rate);
-            rate_changed = true;
         }
         self.channels = chunk.channels;
         self.samples.extend_from_slice(chunk.samples.samples());
@@ -2149,5 +2176,73 @@ mod lifecycle_tests {
         };
         assert!(playback.append(chunk, 0, PlaybackSpeed::new(1.0)));
         assert_eq!(playback.sample_rate, 44_100);
+    }
+
+    #[test]
+    fn 声道数中途切换时会清空旧样本并推进起点时间() {
+        use symphonia::core::audio::{AudioBuffer, Channels, SignalSpec};
+        let mut playback = Playback::new(48_000, PlaybackSpeed::new(1.0));
+        let mono_spec = SignalSpec::new(48_000, Channels::FRONT_LEFT);
+        let mut mono_audio = AudioBuffer::<f32>::new(480, mono_spec);
+        mono_audio.render_silence(Some(480));
+        let mut mono_samples = SampleBuffer::<f32>::new(480, mono_spec);
+        mono_samples.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
+            std::borrow::Cow::Owned(mono_audio),
+        ));
+        assert!(!playback.append(
+            PcmChunk {
+                samples: mono_samples,
+                channels: 1,
+                sample_rate: 48_000,
+            },
+            0,
+            PlaybackSpeed::new(1.0),
+        ));
+        assert_eq!(playback.samples.len(), 480);
+
+        let stereo_spec = SignalSpec::new(48_000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut stereo_audio = AudioBuffer::<f32>::new(64, stereo_spec);
+        stereo_audio.render_silence(Some(64));
+        let mut stereo_samples = SampleBuffer::<f32>::new(64, stereo_spec);
+        stereo_samples.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
+            std::borrow::Cow::Owned(stereo_audio),
+        ));
+        assert!(!playback.append(
+            PcmChunk {
+                samples: stereo_samples,
+                channels: 2,
+                sample_rate: 48_000,
+            },
+            0,
+            PlaybackSpeed::new(1.0),
+        ));
+        assert_eq!(playback.channels, 2);
+        assert_eq!(playback.samples.len(), 128);
+        assert_eq!(playback.samples.len() % playback.channels, 0);
+        assert_eq!(playback.origin_ns, 10_000_000);
+    }
+
+    #[test]
+    fn 音频线程意外退出后重新连接会清理失效通道() {
+        let player = super::Player::default();
+        let (dead_tx, dead_rx) = super::channel();
+        drop(dead_rx);
+        *player.lock_output() = Some(dead_tx);
+        player.available.store(true, super::Ordering::Release);
+
+        let err = player.connect(|| None).unwrap_err();
+        assert!(
+            matches!(err, super::AudioError::Device(ref msg) if msg.contains("没有可用的输出设备")),
+            "失效通道应被清理并重新尝试打开设备，而不是永远卡死在 closed channel: {err:?}"
+        );
+        assert!(player.lock_output().is_none());
+        assert!(!player.available.load(super::Ordering::Acquire));
+
+        let (dead_tx2, dead_rx2) = super::channel();
+        drop(dead_rx2);
+        *player.lock_output() = Some(dead_tx2);
+        player.set_speed(1.5);
+        assert!(player.lock_output().is_none());
+        assert_eq!(player.clock().speed().ratio(), 1.5);
     }
 }

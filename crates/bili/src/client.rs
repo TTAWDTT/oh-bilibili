@@ -416,6 +416,17 @@ impl Client {
         format!("{origin}{path}")
     }
 
+    pub(crate) fn test_origin(&self) -> Option<&str> {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        {
+            self.test_origin.as_deref()
+        }
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        {
+            None
+        }
+    }
+
     /// 全局串行闸门。B 站对并发很敏感，这里宁可慢。
     async fn gate(&self, min_interval: Duration) {
         let gate = &self.gate;
@@ -572,6 +583,34 @@ impl Client {
                 message: value["message"].as_str().unwrap_or("未知错误").into(),
             }),
         }
+    }
+
+    /// 取原始字节并限制体积上限，避免超大响应在校验前占满内存。
+    pub async fn get_bytes_bounded(
+        &self,
+        url: &str,
+        min_interval: Duration,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, BiliError> {
+        let mut resp = self.get_raw(url, min_interval).await?;
+        if resp
+            .content_length()
+            .is_some_and(|len| len > max_bytes as u64)
+        {
+            return Err(BiliError::Parse("响应数据超过体积限制".into()));
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| BiliError::Network(e.to_string()))?
+        {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(BiliError::Parse("响应数据超过体积限制".into()));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
     }
 
     /// 取原始字节。弹幕接口给的是压缩流，需要调用方自己解。
@@ -814,6 +853,13 @@ impl Client {
         let mut guard = self.cooldown.lock().await;
         *guard = Some(Instant::now() + dur);
     }
+    #[cfg(test)]
+    pub(crate) fn for_test_origin(origin: &str) -> Result<Client, BiliError> {
+        let mut client = Client::build(true, None)?;
+        client.test_origin = Some(origin.into());
+        Ok(client)
+    }
+
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn unreachable_client() -> Client {
         // 即使某些接口直接拼了远端域名而不是走 self.endpoint，也会被本机不可达代理立刻拦截。

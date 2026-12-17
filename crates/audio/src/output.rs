@@ -47,11 +47,16 @@ impl Output {
             .map_err(|error| AudioError::Device(error.to_string()))?;
         let rate = config.sample_rate();
         let channels = config.channels() as usize;
-        if channels == 0 {
-            return Err(AudioError::Device("输出设备声道数为 0".into()));
+        if rate == 0 || channels == 0 {
+            return Err(AudioError::Device("输出设备采样率或声道数无效".into()));
         }
+        let ring_len = (rate as usize)
+            .checked_mul(channels)
+            .and_then(|v| v.checked_mul(4))
+            .filter(|&n| n > 0)
+            .ok_or_else(|| AudioError::Device("输出设备缓冲区参数溢出".into()))?;
         let sample_format = config.sample_format();
-        let (producer, consumer) = HeapRb::<f32>::new(rate as usize * channels * 4).split();
+        let (producer, consumer) = HeapRb::<f32>::new(ring_len).split();
         let flush = Arc::new(AtomicU8::new(Flush::Running as u8));
         let failed = Arc::new(AtomicBool::new(false));
         let mut runner = StreamRunner {
@@ -69,7 +74,7 @@ impl Output {
             channels,
         };
         let stream_config = config.config();
-        let scratch_len = (rate as usize * channels / 10).max(channels);
+        let scratch_len = (rate as usize).saturating_mul(channels).div_euclid(10).max(channels);
         let stream = match sample_format {
             SampleFormat::F32 => {
                 let cb_failed = failed.clone();

@@ -884,3 +884,101 @@ async fn 离线或超时点赞收藏写入待办并在恢复后由_sync_now_推�
     assert_eq!(like_hits.load(Ordering::Relaxed), 1);
     assert_eq!(fav_hits.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn 卡顿恢复在用户暂停或切歌后立即放弃不覆盖状态() {
+    let dir = tempfile::Builder::new()
+        .prefix("bilimusic-stall-guard-")
+        .tempdir()
+        .unwrap();
+    let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+        .unwrap();
+    let key = TrackKey::from_provider("BV1STALL0001");
+    let track = Track {
+        key: key.clone(),
+        title: "卡顿曲目".into(),
+        artist: "作者".into(),
+        duration: Some(Millis(60_000)),
+        cover: None,
+        accent: None,
+        views: None,
+        danmaku: None,
+        up_avatar: None,
+        up_mid: None,
+        tname: None,
+        typeid: None,
+        pages: None,
+    };
+    engine.remember(&track);
+    let token = LoadToken(7);
+    let prepared = Prepared {
+        quality: Quality::K132,
+        duration: Millis(60_000),
+    };
+    *lock(&engine.state) = PlayerState::Idle
+        .begin_load(token, key.clone())
+        .stream_ready(token, prepared.clone());
+    let mut stale = engine.snapshot();
+    stale.position_ms = 12_345;
+    assert!(
+        stale.track.is_some(),
+        "stale 快照必须包含曲目，避免命中空 track 早退分支"
+    );
+
+    // 情况 1：在看门狗触发前用户已暂停
+    {
+        let mut state = lock(&engine.state);
+        *state = std::mem::replace(&mut *state, PlayerState::Idle).pause();
+    }
+    let snapshot = engine
+        .refresh_online_audio(stale.clone(), Some(token))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.phase, "paused");
+    assert!(lock(&engine.pending_resume).is_none());
+
+    // 情况 2：在看门狗触发前已切到新令牌
+    *lock(&engine.state) = PlayerState::Idle
+        .begin_load(LoadToken(8), key)
+        .stream_ready(LoadToken(8), prepared);
+    let snapshot = engine
+        .refresh_online_audio(stale, Some(token))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.phase, "playing");
+    assert_eq!(lock(&engine.state).token(), Some(LoadToken(8)));
+    assert!(
+        lock(&engine.pending_resume).is_none(),
+        "旧令牌的卡顿恢复不能覆写新曲目的 pending_resume"
+    );
+}
+
+#[tokio::test]
+async fn seek_async_在非播放态调整定位也会广播状态事件() {
+    let dir = tempfile::Builder::new()
+        .prefix("bilimusic-seek-emit-")
+        .tempdir()
+        .unwrap();
+    let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+        .unwrap();
+    engine.queue_append(vec![Track {
+        key: TrackKey::from_provider("BV1SEEK00001"),
+        title: "测试定位".into(),
+        artist: "作者".into(),
+        duration: Some(Millis(120_000)),
+        cover: None,
+        accent: None,
+        views: None,
+        danmaku: None,
+        up_avatar: None,
+        up_mid: None,
+        tname: None,
+        typeid: None,
+        pages: None,
+    }]);
+    let mut rx = engine.subscribe();
+    let snap = engine.seek_async(30_000).await.unwrap();
+    assert_eq!(snap.position_ms, 30_000);
+    let event = rx.try_recv().expect("seek_async 必须广播 AppEvent::State");
+    assert!(matches!(event, AppEvent::State { snapshot } if snapshot.position_ms == 30_000));
+}

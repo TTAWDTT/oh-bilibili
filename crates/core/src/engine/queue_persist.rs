@@ -216,25 +216,34 @@ impl Engine {
                     *lock(&engine.restoring) = Some((already, total));
                 }
                 rt.block_on(async {
-                    let mut done = already;
-                    for key in &keys {
+                    for (idx, key) in keys.iter().enumerate() {
                         let Some(engine) = weak.upgrade() else { return };
                         if engine.stopped.load(std::sync::atomic::Ordering::Acquire) {
                             *lock(&engine.restoring) = None;
                             return;
                         }
-                        if !lock(&engine.known).contains_key(key) {
+                        let fetched = if !lock(&engine.known).contains_key(key) {
                             let track_key = TrackKey::from_provider(key.clone());
                             if let Ok(detail) = engine.source.detail(&track_key).await {
                                 engine.remember(&detail.track);
                             }
+                            true
+                        } else {
+                            false
+                        };
+                        let done = {
+                            let known = lock(&engine.known);
+                            keys.iter()
+                                .enumerate()
+                                .filter(|(i, k)| *i <= idx || known.contains_key(*k))
+                                .count()
+                        };
+                        *lock(&engine.restoring) = Some((done, total));
+                        if fetched {
                             drop(engine);
                             // 限速队列本身会排队，这里只需要给彼此留点间隔。
                             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                         }
-                        let Some(engine) = weak.upgrade() else { return };
-                        done += 1;
-                        *lock(&engine.restoring) = Some((done, total));
                     }
                     let Some(engine) = weak.upgrade() else { return };
                     let filled = engine.tracks_for(&keys);

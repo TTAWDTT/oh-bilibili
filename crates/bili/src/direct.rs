@@ -491,11 +491,22 @@ fn describe_message(kind: u64, content: &Value) -> (String, Option<String>) {
 }
 
 fn media_url(value: &Value) -> Option<String> {
-    let raw = value.as_str()?;
-    if let Some(rest) = raw.strip_prefix("//") {
-        return Some(format!("https://{rest}"));
+    let raw = value.as_str()?.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return None;
     }
-    let mut url = reqwest::Url::parse(raw).ok()?;
+    let candidate = if let Some(rest) = raw.strip_prefix("//") {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            return None;
+        }
+        format!("https://{rest}")
+    } else {
+        raw.to_owned()
+    };
+    let mut url = reqwest::Url::parse(&candidate).ok()?;
+    if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
     match url.scheme() {
         "http" => url.set_scheme("https").ok()?,
         "https" => {}
@@ -761,5 +772,18 @@ mod tests {
         assert_eq!(form["session_type"], "1");
         assert_eq!(form["ack_seqno"], "9876543210123456789");
         assert_eq!(form["csrf"], "test-csrf");
+    }
+
+    #[test]
+    fn 私信图片地址拒绝空主机空白和非法协议() {
+        assert_eq!(media_url(&json!("//")), None);
+        assert_eq!(media_url(&json!("///evil.com/a.png")), None);
+        assert_eq!(media_url(&json!("//i0.hdslb.com/a b.png")), None);
+        assert_eq!(media_url(&json!("javascript:alert(1)")), None);
+        assert_eq!(media_url(&json!("https://u:p@i0.hdslb.com/a.png")), None);
+        assert_eq!(
+            media_url(&json!("//i0.hdslb.com/bfs/im/a.png")).as_deref(),
+            Some("https://i0.hdslb.com/bfs/im/a.png")
+        );
     }
 }

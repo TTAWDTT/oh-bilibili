@@ -120,6 +120,16 @@ async fn follow_playback(
             Some(result) = covers.join_next(), if !covers.is_empty() => {
                 cover_url = result.ok().flatten();
                 if cover_url.is_some() {
+                    if let Some(prev) = snapshot.as_mut() {
+                        let live = engine.snapshot();
+                        if prev.track.is_some()
+                            && live.track.as_ref().map(|t| &t.key)
+                                == prev.track.as_ref().map(|t| &t.key)
+                            && live.phase == prev.phase
+                        {
+                            *prev = live;
+                        }
+                    }
                     apply(snapshot.as_ref(), cover_url.as_deref());
                 }
                 continue;
@@ -311,6 +321,65 @@ mod tests {
             std::fs::remove_dir_all(dir).unwrap();
         });
     }
+
+    #[test]
+    fn 封面异步就绪时会读取最新播放进度而不是回弹旧快照() {
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            engine.allow_loopback_images_for_test();
+            let cache_dir = dir.join("media-covers");
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cover = format!("http://{}/cover.png", listener.local_addr().unwrap());
+            engine.queue_append(vec![serde_json::from_value(serde_json::json!({
+                "key": "BVtestLivePos",
+                "title": "进度不回弹",
+                "artist": "测试作者",
+                "duration_ms": 120_000,
+                "cover": cover,
+            }))
+            .unwrap()]);
+
+            let (events, receiver) = broadcast::channel(8);
+            let (updates, mut observed) = mpsc::unbounded_channel();
+            let media = tokio::spawn(follow_playback(
+                engine.clone(),
+                cache_dir,
+                receiver,
+                move |snapshot, art| {
+                    updates
+                        .send((snapshot.map(|s| s.position_ms), art.is_some()))
+                        .unwrap();
+                },
+            ));
+
+            let limit = Duration::from_secs(2);
+            let initial = engine.snapshot();
+            assert_eq!(initial.position_ms, 0);
+            events.send(AppEvent::State { snapshot: initial }).unwrap();
+            let (mut request, _) = timeout(limit, listener.accept()).await.unwrap().unwrap();
+            request.read(&mut [0; 1024]).await.unwrap();
+            assert_eq!(timeout(limit, observed.recv()).await.unwrap(), Some((Some(0), false)));
+
+            // 在封面下载期间推进引擎实际位置，封面回来后必须带出最新位置 45_000。
+            let _ = engine.seek_async(45_000).await.unwrap();
+            request
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                timeout(limit, observed.recv()).await.unwrap(),
+                Some((Some(45_000), true)),
+                "封面异步完成后应刷新 engine.snapshot() 以保留最新进度"
+            );
+
+            drop(events);
+            media.await.unwrap();
+            drop(engine);
+            std::fs::remove_dir_all(dir).unwrap();
+        });
+    }
 }
 
 fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
@@ -367,12 +436,11 @@ fn seek_by(engine: Arc<Engine>, direction: SeekDirection, step: Duration) {
 fn seek_to(engine: Arc<Engine>, position: Duration) {
     tauri::async_runtime::spawn(async move {
         let position_ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
-        match engine.seek_async(position_ms).await {
-            Ok(snapshot) => engine.emit_public(AppEvent::State { snapshot }),
-            Err(error) => engine.emit_public(AppEvent::Notice {
+        if let Err(error) = engine.seek_async(position_ms).await {
+            engine.emit_public(AppEvent::Notice {
                 error,
                 op: "调整播放进度".into(),
-            }),
+            });
         }
     });
 }

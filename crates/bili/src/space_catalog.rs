@@ -362,7 +362,7 @@ impl Catalog {
                 string(&v["game_name"])?,
                 &v["game_icon"],
                 string(&v["game_tags"][0]),
-                web(string(&v["detail_url"])?),
+                web(clean_web_url(&v["detail_url"])?),
             ),
         };
         let cover = cover.as_str().and_then(crate::clean_https_url);
@@ -380,6 +380,30 @@ fn string(value: &Value) -> Option<String> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
+}
+
+fn clean_web_url(value: &Value) -> Option<String> {
+    let raw = value.as_str()?.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let candidate = if let Some(rest) = raw.strip_prefix("//") {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            return None;
+        }
+        format!("https://{rest}")
+    } else {
+        raw.to_owned()
+    };
+    let url = reqwest::Url::parse(&candidate).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some(url.into())
 }
 
 fn more_by_total(data: &Value, key: &str, page: u64) -> Option<bool> {
@@ -419,5 +443,28 @@ mod tests {
         assert!(
             matches!(Catalog::Reservations.decode(&Value::Null, 1).unwrap(), CatalogPage::Public { items, more: false, .. } if items.is_empty())
         );
+    }
+
+    #[test]
+    fn game_catalog_rejects_non_http_and_credentialed_detail_urls() {
+        let data = json!({
+            "total_count": 4,
+            "list": [
+                {"game_name": "恶意脚本", "detail_url": "javascript:alert(1)"},
+                {"game_name": "本地文件", "detail_url": "file:///etc/passwd"},
+                {"game_name": "带凭据", "detail_url": "https://user:pass@biligame.com/detail"},
+                {"game_name": "三斜杠", "detail_url": "///evil.com/detail"},
+                {"game_name": "正常游戏", "detail_url": "//www.biligame.com/detail/?id=1"}
+            ]
+        });
+        let CatalogPage::Public { items, .. } = Catalog::Games.decode(&data, 1).unwrap() else {
+            panic!("应返回游戏目录");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "正常游戏");
+        assert!(matches!(
+            &items[0].destination,
+            Destination::Web { url } if url == "https://www.biligame.com/detail/?id=1"
+        ));
     }
 }

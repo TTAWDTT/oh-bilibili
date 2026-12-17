@@ -226,14 +226,7 @@ impl Client {
 
     /// 我关注的人。分页取，一页最多 50 个。
     pub async fn following(&self, page: u32) -> Result<(Vec<Followed>, u32), BiliError> {
-        let mid = match self.logged_in_mid() {
-            Some(mid) => mid,
-            None => self
-                .refresh_nav()
-                .await?
-                .mid
-                .ok_or_else(|| BiliError::NeedsLogin("没有登录".into()))?,
-        };
+        let mid = self.require_mid().await?;
         let v = self
             .get_json(
                 // 实测这个接口最多给到 ps=50（传 100 也只回 50），

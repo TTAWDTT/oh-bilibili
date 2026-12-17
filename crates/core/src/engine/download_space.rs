@@ -215,8 +215,10 @@ impl Engine {
         if new == old {
             return Ok(());
         }
-        if new.exists() {
-            return Err(WireError::input("name", "同名文件已经存在"));
+        if let Ok(meta) = std::fs::symlink_metadata(&new) {
+            if meta.file_type().is_symlink() || !super::downloads::same_existing_path(old, &new) {
+                return Err(WireError::input("name", "同名文件已经存在"));
+            }
         }
         std::fs::rename(old, &new).map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
         let text = new.to_string_lossy().into_owned();
@@ -226,6 +228,8 @@ impl Engine {
             return Err(err.into());
         }
         item.path = Some(text);
+        drop(items);
+        self.emit(AppEvent::DownloadsChanged);
         Ok(())
     }
 }
@@ -259,4 +263,90 @@ pub(super) fn accept_download(
         }
     }
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::AppEvent;
+
+    #[test]
+    fn accept_download_拦截重名和超额并允许同键覆盖() {
+        let dir = tempfile::Builder::new()
+            .prefix("bilimusic-dlspace-")
+            .tempdir()
+            .unwrap();
+        let src = dir.path().join("staged.m4a");
+        std::fs::write(&src, b"1234567890").unwrap();
+        let occupied = dir.path().join("other [BV1OTHER0001].m4a");
+        std::fs::write(&occupied, b"keep").unwrap();
+
+        let err = accept_download(&src, occupied.clone(), "BV1TARGET001", Some(100), None)
+            .expect_err("异键重名文件不能被覆盖");
+        assert!(err.to_string().contains("同名文件"));
+
+        let target = dir.path().join("song [BV1TARGET001].m4a");
+        let err = accept_download(&src, target.clone(), "BV1TARGET001", Some(4), None)
+            .expect_err("超额文件必须被拦截");
+        assert!(err.to_string().contains("空间不足"));
+
+        std::fs::write(&target, b"old").unwrap();
+        let accepted = accept_download(&src, target.clone(), "BV1TARGET001", Some(100), None)
+            .expect("同键文件应允许覆盖");
+        assert_eq!(accepted, target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"1234567890");
+    }
+
+    #[test]
+    fn rename_download_支持仅改大小写拒绝非法名并广播变更事件() {
+        let dir = tempfile::Builder::new()
+            .prefix("bilimusic-rename-")
+            .tempdir()
+            .unwrap();
+        let dl_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dl_dir.clone())
+            .expect("offline engine");
+
+        let file = dl_dir.join("song [BV1CASE00001].m4a");
+        std::fs::write(&file, b"audio").unwrap();
+        let track = Track {
+            key: TrackKey::from_provider("BV1CASE00001"),
+            title: "song".into(),
+            artist: "artist".into(),
+            duration: None,
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        engine
+            .library
+            .save_download(&track, Some(file.to_str().unwrap()), "done", None)
+            .unwrap();
+        engine.restore_downloads();
+
+        assert!(engine.rename_download("BV1CASE00001", "CON").is_err());
+        assert!(engine.rename_download("BV1CASE00001", "bad/name").is_err());
+
+        let mut rx = engine.subscribe();
+        engine
+            .rename_download("BV1CASE00001", "Song [BV1CASE00001]")
+            .expect("仅改大小写不应被误报同名文件已存在");
+
+        let expected = dl_dir.join("Song [BV1CASE00001].m4a");
+        assert!(expected.is_file());
+        let found = engine
+            .downloads()
+            .into_iter()
+            .find(|item| item.key == "BV1CASE00001")
+            .unwrap();
+        assert_eq!(found.path.as_deref(), expected.to_str());
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::DownloadsChanged)));
+    }
 }
