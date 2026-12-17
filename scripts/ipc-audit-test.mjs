@@ -140,6 +140,11 @@ const baseFixture = {
   }
   const res = auditIpc(realFiles)
   assert.equal(res.ok, true, res.errors.join('\n'))
+  assert.equal(
+    res.commandParams.size,
+    res.registered.size,
+    `所有已注册命令都必须解析出 #[tauri::command] 参数契约（parsed=${res.commandParams.size}, registered=${res.registered.size}）`,
+  )
   assert.ok(res.called.has('watch_progress'), '应覆盖嵌套泛型命令 watch_progress')
   assert.ok(res.called.has('health'), '应覆盖 health 命令')
   assert.ok(res.called.has('queue_restore_progress'), '应覆盖 queue_restore_progress 命令')
@@ -177,4 +182,90 @@ const baseFixture = {
   assert.deepEqual(res.unusedExports, ['aliasedWrap', 'b', 'genericWrap'])
 }
 
-console.log('✓ ipc-audit 单元测试通过（10/10）')
+// 11. Rust #[tauri::command] 默认 camelCase 与 snake_case 参数名不匹配必须被拦截
+{
+  const res = auditIpc({
+    ipcSrc: `export const seek = (ms: number) => call<void>('player_seek', { position_ms: ms })`,
+    libSrc: `
+      const CHANNEL: &str = "bilimusic://event";
+      #[tauri::command]
+      async fn player_seek(state: tauri::State<'_, Arc<Engine>>, position_ms: u64) {}
+      fn run() { tauri::generate_handler![player_seek] }
+    `,
+    mockSrc: `switch (cmd) {}`,
+    mockPlayerSrc: `switch (cmd) { case 'player_seek': return args.position_ms }`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(res.ok, false)
+  assert.equal(res.paramMismatches.length, 1)
+  assert.ok(res.paramMismatches[0].includes('rename_all=camelCase'))
+  assert.equal(res.mockParamMismatches.length, 1)
+}
+
+// 12. 缺少必填参数、多余参数与 Option<T> 省略的精确校验
+{
+  const libSrc = `
+    const CHANNEL: &str = "bilimusic://event";
+    #[tauri::command(rename_all = "snake_case")]
+    async fn space_catalog(
+      state: tauri::State<'_, Arc<Engine>>,
+      mid: u64,
+      catalog: CatalogArg,
+      offset: Option<String>,
+    ) {}
+    fn run() { tauri::generate_handler![space_catalog] }
+  `
+  // 合法：省略 Option<String>，mock 解构子对象 args.catalog 不误报
+  const okRes = auditIpc({
+    ipcSrc: `export const f = () => call('space_catalog', { mid: 1, catalog: { kind: 'opus' } })`,
+    libSrc,
+    mockSrc: `switch (cmd) { case 'space_catalog': { const { kind } = args.catalog; return [num(args, 'mid'), kind] } }`,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(okRes.ok, true, okRes.errors.join('\n'))
+
+  // 非法：缺必填参数 catalog
+  const missingReq = auditIpc({
+    ipcSrc: `export const f = () => call('space_catalog', { mid: 1 })`,
+    libSrc,
+    mockSrc: `switch (cmd) { case 'space_catalog': return num(args, 'mid') }`,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(missingReq.ok, false)
+  assert.ok(missingReq.paramMismatches.some((msg) => msg.includes('缺少必填键 [catalog]')))
+}
+
+// 13. mock case 穿透导致读取后端不存在的参数（如 dynamic_feed 误读 mid）必须被拦截
+{
+  const res = auditIpc({
+    ipcSrc: `
+      export const a = () => call('space_dynamics', { mid: 1, offset: null })
+      export const b = () => call('dynamic_feed', { offset: null })
+    `,
+    libSrc: `
+      const CHANNEL: &str = "bilimusic://event";
+      #[tauri::command(rename_all = "snake_case")]
+      async fn space_dynamics(state: tauri::State<'_, Arc<Engine>>, mid: u64, offset: Option<String>) {}
+      #[tauri::command(rename_all = "snake_case")]
+      async fn dynamic_feed(state: tauri::State<'_, Arc<Engine>>, offset: Option<String>) {}
+      fn run() { tauri::generate_handler![space_dynamics, dynamic_feed] }
+    `,
+    mockSrc: `
+      switch (cmd) {
+        case 'space_dynamics':
+        case 'dynamic_feed':
+          return [num(args, 'mid'), args.offset]
+      }
+    `,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(res.ok, false)
+  assert.equal(res.mockParamMismatches.length, 1)
+  assert.ok(res.mockParamMismatches[0].includes('dynamic_feed'))
+  assert.ok(res.mockParamMismatches[0].includes('[mid]'))
+}
+
+console.log('✓ ipc-audit 单元测试通过（13/13）')

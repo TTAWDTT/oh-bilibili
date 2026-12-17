@@ -69,6 +69,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
   const [error, setError] = useState<WireError | null>(null)
   const [total, setTotal] = useState<number | null>(null)
   const [page, setPage] = useState(0)
+  const [exhausted, setExhausted] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const loadMoreRef = useRef<() => void>(() => {})
   const auth = useAuthStore((state) => mode === 'mine' ? state.auth : null)
@@ -82,6 +83,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
     setError(null)
     setTotal(null)
     setPage(0)
+    setExhausted(false)
     setLoadingMore(false)
     loadMoreRef.current = () => {}
     scrollTop.current = 0
@@ -90,17 +92,19 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
     if (mode === 'mine') {
       if (account === null) return
       let pending = false
+      let done = false
       let nextPage = 1
       let followed: ipc.Bangumi[] = []
       let count = 0
       const load = async () => {
-        if (pending || cancelled || (nextPage > 1 && followed.length >= count)) return
+        if (pending || cancelled || done || (nextPage > 1 && followed.length >= count)) return
         pending = true
         setError(null)
         setLoadingMore(nextPage > 1)
         try {
           const [list, total] = await ipc.followedBangumi(nextPage)
           if (cancelled) return
+          const before = followed.length
           const seen = new Set(followed.map((item) => item.season_id))
           followed = [...followed, ...list.filter((item) => {
             if (seen.has(item.season_id)) return false
@@ -108,6 +112,10 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
             return true
           })]
           count = total
+          if (list.length === 0 || followed.length === before || followed.length >= total) {
+            done = true
+            setExhausted(true)
+          }
           setItems(followed)
           setTotal(total)
           setPage(nextPage)
@@ -138,7 +146,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
     }
   }, [mode, seasonType, nonce, account, scrollTop])
 
-  const hasMore = mode === 'mine' && page > 0 && items !== null && total !== null && items.length < total
+  const hasMore = mode === 'mine' && !exhausted && page > 0 && items !== null && total !== null && items.length < total
 
   const ready = items !== null
   useLayoutEffect(() => {

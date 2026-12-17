@@ -21,11 +21,12 @@ type Props = {
   onOrder: (order: Order) => void
   isFallback: boolean
   loadingMore: boolean
+  loadMoreError?: boolean
   onNeedMore: () => void
   onRetry?: () => void
 }
 
-export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, loadingMore, onNeedMore, onRetry }: Props) {
+export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, loadingMore, loadMoreError = false, onNeedMore, onRetry }: Props) {
   const activeKey = usePlayerStore(state => state.snapshot?.track?.key ?? null)
   const playing = usePlayerStore(state => state.snapshot?.phase === 'playing')
   const focusSearch = useAppStore(state => state.focusSearch)
@@ -80,7 +81,12 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
                   }
           }
         />
-      ) : loadingMore ? <BiliLoader compact label="正在取更多投稿…" /> : null}
+      ) : loadingMore ? <BiliLoader compact label="正在取更多投稿…" /> : loadMoreError ? (
+        <div role="status" className="mt-4 flex items-center justify-center gap-2 text-[13px] text-[var(--text-3)]">
+          <span>更多投稿暂时没取到</span>
+          <button type="button" onClick={onNeedMore} className="t text-[var(--accent)] hover:underline">重试</button>
+        </div>
+      ) : null}
       {isFallback && gallery.length > 0 && (
         <div className="mt-4 flex justify-center">
           <button type="button" onClick={() => searchFor(view.name)}

@@ -44,7 +44,14 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const [session] = useState<AuthorSession>(() => authorSessions.get(authorKey) ?? {
     order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, pinned: null, masterpieces: null,
   })
-  const scrollKey = JSON.stringify({ ...view, name, mid, section })
+  const scrollKey = JSON.stringify({
+    ...view,
+    name,
+    mid,
+    section,
+    dynamicQuery: undefined,
+    dynamicPages: undefined,
+  })
   const scrollRef = useRef<HTMLDivElement>(null)
   const replace = useAppStore((state) => state.replace)
   const [pinned, setPinned] = useState(session.pinned)
@@ -76,6 +83,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const [uploads, setUploads] = useState(() => session.uploads.get(order) ?? null)
   const [uploadsAttempt, setUploadsAttempt] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState(false)
   const loadEpoch = useRef(0)
   const loadingRef = useRef(false)
   const loadingOrderRef = useRef<Order | null>(null)
@@ -188,6 +196,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     loadingRef.current = true
     loadingOrderRef.current = current.order
     setLoadingMore(true)
+    setLoadMoreError(false)
     try {
       const [list] = await ipc.spaceVideos(mid, current.page + 1, current.order)
       if (loadEpoch.current !== epoch) return
@@ -197,13 +206,13 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         seen.add(track.key)
         return true
       })
-      const page = list.length > 0
+      const page = fresh.length > 0
         ? { ...current, tracks: [...current.tracks, ...fresh], page: current.page + 1 }
         : { ...current, total: current.tracks.length }
       session.uploads.set(current.order, page)
       setUploads(page)
     } catch {
-      // 取不到就停在已加载的那一页，不假装到底
+      if (loadEpoch.current === epoch) setLoadMoreError(true)
     } finally {
       if (loadEpoch.current === epoch) {
         loadingRef.current = false
@@ -221,6 +230,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     loadingRef.current = false
     loadingOrderRef.current = null
     setLoadingMore(false)
+    setLoadMoreError(false)
     const cached = session.uploads.get(order)
     if (cached) {
       setUploads(cached)
@@ -389,7 +399,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
             ) : <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
           ) : (
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
-              isFallback={isFallback} loadingMore={loadingMore} onNeedMore={loadMore}
+              isFallback={isFallback} loadingMore={loadingMore} loadMoreError={loadMoreError} onNeedMore={loadMore}
               onRetry={() => {
                 session.uploads.delete(order)
                 setUploads(null)

@@ -46,8 +46,8 @@ type SearchMemory = {
 /** 搜索结果按查询条件缓存：从视频页返回时不该重新搜一遍，也不该跳回顶部。 */
 let searchMemory: SearchMemory | null = null
 
-function searchKey(query: string, tab: SearchTab, partition: string, order: string, duration: number): string {
-  return [query, tab, partition, order, duration].join('\u0000')
+function searchKey(query: string, partition: string, order: string, duration: number): string {
+  return [query, partition, order, duration].join('\u0000')
 }
 
 export function SearchPanel({ query, local = false }: { query: string; local?: boolean }) {
@@ -56,7 +56,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const duration = useAppStore((state) => state.currentDuration)
 
   const trimmed = query.trim()
-  const bootKey = searchKey(trimmed, searchMemory?.tab ?? 'all', partition, order, duration)
+  const bootKey = searchKey(trimmed, partition, order, duration)
   const restoreRef = useRef<SearchMemory | null | undefined>(undefined)
   if (restoreRef.current === undefined) {
     restoreRef.current =
@@ -91,7 +91,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   /** B 站搜索页的结果分类。默认综合，视频与 UP 主分开看。 */
   const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
-  const key = searchKey(trimmed, onlineTab, partition, order, duration)
+  const key = searchKey(trimmed, partition, order, duration)
   const ownsResults = paging.key === key
   const page = ownsResults ? paging.page : 1
   const status = ownsResults ? requestStatus : 'loading'
@@ -251,7 +251,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   }, [userScope, usersNonce, loadFollowed, local])
 
   useEffect(() => {
-    if (local || !trimmed) {
+    if (local || !trimmed || onlineTab === 'user') {
       setLoadingMore(false)
       return
     }
@@ -312,7 +312,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     return () => {
       seq.current += 1
     }
-  }, [trimmed, key, page, nonce, order, partition, duration, local])
+  }, [trimmed, key, page, nonce, order, partition, duration, local, onlineTab])
 
   useEffect(() => {
     const marker = sentinel.current
@@ -651,19 +651,31 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
                   mascot="missYou"
                   icon="search"
                   title={
-                    selectedPartition.tid
-                      ? `「${trimmed}」在这个分区没有结果`
-                      : `没有找到「${trimmed}」`
+                    selectedPartition.tid && duration !== 0
+                      ? `「${trimmed}」在当前筛选下没有结果`
+                      : selectedPartition.tid
+                        ? `「${trimmed}」在这个分区没有结果`
+                        : duration !== 0
+                          ? `「${trimmed}」在这个时长范围没有结果`
+                          : `没有找到「${trimmed}」`
                   }
                   detail={
-                    selectedPartition.tid
-                      ? `这个词在${selectedPartition.label}区搜不到，试试去掉分区限制。`
-                      : '换一个关键词，或者换个说法试试。'
+                    selectedPartition.tid && duration !== 0
+                      ? '当前同时启用了分区与时长筛选，试试清除筛选查看更多结果。'
+                      : selectedPartition.tid
+                        ? `这个词在${selectedPartition.label}区搜不到，试试去掉分区限制。`
+                        : duration !== 0
+                          ? '当前按时长筛选，试试清除筛选查看更多视频。'
+                          : '换一个关键词，或者换个说法试试。'
                   }
                   action={
-                    selectedPartition.tid
-                      ? { label: '全站搜这个词', onClick: () => { changeVideoFilters({ currentPartition: '全部' }) } }
-                      : { label: '返回', onClick: goBack }
+                    selectedPartition.tid && duration !== 0
+                      ? { label: '清除筛选', onClick: () => { changeVideoFilters({ currentPartition: '全部', currentDuration: 0 }) } }
+                      : selectedPartition.tid
+                        ? { label: '全站搜这个词', onClick: () => { changeVideoFilters({ currentPartition: '全部' }) } }
+                        : duration !== 0
+                          ? { label: '清除筛选', onClick: () => { changeVideoFilters({ currentDuration: 0 }) } }
+                          : { label: '返回', onClick: goBack }
                   }
                 />
 

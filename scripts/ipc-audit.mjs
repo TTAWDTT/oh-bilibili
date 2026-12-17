@@ -280,13 +280,179 @@ export function stripJsComments(src) {
   return out
 }
 
+/** 按顶层分隔符切分片段，跳过括号、泛型与字符串内部。 */
+function splitTopLevel(src, sep = ',') {
+  const parts = []
+  let start = 0
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  let angle = 0
+  let quote = null
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === '\\') { i += 1; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      // 跳过 Rust 生命周期（如 'a / '_），只把普通引号或单字符字面量视为字符串
+      if (ch === "'" && src[i + 2] !== "'" && src[i + 1] !== '\\') continue
+      quote = ch
+      continue
+    }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren = Math.max(0, paren - 1)
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket = Math.max(0, bracket - 1)
+    else if (ch === '{') brace += 1
+    else if (ch === '}') brace = Math.max(0, brace - 1)
+    else if (ch === '<') angle += 1
+    else if (ch === '>' && src[i - 1] !== '=') angle = Math.max(0, angle - 1)
+    else if (ch === sep && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
+      parts.push(src.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(src.slice(start))
+  return parts
+}
+
+function findMatchingDelim(src, openIdx, openCh, closeCh) {
+  let depth = 0
+  let quote = null
+  for (let i = openIdx; i < src.length; i += 1) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === '\\') { i += 1; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === '`') { quote = ch; continue }
+    if (ch === "'") {
+      if (src[i + 1] === '\\' || src[i + 2] === "'") { quote = ch; continue }
+    }
+    if (ch === openCh) depth += 1
+    else if (ch === closeCh) {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function toCamelCase(snake) {
+  return snake.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase())
+}
+
+const TAURI_INJECTED_TYPE_RE = /\b(?:State|AppHandle|Window|WebviewWindow|Webview|Channel|Request)\b/
+
 /**
- * 提取 ipc.ts 中全部 `call<...>('cmd'` / `call('cmd'` / `invoke<...>('cmd'` / `invoke('cmd'` 调用名。
- * 跳过字符串字面量，并使用平衡 `<...>` 扫描处理嵌套泛型与箭头类型。
+ * 解析 lib.rs 中所有 `#[tauri::command]` 函数的 IPC 参数契约（含 `rename_all` 规则与 `Option<...>` 可选性）。
  */
-export function extractCalledCommands(rawIpcSrc) {
+export function extractRustCommandParams(rawLibSrc) {
+  const src = stripRustComments(rawLibSrc)
+  const commands = new Map()
+  const attrRe = /#\[tauri::command\b/g
+  let m
+  while ((m = attrRe.exec(src)) !== null) {
+    const openBracket = src.indexOf('[', m.index)
+    const closeBracket = findMatchingDelim(src, openBracket, '[', ']')
+    if (closeBracket < 0) continue
+    const attrText = src.slice(openBracket + 1, closeBracket)
+    const renameMatch = attrText.match(/\brename_all\s*=\s*"([^"]+)"/)
+    const renameAll = renameMatch ? renameMatch[1] : 'camelCase'
+
+    let cursor = closeBracket + 1
+    while (cursor < src.length) {
+      while (cursor < src.length && /\s/.test(src[cursor])) cursor += 1
+      if (src[cursor] === '#' && src[cursor + 1] === '[') {
+        const endAttr = findMatchingDelim(src, cursor + 1, '[', ']')
+        if (endAttr < 0) break
+        cursor = endAttr + 1
+        continue
+      }
+      break
+    }
+    const head = src.slice(cursor, cursor + 240)
+    const fnMatch = head.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<[^>]*>)?\s*\(/)
+    if (!fnMatch) continue
+    const cmdName = fnMatch[1]
+    const openParen = cursor + fnMatch[0].length - 1
+    const closeParen = findMatchingDelim(src, openParen, '(', ')')
+    if (closeParen < 0) continue
+
+    const required = new Set()
+    const allowed = new Set()
+    const rawParams = src.slice(openParen + 1, closeParen).trim()
+    if (rawParams) {
+      for (const entry of splitTopLevel(rawParams, ',')) {
+        const trimmed = entry.trim()
+        if (!trimmed) continue
+        const colonParts = splitTopLevel(trimmed, ':')
+        if (colonParts.length < 2) continue
+        const rawIdent = colonParts[0].trim().replace(/^(?:mut|ref)\s+/, '').replace(/^r#/, '').trim()
+        const rawType = colonParts.slice(1).join(':').trim()
+        if (!rawIdent || TAURI_INJECTED_TYPE_RE.test(rawType)) continue
+        const wireKey = renameAll === 'snake_case' ? rawIdent : toCamelCase(rawIdent)
+        const optional = /^(?:(?:core|std)::option::)?Option\s*</.test(rawType)
+        allowed.add(wireKey)
+        if (!optional) required.add(wireKey)
+      }
+    }
+    commands.set(cmdName, { required, allowed, renameAll })
+    attrRe.lastIndex = closeParen + 1
+  }
+  return commands
+}
+
+function parseObjectLiteralKeys(objSrc) {
+  const keys = new Set()
+  const optionalKeys = new Set()
+  let dynamic = false
+  const inner = objSrc.trim().slice(1, -1).trim()
+  if (!inner) return { keys, optionalKeys, dynamic }
+  for (const rawEntry of splitTopLevel(inner, ',')) {
+    const entry = rawEntry.trim()
+    if (!entry) continue
+    if (entry.startsWith('...')) {
+      let foundLiteral = false
+      for (let i = 3; i < entry.length; i += 1) {
+        if (entry[i] === '{') {
+          const end = findMatchingDelim(entry, i, '{', '}')
+          if (end > i) {
+            foundLiteral = true
+            const nested = parseObjectLiteralKeys(entry.slice(i, end + 1))
+            for (const k of nested.keys) optionalKeys.add(k)
+            for (const k of nested.optionalKeys) optionalKeys.add(k)
+            if (nested.dynamic) dynamic = true
+            i = end
+          }
+        }
+      }
+      if (!foundLiteral) dynamic = true
+      continue
+    }
+    const colonParts = splitTopLevel(entry, ':')
+    const lhs = colonParts[0].trim()
+    const keyMatch = lhs.match(/^(?:['"]([A-Za-z0-9_$]+)['"]|([A-Za-z_$][A-Za-z0-9_$]*))$/)
+    if (keyMatch) {
+      keys.add(keyMatch[1] ?? keyMatch[2])
+    } else {
+      dynamic = true
+    }
+  }
+  return { keys, optionalKeys, dynamic }
+}
+
+/**
+ * 提取 ipc.ts 中全部 `call`/`invoke` 命令名及每次调用传入的参数对象键集合。
+ */
+export function extractIpcCalls(rawIpcSrc) {
   const src = stripJsComments(rawIpcSrc)
   const called = new Set()
+  const calls = new Map()
   let i = 0
   let prevWord = ''
   let prevChar = ''
@@ -355,6 +521,8 @@ export function extractCalledCommands(rawIpcSrc) {
           while (ok && k < src.length && /\s/.test(src[k])) k += 1
         }
         if (ok && src[k] === '(') {
+          const openParen = k
+          const closeParen = findMatchingDelim(src, openParen, '(', ')')
           k += 1
           while (k < src.length && /\s/.test(src[k])) k += 1
           const q = src[k]
@@ -365,6 +533,21 @@ export function extractCalledCommands(rawIpcSrc) {
               const name = src.slice(start, end)
               if (/^[a-z0-9_]+$/.test(name)) {
                 called.add(name)
+                if (closeParen > end) {
+                  const argList = splitTopLevel(src.slice(openParen + 1, closeParen), ',')
+                  const secondArg = (argList[1] ?? '').trim()
+                  let parsed
+                  if (!secondArg || secondArg === 'undefined') {
+                    parsed = { keys: new Set(), optionalKeys: new Set(), dynamic: false }
+                  } else if (secondArg.startsWith('{') && secondArg.endsWith('}')) {
+                    parsed = parseObjectLiteralKeys(secondArg)
+                  } else {
+                    parsed = { keys: new Set(), optionalKeys: new Set(), dynamic: true }
+                  }
+                  const list = calls.get(name) ?? []
+                  list.push(parsed)
+                  calls.set(name, list)
+                }
               }
             }
           }
@@ -381,7 +564,110 @@ export function extractCalledCommands(rawIpcSrc) {
     }
     i += 1
   }
-  return called
+  return { called, calls }
+}
+
+/**
+ * 提取 ipc.ts 中全部 `call<...>('cmd'` / `call('cmd'` / `invoke<...>('cmd'` / `invoke('cmd'` 调用名。
+ * 跳过字符串字面量，并使用平衡 `<...>` 扫描处理嵌套泛型与箭头类型。
+ */
+export function extractCalledCommands(rawIpcSrc) {
+  return extractIpcCalls(rawIpcSrc).called
+}
+
+/**
+ * 提取 mock.ts / mockPlayer.ts 中每个 `case 'cmd':` 分支实际读取的 `args` 字段名。
+ */
+export function extractMockArgReads(rawMockSrc) {
+  const src = stripJsComments(rawMockSrc)
+  const reads = new Map()
+  const switchRe = /\bswitch\s*\(/g
+  let sm
+  while ((sm = switchRe.exec(src)) !== null) {
+    const openParen = src.indexOf('(', sm.index)
+    const closeParen = findMatchingDelim(src, openParen, '(', ')')
+    if (closeParen < 0) continue
+    let braceIdx = closeParen + 1
+    while (braceIdx < src.length && /\s/.test(src[braceIdx])) braceIdx += 1
+    if (src[braceIdx] !== '{') continue
+    const endBrace = findMatchingDelim(src, braceIdx, '{', '}')
+    if (endBrace < 0) continue
+
+    const body = src.slice(braceIdx + 1, endBrace)
+    // 找出本层 switch 顶层的 case / default 偏移
+    const labels = []
+    let depth = 0
+    let quote = null
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i]
+      if (quote) {
+        if (ch === '\\') { i += 1; continue }
+        if (ch === quote) quote = null
+        continue
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue }
+      if (ch === '{' || ch === '(' || ch === '[') depth += 1
+      else if (ch === '}' || ch === ')' || ch === ']') depth = Math.max(0, depth - 1)
+      else if (depth === 0) {
+        const rest = body.slice(i)
+        const cm = rest.match(/^case\s+['"]([a-z0-9_]+)['"]\s*:/)
+        if (cm && (i === 0 || !/[A-Za-z0-9_$]/.test(body[i - 1]))) {
+          labels.push({ kind: 'case', name: cm[1], start: i, bodyStart: i + cm[0].length })
+          i += cm[0].length - 1
+          continue
+        }
+        const dm = rest.match(/^default\s*:/)
+        if (dm && (i === 0 || !/[A-Za-z0-9_$]/.test(body[i - 1]))) {
+          labels.push({ kind: 'default', name: null, start: i, bodyStart: i + dm[0].length })
+          i += dm[0].length - 1
+          continue
+        }
+      }
+    }
+
+    // 合并连续空穿透 case 组，把它们对应的分支体解析出读取的 args 键
+    let idx = 0
+    while (idx < labels.length) {
+      const group = []
+      while (idx < labels.length) {
+        const cur = labels[idx]
+        const nextStart = idx + 1 < labels.length ? labels[idx + 1].start : body.length
+        const slice = body.slice(cur.bodyStart, nextStart)
+        if (cur.kind === 'case') group.push(cur.name)
+        idx += 1
+        if (slice.trim().length > 0 || cur.kind === 'default') {
+          if (group.length > 0) {
+            const keys = new Set()
+            for (const m of slice.matchAll(/\bargs\s*\??\.\s*([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+              keys.add(m[1])
+            }
+            for (const m of slice.matchAll(/\bargs\s*\??\.\s*\[\s*['"]([A-Za-z0-9_$]+)['"]\s*\]/g)) {
+              keys.add(m[1])
+            }
+            for (const m of slice.matchAll(/\bargs\s*\[\s*['"]([A-Za-z0-9_$]+)['"]\s*\]/g)) {
+              keys.add(m[1])
+            }
+            for (const m of slice.matchAll(/\b[A-Za-z_$][A-Za-z0-9_$]*\s*\(\s*args\s*,\s*['"]([A-Za-z0-9_$]+)['"]/g)) {
+              keys.add(m[1])
+            }
+            for (const m of slice.matchAll(/\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*args(?![A-Za-z0-9_$.\[])/g)) {
+              for (const part of splitTopLevel(m[1], ',')) {
+                const km = part.trim().match(/^([A-Za-z_$][A-Za-z0-9_$]*)/)
+                if (km) keys.add(km[1])
+              }
+            }
+            for (const cmdName of group) {
+              const prev = reads.get(cmdName) ?? new Set()
+              for (const k of keys) prev.add(k)
+              reads.set(cmdName, prev)
+            }
+          }
+          break
+        }
+      }
+    }
+  }
+  return reads
 }
 
 function parseRegisteredHandlers(cleanLib) {
@@ -539,10 +825,11 @@ function collectConsumerSources(rootDir, excludeFiles) {
 
 export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, consumerSources }) {
   const errors = []
-  const called = extractCalledCommands(ipcSrc)
+  const { called, calls } = extractIpcCalls(ipcSrc)
 
   const cleanLib = stripRustComments(libSrc)
   const registered = parseRegisteredHandlers(cleanLib)
+  const commandParams = extractRustCommandParams(libSrc)
   if (!registered) {
     errors.push('找不到 generate_handler! 列表：lib.rs 结构变了？')
     return {
@@ -550,18 +837,27 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
       called,
       registered: new Set(),
       mocked: new Set(),
+      commandParams,
       missing: [],
       dead: [],
       unmocked: [],
       unusedExports: [],
+      paramMismatches: [],
+      mockParamMismatches: [],
       errors,
     }
   }
 
   const mocked = new Set()
+  const mockReads = new Map()
   for (const src of [mockSrc, mockPlayerSrc]) {
     for (const m of stripJsComments(src).matchAll(/\bcase\s+['"]([a-z0-9_]+)['"]\s*:/g)) {
       mocked.add(m[1])
+    }
+    for (const [cmd, keys] of extractMockArgReads(src)) {
+      const merged = mockReads.get(cmd) ?? new Set()
+      for (const k of keys) merged.add(k)
+      mockReads.set(cmd, merged)
     }
   }
 
@@ -594,6 +890,36 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
     }
   }
 
+  const paramMismatches = []
+  const mockParamMismatches = []
+  for (const [cmd, spec] of commandParams) {
+    const callSites = calls.get(cmd) ?? []
+    for (const site of callSites) {
+      const sent = new Set([...site.keys, ...site.optionalKeys])
+      const extra = [...sent].filter((k) => !spec.allowed.has(k)).sort()
+      const missingReq = site.dynamic
+        ? []
+        : [...spec.required].filter((k) => !site.keys.has(k)).sort()
+      if (extra.length > 0 || missingReq.length > 0) {
+        const parts = []
+        if (extra.length > 0) parts.push(`多余或命名不匹配键 [${extra.join(', ')}]`)
+        if (missingReq.length > 0) parts.push(`缺少必填键 [${missingReq.join(', ')}]`)
+        const detail = `${cmd}（rename_all=${spec.renameAll}）：${parts.join('，')}；后端允许 [${[...spec.allowed].sort().join(', ')}]`
+        paramMismatches.push(detail)
+        errors.push(`IPC 参数不匹配：${detail}`)
+      }
+    }
+    const readKeys = mockReads.get(cmd)
+    if (readKeys && readKeys.size > 0) {
+      const unknownMock = [...readKeys].filter((k) => !spec.allowed.has(k)).sort()
+      if (unknownMock.length > 0) {
+        const detail = `${cmd}：mock 读取了后端不存在的参数 [${unknownMock.join(', ')}]；后端允许 [${[...spec.allowed].sort().join(', ')}]`
+        mockParamMismatches.push(detail)
+        errors.push(`Mock 参数不一致：${detail}`)
+      }
+    }
+  }
+
   const rustChannel = cleanLib.match(/\bconst\s+CHANNEL\s*:\s*&str\s*=\s*"([^"]+)"/)?.[1]
   const tsChannel = stripJsComments(contractSrc).match(/\bexport\s+const\s+EVENT_CHANNEL\s*=\s*['"]([^'"]+)['"]/)?.[1]
   if (!rustChannel || !tsChannel) {
@@ -607,10 +933,13 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
     called,
     registered,
     mocked,
+    commandParams,
     missing,
     dead,
     unmocked,
     unusedExports,
+    paramMismatches,
+    mockParamMismatches,
     errors,
   }
 }
