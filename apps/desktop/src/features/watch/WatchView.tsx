@@ -796,9 +796,10 @@ export function WatchView({
     const following = followingWatchTracks(track.key, seasonEpisodes, current.owner)
     try {
       const next = await ipc.setMode('listen', at, track.key, { following, autoplay: useAutoplay.getState().enabled })
-      usePlayerStore.getState().applySnapshot(next)
+      const stillCurrent = watchSessionId.current === id && useAppStore.getState().view === view
+      if (stillCurrent) usePlayerStore.getState().applySnapshot(next)
       void usePlayerStore.getState().refreshQueue()
-      if (watchSessionId.current === id && useAppStore.getState().view === view) returnAfterListening()
+      if (stillCurrent) returnAfterListening()
     } catch (cause) {
       reportActionError('听视频', cause)
     } finally {

@@ -40,11 +40,9 @@ export function decideVideoSync(input: VideoSyncInput): VideoSyncDecision {
     nudging,
   } = input
   const drift = videoTimeSec * 1000 - playheadMs
-  const endedBeforeAudio =
-    videoEnded &&
-    Number.isFinite(videoDurationSec) &&
-    videoDurationSec > 0 &&
-    playheadMs < videoDurationSec * 1000 - DRIFT_NUDGE_MS
+  const hasDuration = Number.isFinite(videoDurationSec) && videoDurationSec > 0
+  const atOrPastVideoEnd = hasDuration && playheadMs >= videoDurationSec * 1000 - DRIFT_NUDGE_MS
+  const endedBeforeAudio = videoEnded && hasDuration && !atOrPastVideoEnd
 
   if (drift > REPLAY_DRIFT_SEEK_MS || endedBeforeAudio) {
     return {
@@ -54,10 +52,16 @@ export function decideVideoSync(input: VideoSyncInput): VideoSyncDecision {
       nudging: false,
     }
   }
+  if (videoEnded) {
+    return { kind: 'adjust', shouldPlay: false, playbackRate: null, nudging: false }
+  }
   if (drift > DRIFT_SEEK_MS) {
     return { kind: 'pause', nudging }
   }
   if (drift < -DRIFT_LAG_SEEK_MS) {
+    if (atOrPastVideoEnd) {
+      return { kind: 'adjust', shouldPlay: false, playbackRate: null, nudging: false }
+    }
     return {
       kind: 'seek-and-play',
       targetSec: Math.max(0, playheadMs / 1000),

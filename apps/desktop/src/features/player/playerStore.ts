@@ -94,6 +94,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
   let audibleVolume = loadVolume(AUDIBLE_VOLUME_KEY) || loadVolume() || 0.7
   let requestedVolume: { value: number; persist: boolean } | null = null
   let sendingVolume: Promise<void> | null = null
+  let volumeTicket = 0
   const sendVolume = async (): Promise<void> => {
     try {
       while (requestedVolume !== null) {
@@ -209,14 +210,16 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           try {
             const legacySpeed = localStorage.getItem(SPEED_KEY)
             if (legacySpeed !== null && Number.isFinite(Number(legacySpeed))) {
-              const migrated = await ipc.playerSetSpeed(Number(legacySpeed), true)
               if (configTickets.speed === 0) {
-                const current = get().snapshot
-                if (current) {
-                  set({ snapshot: { ...current, speed: migrated.speed } })
-                  syncPlayhead(readPlayhead(), current.phase === 'playing', current.duration_ms, migrated.speed)
-                } else {
-                  apply(migrated)
+                const migrated = await ipc.playerSetSpeed(Number(legacySpeed), true)
+                if (configTickets.speed === 0) {
+                  const current = get().snapshot
+                  if (current) {
+                    set({ snapshot: { ...current, speed: migrated.speed } })
+                    syncPlayhead(readPlayhead(), current.phase === 'playing', current.duration_ms, migrated.speed)
+                  } else {
+                    apply(migrated)
+                  }
                 }
               }
               localStorage.removeItem(SPEED_KEY)
@@ -225,12 +228,18 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
             // 旧设置暂时不可读时，仍要恢复音量并启动播放器。
           }
           const savedVolume = loadVolume()
-          if (savedVolume !== null && Math.abs((snapshot.volume ?? 0.7) - savedVolume) > 0.001) {
+          if (
+            savedVolume !== null &&
+            volumeTicket === 0 &&
+            sendingVolume === null &&
+            requestedVolume === null &&
+            Math.abs((snapshot.volume ?? 0.7) - savedVolume) > 0.001
+          ) {
             void ipc
               .playerVolume(savedVolume)
               .then((next) => {
                 const current = get().snapshot
-                if (current && requestedVolume === null) {
+                if (current && volumeTicket === 0 && sendingVolume === null && requestedVolume === null) {
                   set({ snapshot: { ...current, volume: next.volume } })
                 }
               })
@@ -284,6 +293,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       await runConfig('effects', '调整音效', ['normalize', 'voice'], () => ipc.playerAudioEffect(effect, enabled))
     },
     setVolume: async (volume, persist = true) => {
+      volumeTicket += 1
       const value = Math.min(1, Math.max(0, volume))
       const current = get().snapshot
       if (current) set({ snapshot: { ...current, volume: value } })

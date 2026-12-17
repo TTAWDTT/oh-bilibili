@@ -9,6 +9,6 @@ export function shouldDismissOnScroll(
 ): boolean {
   if (panel && target instanceof Node && panel.contains(target)) return false
   if (target === window || target === document) return true
-  if (trigger) return target instanceof Node && target.contains(trigger)
+  if (trigger) return trigger.isConnected === false || (target instanceof Node && target.contains(trigger))
   return true
 }

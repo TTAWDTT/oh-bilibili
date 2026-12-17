@@ -45,3 +45,10 @@ export function readPlayhead(): number {
   const next = anchor.position + (performance.now() - anchor.at) * anchor.rate
   return anchor.duration > 0 ? Math.min(next, anchor.duration) : next
 }
+
+/** 仅供单元测试隔离模块级时钟基线。 */
+export function resetPlayheadForTest(): void {
+  anchor = { position: 0, at: performance.now(), rate: 0, duration: 0 }
+  clockOffset = Number.POSITIVE_INFINITY
+  lastSentSampleAt = Number.NEGATIVE_INFINITY
+}

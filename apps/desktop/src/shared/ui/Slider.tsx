@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { clamp } from '../lib/format'
 
@@ -37,6 +37,14 @@ export function Slider({
 }: SliderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null)
   const dragging = useRef(false)
+  const stopWindowDrag = useRef<(() => void) | null>(null)
+
+  const clearWindowDrag = (): void => {
+    stopWindowDrag.current?.()
+    stopWindowDrag.current = null
+  }
+
+  useEffect(() => clearWindowDrag, [])
 
   const ratioAt = (clientX: number): number => {
     const rect = trackRef.current?.getBoundingClientRect()
@@ -47,12 +55,37 @@ export function Slider({
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (disabled || event.button !== 0) return
     event.preventDefault()
+    clearWindowDrag()
+    let captured = false
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
+      captured = true
     } catch {
-      // 合成指针事件或窗口失焦时捕获可能失败，仍允许本次拖动继续工作。
+      // 合成指针事件或窗口失焦时捕获可能失败，改用 window 兜底监听结束本次拖动。
     }
     dragging.current = true
+    if (!captured) {
+      const onWindowUp = (upEvent: PointerEvent): void => {
+        if (!dragging.current) return
+        dragging.current = false
+        clearWindowDrag()
+        onCommit(ratioAt(upEvent.clientX))
+      }
+      const onWindowCancel = (): void => {
+        if (!dragging.current) return
+        dragging.current = false
+        clearWindowDrag()
+        onCancel?.()
+      }
+      window.addEventListener('pointerup', onWindowUp)
+      window.addEventListener('pointercancel', onWindowCancel)
+      window.addEventListener('blur', onWindowCancel)
+      stopWindowDrag.current = () => {
+        window.removeEventListener('pointerup', onWindowUp)
+        window.removeEventListener('pointercancel', onWindowCancel)
+        window.removeEventListener('blur', onWindowCancel)
+      }
+    }
     onChange(ratioAt(event.clientX))
   }
 
@@ -67,6 +100,7 @@ export function Slider({
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!dragging.current) return
     dragging.current = false
+    clearWindowDrag()
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -76,6 +110,7 @@ export function Slider({
   const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!dragging.current) return
     dragging.current = false
+    clearWindowDrag()
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -85,6 +120,7 @@ export function Slider({
   const onLostPointerCapture = (): void => {
     if (!dragging.current) return
     dragging.current = false
+    clearWindowDrag()
     onCancel?.()
   }
 

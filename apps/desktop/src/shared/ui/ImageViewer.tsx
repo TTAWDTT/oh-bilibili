@@ -28,8 +28,14 @@ function ZoomablePhoto({ src }: { src: string }) {
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const drag = useRef<{ x: number; y: number } | null>(null)
+  const stopWindowDrag = useRef<(() => void) | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const img = useRef<HTMLImageElement>(null)
+  const clearWindowDrag = () => {
+    stopWindowDrag.current?.()
+    stopWindowDrag.current = null
+  }
+  useEffect(() => clearWindowDrag, [])
   function move(x: number, y: number, scale: number) {
     if (!frame.current || !img.current) return
     const maxX = Math.max(0, (img.current.clientWidth * scale - frame.current.clientWidth) / 2)
@@ -52,11 +58,28 @@ function ZoomablePhoto({ src }: { src: string }) {
       onWheel={event => changeZoom(zoom + Math.sign(-event.deltaY))}
       onPointerDown={event => {
         if (!zoom || event.button !== 0) return
+        clearWindowDrag()
         drag.current = { x: event.clientX - offset.x, y: event.clientY - offset.y }
+        let captured = false
         try {
           event.currentTarget.setPointerCapture(event.pointerId)
+          captured = true
         } catch {
-          // 合成事件不支持指针捕获时，靠 pointerup / pointercancel 结束拖动。
+          // 合成事件不支持指针捕获时，靠 window 兜底结束拖动。
+        }
+        if (!captured) {
+          const endDrag = () => {
+            drag.current = null
+            clearWindowDrag()
+          }
+          window.addEventListener('pointerup', endDrag)
+          window.addEventListener('pointercancel', endDrag)
+          window.addEventListener('blur', endDrag)
+          stopWindowDrag.current = () => {
+            window.removeEventListener('pointerup', endDrag)
+            window.removeEventListener('pointercancel', endDrag)
+            window.removeEventListener('blur', endDrag)
+          }
         }
       }}
       onPointerMove={event => {
@@ -64,12 +87,13 @@ function ZoomablePhoto({ src }: { src: string }) {
       }}
       onPointerUp={event => {
         drag.current = null
+        clearWindowDrag()
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId)
         }
       }}
-      onPointerCancel={() => { drag.current = null }}
-      onLostPointerCapture={() => { drag.current = null }}
+      onPointerCancel={() => { drag.current = null; clearWindowDrag() }}
+      onLostPointerCapture={() => { drag.current = null; clearWindowDrag() }}
       onDoubleClick={() => changeZoom(zoom ? 0 : 2)}>
       {failed ? <span>图片加载失败</span> : <img ref={img} src={src} alt="原图" draggable={false}
         onError={() => setFailed(true)} referrerPolicy="no-referrer"

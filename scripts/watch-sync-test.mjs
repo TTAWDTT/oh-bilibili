@@ -29,7 +29,7 @@ test('短片重播时画面停在 ended，即便偏差不足 5 秒也会立刻�
   })
 })
 
-test('短片已播至末尾等待结束事件时不再反复回拉', () => {
+test('短片已播至末尾等待结束事件时不再反复回拉或误触发 play 重头播放', () => {
   const decision = decideVideoSync({
     videoTimeSec: 3.0,
     videoDurationSec: 3.0,
@@ -40,7 +40,30 @@ test('短片已播至末尾等待结束事件时不再反复回拉', () => {
     speed: 1,
     nudging: false,
   })
-  assert.equal(decision.kind, 'adjust')
+  assert.deepEqual(decision, {
+    kind: 'adjust',
+    shouldPlay: false,
+    playbackRate: null,
+    nudging: false,
+  })
+
+  // 音轨比画轨更长（超尾 > 1.5s）时也必须停在片尾，不能 seek+play 反复从头播。
+  const overshoot = decideVideoSync({
+    videoTimeSec: 3.0,
+    videoDurationSec: 3.0,
+    videoPaused: true,
+    videoEnded: true,
+    videoPlaybackRate: 1,
+    playheadMs: 5200,
+    speed: 1,
+    nudging: false,
+  })
+  assert.deepEqual(overshoot, {
+    kind: 'adjust',
+    shouldPlay: false,
+    playbackRate: null,
+    nudging: false,
+  })
 })
 
 test('音画偏差按超前暂停、落后回拉、微调迟滞三段决策', () => {
@@ -200,6 +223,7 @@ test('下一条解析遵循分 P > 合集 > 片单 > 相关推荐，且合集连
 
 test('浮层滚动收起只响应自身触发器的祖先容器或文档，忽略旁路歌词自动滚动', () => {
   class FakeNode {
+    isConnected = true
     children = new Set()
     contains(node) {
       if (node === this) return true
@@ -231,6 +255,12 @@ test('浮层滚动收起只响应自身触发器的祖先容器或文档，忽�
     assert.equal(shouldDismissOnScroll(mainScroller, panel, trigger), true)
     assert.equal(shouldDismissOnScroll(globalThis.window, panel, trigger), true)
     assert.equal(shouldDismissOnScroll(globalThis.document, panel, trigger), true)
+
+    // 触发元素已从 DOM 卸载时，外部容器滚动应正常收起孤立浮层。
+    const detachedTrigger = new FakeNode()
+    detachedTrigger.isConnected = false
+    assert.equal(shouldDismissOnScroll(mainScroller, panel, detachedTrigger), true)
+    assert.equal(shouldDismissOnScroll(panelInner, panel, detachedTrigger), false)
   } finally {
     globalThis.Node = origNode
     globalThis.window = origWindow

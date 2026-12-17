@@ -671,7 +671,14 @@ export function WatchPlayer({
           return
         }
         audioLive.current = true
-        if (Math.abs(v.currentTime * 1000 - reported) > DRIFT_LAG_SEEK_MS) v.currentTime = reported / 1000
+        if (Math.abs(v.currentTime * 1000 - reported) > DRIFT_LAG_SEEK_MS) {
+          const targetSec = reported / 1000
+          if (waitingForFrame.current) {
+            waitingForFrame.current.target = targetSec
+            waitingForFrame.current.explicit = false
+          }
+          v.currentTime = targetSec
+        }
       }
       const decision = decideVideoSync({
         videoTimeSec: v.currentTime,
@@ -685,6 +692,10 @@ export function WatchPlayer({
       })
       nudging = decision.nudging
       if (decision.kind === 'seek-and-play') {
+        if (waitingForFrame.current) {
+          waitingForFrame.current.target = decision.targetSec
+          waitingForFrame.current.explicit = false
+        }
         v.currentTime = decision.targetSec
         v.playbackRate = decision.playbackRate
         void v.play().catch(() => {})
