@@ -87,12 +87,14 @@ export function HistoryView() {
     if (gen !== loadGen.current || revision.current !== startRevision) return
     setError(null)
     if (merged === null) {
+      entriesRef.current = list
       setEntries(list)
       const last = list[list.length - 1]
       setCursor(last ? { played_at: last.played_at, id: last.id } : null)
       setHasMore(list.length === HISTORY_PAGE)
       return
     }
+    entriesRef.current = merged
     setEntries(merged)
     const last = merged[merged.length - 1]
     setCursor(last ? { played_at: last.played_at, id: last.id } : null)
@@ -183,7 +185,9 @@ export function HistoryView() {
       revision.current += 1
       setEntries((prev) => {
         const seen = new Set((prev ?? []).map((entry) => entry.track.key))
-        return [...(prev ?? []), ...older.filter((entry) => !seen.has(entry.track.key))]
+        const next = [...(prev ?? []), ...older.filter((entry) => !seen.has(entry.track.key))]
+        entriesRef.current = next
+        return next
       })
       const last = older[older.length - 1]
       if (last) setCursor({ played_at: last.played_at, id: last.id })
@@ -250,7 +254,6 @@ export function HistoryView() {
           setHasMore(refilled.length === HISTORY_PAGE)
         } catch (loadError) {
           if (mountedRef.current && gen === loadGen.current) {
-            setEntries([])
             setError(toWireError(loadError))
             reportActionError('加载更早记录', loadError)
           }
@@ -258,7 +261,11 @@ export function HistoryView() {
           if (mountedRef.current && token === loadingMoreToken.current) setLoadingMore(false)
         }
       } else {
-        setEntries(next)
+        setEntries((prev) => {
+          const updated = (prev ?? []).filter((entry) => entry.track.key !== key)
+          entriesRef.current = updated
+          return updated
+        })
       }
       return true
     } catch (e) {
@@ -272,7 +279,12 @@ export function HistoryView() {
   const clearAll = async (): Promise<void> => {
     try {
       await ipc.historyClear()
+      historyMemory.entries = []
+      historyMemory.cursor = null
+      historyMemory.hasMore = false
+      historyMemory.focusKey = null
       if (!mountedRef.current) return
+      entriesRef.current = []
       revision.current += 1
       loadGen.current += 1
       loadingMoreToken.current += 1

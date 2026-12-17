@@ -63,8 +63,12 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
       !local && searchMemory?.key === bootKey ? searchMemory : null
   }
   const restored = restoreRef.current
-  const [paging, setPaging] = useState({ key: restored?.key ?? '', page: restored?.page ?? 1 })
-  const [tracks, setTracks] = useState<Track[]>(restored?.tracks ?? [])
+  const videosRestored = restored !== null && restored.page > 0
+  const [paging, setPaging] = useState({
+    key: videosRestored ? restored.key : '',
+    page: videosRestored ? restored.page : 1,
+  })
+  const [tracks, setTracks] = useState<Track[]>(videosRestored ? restored.tracks : [])
   const [users, setUsers] = useState<ipc.UserHit[]>(restored?.users ?? [])
   const [usersScope, setUsersScope] = useState(
     restored?.users.length ? trimmed : '',
@@ -74,8 +78,8 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [usersLoading, setUsersLoading] = useState(false)
   const [usersMoreError, setUsersMoreError] = useState(false)
   const [usersError, setUsersError] = useState(false)
-  const [requestStatus, setRequestStatus] = useState<Status>(restored ? 'ready' : 'loading')
-  const loadedPage = useRef(restored?.page ?? 0)
+  const [requestStatus, setRequestStatus] = useState<Status>(videosRestored ? 'ready' : 'loading')
+  const loadedPage = useRef(videosRestored ? restored.page : 0)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState(false)
@@ -92,9 +96,12 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
   const key = searchKey(trimmed, partition, order, duration)
+  const keyRef = useRef(key)
+  keyRef.current = key
   const ownsResults = paging.key === key
   const page = ownsResults ? paging.page : 1
   const status = ownsResults ? requestStatus : 'loading'
+  const needVideos = !local && trimmed.length > 0 && onlineTab !== 'user'
   const [filtersOpen, setFiltersOpen] = useState(restored?.filtersOpen ?? false)
   const filterToggle = useRef<HTMLButtonElement>(null)
   const activeFilters = [
@@ -170,29 +177,34 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     if (!el || local) return
     if (restored) el.scrollTop = restored.scrollTop
     return () => {
-      if (!searchMemory) return
+      if (!searchMemory || searchMemory.key !== keyRef.current) return
       searchMemory.scrollTop = el.scrollTop
       searchMemory.lastRenderedIndex = Number(el.querySelector<HTMLElement>('[data-shown]')?.dataset.shown ?? 1) - 1
     }
   }, [restored, local])
 
-  // 只把属于当前查询的结果写进缓存，避免新关键词挂上旧结果。
+  // 只把属于当前查询的结果写进缓存，避免新关键词挂上旧结果；UP 主标签下也保留已读 UP 主与当前页签。
   useEffect(() => {
     if (trimmed.length === 0) {
       searchMemory = null
       return
     }
-    if (local || status !== 'ready') return
+    if (local) return
+    const videosReady = status === 'ready'
+    if (!videosReady && !(onlineTab === 'user' && usersReady)) return
+    const currentTracks = videosReady ? tracks : []
+    const currentPage = videosReady ? loadedPage.current : 0
+    const currentEnded = videosReady ? ended : false
     const currentUsers = usersReady ? users : []
     const currentUsersPage = usersReady ? usersPage : 1
     const currentUsersEnded = usersReady ? usersEnded : false
     if (!searchMemory || searchMemory.key !== key) {
       searchMemory = {
         key,
-        tracks,
+        tracks: currentTracks,
         users: currentUsers,
-        page: loadedPage.current,
-        ended,
+        page: currentPage,
+        ended: currentEnded,
         usersPage: currentUsersPage,
         usersEnded: currentUsersEnded,
         tab: onlineTab,
@@ -201,10 +213,10 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
         lastRenderedIndex: 0,
       }
     } else {
-      searchMemory.tracks = tracks
+      searchMemory.tracks = currentTracks
       searchMemory.users = currentUsers
-      searchMemory.page = loadedPage.current
-      searchMemory.ended = ended
+      searchMemory.page = currentPage
+      searchMemory.ended = currentEnded
       searchMemory.usersPage = currentUsersPage
       searchMemory.usersEnded = currentUsersEnded
       searchMemory.tab = onlineTab
@@ -251,7 +263,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   }, [userScope, usersNonce, loadFollowed, local])
 
   useEffect(() => {
-    if (local || !trimmed || onlineTab === 'user') {
+    if (!needVideos) {
       setLoadingMore(false)
       return
     }
@@ -312,7 +324,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
     return () => {
       seq.current += 1
     }
-  }, [trimmed, key, page, nonce, order, partition, duration, local, onlineTab])
+  }, [trimmed, key, page, nonce, order, partition, duration, needVideos])
 
   useEffect(() => {
     const marker = sentinel.current

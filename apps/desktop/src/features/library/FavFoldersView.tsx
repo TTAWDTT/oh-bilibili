@@ -349,26 +349,37 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
       }
       return
     }
+    const folderId = picked.id
+    const filterRemoved = (list: Track[]): Track[] => {
+      const removed = removedByFolder.current.get(folderId)
+      return removed ? list.filter((track) => !removed.has(track.key)) : list
+    }
     prepBusy.current = true
     const ticket = ++prepTicket.current
-    setPrep({ loaded: tracks.length, page })
+    const initialTracks = filterRemoved(tracksRef.current ?? tracks)
+    setPrep({ loaded: initialTracks.length, page })
     try {
-      const result = exhausted ? { tracks, complete: true } : await collectFavTracks(
-        (nextPage) => ipc.favTracks(picked.id, nextPage),
+      const result = exhausted ? { tracks: initialTracks, complete: true } : await collectFavTracks(
+        async (nextPage) => {
+          const res = await ipc.favTracks(folderId, nextPage)
+          return { ...res, tracks: filterRemoved(res.tracks) }
+        },
         {
-          initial: tracks,
+          initial: initialTracks,
           fromPage: page + 1,
           stopped: () => prepTicket.current !== ticket,
           onProgress: (loaded, nextPage, complete) => {
-            setTracks(loaded)
+            const visibleLoaded = filterRemoved(loaded)
+            tracksRef.current = visibleLoaded
+            setTracks(visibleLoaded)
             setPage(nextPage)
             setExhausted(complete)
-            setPrep({ loaded: loaded.length, page: nextPage })
+            setPrep({ loaded: visibleLoaded.length, page: nextPage })
           },
         },
       )
       if (prepTicket.current !== ticket) return
-      const all = result.tracks
+      const all = filterRemoved(result.tracks)
       if (!result.complete) {
         toastWarn('收藏夹分页没有继续', `已读 ${all.length} 个可播视频，原队列已保留`)
         return

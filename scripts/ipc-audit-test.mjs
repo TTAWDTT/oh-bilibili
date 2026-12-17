@@ -32,6 +32,11 @@ const baseFixture = {
   libSrc: `
     const CHANNEL: &str = "bilimusic://event";
     struct Health { version: &'static str }
+    #[tauri::command(rename_all = "snake_case")]
+    fn watch_progress(_state: tauri::State<'_, Arc<Engine>>) {}
+    #[tauri::command(rename_all = "snake_case")]
+    fn queue_restore_progress(_state: tauri::State<'_, Arc<Engine>>) {}
+    #[tauri::command]
     fn health(_state: tauri::State<'_, Arc<Engine>>) {}
     const RAW: &str = r#"contains // and ' and /*"#;
     fn run() {
@@ -268,4 +273,102 @@ const baseFixture = {
   assert.ok(res.mockParamMismatches[0].includes('[mid]'))
 }
 
-console.log('✓ ipc-audit 单元测试通过（13/13）')
+// 14. JS 单引号字符串含 `}` / `,` / `)`、比较运算符 `<`、展开条件对象、以及 `event.args` / `'args.x'` 均不造成漏报或误报
+{
+  // (a) mock 单引号字符串里含 `}` 不能截断 switch 导致漏检后续 case
+  const braceInSingleQuote = auditIpc({
+    ipcSrc: `
+      export const a = () => call('cmd_a', {})
+      export const b = () => call('cmd_b', {})
+    `,
+    libSrc: `
+      const CHANNEL: &str = "bilimusic://event";
+      #[tauri::command(rename_all = "snake_case")]
+      fn cmd_a() {}
+      #[tauri::command(rename_all = "snake_case")]
+      fn cmd_b() {}
+      fn run() { tauri::generate_handler![cmd_a, cmd_b] }
+    `,
+    mockSrc: `
+      switch (cmd) {
+        case 'cmd_a': return 'bad } string'
+        case 'cmd_b': return args.nonexistent
+      }
+    `,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(braceInSingleQuote.ok, false)
+  assert.ok(braceInSingleQuote.mockParamMismatches.some((m) => m.includes('cmd_b') && m.includes('nonexistent')))
+
+  // (b) call 参数里的单引号含 `)` / `,` 以及 `<` 比较运算符都不能跳过键校验或误吞后续键
+  const jsExprAudit = auditIpc({
+    ipcSrc: `
+      export const a = (n: number) => call('cmd_a', { label: 'step 1)', flag: n < 10, bogus: 1 })
+      export const b = (n: number) => call('cmd_b', { text: 'hello, world', flag: n < 10 })
+    `,
+    libSrc: `
+      const CHANNEL: &str = "bilimusic://event";
+      #[tauri::command(rename_all = "snake_case")]
+      fn cmd_a(label: String, flag: bool) {}
+      #[tauri::command(rename_all = "snake_case")]
+      fn cmd_b(text: String, flag: bool, required_count: u32) {}
+      fn run() { tauri::generate_handler![cmd_a, cmd_b] }
+    `,
+    mockSrc: `
+      switch (cmd) {
+        case 'cmd_a': {
+          const { label = {} } = args
+          const ignoreStr = 'args.fake_in_str'
+          const ignoreProp = event.args.fake_on_event
+          return [label, ignoreStr, ignoreProp]
+        }
+        case 'cmd_b': return args.text
+      }
+    `,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(jsExprAudit.ok, false)
+  assert.ok(jsExprAudit.paramMismatches.some((m) => m.includes('cmd_a') && m.includes('bogus')))
+  assert.ok(jsExprAudit.paramMismatches.some((m) => m.includes('cmd_b') && m.includes('required_count')))
+  assert.equal(jsExprAudit.mockParamMismatches.length, 0, jsExprAudit.mockParamMismatches.join('\n'))
+
+  // (c) 展开条件里的对象字面量不误当参数键，且动态分支标为 dynamic
+  const spreadAudit = auditIpc({
+    ipcSrc: `export const a = (extra: Record<string, unknown>) => call('cmd_a', { ...(has({ k: 1 }) ? { a: 1 } : extra) })`,
+    libSrc: `
+      const CHANNEL: &str = "bilimusic://event";
+      #[tauri::command(rename_all = "snake_case")]
+      fn cmd_a(a: Option<u32>, b: u32) {}
+      fn run() { tauri::generate_handler![cmd_a] }
+    `,
+    mockSrc: `switch (cmd) { case 'cmd_a': return args.a }`,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(spreadAudit.ok, true, spreadAudit.errors.join('\n'))
+
+  // (d) 带嵌套泛型的 #[tauri::command] 可正常解析；若已注册命令完全缺少 #[tauri::command] 定义必须直接失败
+  const genericAndUnparsed = auditIpc({
+    ipcSrc: `
+      export const a = () => call('cmd_gen', { value: 'ok' })
+      export const b = () => call('cmd_missing_attr', {})
+    `,
+    libSrc: `
+      const CHANNEL: &str = "bilimusic://event";
+      #[tauri::command(rename_all = "snake_case")]
+      async fn cmd_gen<T: Into<Option<String>>>(state: tauri::State<'_, Arc<Engine>>, value: String) {}
+      fn cmd_missing_attr() {}
+      fn run() { tauri::generate_handler![cmd_gen, cmd_missing_attr] }
+    `,
+    mockSrc: `switch (cmd) { case 'cmd_gen': return args.value; case 'cmd_missing_attr': return null }`,
+    mockPlayerSrc: `switch (cmd) {}`,
+    contractSrc: `export const EVENT_CHANNEL = 'bilimusic://event'`,
+  })
+  assert.equal(genericAndUnparsed.ok, false)
+  assert.deepEqual(genericAndUnparsed.unparsedCommands, ['cmd_missing_attr'])
+  assert.ok(genericAndUnparsed.commandParams.has('cmd_gen'))
+}
+
+console.log('✓ ipc-audit 单元测试通过（14/14）')

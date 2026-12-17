@@ -129,10 +129,13 @@ export function FollowingView() {
     return () => media.removeEventListener('change', sync)
   }, [])
 
+  const lastAccountRef = useRef<number | null | undefined>(undefined)
+
   useEffect(() => {
     if (!authReady) return
     if (!booted) {
       setBooted(true)
+      lastAccountRef.current = accountMid
       if (followingMemory.accountMid === accountMid) {
         setQuery(followingMemory.query)
         setRelation(followingMemory.relation)
@@ -146,7 +149,8 @@ export function FollowingView() {
           : followingMemory.listTop
       return
     }
-    if (followingMemory.accountMid !== accountMid) {
+    if (lastAccountRef.current !== accountMid) {
+      lastAccountRef.current = accountMid
       resetFollowingMemory(accountMid)
       setQuery('')
       setRelation('all')

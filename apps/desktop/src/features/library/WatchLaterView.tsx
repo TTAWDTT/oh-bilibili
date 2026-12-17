@@ -123,7 +123,22 @@ function WatchLaterList({ account }: { account: number | undefined }) {
         message ||= toWireError(cause).message
       }
     }
-    if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== account) return
+    if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== account) {
+      if (removed.size > 0) {
+        const persisted = loadLaterGroups(account)
+        if (persisted.some((entry) => entry.keys.some((key) => removed.has(key)))) {
+          const remaining = persisted
+            .map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
+            .filter((entry) => entry.keys.length > 0)
+          try {
+            saveLaterGroups(account, remaining)
+          } catch {
+            // 离开或切号后静默清理失败不弹错误。
+          }
+        }
+      }
+      return
+    }
     setTracks((prev) => (prev ?? []).filter((track) => !removed.has(track.key)))
     setSelected(failed)
     setBusy(false)
