@@ -335,6 +335,7 @@ impl Engine {
             http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(5))
                 .timeout(std::time::Duration::from_secs(12))
+                .redirect(crate::safe_media_redirect_policy())
                 .build()
                 .map_err(|error| WireError::internal(error.to_string()))?,
             image_http,
@@ -637,6 +638,36 @@ impl Engine {
             position_ms: self.pending_resume_for(&track.key).unwrap_or(0),
         });
         token
+    }
+
+    fn try_begin_online_recovery(
+        &self,
+        track: &Track,
+        position_ms: u64,
+        expected_token: LoadToken,
+    ) -> Option<LoadToken> {
+        let token = {
+            let mut state = lock(&self.state);
+            let still_playing = matches!(*state, PlayerState::Playing { token, .. } if token == expected_token)
+                && lock(&self.local_track).is_none();
+            if !still_playing {
+                return None;
+            }
+            *lock(&self.pending_resume) = Some((track.key.clone(), position_ms));
+            lock(&self.audio_profiles).select(track.key.as_opaque());
+            *lock(&self.last_transport_at) = std::time::Instant::now();
+            {
+                let player = lock(&self.player);
+                player.stop();
+                player.reset_clock();
+            }
+            self.begin_playback_state(&mut state, track, false)
+        };
+        self.emit(AppEvent::Buffering {
+            track: track.clone(),
+            position_ms,
+        });
+        Some(token)
     }
 
     fn finish_playback(
@@ -2383,16 +2414,6 @@ impl Engine {
         snapshot: PlayerSnapshot,
         expected_playing: Option<LoadToken>,
     ) -> Result<PlayerSnapshot, WireError> {
-        if let Some(expected_token) = expected_playing {
-            let still_playing = {
-                let state = lock(&self.state);
-                matches!(*state, PlayerState::Playing { token, .. } if token == expected_token)
-                    && lock(&self.local_track).is_none()
-            };
-            if !still_playing {
-                return Ok(self.snapshot());
-            }
-        }
         let Some(track) = snapshot.track else {
             return Ok(self.snapshot());
         };
@@ -2401,35 +2422,38 @@ impl Engine {
         } else {
             None
         };
-        if let Some(page) = &snapshot.page {
-            self.discard_preloaded_page(&track.key, page.cid);
-        }
-        {
-            let still_playing = match expected_playing {
-                Some(expected_token) => {
-                    let state = lock(&self.state);
-                    let ok = matches!(*state, PlayerState::Playing { token, .. } if token == expected_token)
-                        && lock(&self.local_track).is_none();
-                    if ok {
-                        *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
-                    }
-                    ok
-                }
-                None => {
-                    *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
-                    true
-                }
-            };
-            if !still_playing {
+        let next = if let Some(expected_token) = expected_playing {
+            let Some(token) =
+                self.try_begin_online_recovery(&track, snapshot.position_ms, expected_token)
+            else {
                 return Ok(self.snapshot());
+            };
+            if let Some(page) = &snapshot.page {
+                self.discard_preloaded_page(&track.key, page.cid);
             }
-        }
-        let next = self.start_playback(
-            &track,
-            line.map(|_| Millis(snapshot.duration_ms)),
-            None,
-            line.unwrap_or(false),
-        ).await?;
+            let result = self
+                .fetch_and_load(&track.key, token, None, line.unwrap_or(false))
+                .await;
+            self.finish_playback(
+                &track,
+                token,
+                line.map(|_| Millis(snapshot.duration_ms)),
+                None,
+                result,
+            )?
+        } else {
+            if let Some(page) = &snapshot.page {
+                self.discard_preloaded_page(&track.key, page.cid);
+            }
+            *lock(&self.pending_resume) = Some((track.key.clone(), snapshot.position_ms));
+            self.start_playback(
+                &track,
+                line.map(|_| Millis(snapshot.duration_ms)),
+                None,
+                line.unwrap_or(false),
+            )
+            .await?
+        };
         if let Some(backup_line) = line {
             self.emit(AppEvent::WatchAudioRecovered {
                 key: track.key.as_opaque().to_owned(),

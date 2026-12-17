@@ -443,6 +443,29 @@ impl UpstreamClients {
     }
 }
 
+fn is_transient_accept_error(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = error.raw_os_error() {
+        // EMFILE / ENFILE / ENOBUFS / ENOMEM 均为可恢复的瞬时资源压力
+        #[cfg(target_os = "macos")]
+        const TRANSIENT_ERRNO: &[i32] = &[24, 23, 55, 12];
+        #[cfg(not(target_os = "macos"))]
+        const TRANSIENT_ERRNO: &[i32] = &[24, 23, 105, 12];
+        return TRANSIENT_ERRNO.contains(&code);
+    }
+    false
+}
+
 async fn accept_resilient<F, Fut>(
     connections: &Arc<Semaphore>,
     mut accept_once: F,
@@ -459,10 +482,14 @@ where
             .map_err(io::Error::other)?;
         match accept_once().await {
             Ok((stream, _)) => return Ok((stream, permit)),
-            Err(error) => {
+            Err(error) if is_transient_accept_error(&error) => {
                 drop(permit);
                 eprintln!("MV 代理接收连接失败：{error}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => {
+                drop(permit);
+                return Err(error);
             }
         }
     }
@@ -951,6 +978,14 @@ pub(crate) mod tests {
             assert!(accepted.peer_addr().is_ok());
             assert_eq!(connections.available_permits(), 0);
             drop(permit);
+            assert_eq!(connections.available_permits(), 1);
+
+            let fatal = accept_resilient(&connections, || async {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "fatal socket error"))
+            })
+            .await
+            .expect_err("永久性套接字错误应退出循环");
+            assert_eq!(fatal.kind(), io::ErrorKind::InvalidInput);
             assert_eq!(connections.available_permits(), 1);
         });
     }

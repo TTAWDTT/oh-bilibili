@@ -496,6 +496,9 @@ fn media_url(value: &Value) -> Option<String> {
         return None;
     }
     let candidate = if let Some(rest) = raw.strip_prefix("//") {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            return None;
+        }
         format!("https://{rest}")
     } else {
         raw.to_owned()
@@ -774,6 +777,7 @@ mod tests {
     #[test]
     fn 私信图片地址拒绝空主机空白和非法协议() {
         assert_eq!(media_url(&json!("//")), None);
+        assert_eq!(media_url(&json!("///evil.com/a.png")), None);
         assert_eq!(media_url(&json!("//i0.hdslb.com/a b.png")), None);
         assert_eq!(media_url(&json!("javascript:alert(1)")), None);
         assert_eq!(media_url(&json!("https://u:p@i0.hdslb.com/a.png")), None);

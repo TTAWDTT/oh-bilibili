@@ -99,34 +99,44 @@ impl MediaPrefix {
     }
 }
 
+fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_unspecified()
+        || v4.is_link_local()
+        || v4.is_private()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || matches!(v4.octets(), [100, 64..=127, _, _])
+}
+
 fn is_local_or_link_local_host(url: &reqwest::Url) -> bool {
     let Some(host) = url.host_str() else {
         return true;
     };
-    let lower = host.to_ascii_lowercase();
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost" || lower.ends_with(".localhost") {
         return true;
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_unspecified() || v4.is_link_local()
-            }
+            std::net::IpAddr::V4(v4) => is_non_public_v4(v4),
             std::net::IpAddr::V6(v6) => {
                 v6.is_loopback()
                     || v6.is_unspecified()
+                    || v6.is_multicast()
                     || (v6.segments()[0] & 0xffc0) == 0xfe80
-                    || v6.to_ipv4_mapped().is_some_and(|v4| {
-                        v4.is_loopback() || v4.is_unspecified() || v4.is_link_local()
-                    })
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || v6.to_ipv4_mapped().is_some_and(is_non_public_v4)
+                    || v6.to_ipv4().is_some_and(is_non_public_v4)
             }
         };
     }
     false
 }
 
-/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网地址跳往本机或链路本地地址。
+/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网地址跳往本机、内网或链路本地地址。
 pub fn is_allowed_media_redirect(origin: &reqwest::Url, next: &reqwest::Url) -> bool {
     if !matches!(next.scheme(), "http" | "https")
         || !next.username().is_empty()
@@ -146,8 +156,15 @@ pub fn safe_media_redirect_policy() -> reqwest::redirect::Policy {
         if attempt.previous().len() >= 10 {
             return attempt.error("重定向次数过多");
         }
-        let origin = attempt.previous().first().unwrap_or_else(|| attempt.url());
-        if !is_allowed_media_redirect(origin, attempt.url()) {
+        let next = attempt.url();
+        let saw_public = attempt
+            .previous()
+            .iter()
+            .any(|hop| !is_local_or_link_local_host(hop));
+        let origin = attempt.previous().first().unwrap_or(next);
+        if !is_allowed_media_redirect(origin, next)
+            || (saw_public && is_local_or_link_local_host(next))
+        {
             return attempt.error("上游重定向目标不被允许");
         }
         attempt.follow()
@@ -235,7 +252,7 @@ impl RemoteMedia {
             reqwest::StatusCode::PARTIAL_CONTENT => {
                 let (_, response_end, total) = content_range(body.headers())
                     .filter(|(start, response_end, _)| {
-                        *start == self.pos && *response_end <= end + 1
+                        *start == self.pos && *response_end <= end.saturating_add(1)
                     })
                     .ok_or_else(|| {
                         io::Error::new(
@@ -561,18 +578,27 @@ mod reconnect_tests {
     fn 媒体重定向策略阻止公网跳往本机或非法协议() {
         let public = reqwest::Url::parse("https://upos-sz-mirror.bilivideo.com/a.m4s").unwrap();
         let cdn = reqwest::Url::parse("https://xy.bilivideo.com/b.m4s").unwrap();
-        let loopback = reqwest::Url::parse("http://127.0.0.1:8080/secret").unwrap();
-        let metadata = reqwest::Url::parse("http://169.254.169.254/latest/meta-data").unwrap();
-        let v6_mapped = reqwest::Url::parse("http://[::ffff:127.0.0.1]/secret").unwrap();
-        let file = reqwest::Url::parse("file:///etc/passwd").unwrap();
+        let blocked = [
+            "http://127.0.0.1:8080/secret",
+            "http://localhost.:8080/secret",
+            "http://a.localhost./secret",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://100.64.0.1/cgnat",
+            "http://[::ffff:127.0.0.1]/secret",
+            "http://[::127.0.0.1]/secret",
+            "http://[fc00::1]/ula",
+            "file:///etc/passwd",
+        ];
         let local_origin = reqwest::Url::parse("http://127.0.0.1:18080/a").unwrap();
         let local_next = reqwest::Url::parse("http://127.0.0.1:18080/b").unwrap();
 
         assert!(is_allowed_media_redirect(&public, &cdn));
-        assert!(!is_allowed_media_redirect(&public, &loopback));
-        assert!(!is_allowed_media_redirect(&public, &metadata));
-        assert!(!is_allowed_media_redirect(&public, &v6_mapped));
-        assert!(!is_allowed_media_redirect(&public, &file));
+        for target in blocked {
+            let parsed = reqwest::Url::parse(target).unwrap();
+            assert!(!is_allowed_media_redirect(&public, &parsed), "应拦截重定向：{target}");
+        }
         assert!(is_allowed_media_redirect(&local_origin, &local_next));
     }
 }

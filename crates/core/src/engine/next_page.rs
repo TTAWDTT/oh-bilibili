@@ -147,10 +147,20 @@ impl Engine {
         url: &str,
         range: &str,
     ) -> Option<(u64, u64, u64, impl Read)> {
+        self.preloaded_video_range_at(client, url, range, Instant::now())
+    }
+
+    fn preloaded_video_range_at(
+        &self,
+        client: &reqwest::blocking::Client,
+        url: &str,
+        range: &str,
+        now: Instant,
+    ) -> Option<(u64, u64, u64, impl Read)> {
         let prefix = {
             let guard = lock(&self.preloaded_page);
             let page = guard.as_ref()?;
-            if page.created.elapsed() >= Duration::from_secs(300) {
+            if now.saturating_duration_since(page.created) >= Duration::from_secs(300) {
                 return None;
             }
             page.video_prefixes.get(url)?.clone()
@@ -369,10 +379,11 @@ mod tests {
         let url = "https://cdn.example.com/v.m4s".to_string();
         let mut prefixes = HashMap::new();
         prefixes.insert(url.clone(), MediaPrefix::from_bytes_for_test(vec![1u8; 64], 64));
-        let expired = PreloadedPage {
+        let created = Instant::now();
+        let page = PreloadedPage {
             key: TrackKey::from_provider("BV1TTL000001"),
             cid: 77,
-            created: Instant::now() - Duration::from_secs(301),
+            created,
             hint: None,
             video: Vec::new(),
             audio: AudioStream {
@@ -384,11 +395,19 @@ mod tests {
             audio_prefix: None,
             video_prefixes: prefixes,
         };
-        *lock(&engine.preloaded_page) = Some(expired);
+        *lock(&engine.preloaded_page) = Some(page);
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         assert!(
-            engine.preloaded_video_range(&client, &url, "bytes=0-15").is_none(),
-            "超过 300 秒的预加载分片必须失效"
+            engine
+                .preloaded_video_range_at(&client, &url, "bytes=0-15", created + Duration::from_secs(299))
+                .is_some(),
+            "未超过 300 秒的预加载分片应命中缓存"
+        );
+        assert!(
+            engine
+                .preloaded_video_range_at(&client, &url, "bytes=0-15", created + Duration::from_secs(300))
+                .is_none(),
+            "达到 300 秒的预加载分片必须失效"
         );
     }
 }

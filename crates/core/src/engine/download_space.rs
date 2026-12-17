@@ -215,8 +215,10 @@ impl Engine {
         if new == old {
             return Ok(());
         }
-        if new.exists() && !super::downloads::same_existing_path(old, &new) {
-            return Err(WireError::input("name", "同名文件已经存在"));
+        if let Ok(meta) = std::fs::symlink_metadata(&new) {
+            if meta.file_type().is_symlink() || !super::downloads::same_existing_path(old, &new) {
+                return Err(WireError::input("name", "同名文件已经存在"));
+            }
         }
         std::fs::rename(old, &new).map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
         let text = new.to_string_lossy().into_owned();

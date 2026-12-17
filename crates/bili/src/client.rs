@@ -853,6 +853,13 @@ impl Client {
         let mut guard = self.cooldown.lock().await;
         *guard = Some(Instant::now() + dur);
     }
+    #[cfg(test)]
+    pub(crate) fn for_test_origin(origin: &str) -> Result<Client, BiliError> {
+        let mut client = Client::build(true, None)?;
+        client.test_origin = Some(origin.into());
+        Ok(client)
+    }
+
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn unreachable_client() -> Client {
         // 即使某些接口直接拼了远端域名而不是走 self.endpoint，也会被本机不可达代理立刻拦截。

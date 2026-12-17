@@ -72,13 +72,21 @@ pub(crate) fn percent_encode(raw: &str) -> String {
 }
 
 fn is_allowed_subtitle_url(url: &str, allowed_test_origin: Option<&str>) -> bool {
-    if allowed_test_origin.is_some_and(|origin| url.starts_with(origin)) {
-        return true;
+    if url.chars().any(char::is_whitespace) {
+        return false;
     }
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
     };
-    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if allowed_test_origin
+        .is_some_and(|origin| parsed.origin().ascii_serialization() == origin)
+    {
+        return true;
+    }
+    if parsed.scheme() != "https" {
         return false;
     }
     parsed.domain().is_some_and(|host| {
@@ -100,9 +108,19 @@ fn pick_subtitle_url(
     let usable: Vec<(&serde_json::Value, String)> = list
         .iter()
         .filter_map(|s| {
-            let raw = s["subtitle_url"].as_str()?;
-            let url = if allowed_test_origin.is_some_and(|origin| raw.trim().starts_with(origin)) {
-                raw.trim().to_owned()
+            let raw = s["subtitle_url"].as_str()?.trim();
+            if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+                return None;
+            }
+            let url = if let Some(origin) = allowed_test_origin {
+                if reqwest::Url::parse(raw)
+                    .ok()
+                    .is_some_and(|u| u.origin().ascii_serialization() == origin)
+                {
+                    raw.to_owned()
+                } else {
+                    clean_https_url(raw)?
+                }
             } else {
                 clean_https_url(raw)?
             };
@@ -2017,6 +2035,23 @@ mod tests {
             Some("https://aisubtitle.hdslb.com/bfs/en.json")
         );
         assert_eq!(crate::pick_subtitle_url(&list, Some("zh-CN"), None), None);
+
+        let spoofed = vec![
+            serde_json::json!({ "lan": "zh-CN", "subtitle_url": "http://127.0.0.1:8080.evil.com/sub.json" }),
+            serde_json::json!({ "lan": "zh-CN", "subtitle_url": "http://127.0.0.1:8080@evil.com/sub.json" }),
+            serde_json::json!({ "lan": "zh-CN", "subtitle_url": "http://127.0.0.1:80809/sub.json" }),
+        ];
+        assert_eq!(
+            crate::pick_subtitle_url(&spoofed, None, Some("http://127.0.0.1:8080")),
+            None
+        );
+        let exact_test = vec![
+            serde_json::json!({ "lan": "zh-CN", "subtitle_url": "http://127.0.0.1:8080/sub.json" }),
+        ];
+        assert_eq!(
+            crate::pick_subtitle_url(&exact_test, None, Some("http://127.0.0.1:8080")).as_deref(),
+            Some("http://127.0.0.1:8080/sub.json")
+        );
     }
 
     #[test]
@@ -2073,17 +2108,55 @@ mod offline_guard_tests {
 
     #[tokio::test]
     async fn 受限流读取会在超出上限时提前拒绝() {
-        let client = crate::client::http_tests::local_client(|path, _, _| match path {
-            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
-            "/big.xml" => (200, vec![], "x".repeat(256)),
-            other => panic!("unexpected path: {other}"),
-        })
-        .await;
-        let url = client.endpoint("https://comment.bilibili.com", "/big.xml");
-        let err = client
-            .get_bytes_bounded(&url, std::time::Duration::ZERO, 64)
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 1024];
+                let n = stream.read(&mut req).await.unwrap();
+                let head = String::from_utf8_lossy(&req[..n]);
+                if head.starts_with("GET /x/frontend/finger/spi ") {
+                    let body = r#"{"code":0,"data":{"b_3":"g"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if head.starts_with("GET /exact.xml ") {
+                    let body = "a".repeat(64);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else {
+                    // 无 Content-Length 的分块流，确保命中逐块累加体积上限。
+                    let chunk = "x".repeat(40);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{chunk}\r\n{:x}\r\n{chunk}\r\n0\r\n\r\n",
+                        chunk.len(),
+                        chunk.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let origin = format!("http://{addr}");
+        let client = Client::for_test_origin(&origin).unwrap();
+        let exact = client
+            .get_bytes_bounded(&format!("{origin}/exact.xml"), std::time::Duration::ZERO, 64)
             .await
-            .expect_err("超过上限必须直接拒绝");
+            .expect("恰好等于上限的分块流应通过");
+        assert_eq!(exact.len(), 64);
+
+        let err = client
+            .get_bytes_bounded(&format!("{origin}/chunked-big.xml"), std::time::Duration::ZERO, 64)
+            .await
+            .expect_err("分块流超出上限必须直接拒绝");
         assert!(matches!(err, BiliError::Parse(ref msg) if msg.contains("体积限制")));
+        server.await.unwrap();
     }
 }

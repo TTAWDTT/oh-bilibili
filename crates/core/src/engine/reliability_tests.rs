@@ -894,6 +894,22 @@ async fn 卡顿恢复在用户暂停或切歌后立即放弃不覆盖状态() {
     let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
         .unwrap();
     let key = TrackKey::from_provider("BV1STALL0001");
+    let track = Track {
+        key: key.clone(),
+        title: "卡顿曲目".into(),
+        artist: "作者".into(),
+        duration: Some(Millis(60_000)),
+        cover: None,
+        accent: None,
+        views: None,
+        danmaku: None,
+        up_avatar: None,
+        up_mid: None,
+        tname: None,
+        typeid: None,
+        pages: None,
+    };
+    engine.remember(&track);
     let token = LoadToken(7);
     let prepared = Prepared {
         quality: Quality::K132,
@@ -901,24 +917,36 @@ async fn 卡顿恢复在用户暂停或切歌后立即放弃不覆盖状态() {
     };
     *lock(&engine.state) = PlayerState::Idle
         .begin_load(token, key.clone())
-        .stream_ready(token, prepared.clone())
-        .pause();
+        .stream_ready(token, prepared.clone());
+    let mut stale = engine.snapshot();
+    stale.position_ms = 12_345;
+    assert!(
+        stale.track.is_some(),
+        "stale 快照必须包含曲目，避免命中空 track 早退分支"
+    );
 
+    // 情况 1：在看门狗触发前用户已暂停
+    {
+        let mut state = lock(&engine.state);
+        *state = std::mem::replace(&mut *state, PlayerState::Idle).pause();
+    }
     let snapshot = engine
-        .refresh_online_audio(engine.snapshot(), Some(token))
+        .refresh_online_audio(stale.clone(), Some(token))
         .await
         .unwrap();
     assert_eq!(snapshot.phase, "paused");
     assert!(lock(&engine.pending_resume).is_none());
 
+    // 情况 2：在看门狗触发前已切到新令牌
     *lock(&engine.state) = PlayerState::Idle
         .begin_load(LoadToken(8), key)
         .stream_ready(LoadToken(8), prepared);
     let snapshot = engine
-        .refresh_online_audio(engine.snapshot(), Some(token))
+        .refresh_online_audio(stale, Some(token))
         .await
         .unwrap();
     assert_eq!(snapshot.phase, "playing");
+    assert_eq!(lock(&engine.state).token(), Some(LoadToken(8)));
     assert!(
         lock(&engine.pending_resume).is_none(),
         "旧令牌的卡顿恢复不能覆写新曲目的 pending_resume"

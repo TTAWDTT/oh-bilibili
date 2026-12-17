@@ -258,12 +258,14 @@ impl Player {
         if let Some(tx) = output.as_ref() {
             if tx.send(Cmd::Ping).is_err() {
                 *output = None;
+                self.available.store(false, Ordering::Release);
             } else if !self.available.load(Ordering::Acquire) {
                 match request_output(tx, false, device).recv() {
                     Ok(Ok(())) => return Ok(tx.clone()),
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
                         *output = None;
+                        self.available.store(false, Ordering::Release);
                     }
                 }
             } else {
@@ -416,11 +418,15 @@ impl Player {
     /// 设置播放倍速。0.5 到 2.0，超范围会被夹住。
     pub fn set_speed(&self, speed: f64) {
         let speed = PlaybackSpeed::new(speed);
-        if let Some(tx) = self.lock_output().as_ref() {
-            let _ = tx.send(Cmd::SetSpeed(speed));
-        } else {
-            self.clock.set_playback_speed(speed);
+        let mut output = self.lock_output();
+        if let Some(tx) = output.as_ref() {
+            if tx.send(Cmd::SetSpeed(speed)).is_ok() {
+                return;
+            }
+            *output = None;
+            self.available.store(false, Ordering::Release);
         }
+        self.clock.set_playback_speed(speed);
     }
 
     pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
@@ -1059,6 +1065,7 @@ fn run_engine(
             Some(output)
         }
         Err(error) => {
+            available.store(false, Ordering::Release);
             let _ = ready.send(Err(error));
             return;
         }
@@ -1069,7 +1076,12 @@ fn run_engine(
     let mut speed = clock.speed();
 
     loop {
-        while let Ok(cmd) = rx.try_recv() {
+        loop {
+            let cmd = match rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            };
             let flush = matches!(
                 cmd,
                 Cmd::Load { .. } | Cmd::Seek(..) | Cmd::SeekResume(..) | Cmd::Stop
@@ -2212,7 +2224,7 @@ mod lifecycle_tests {
 
     #[test]
     fn 音频线程意外退出后重新连接会清理失效通道() {
-        let player = super::Player::start().unwrap();
+        let player = super::Player::default();
         let (dead_tx, dead_rx) = super::channel();
         drop(dead_rx);
         *player.lock_output() = Some(dead_tx);
@@ -2224,5 +2236,13 @@ mod lifecycle_tests {
             "失效通道应被清理并重新尝试打开设备，而不是永远卡死在 closed channel: {err:?}"
         );
         assert!(player.lock_output().is_none());
+        assert!(!player.available.load(super::Ordering::Acquire));
+
+        let (dead_tx2, dead_rx2) = super::channel();
+        drop(dead_rx2);
+        *player.lock_output() = Some(dead_tx2);
+        player.set_speed(1.5);
+        assert!(player.lock_output().is_none());
+        assert_eq!(player.clock().speed().ratio(), 1.5);
     }
 }

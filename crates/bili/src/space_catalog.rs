@@ -388,6 +388,9 @@ fn clean_web_url(value: &Value) -> Option<String> {
         return None;
     }
     let candidate = if let Some(rest) = raw.strip_prefix("//") {
+        if rest.starts_with('/') || rest.starts_with('\\') {
+            return None;
+        }
         format!("https://{rest}")
     } else {
         raw.to_owned()
@@ -450,6 +453,7 @@ mod tests {
                 {"game_name": "恶意脚本", "detail_url": "javascript:alert(1)"},
                 {"game_name": "本地文件", "detail_url": "file:///etc/passwd"},
                 {"game_name": "带凭据", "detail_url": "https://user:pass@biligame.com/detail"},
+                {"game_name": "三斜杠", "detail_url": "///evil.com/detail"},
                 {"game_name": "正常游戏", "detail_url": "//www.biligame.com/detail/?id=1"}
             ]
         });
