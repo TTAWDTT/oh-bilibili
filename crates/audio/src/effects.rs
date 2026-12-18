@@ -81,6 +81,9 @@ impl OutputEffects {
         for frame in samples.chunks_exact_mut(channels) {
             let voice = self.voice.next();
             for (sample, band) in frame.iter_mut().zip(&mut self.bands) {
+                if !sample.is_finite() {
+                    *sample = 0.0;
+                }
                 band[0] += self.cutoff[0] * (*sample - band[0]);
                 band[1] += self.cutoff[1] * (*sample - band[1]);
                 let filtered = 0.8 * *sample + 0.6 * (band[1] - band[0]);
@@ -191,5 +194,19 @@ mod tests {
         let mut silence = [0.0; 32];
         processor.process(&mut silence, LEVEL | VOICE, 1.0);
         assert_eq!(silence, [0.0; 32]);
+    }
+
+    #[test]
+    fn 非有限输入样本不会污染人声滤波器和自动增益状态() {
+        let mut processor = OutputEffects::new(48_000, 2);
+        let mut poisoned = [f32::NAN; 16];
+        processor.process(&mut poisoned, LEVEL | VOICE, 1.0);
+        assert!(poisoned.iter().all(|sample| sample.is_finite()));
+
+        let wave = tone(1200.0, 0.3);
+        let mut audio: Vec<_> = wave.iter().flat_map(|&s| [s, s]).collect();
+        processor.process(&mut audio, LEVEL | VOICE, 1.0);
+        assert!(audio.iter().all(|sample| sample.is_finite()));
+        assert!(rms(&audio) > 0.05);
     }
 }

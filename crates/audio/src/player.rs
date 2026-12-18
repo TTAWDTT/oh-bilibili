@@ -435,6 +435,9 @@ impl Player {
     }
 
     pub fn set_volume(&self, v: f32) {
+        if !v.is_finite() {
+            return;
+        }
         self.volume_bits
             .store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }

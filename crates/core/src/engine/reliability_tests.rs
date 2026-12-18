@@ -982,3 +982,57 @@ async fn seek_async_在非播放态调整定位也会广播状态事件() {
     let event = rx.try_recv().expect("seek_async 必须广播 AppEvent::State");
     assert!(matches!(event, AppEvent::State { snapshot } if snapshot.position_ms == 30_000));
 }
+
+#[test]
+fn 异常倍速下的播完定时与非有限音量不会把输出音量变成无效值或静音() {
+    let dir = tempfile::Builder::new()
+        .prefix("bilimusic-sleep-nan-")
+        .tempdir()
+        .unwrap();
+    let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+        .unwrap();
+    let track = Track {
+        key: TrackKey::from_provider("BV1SLEEP0001"),
+        title: "定时测试".into(),
+        artist: "作者".into(),
+        duration: Some(Millis(60_000)),
+        cover: None,
+        accent: None,
+        views: None,
+        danmaku: None,
+        up_avatar: None,
+        up_mid: None,
+        tname: None,
+        typeid: None,
+        pages: None,
+    };
+    engine.set_volume(0.8);
+    {
+        let player = lock(&engine.player);
+        player.set_volume(f32::NAN);
+        assert!((player.volume() - 0.8).abs() < 1e-6);
+    }
+    engine.remember(&track);
+    let token = engine.begin_load(&track, false);
+    engine.start_paused(
+        &mut lock(&engine.state),
+        &track.key,
+        token,
+        Prepared {
+            quality: Quality::BEST,
+            duration: Millis(60_000),
+        },
+        0,
+    );
+    assert_eq!(engine.snapshot().duration_ms, 60_000);
+    *lock(&engine.sleep) = Some(SleepTimer::EndOfTrack);
+    for bad_speed in [0.0f32, -1.0f32, f32::NAN] {
+        lock(&engine.audio_profiles).update(|p| p.speed = bad_speed);
+        engine.update_sleep_timer(1_000);
+        let sleep_gain = lock(&engine.volume).sleep_gain;
+        assert!(sleep_gain.is_finite() && sleep_gain > 0.99, "异常倍速 {bad_speed} 产生错误 sleep_gain：{sleep_gain}");
+        let volume = lock(&engine.player).volume();
+        assert!(volume.is_finite() && (0.0..=1.0).contains(&volume));
+        assert!(volume > 0.79, "异常倍速 {bad_speed} 不得把音量变成静音或 NaN：{volume}");
+    }
+}
