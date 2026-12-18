@@ -56,7 +56,7 @@ export async function checkSeasonFollow(page, web, wait, check) {
   await openFollows()
   await wait(`${element('[data-season-new]')}?.textContent.includes('新 1')`)
   await openFirstFollow()
-  await wait(`document.querySelector('[role="status"]')?.textContent.includes('目录刷新失败')`)
+  await wait(`[...document.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes('目录刷新失败'))`)
   await wait(element('[data-season-next]'))
   check('离线打开使用本地目录并保留新稿提醒', await page.evaluate(`
     document.querySelector('[data-season-next]').innerText.includes('起风了') &&
@@ -69,7 +69,7 @@ export async function checkSeasonFollow(page, web, wait, check) {
   await openFirstFollow()
   const expectedDownload = await page.evaluate(`Promise.all([import('/src/shared/lib/mockSeasonFollow.ts'), import('/src/shared/lib/mockCatalog.ts')]).then(([follow, catalog]) => follow.mockSeasonOf(catalog.CATALOG[0].key).episodes.slice(1).map((episode) => episode.key))`)
   await click(byText('#scroll-main', '下载未看'))
-  await wait(`document.querySelector('[role="status"]')?.textContent.includes('2 个视频')`)
+  await wait(`[...document.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes('2 个视频'))`)
   check('下载未看只加入部分观看和未看两集', await page.evaluate(`
     import('/src/shared/lib/mockEngine.ts').then((engine) => {
       const expected = ${JSON.stringify(expectedDownload)}
