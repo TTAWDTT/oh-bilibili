@@ -81,13 +81,7 @@ fn correspond_path(timestamp: u64) -> Option<String> {
     )
 }
 
-async fn refresh_payload(response: reqwest::Response) -> Option<serde_json::Value> {
-    if !response.status().is_success() {
-        return None;
-    }
-    let payload = response.json::<serde_json::Value>().await.ok()?;
-    (payload["code"].as_i64() == Some(0)).then_some(payload)
-}
+const MAX_CORRESPOND_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QrStatus {
@@ -98,6 +92,16 @@ pub enum QrStatus {
 }
 
 impl Client {
+    async fn refresh_payload(&self, response: reqwest::Response) -> Option<serde_json::Value> {
+        if !self.record_risk_status(&response).await {
+            return None;
+        }
+        let payload = response.json::<serde_json::Value>().await.ok()?;
+        let code = payload["code"].as_i64()?;
+        self.record_risk_code(code).await;
+        (code == 0).then_some(payload)
+    }
+
     pub async fn qrcode_generate(&self) -> Result<QrChallenge, BiliError> {
         let v = self
             .get_json(
@@ -130,16 +134,19 @@ impl Client {
         Ok(status)
     }
 
-    pub(crate) async fn renew_session(
-        &self,
-        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
-    ) -> Option<()> {
+    pub(crate) async fn renew_session<F, Fut>(&self, save: F) -> Option<()>
+    where
+        F: FnOnce(SessionCookies) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<()>>,
+    {
         let _refresh = self.cookie_refresh.try_lock().ok()?;
         let old_token = self.refresh_token()?;
         let csrf = self.csrf()?;
         let interval = Duration::from_millis(200);
         let info = self.endpoint(PASSPORT, "/x/passport-login/web/cookie/info");
-        let info = refresh_payload(self.send_session_get(&info, interval).await.ok()?).await?;
+        let info = self
+            .refresh_payload(self.send_session_get(&info, interval).await.ok()?)
+            .await?;
         if !info["data"]["refresh"].as_bool()? {
             return Some(());
         }
@@ -150,10 +157,12 @@ impl Client {
             &format!("/correspond/1/{path}"),
         );
         let response = self.send_session_get(&url, interval).await.ok()?;
-        if !response.status().is_success() {
+        if !self.record_risk_status(&response).await {
             return None;
         }
-        let html = response.text().await.ok()?;
+        let html = Self::read_text_bounded(response, MAX_CORRESPOND_BYTES)
+            .await
+            .ok()?;
         let (_, tail) = html.split_once(r#"<div id="1-name">"#)?;
         let (refresh_csrf, _) = tail.split_once("</div>")?;
         let refresh_csrf = refresh_csrf.trim();
@@ -173,9 +182,14 @@ impl Client {
             .await
             .ok()?;
         let headers = response.headers().clone();
-        let payload = refresh_payload(response).await?;
+        let payload = self.refresh_payload(response).await?;
         let new_token = refresh_token(&payload)?.to_owned();
-        let new_csrf = self.rotate_session(&old_token, new_token, &headers, save)?;
+        let (new_csrf, cookies, snapshot) =
+            self.prepare_session_rotation(&old_token, &new_token, &headers)?;
+        save(snapshot).await.ok()?;
+        if !self.commit_session_rotation(&old_token, new_token, cookies) {
+            return None;
+        }
 
         // 确认会使旧凭据失效。
         let confirm = self.endpoint(PASSPORT, CONFIRM_REFRESH);
@@ -187,7 +201,7 @@ impl Client {
             .send_session_post(&confirm, |req| req.form(&form))
             .await
             .ok()?;
-        refresh_payload(response).await?;
+        self.refresh_payload(response).await?;
         Some(())
     }
 
@@ -281,7 +295,12 @@ mod tests {
         .await;
         load_old_session(&client);
 
-        assert_eq!(client.renew_session(|_| panic!("无需写盘")).await, Some(()));
+        assert_eq!(
+            client
+                .renew_session(|_| async { panic!("无需写盘") })
+                .await,
+            Some(())
+        );
         assert_eq!(
             *requests.lock().unwrap(),
             ["/x/passport-login/web/cookie/info"]
@@ -331,13 +350,14 @@ mod tests {
         .await;
         load_old_session(&client);
 
+        let write_file = file.clone();
         let result = client
-            .renew_session(|session| {
+            .renew_session(|session| async move {
                 let writer = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(&file)?;
-                serde_json::to_writer(writer, session)?;
+                    .open(&write_file)?;
+                serde_json::to_writer(writer, &session)?;
                 Ok(())
             })
             .await;
@@ -384,7 +404,7 @@ mod tests {
                 client
                     .renew_session(|_| {
                         write_called = true;
-                        Err(std::io::ErrorKind::PermissionDenied.into())
+                        async { Err(std::io::ErrorKind::PermissionDenied.into()) }
                     })
                     .await,
                 None
@@ -397,6 +417,37 @@ mod tests {
             );
             assert_eq!(client.refresh_token().as_deref(), Some("old-token"));
         }
+    }
+
+    #[tokio::test]
+    async fn 续期遇到风控码时触发冷却并保留旧凭据() {
+        let client = local_client(|path, _, _| match path {
+            "/x/passport-login/web/cookie/info" => (200, vec![], r#"{"code":-352,"message":"risk"}"#.into()),
+            _ => panic!("意外的请求 {path}"),
+        })
+        .await;
+        load_old_session(&client);
+        assert_eq!(client.renew_session(|_| async { panic!("不应写盘") }).await, None);
+        assert!(
+            matches!(client.refresh_nav().await, Err(BiliError::RateLimited { .. })),
+            "-352 后应进入冷却窗口"
+        );
+        assert_eq!(client.refresh_token().as_deref(), Some("old-token"));
+
+        let client_429 = local_client(|path, _, _| match path {
+            "/x/passport-login/web/cookie/info" => (200, vec![], REFRESH_NEEDED.into()),
+            path if path.starts_with("/correspond/1/") => {
+                (429, vec!["Retry-After: 5"], "slow down".into())
+            }
+            _ => panic!("意外的请求 {path}"),
+        })
+        .await;
+        load_old_session(&client_429);
+        assert_eq!(client_429.renew_session(|_| async { panic!("不应写盘") }).await, None);
+        assert!(
+            matches!(client_429.refresh_nav().await, Err(BiliError::RateLimited { .. })),
+            "correspond 429 后应进入冷却窗口"
+        );
     }
 
     #[test]

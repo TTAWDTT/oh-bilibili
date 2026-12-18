@@ -194,6 +194,7 @@ pub struct Engine {
     sleep: Mutex<Option<SleepTimer>>,
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
+    media_http: Mutex<Option<reqwest::blocking::Client>>,
     image_http: reqwest::Client,
     allow_loopback_images: Arc<AtomicBool>,
     downloads: Mutex<Vec<DownloadView>>,
@@ -340,6 +341,7 @@ impl Engine {
                 .redirect(crate::safe_media_redirect_policy())
                 .build()
                 .map_err(|error| WireError::internal(error.to_string()))?,
+            media_http: Mutex::new(None),
             image_http,
             allow_loopback_images,
             downloads: Mutex::new(Vec::new()),
@@ -1399,7 +1401,7 @@ impl Engine {
         let device = self.direct_device(owner)?;
         Ok(self
             .source
-            .send_direct_image(owner, mid, &mime, &encoded, &device)
+            .send_direct_image(owner, mid, &mime, encoded, &device)
             .await?)
     }
 
@@ -1659,12 +1661,28 @@ impl Engine {
             None => (stream.url, prefix),
         };
         let headers = self.source.stream_headers();
-        tokio::task::spawn_blocking(move || {
-            RemoteMedia::open_with_prefix(url, headers, prefix).map(Media::new)
+        let existing_client = lock(&self.media_http).clone();
+        let (client, result) = tokio::task::spawn_blocking(move || {
+            let client = match existing_client {
+                Some(client) => client,
+                None => match RemoteMedia::build_client() {
+                    Ok(client) => client,
+                    Err(err) => return (None, Err(err)),
+                },
+            };
+            let opened = RemoteMedia::open_with_client(client.clone(), url, headers, prefix)
+                .map(Media::new);
+            (Some(client), opened)
         })
         .await
-        .map_err(|error| WireError::internal(error.to_string()))?
-        .map_err(WireError::internal)
+        .map_err(|error| WireError::internal(error.to_string()))?;
+        if let Some(client) = client {
+            let mut slot = lock(&self.media_http);
+            if slot.is_none() {
+                *slot = Some(client);
+            }
+        }
+        result.map_err(WireError::internal)
     }
 
     fn select_online_audio_in_memory(&self, detail: &bilimusic_bili::TrackDetail) -> bool {
@@ -3381,8 +3399,13 @@ impl Engine {
 
     /// 重新拉一次设备指纹与登录态。网络恢复后由设置页触发，不用重启。
     pub async fn refresh_session(&self) -> Result<AuthSnapshot, WireError> {
+        let cookie_file = self.cookie_file.clone();
         self.source
-            .refresh_session_and_save(|session| self.write_cookies(session))
+            .refresh_session_and_save(move |session| async move {
+                tokio::task::spawn_blocking(move || write_cookies_to(&cookie_file, &session))
+                    .await
+                    .map_err(std::io::Error::other)?
+            })
             .await?;
         let auth = self.auth();
         self.emit(AppEvent::AuthChanged { auth: auth.clone() });
@@ -3397,16 +3420,7 @@ impl Engine {
     }
 
     fn write_cookies(&self, session: &SessionCookies) -> std::io::Result<()> {
-        let dir = self
-            .cookie_file
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut file, session)?;
-        file.as_file().sync_all()?;
-        file.persist(&self.cookie_file)?;
-        Ok(())
+        write_cookies_to(&self.cookie_file, session)
     }
 
     pub async fn danmaku_colored(
@@ -3547,6 +3561,18 @@ fn load_cookies(source: &Source, path: &std::path::Path) {
         return;
     };
     source.import_session(session);
+}
+
+fn write_cookies_to(cookie_file: &Path, session: &SessionCookies) -> std::io::Result<()> {
+    let dir = cookie_file
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut file, session)?;
+    file.as_file().sync_all()?;
+    file.persist(cookie_file)?;
+    Ok(())
 }
 
 #[cfg(test)]

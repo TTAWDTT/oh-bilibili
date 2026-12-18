@@ -49,6 +49,9 @@ impl MediaPrefix {
         headers: &[(String, String)],
         limit: usize,
     ) -> Option<Self> {
+        if limit == 0 {
+            return None;
+        }
         let mut request = client.get(url).timeout(Duration::from_secs(6));
         for (key, value) in headers {
             request = request.header(key, value);
@@ -100,6 +103,7 @@ impl MediaPrefix {
 }
 
 fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
     v4.is_loopback()
         || v4.is_unspecified()
         || v4.is_link_local()
@@ -107,7 +111,31 @@ fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
         || v4.is_broadcast()
         || v4.is_multicast()
         || v4.is_documentation()
-        || matches!(v4.octets(), [100, 64..=127, _, _])
+        || octets[0] == 0
+        || octets[0] >= 240
+        || matches!(octets, [100, 64..=127, _, _])
+}
+
+fn is_non_public_v6(v6: std::net::Ipv6Addr) -> bool {
+    let s = v6.segments();
+    let nat64_well_known = matches!(s, [0x0064, 0xff9b, 0, 0, 0, 0, _, _]);
+    let nat64_local = s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001;
+    let teredo = s[0] == 0x2001 && s[1] == 0x0000;
+    let six_to_four_non_public = s[0] == 0x2002
+        && is_non_public_v4(std::net::Ipv4Addr::from((u32::from(s[1]) << 16) | u32::from(s[2])));
+    let nat64_non_public = nat64_well_known
+        && is_non_public_v4(std::net::Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7])));
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xfe00) == 0xfc00
+        || nat64_local
+        || teredo
+        || six_to_four_non_public
+        || nat64_non_public
+        || v6.to_ipv4_mapped().is_some_and(is_non_public_v4)
+        || v6.to_ipv4().is_some_and(is_non_public_v4)
 }
 
 fn is_local_or_link_local_host(url: &reqwest::Url) -> bool {
@@ -122,15 +150,7 @@ fn is_local_or_link_local_host(url: &reqwest::Url) -> bool {
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         return match ip {
             std::net::IpAddr::V4(v4) => is_non_public_v4(v4),
-            std::net::IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (v6.segments()[0] & 0xffc0) == 0xfe80
-                    || (v6.segments()[0] & 0xfe00) == 0xfc00
-                    || v6.to_ipv4_mapped().is_some_and(is_non_public_v4)
-                    || v6.to_ipv4().is_some_and(is_non_public_v4)
-            }
+            std::net::IpAddr::V6(v6) => is_non_public_v6(v6),
         };
     }
     false
@@ -171,7 +191,26 @@ pub fn safe_media_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+fn is_permanent_media_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::InvalidData
+            | io::ErrorKind::InvalidInput
+            | io::ErrorKind::NotFound
+            | io::ErrorKind::PermissionDenied
+    )
+}
+
 impl RemoteMedia {
+    pub fn build_client() -> Result<reqwest::blocking::Client, String> {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .no_gzip()
+            .redirect(safe_media_redirect_policy())
+            .build()
+            .map_err(|e| e.to_string())
+    }
+
     pub fn open(
         url: impl Into<String>,
         headers: Vec<(String, String)>,
@@ -184,12 +223,16 @@ impl RemoteMedia {
         headers: Vec<(String, String)>,
         prefix: Option<MediaPrefix>,
     ) -> Result<RemoteMedia, String> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(8))
-            .redirect(safe_media_redirect_policy())
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = Self::build_client()?;
+        Self::open_with_client(client, url, headers, prefix)
+    }
 
+    pub fn open_with_client(
+        client: reqwest::blocking::Client,
+        url: String,
+        headers: Vec<(String, String)>,
+        prefix: Option<MediaPrefix>,
+    ) -> Result<RemoteMedia, String> {
         if let Some(prefix) = prefix {
             return Ok(Self::from_prefix(client, url, headers, prefix));
         }
@@ -203,7 +246,13 @@ impl RemoteMedia {
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(|e| e.without_url().to_string())?;
-        let total = content_range(head.headers()).and_then(|(_, _, total)| total);
+        let total = match head.status() {
+            reqwest::StatusCode::PARTIAL_CONTENT => {
+                content_range(head.headers()).and_then(|(_, _, total)| total)
+            }
+            reqwest::StatusCode::OK => head.content_length(),
+            _ => None,
+        };
         Ok(RemoteMedia {
             client,
             url,
@@ -247,7 +296,13 @@ impl RemoteMedia {
         let body = req
             .header("Range", format!("bytes={}-{}", self.pos, end))
             .send()
-            .map_err(io::Error::other)?;
+            .map_err(|err| {
+                if err.is_redirect() || err.is_builder() {
+                    io::Error::new(io::ErrorKind::InvalidInput, err)
+                } else {
+                    io::Error::other(err)
+                }
+            })?;
         let response_end = match body.status() {
             reqwest::StatusCode::PARTIAL_CONTENT => {
                 let (_, response_end, total) = content_range(body.headers())
@@ -267,7 +322,17 @@ impl RemoteMedia {
                 self.total = body.content_length().or(self.total);
                 self.total
             }
-            status => return Err(io::Error::other(format!("音频源返回 {status}"))),
+            status => {
+                let kind = match status.as_u16() {
+                    401 | 403 => io::ErrorKind::PermissionDenied,
+                    404 | 410 => io::ErrorKind::NotFound,
+                    416 => io::ErrorKind::InvalidInput,
+                    408 | 429 => io::ErrorKind::Other,
+                    400..=499 => io::ErrorKind::InvalidData,
+                    _ => io::ErrorKind::Other,
+                };
+                return Err(io::Error::new(kind, format!("音频源返回 {status}")));
+            }
         };
         Ok(RangeResponse {
             body,
@@ -318,6 +383,9 @@ impl Read for RemoteMedia {
                 Ok(n) => return Ok(n),
                 Err(e) => {
                     *self.response.get_mut().unwrap() = None;
+                    if is_permanent_media_error(&e) {
+                        return Err(e);
+                    }
                     attempts += 1;
                     if attempts == 3 {
                         return Err(e);
@@ -586,8 +654,15 @@ mod reconnect_tests {
             "http://10.0.0.1/internal",
             "http://192.168.1.1/router",
             "http://100.64.0.1/cgnat",
+            "http://0.1.2.3/this-net",
+            "http://240.0.0.1/reserved",
             "http://[::ffff:127.0.0.1]/secret",
             "http://[::127.0.0.1]/secret",
+            "http://[64:ff9b::127.0.0.1]/nat64-loopback",
+            "http://[64:ff9b::10.0.0.1]/nat64-private",
+            "http://[64:ff9b:1::1]/nat64-local",
+            "http://[2001::1]/teredo",
+            "http://[2002:7f00:0001::1]/six-to-four-loopback",
             "http://[fc00::1]/ula",
             "file:///etc/passwd",
         ];
@@ -595,10 +670,47 @@ mod reconnect_tests {
         let local_next = reqwest::Url::parse("http://127.0.0.1:18080/b").unwrap();
 
         assert!(is_allowed_media_redirect(&public, &cdn));
+        assert!(is_allowed_media_redirect(
+            &public,
+            &reqwest::Url::parse("http://[64:ff9b::1.1.1.1]/public-nat64").unwrap()
+        ));
         for target in blocked {
             let parsed = reqwest::Url::parse(target).unwrap();
             assert!(!is_allowed_media_redirect(&public, &parsed), "应拦截重定向：{target}");
         }
         assert!(is_allowed_media_redirect(&local_origin, &local_next));
+    }
+
+    #[test]
+    fn 永久错误不重试且支持_200_探针总长() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let mut head = [0u8; 2048];
+                let _ = s.read(&mut head);
+                if n == 0 {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n");
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+        let mut media = RemoteMedia::open(format!("http://127.0.0.1:{port}/a"), Vec::new()).unwrap();
+        assert_eq!(media.total, Some(1024));
+        let mut buf = [0u8; 16];
+        let err = media.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "404 应只请求一次而不退避重试");
+    }
+
+    #[tokio::test]
+    async fn media_prefix_零上限直接返回_none() {
+        let client = reqwest::Client::new();
+        assert!(MediaPrefix::fetch(&client, "http://127.0.0.1:1/a", &[], 0).await.is_none());
     }
 }

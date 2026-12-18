@@ -1,4 +1,4 @@
-use super::{media_url, number};
+use super::{image_url, media_url, number};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -53,7 +53,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
                 make_card(
                     text(&item["field1"]),
                     "自动回复",
-                    media_url(&item["cover_url"]),
+                    image_url(&item["cover_url"]),
                     media_url(&item["jump_url"]),
                     text(&item["field2"]),
                     None,
@@ -66,7 +66,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
         7 => make_card(
             title,
             "分享",
-            media_url(&data["thumb"]),
+            image_url(&data["thumb"]),
             share_url(data),
             text(&data["headline"]),
             text(&data["author"]),
@@ -75,7 +75,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
             let biz = &data["biz_content"];
             let appointment = sender == 844424930131957;
             let cover = if appointment {
-                media_url(&biz["cover"]).or_else(|| media_url(&biz["backup_cover"]))
+                image_url(&biz["cover"]).or_else(|| image_url(&biz["backup_cover"]))
             } else {
                 None
             };
@@ -109,7 +109,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
         11 => make_card(
             title,
             "视频",
-            media_url(&data["cover"]),
+            image_url(&data["cover"]),
             video_url(&data["bvid"], None),
             None,
             None,
@@ -117,7 +117,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
         12 => make_card(
             title,
             "文章",
-            media_url(&data["image_urls"][0]),
+            image_url(&data["image_urls"][0]),
             number(&data["rid"])
                 .filter(|id| *id > 0)
                 .map(|id| format!("https://www.bilibili.com/read/cv{id}")),
@@ -127,7 +127,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
         13 => make_card(
             title,
             "图卡",
-            media_url(&data["pic_url"]),
+            image_url(&data["pic_url"]),
             media_url(&data["jump_url"]),
             None,
             None,
@@ -135,7 +135,7 @@ pub(super) fn received_cards(kind: u64, data: &Value, sender: u64) -> Vec<Direct
         14 => make_card(
             title,
             "分享",
-            media_url(&data["cover"]),
+            image_url(&data["cover"]),
             media_url(&data["url"]),
             text(&data["desc"]),
             text(&data["author"]),
@@ -219,8 +219,13 @@ mod tests {
                 Some("https://i0.hdslb.com/cover.jpg")
             );
         }
-        let bad = received_cards(14, &json!({"title":"保留标题","url":"javascript:bad()"}), 4);
+        let bad = received_cards(
+            14,
+            &json!({"title":"保留标题","cover":"https://evil.example/c.jpg","url":"javascript:bad()"}),
+            4,
+        );
         assert!(bad[0].url.is_none());
+        assert!(bad[0].cover.is_none());
     }
 
     #[test]

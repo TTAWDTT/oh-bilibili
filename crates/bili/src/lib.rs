@@ -489,10 +489,14 @@ impl Source {
         self.client.refresh_nav().await
     }
 
-    pub async fn refresh_session_and_save(
+    pub async fn refresh_session_and_save<F, Fut>(
         &self,
-        save: impl FnOnce(&client::SessionCookies) -> std::io::Result<()>,
-    ) -> Result<client::NavState, BiliError> {
+        save: F,
+    ) -> Result<client::NavState, BiliError>
+    where
+        F: FnOnce(client::SessionCookies) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<()>>,
+    {
         let _ = self.client.renew_session(save).await;
         self.refresh_session().await
     }

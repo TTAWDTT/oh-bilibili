@@ -599,10 +599,7 @@ impl Client {
                 value["message"].as_str().unwrap_or("未登录").into(),
             )),
             -352 | -412 => {
-                if code == -352 {
-                    *self.keys.write().expect("WBI 密钥缓存") = None;
-                }
-                self.set_cooldown(RISK_COOLDOWN).await;
+                self.record_risk_code(code).await;
                 Err(BiliError::RateLimited {
                     retry_after: RISK_COOLDOWN,
                     message: value["message"].as_str().unwrap_or("风控").into(),
@@ -615,14 +612,10 @@ impl Client {
         }
     }
 
-    /// 取原始字节并限制体积上限，避免超大响应在校验前占满内存。
-    pub async fn get_bytes_bounded(
-        &self,
-        url: &str,
-        min_interval: Duration,
+    pub(crate) async fn read_bytes_bounded(
+        mut resp: reqwest::Response,
         max_bytes: usize,
     ) -> Result<Vec<u8>, BiliError> {
-        let mut resp = self.get_raw(url, min_interval).await?;
         if resp
             .content_length()
             .is_some_and(|len| len > max_bytes as u64)
@@ -641,6 +634,52 @@ impl Client {
             out.extend_from_slice(&chunk);
         }
         Ok(out)
+    }
+
+    pub(crate) async fn read_text_bounded(
+        resp: reqwest::Response,
+        max_bytes: usize,
+    ) -> Result<String, BiliError> {
+        let bytes = Self::read_bytes_bounded(resp, max_bytes).await?;
+        String::from_utf8(bytes).map_err(|_| BiliError::Parse("响应不是合法文本".into()))
+    }
+
+    pub(crate) async fn record_risk_status(&self, response: &reqwest::Response) -> bool {
+        let status = response.status();
+        if status.is_success() {
+            return true;
+        }
+        match status.as_u16() {
+            429 => {
+                let wait = parse_retry_after(response.headers()).unwrap_or(RISK_COOLDOWN);
+                self.set_cooldown(wait).await;
+            }
+            412 => {
+                self.set_cooldown(RISK_COOLDOWN).await;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub(crate) async fn record_risk_code(&self, code: i64) {
+        if matches!(code, -352 | -412) {
+            if code == -352 {
+                *self.keys.write().expect("WBI 密钥缓存") = None;
+            }
+            self.set_cooldown(RISK_COOLDOWN).await;
+        }
+    }
+
+    /// 取原始字节并限制体积上限，避免超大响应在校验前占满内存。
+    pub async fn get_bytes_bounded(
+        &self,
+        url: &str,
+        min_interval: Duration,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, BiliError> {
+        let resp = self.get_raw(url, min_interval).await?;
+        Self::read_bytes_bounded(resp, max_bytes).await
     }
 
     /// 取原始字节。弹幕接口给的是压缩流，需要调用方自己解。
@@ -763,36 +802,46 @@ impl Client {
             .map(|(name, value, _)| (name, value))
     }
 
-    pub(crate) fn rotate_session(
+    pub(crate) fn prepare_session_rotation(
         &self,
         old_token: &str,
-        new_token: String,
+        new_token: &str,
         headers: &reqwest::header::HeaderMap,
-        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
-    ) -> Option<String> {
-        let cookies: HashMap<_, _> = Self::response_cookies(headers).collect();
+    ) -> Option<(String, HashMap<String, String>, SessionCookies)> {
+        let cookies: HashMap<String, String> = Self::response_cookies(headers)
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
         cookies.get("SESSDATA").filter(|value| !value.is_empty())?;
         let csrf = cookies
             .get("bili_jct")
             .filter(|value| !value.is_empty())?
-            .to_string();
-        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+            .clone();
+        let jar = self.jar.read().unwrap_or_else(|error| error.into_inner());
         if jar.refresh_token.as_deref() != Some(old_token) {
             return None;
         }
-        let mut renewed = CookieJar {
-            dirty: false,
-            entries: jar.entries.clone(),
-            refresh_token: Some(new_token),
+        let mut entries = jar.entries.clone();
+        entries.extend(cookies.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let snapshot = SessionCookies {
+            cookies: entries.into_iter().collect(),
+            refresh_token: Some(new_token.to_owned()),
         };
-        renewed.entries.extend(
-            cookies
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), value.to_owned())),
-        );
-        save(&renewed.snapshot()).ok()?;
-        *jar = renewed;
-        Some(csrf)
+        Some((csrf, cookies, snapshot))
+    }
+
+    pub(crate) fn commit_session_rotation(
+        &self,
+        old_token: &str,
+        new_token: String,
+        cookies: HashMap<String, String>,
+    ) -> bool {
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+        if jar.refresh_token.as_deref() != Some(old_token) {
+            return false;
+        }
+        jar.entries.extend(cookies);
+        jar.refresh_token = Some(new_token);
+        true
     }
 
     pub fn set_cookie(&self, name: &str, value: &str) {
