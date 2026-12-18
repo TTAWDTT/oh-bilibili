@@ -32,8 +32,14 @@ fn back_up_corrupt_database(path: &Path) -> Result<PathBuf> {
             Ok(()) => moved.push((source, destination)),
             Err(error) if !suffix.is_empty() && error.kind() == std::io::ErrorKind::NotFound => {},
             Err(error) => {
+                let mut rollback_ok = true;
                 for (orig, dst) in moved.into_iter().rev() {
-                    let _ = fs::rename(dst, orig);
+                    if fs::rename(dst, orig).is_err() {
+                        rollback_ok = false;
+                    }
+                }
+                if !rollback_ok {
+                    let _ = backup.keep();
                 }
                 return Err(error.into());
             }

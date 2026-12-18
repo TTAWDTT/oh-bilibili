@@ -920,8 +920,7 @@ impl Library {
         if from == to {
             return Ok(());
         }
-        // 在写事务外做文件系统存在性检查，避免持有 SQLite 写锁等待慢盘 I/O。
-        let (source_disk, target_disk) = self.with(|conn| {
+        let read_paths = |conn: &Connection| -> rusqlite::Result<(Option<String>, Option<String>)> {
             let download_path = |key: &str| {
                 conn.query_row(
                     "SELECT d.path FROM downloads d JOIN tracks t ON t.id = d.track_id WHERE t.provider_key = ?1",
@@ -930,58 +929,74 @@ impl Library {
                 )
                 .optional()
             };
-            let source_path = download_path(from)?.flatten();
-            let target_path = download_path(to)?.flatten();
-            Ok((
-                source_path.as_deref().is_some_and(|p| Path::new(p).is_file()),
-                target_path.as_deref().is_some_and(|p| Path::new(p).is_file()),
-            ))
-        })?;
-        let mut conn = self.connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let source: i64 = tx.query_row(
-            "SELECT id FROM tracks WHERE provider_key = ?1",
-            [from],
-            |row| row.get(0),
-        )?;
-        let target: Option<i64> = tx
-            .query_row(
+            Ok((download_path(from)?.flatten(), download_path(to)?.flatten()))
+        };
+        for _ in 0..3 {
+            // 先读路径并释放连接锁，再在锁外做文件系统存在性检查；提交事务时复核路径未变。
+            let (source_path, target_path) = self.with(read_paths)?;
+            let source_disk = source_path.as_deref().is_some_and(|p| Path::new(p).is_file());
+            let target_disk = target_path.as_deref().is_some_and(|p| Path::new(p).is_file());
+            let mut conn = self.connection()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (current_source_path, current_target_path) = read_paths(&tx)?;
+            if current_source_path != source_path || current_target_path != target_path {
+                continue;
+            }
+            let source: i64 = tx.query_row(
                 "SELECT id FROM tracks WHERE provider_key = ?1",
-                [to],
+                [from],
                 |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(target) = target {
-            let target_path = tx
+            )?;
+            let target: Option<i64> = tx
                 .query_row(
-                    "SELECT path FROM downloads WHERE track_id = ?1",
-                    [target],
-                    |row| row.get::<_, Option<String>>(0),
+                    "SELECT id FROM tracks WHERE provider_key = ?1",
+                    [to],
+                    |row| row.get(0),
                 )
                 .optional()?;
-            let keep_source = target_path.is_none() || (source_disk && !target_disk);
-            if keep_source {
-                tx.execute("DELETE FROM downloads WHERE track_id = ?1", [target])?;
-                tx.execute(
-                    "UPDATE downloads SET track_id = ?2 WHERE track_id = ?1",
-                    params![source, target],
-                )?;
+            if let Some(target) = target {
+                let target_row_exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM downloads WHERE track_id = ?1)",
+                        [target],
+                        |row| row.get(0),
+                    )?;
+                let keep_source = !target_row_exists || (source_disk && !target_disk);
+                if keep_source {
+                    tx.execute("DELETE FROM downloads WHERE track_id = ?1", [target])?;
+                    tx.execute(
+                        "UPDATE downloads SET track_id = ?2 WHERE track_id = ?1",
+                        params![source, target],
+                    )?;
+                } else {
+                    tx.execute("DELETE FROM downloads WHERE track_id = ?1", [source])?;
+                }
             } else {
-                tx.execute("DELETE FROM downloads WHERE track_id = ?1", [source])?;
+                tx.execute(
+                    "UPDATE tracks SET provider_key = ?2 WHERE id = ?1",
+                    params![source, to],
+                )?;
+                let target_has_last_page: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
+                    [to],
+                    |row| row.get(0),
+                )?;
+                if target_has_last_page {
+                    tx.execute(
+                        "UPDATE watch_parts SET last_page = 0 WHERE provider_key = ?1",
+                        [from],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE OR IGNORE watch_parts SET provider_key = ?2 WHERE provider_key = ?1",
+                    params![from, to],
+                )?;
+                tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [from])?;
             }
-        } else {
-            tx.execute(
-                "UPDATE tracks SET provider_key = ?2 WHERE id = ?1",
-                params![source, to],
-            )?;
-            tx.execute(
-                "UPDATE OR IGNORE watch_parts SET provider_key = ?2 WHERE provider_key = ?1",
-                params![from, to],
-            )?;
-            tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [from])?;
+            tx.commit()?;
+            return Ok(());
         }
-        tx.commit()?;
-        Ok(())
+        Err(StoreError::Invalid("下载路径正在变更，请重试".into()))
     }
 
     pub fn delete_download(&self, key: &str) -> Result<()> {
@@ -2205,13 +2220,31 @@ mod tests {
         lib.delete_history("BVRK").unwrap();
         assert!(lib.watch_progress(&["BVRK".into()]).unwrap().is_empty());
 
+        // 若目标 key 已存在孤立的 watch_parts last_page=1 行，迁移后仍只能保留一条 last_page=1。
+        let mut old2 = track("RK2");
+        old2.key = TrackKey::from_provider("BVRK2_p1");
+        lib.upsert_track(&old2).unwrap();
+        lib.save_download(&old2, None, "done", None).unwrap();
+        lib.with(|conn| {
+            conn.execute(
+                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page) VALUES ('BVRK2', 2, 5000, 30000, 0, 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page) VALUES ('BVRK2_p1', 1, 2000, 30000, 0, 1)",
+                [],
+            )?;
+            Ok(())
+        }).unwrap();
         let mut other = Connection::open(&path).unwrap();
         let tx = other
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            done_tx.send(lib.create_playlist("等待写锁")).unwrap();
+            done_tx.send(lib.rekey_download("BVRK2_p1", "BVRK2")).unwrap();
+            done_tx.send(lib.create_playlist("等待写锁").map(|_| ())).unwrap();
+            lib
         });
         assert!(matches!(
             done_rx.recv_timeout(Duration::from_millis(120)),
@@ -2219,6 +2252,17 @@ mod tests {
         ));
         tx.commit().unwrap();
         done_rx.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
-        worker.join().unwrap();
+        done_rx.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
+        let lib = worker.join().unwrap();
+        let flagged: i64 = lib
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM watch_parts WHERE provider_key = 'BVRK2' AND last_page = 1",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(flagged, 1);
     }
 }

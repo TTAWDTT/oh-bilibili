@@ -147,8 +147,7 @@ pub fn upsert<'a>(
 
 /// 当前目录里还没在追更目录展示过的稿，按目录顺序。
 pub fn new_keys(follow: &StoredSeasonFollow) -> Vec<String> {
-    let seen: std::collections::HashSet<&str> =
-        follow.seen_keys.iter().map(String::as_str).collect();
+    let seen: HashSet<&str> = follow.seen_keys.iter().map(String::as_str).collect();
     follow
         .episodes
         .iter()
@@ -273,9 +272,9 @@ pub fn acknowledge(
     episode_keys: &[String],
     now_ms: i64,
 ) -> Vec<String> {
-    let episodes: std::collections::HashSet<&str> =
+    let episodes: HashSet<&str> =
         follow.episodes.iter().map(|episode| episode.key.as_str()).collect();
-    let mut seen: std::collections::HashSet<&str> =
+    let mut seen: HashSet<&str> =
         follow.seen_keys.iter().map(String::as_str).collect();
     let mut fresh = Vec::new();
     for key in episode_keys {

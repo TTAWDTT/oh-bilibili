@@ -216,6 +216,8 @@ pub struct Engine {
     cleared_queue: Mutex<Option<Queue>>,
     preloaded_page: Mutex<Option<next_page::PreloadedPage>>,
     watch_gate: WatchGate,
+    history_gate: Mutex<()>,
+    history_seq: AtomicU64,
     stopped: AtomicBool,
 }
 
@@ -353,6 +355,8 @@ impl Engine {
             last_transport_at: Mutex::new(std::time::Instant::now()),
             preloaded_page: Mutex::new(None),
             watch_gate: WatchGate::default(),
+            history_gate: Mutex::new(()),
+            history_seq: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
         }))
     }
@@ -553,6 +557,7 @@ impl Engine {
 
     fn begin_playback_state(&self, state: &mut PlayerState, track: &Track, local: bool) -> LoadToken {
         let token = self.next_token();
+        self.history_seq.fetch_add(1, Ordering::AcqRel);
         *lock(&self.pending_prepared) = None;
         *lock(&self.stopped_resume) = None;
         *lock(&self.playback_started) = unix_time_ms() as u64 / 1000;
@@ -579,7 +584,7 @@ impl Engine {
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         self.restore_queue_bookmark();
-        let (is_offline, snapshot_or_track) = {
+        let (is_offline, track) = {
             let mut queue = lock(&self.queue);
             if !queue.jump_by_key(key) {
                 let was_empty = queue.is_empty();
@@ -599,7 +604,7 @@ impl Engine {
             self.persist_queue();
             return Ok(snapshot);
         }
-        self.start_playback(&snapshot_or_track, None, resume, false).await
+        self.start_playback(&track, None, resume, false).await
     }
 
     fn offline_queue_resume_ms(&self, key: &TrackKey, resume: Option<HistoryResume>) -> Option<u64> {
@@ -969,7 +974,7 @@ impl Engine {
         let resume_ms = prepared.as_ref().map_or(resume_ms, |(audio, _)| audio.position_ms());
         let origin = proxy_origin.trim_end_matches('/');
         let mut save_profiles = false;
-        let mut paused_history: Option<(TrackKey, u64)> = None;
+        let mut paused_history: Option<(TrackKey, u64, Option<(u32, u64)>, LoadToken, u64)> = None;
         let (manifest_url, audio_quality) = opening.commit(|| {
             let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
             let mut state = lock(&self.state);
@@ -1026,7 +1031,14 @@ impl Engine {
                 let token = self.begin_playback_state(&mut state, &detail.track, false);
                 if options.paused {
                     self.start_paused_state(&mut state, token, prepared);
-                    paused_history = Some((key.clone(), resume_ms));
+                    let seq = self.history_seq.load(Ordering::Acquire);
+                    paused_history = Some((
+                        key.clone(),
+                        resume_ms,
+                        current.map(|p| (p.no, p.duration_ms)),
+                        token,
+                        seq,
+                    ));
                 } else {
                     *lock(&self.pending_prepared) = Some((token, prepared));
                     self.emit(AppEvent::Buffering { track: detail.track.clone(), position_ms: resume_ms });
@@ -1046,8 +1058,13 @@ impl Engine {
                 if save_profiles {
                     engine.persist_audio_profiles();
                 }
-                if let Some((history_key, at)) = paused_history {
-                    engine.record_history_start(&history_key, at);
+                if let Some((history_key, at, page, token, seq)) = paused_history {
+                    let _history_guard = lock(&engine.history_gate);
+                    let still_current = engine.history_seq.load(Ordering::Acquire) == seq
+                        && lock(&engine.state).token() == Some(token);
+                    if still_current {
+                        engine.record_history_start_with_page(&history_key, at, page);
+                    }
                 }
             })
             .await;
@@ -1594,7 +1611,7 @@ impl Engine {
     }
 
     async fn load_online_audio(
-        &self,
+        self: &Arc<Self>,
         (stream, prefix): (AudioStream, Option<MediaPrefix>),
         token: LoadToken,
         backup_line: bool,
@@ -1608,12 +1625,27 @@ impl Engine {
             if state.token() != Some(token) {
                 return Err(WireError::internal("加载已过期，用户点了别的"));
             }
-            let save = detail.is_some_and(|d| self.select_online_audio_in_memory(d));
-            self.load_media(media, false)?;
-            save
+            let (prev_profile, next_profile) = {
+                let profiles = lock(&self.audio_profiles);
+                let next = detail.map_or_else(
+                    || profiles.current(),
+                    |d| profiles.profile_for(d.track.key.as_opaque(), d.pages.len(), d.season.as_ref()),
+                );
+                (profiles.current(), next)
+            };
+            {
+                let player = lock(&self.player);
+                next_profile.apply(&player);
+                if let Err(error) = player.load(media) {
+                    prev_profile.apply(&player);
+                    return Err(WireError::internal(error.to_string()));
+                }
+            }
+            detail.is_some_and(|d| self.select_online_audio_in_memory(d))
         };
         if save_profiles {
-            self.persist_audio_profiles();
+            let engine = Arc::clone(self);
+            let _ = tokio::task::spawn_blocking(move || engine.persist_audio_profiles()).await;
         }
         Ok(Prepared { quality, duration })
     }
@@ -1656,6 +1688,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     fn load_media(&self, media: Media, local: bool) -> Result<(), WireError> {
         let profile = lock(&self.audio_profiles).current();
         let player = lock(&self.player);
@@ -2733,9 +2766,13 @@ impl Engine {
     }
 
     fn record_history_start(&self, key: &TrackKey, at: u64) {
+        let page = self.active_page(key).map(|p| (p.no, p.duration_ms));
+        self.record_history_start_with_page(key, at, page);
+    }
+
+    fn record_history_start_with_page(&self, key: &TrackKey, at: u64, page: Option<(u32, u64)>) {
         let Ok(track) = self.track_of(key) else { return };
         let Ok(id) = self.library.upsert_track(&track) else { return };
-        let page = self.active_page(key).map(|p| (p.no, p.duration_ms));
         let _ = self.library.push_history(id, at, page);
     }
 
@@ -2782,6 +2819,8 @@ impl Engine {
 
     /// 删掉某首歌的历史。
     pub fn history_delete(&self, key: &str) -> Result<(), WireError> {
+        let _guard = lock(&self.history_gate);
+        self.history_seq.fetch_add(1, Ordering::AcqRel);
         self.library.delete_history(key)?;
         self.emit(AppEvent::LibraryChanged);
         Ok(())
@@ -2789,6 +2828,8 @@ impl Engine {
 
     /// 清空历史。
     pub fn history_clear(&self) -> Result<(), WireError> {
+        let _guard = lock(&self.history_gate);
+        self.history_seq.fetch_add(1, Ordering::AcqRel);
         self.library.clear_history()?;
         self.emit(AppEvent::LibraryChanged);
         Ok(())

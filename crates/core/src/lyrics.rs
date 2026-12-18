@@ -176,6 +176,11 @@ const MAX_LRC_BYTES: u64 = 2 * 1024 * 1024;
 
 fn read_lrc_file(path: &std::path::Path) -> Option<LyricDoc> {
     use std::io::Read;
+    // 先 stat 再 open，避免 FIFO 伴随文件把 blocking 线程永久挂起。
+    let pre_meta = std::fs::metadata(path).ok()?;
+    if !pre_meta.is_file() || pre_meta.len() > MAX_LRC_BYTES {
+        return None;
+    }
     let file = std::fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_LRC_BYTES {
