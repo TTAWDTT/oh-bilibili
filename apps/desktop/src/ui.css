@@ -750,11 +750,15 @@ button:disabled {
     animation: none;
   }
   .bili-icon-hover,
+  .bili-icon-btn svg,
+  .bili-channel-icon,
   .bili-focus-scale,
   .bili-range::-webkit-slider-thumb {
     transition: none;
   }
   .bili-icon-hover:hover,
+  .bili-icon-btn:not(.bili-tri-btn):hover svg,
+  button:hover > .bili-channel-icon,
   .bili-focus-scale:focus-within,
   .bili-range:hover::-webkit-slider-thumb,
   .bili-range:focus-visible::-webkit-slider-thumb {

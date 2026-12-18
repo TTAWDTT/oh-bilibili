@@ -14,9 +14,13 @@ const noteKey = (key: string): string => prefix + key
 
 export function savedVideoNotes(): Record<string, string> {
   const notes: Record<string, string> = {}
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i)
-    if (key?.startsWith(prefix)) notes[key.slice(prefix.length)] = localStorage.getItem(key) ?? ''
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(prefix)) notes[key.slice(prefix.length)] = localStorage.getItem(key) ?? ''
+    }
+  } catch {
+    // 浏览器存储受限或禁用时退回已读取的部分结果。
   }
   return notes
 }

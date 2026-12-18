@@ -390,19 +390,23 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
     [toggleFav],
   )
 
+  const favReqRef = useRef(0)
+  useEffect(() => () => { favReqRef.current += 1 }, [])
   /** 收进选定收藏夹。folderId 为 null 表示默认夹。 */
   const favTo = async (folderId: number | null): Promise<void> => {
     const track = picking
-    if (!track) return
+    if (!track || favBusy) return
+    const req = ++favReqRef.current
     setFavBusy(true)
     try {
       await favToStore(track, folderId)
+      if (favReqRef.current !== req) return
       toastDone('已收藏', folderId === null ? '收进了默认收藏夹' : '已收进所选收藏夹')
       setPicking(null)
     } catch {
       // store 里已经提示过，这里只负责收尾
     } finally {
-      setFavBusy(false)
+      if (favReqRef.current === req) setFavBusy(false)
     }
   }
 

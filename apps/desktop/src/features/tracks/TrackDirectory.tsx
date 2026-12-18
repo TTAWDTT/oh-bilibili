@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { formatDuration } from '../../shared/lib/format'
@@ -45,12 +45,24 @@ function DirectoryButton({ track, kind, label, name, sourceId }: {
   const [directory, setDirectory] = useState<Directory | null>(null)
   const [failed, setFailed] = useState(false)
   const focusId = `directory:${kind}:${sourceId}`
+  const loadingRef = useRef(false)
+  const seqRef = useRef(0)
+  useEffect(() => () => {
+    seqRef.current += 1
+    loadingRef.current = false
+  }, [])
   const load = async (): Promise<void> => {
+    if (loadingRef.current) return
+    loadingRef.current = true
+    const seq = ++seqRef.current
     setFailed(false)
     try {
-      setDirectory(await readDirectory(track, kind))
+      const result = await readDirectory(track, kind)
+      if (seq === seqRef.current) setDirectory(result)
     } catch {
-      setFailed(true)
+      if (seq === seqRef.current) setFailed(true)
+    } finally {
+      if (seq === seqRef.current) loadingRef.current = false
     }
   }
   return (

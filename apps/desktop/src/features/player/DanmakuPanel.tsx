@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { BiliDanmakuSetting, BiliDanmakuSwitch } from '../../shared/ui/BiliDanmakuIcons'
 import { Icon } from '../../shared/ui/Icon'
+import { isImeComposing } from '../../shared/lib/ime'
 import { useDanmakuSettings } from './danmakuSettings'
 import './danmaku-settings.css'
 
@@ -219,7 +220,7 @@ export function DanmakuSettingsPanel({
                 value={blockDraft}
                 onChange={(event) => setBlockDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !isImeComposing(event)) {
                     event.preventDefault()
                     addBlockWords()
                   }

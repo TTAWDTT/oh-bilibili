@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { clamp, formatTime } from '../../shared/lib/format'
 import { readPlayhead } from '../../shared/lib/playhead'
 import * as ipc from '../../shared/lib/ipc'
@@ -56,16 +56,22 @@ export function PlaybackProgress() {
   const ratio = scrub ?? (duration > 0 ? Math.min(1, now / duration) : 0)
   const preview = scrub ?? hover ?? (focused ? ratio : null)
 
+  const commitSeq = useRef(0)
   const commit = (value: number): void => {
     if (duration <= 0) return
+    const seq = ++commitSeq.current
     setScrub(value)
     // 拖到最右等于「这首听完了」。解码器不接受落在时长上的 seek
     // （实测原地不动后从头重放），直接按切歌处理。
     if (!snapshot?.local && snapshot?.phase !== 'stopped' && value > 0.999) {
-      void next().finally(() => setScrub(null))
+      void next().finally(() => {
+        if (seq === commitSeq.current) setScrub(null)
+      })
       return
     }
-    void seek(value * duration).finally(() => setScrub(null))
+    void seek(value * duration).finally(() => {
+      if (seq === commitSeq.current) setScrub(null)
+    })
   }
 
   return (

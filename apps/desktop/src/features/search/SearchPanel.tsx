@@ -141,6 +141,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   const usersSeq = useRef(0)
   const followedSeq = useRef(0)
   const followingPending = useRef(new Set<number>())
+  const [pendingFollowMids, setPendingFollowMids] = useState<ReadonlySet<number>>(() => new Set())
   const snapshot = usePlayerStore((state) => state.snapshot)
   const userScope = trimmed
   const usersReady = usersScope === userScope
@@ -164,6 +165,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   useEffect(() => {
     followedSeq.current += 1
     followingPending.current.clear()
+    setPendingFollowMids(new Set())
     setFollowedMids(new Set())
     if (loggedIn && usersRef.current.length > 0) {
       loadFollowed(usersRef.current)
@@ -495,11 +497,13 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
                     {loggedIn ? (
                       <button
                         type="button"
-                        disabled={followedMids.has(user.mid)}
+                        disabled={followedMids.has(user.mid) || pendingFollowMids.has(user.mid)}
+                        aria-busy={pendingFollowMids.has(user.mid) || undefined}
                         onClick={() => {
                           if (followingPending.current.has(user.mid)) return
                           const ticket = followedSeq.current
                           followingPending.current.add(user.mid)
+                          setPendingFollowMids(new Set(followingPending.current))
                           void ipc
                             .followSet(user.mid, true)
                             .then(() => {
@@ -512,17 +516,24 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
                               reportActionError('关注', cause)
                             })
                             .finally(() => {
-                              if (followedSeq.current === ticket) followingPending.current.delete(user.mid)
+                              if (followedSeq.current === ticket) {
+                                followingPending.current.delete(user.mid)
+                                setPendingFollowMids(new Set(followingPending.current))
+                              }
                             })
                         }}
                         className={[
-                          't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px]',
+                          't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px] disabled:opacity-60',
                           followedMids.has(user.mid)
                             ? 'border border-[var(--line)] text-[var(--text-3)]'
                             : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
                         ].join(' ')}
                       >
-                        {followedMids.has(user.mid) ? '已关注' : '关注'}
+                        {followedMids.has(user.mid)
+                          ? '已关注'
+                          : pendingFollowMids.has(user.mid)
+                            ? '关注中…'
+                            : '关注'}
                       </button>
                     ) : null}
                   </div>

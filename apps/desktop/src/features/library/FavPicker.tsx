@@ -48,7 +48,7 @@ export function FavPicker({
       open={open}
       title="收藏到"
       description={null}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose() }}
       width="max-w-[420px]"
     >
       {folders === null && !error ? (

@@ -3,6 +3,7 @@ import { reportActionError } from '../../shared/lib/actionError'
 import * as ipc from '../../shared/lib/ipc'
 import { toastDone } from '../../app/notice'
 import { readPlayhead } from '../../shared/lib/playhead'
+import { isImeComposing } from '../../shared/lib/ime'
 import { Icon } from '../../shared/ui/Icon'
 import type { PageRef } from '../../shared/lib/contract'
 import { useDanmakuSettings } from './danmakuSettings'
@@ -83,6 +84,9 @@ export function DanmakuComposer({
         value={text}
         maxLength={100}
         onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault()
+        }}
         placeholder={
           trackKey ? `在 ${Math.floor(at / 1000)} 秒处发条弹幕` : '选一首再发弹幕'
         }

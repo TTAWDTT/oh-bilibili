@@ -22,6 +22,7 @@ export function HighlightCapture({ draft, onClose }: { draft: HighlightDraft; on
   const [saving, setSaving] = useState(false)
 
   async function save() {
+    if (saving || !title.trim()) return
     setSaving(true)
     const { frame, track, page, atMs, thumbnail } = draft
     try {

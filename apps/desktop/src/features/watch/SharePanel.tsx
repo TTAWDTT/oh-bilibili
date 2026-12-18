@@ -77,9 +77,13 @@ export function SharePanel({
     }
     timers.current = {}
     return () => {
+      seq.current.link += 1
+      seq.current.dynamic += 1
+      seq.current.embed += 1
       for (const timer of Object.values(timers.current)) {
         if (timer !== undefined) window.clearTimeout(timer)
       }
+      timers.current = {}
     }
   }, [shareUrl])
 
