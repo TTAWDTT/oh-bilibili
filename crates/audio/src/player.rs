@@ -323,6 +323,10 @@ impl Player {
         self.lifecycle.is_started()
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.lifecycle.is_paused()
+    }
+
     pub fn ready_while_paused(&self) -> bool {
         self.lifecycle.armed.load(Ordering::Acquire) && self.lifecycle.is_paused()
     }

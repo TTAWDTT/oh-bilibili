@@ -118,9 +118,16 @@ impl Engine {
     }
 
     fn listen_queue_position(&self, key: &TrackKey) -> u64 {
-        let state = lock(&self.state).clone();
         let local = lock(&self.local_track).clone();
-        self.position_for(local.as_ref().unwrap_or(key), &state)
+        if let Some(local_key) = local.as_ref() {
+            if local_key != key {
+                return self.pending_resume_for(key).unwrap_or(0);
+            }
+            let state = lock(&self.state).clone();
+            return self.position_for(local_key, &state);
+        }
+        let state = lock(&self.state).clone();
+        self.position_for(key, &state)
     }
 
     /// 启动时恢复上次的队列，缺的曲目在后台慢慢补齐。
@@ -269,8 +276,13 @@ impl Engine {
     pub fn queue_append(&self, tracks: Vec<Track>) -> QueueView {
         let mut queue = lock(&self.queue);
         let was_empty = queue.is_empty();
+        let mut existing: std::collections::HashSet<String> = queue
+            .items()
+            .into_iter()
+            .map(|track| track.key.as_opaque().to_owned())
+            .collect();
         for track in tracks {
-            if queue.entry_id_of(track.key.as_opaque()).is_none() {
+            if existing.insert(track.key.as_opaque().to_owned()) {
                 self.remember_persisted(&track);
                 queue.push_back(track);
             }

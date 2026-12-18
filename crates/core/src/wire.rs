@@ -93,9 +93,17 @@ impl From<bilimusic_bili::error::BiliError> for WireError {
                 message: format!("B 站返回了拦截页（HTTP {status}）：{head}"),
                 retry_after_ms: Some(60_000),
             },
-            B::Api { code, message } => WireError::Internal {
-                message: format!("接口错误 {code}：{message}"),
-            },
+            B::Api { code, message } => {
+                let text = format!("接口错误 {code}：{message}");
+                if matches!(code, -500 | -504 | -509 | -1) {
+                    WireError::Retryable {
+                        message: text,
+                        retry_after_ms: None,
+                    }
+                } else {
+                    WireError::Internal { message: text }
+                }
+            }
             B::RateLimited {
                 retry_after,
                 message,
@@ -472,4 +480,26 @@ pub enum AppEvent {
     },
     LibraryChanged,
     DownloadsChanged,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WireError;
+    use bilimusic_bili::error::BiliError;
+
+    #[test]
+    fn 临时上游接口错误映射为可重试() {
+        for code in [-500, -504, -509, -1] {
+            let err = WireError::from(BiliError::Api {
+                code,
+                message: "temp".into(),
+            });
+            assert!(matches!(err, WireError::Retryable { .. }), "code={code}");
+        }
+        let permanent = WireError::from(BiliError::Api {
+            code: -404,
+            message: "gone".into(),
+        });
+        assert!(matches!(permanent, WireError::Internal { .. }));
+    }
 }

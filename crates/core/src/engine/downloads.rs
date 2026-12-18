@@ -300,18 +300,21 @@ impl Engine {
                     .err(),
                 _ => None,
             };
-            let mut list = lock(&engine.downloads);
-            if engine.download_jobs.is_cancelled(job_id) {
-                drop(list);
-                drop(staged);
-                return;
-            }
+            let list_snapshot = {
+                let list = lock(&engine.downloads);
+                if engine.download_jobs.is_cancelled(job_id) {
+                    drop(list);
+                    drop(staged);
+                    return;
+                }
+                list.clone()
+            };
             let result = result.and_then(|(path, staged)| {
                 if !staged {
                     return Ok(path);
                 }
                 let target = dir.join(path.file_name().ok_or("没有音频文件名")?);
-                if list.iter().any(|item| {
+                if list_snapshot.iter().any(|item| {
                     item.key != view_key
                         && item
                             .path
@@ -321,7 +324,7 @@ impl Engine {
                     return Err("同名文件属于另一条下载，请先给它改名".into());
                 }
                 let retry = retry_path.as_deref().map(Path::new);
-                let limit = engine.allowed_download(&view_key, &list).map_err(|error| error.to_string())?;
+                let limit = engine.allowed_download(&view_key, &list_snapshot).map_err(|error| error.to_string())?;
                 download_space::accept_download(&path, target, &view_key, limit, retry)
                     .map_err(|error| error.to_string())
             });
@@ -338,6 +341,11 @@ impl Engine {
                 }
             };
             let path_text = path.map(|p| p.to_string_lossy().to_string());
+            let mut list = lock(&engine.downloads);
+            if engine.download_jobs.is_cancelled(job_id) {
+                drop(list);
+                return;
+            }
             let _ = engine.library.update_download(
                 &view_key,
                 path_text.as_deref(),
@@ -445,6 +453,9 @@ const AUDIO_EXTS: [&str; 7] = ["m4a", "webm", "opus", "mp3", "flac", "aac", "ogg
 
 pub(super) fn download_part(key: &str) -> Option<(&str, u32)> {
     let (bvid, part) = key.rsplit_once("_p")?;
+    if part.is_empty() || part.starts_with('0') || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let page = part.parse::<std::num::NonZeroU32>().ok()?.get();
     bvid.starts_with("BV").then_some((bvid, page))
 }

@@ -1889,6 +1889,10 @@ impl Engine {
     ///
     /// 引擎不知道用户什么时候离开页面，早先实测退出后声音还在放，
     /// 而那时连播放条都不显示，等于声音失去控制。
+    pub fn is_paused(&self) -> bool {
+        lock(&self.player).is_paused()
+    }
+
     pub fn pause(&self) -> PlayerSnapshot {
         let clock_playing = lock(&self.player).clock().is_playing();
         let playing = clock_playing || lock(&self.state).phase() == "playing";
