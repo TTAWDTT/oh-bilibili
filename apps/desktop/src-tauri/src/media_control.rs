@@ -388,10 +388,26 @@ struct SeekCoalescer(std::sync::Mutex<SeekPending>);
 
 #[derive(Default)]
 struct SeekPending {
-    track_key: Option<String>,
-    target_ms: Option<u64>,
-    in_flight_ms: Option<u64>,
+    target: Option<(Option<String>, u64)>,
+    in_flight: Option<(Option<String>, u64)>,
     running: bool,
+}
+
+struct WorkerGuard {
+    seeks: Arc<SeekCoalescer>,
+    armed: bool,
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut guard = self.seeks.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.running = false;
+        guard.in_flight = None;
+        guard.target = None;
+    }
 }
 
 #[cfg(test)]
@@ -453,17 +469,24 @@ fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<
 }
 
 fn seek_by(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, direction: SeekDirection, step: Duration) {
-    let snapshot = engine.snapshot();
-    let current_key = snapshot.track.as_ref().map(|track| track.key.as_opaque().to_owned());
     let step_ms = u64::try_from(step.as_millis()).unwrap_or(u64::MAX);
-    let target_ms = {
+    let (target_key, target_ms) = {
         let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
-        let same_track = guard.track_key == current_key;
-        let base = if same_track {
-            guard.target_ms.or(guard.in_flight_ms).unwrap_or(snapshot.position_ms)
-        } else {
-            snapshot.position_ms
-        };
+        let snapshot = engine.snapshot();
+        let current_key = snapshot.track.as_ref().map(|track| track.key.as_opaque().to_owned());
+        let base = guard
+            .target
+            .as_ref()
+            .filter(|(key, _)| *key == current_key)
+            .map(|(_, ms)| *ms)
+            .or_else(|| {
+                guard
+                    .in_flight
+                    .as_ref()
+                    .filter(|(key, _)| *key == current_key)
+                    .map(|(_, ms)| *ms)
+            })
+            .unwrap_or(snapshot.position_ms);
         let raw = match direction {
             SeekDirection::Forward => base.saturating_add(step_ms),
             SeekDirection::Backward => base.saturating_sub(step_ms),
@@ -473,58 +496,70 @@ fn seek_by(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, direction: SeekDirec
         } else {
             raw
         };
-        guard.track_key = current_key;
         if guard.running {
-            guard.target_ms = Some(clamped);
+            guard.target = Some((current_key, clamped));
             return;
         }
-        guard.target_ms = None;
-        guard.in_flight_ms = Some(clamped);
+        guard.target = None;
+        guard.in_flight = Some((current_key.clone(), clamped));
         guard.running = true;
-        clamped
+        (current_key, clamped)
     };
-    spawn_seek_worker(engine, Arc::clone(seeks), target_ms);
+    spawn_seek_worker(engine, Arc::clone(seeks), target_key, target_ms);
 }
 
 fn schedule_seek(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, position_ms: u64) {
-    let current_key = engine.snapshot().track.map(|track| track.key.as_opaque().to_owned());
-    {
+    let current_key = {
         let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.track_key = current_key;
+        let current_key = engine.snapshot().track.map(|track| track.key.as_opaque().to_owned());
         if guard.running {
-            guard.target_ms = Some(position_ms);
+            guard.target = Some((current_key, position_ms));
             return;
         }
-        guard.target_ms = None;
-        guard.in_flight_ms = Some(position_ms);
+        guard.target = None;
+        guard.in_flight = Some((current_key.clone(), position_ms));
         guard.running = true;
-    }
-    spawn_seek_worker(engine, Arc::clone(seeks), position_ms);
+        current_key
+    };
+    spawn_seek_worker(engine, Arc::clone(seeks), current_key, position_ms);
 }
 
-fn spawn_seek_worker(engine: Arc<Engine>, seeks: Arc<SeekCoalescer>, initial_ms: u64) {
+fn spawn_seek_worker(
+    engine: Arc<Engine>,
+    seeks: Arc<SeekCoalescer>,
+    initial_key: Option<String>,
+    initial_ms: u64,
+) {
     tauri::async_runtime::spawn(async move {
-        let mut next = initial_ms;
+        let mut drop_guard = WorkerGuard {
+            seeks: Arc::clone(&seeks),
+            armed: true,
+        };
+        let mut next = (initial_key, initial_ms);
         loop {
-            if let Err(error) = engine.seek_async(next).await {
-                engine.emit_public(AppEvent::Notice {
-                    error,
-                    op: "调整播放进度".into(),
-                });
+            let live_key = engine.snapshot().track.map(|track| track.key.as_opaque().to_owned());
+            if live_key == next.0 {
+                if let Err(error) = engine.seek_async(next.1).await {
+                    engine.emit_public(AppEvent::Notice {
+                        error,
+                        op: "调整播放进度".into(),
+                    });
+                }
             }
             let maybe_next = {
                 let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pending) = guard.target_ms.take() {
-                    guard.in_flight_ms = Some(pending);
+                if let Some(pending) = guard.target.take() {
+                    guard.in_flight = Some(pending.clone());
                     Some(pending)
                 } else {
-                    guard.in_flight_ms = None;
+                    guard.in_flight = None;
                     guard.running = false;
+                    drop_guard.armed = false;
                     None
                 }
             };
             match maybe_next {
-                Some(target) => next = target,
+                Some(item) => next = item,
                 None => break,
             }
         }
