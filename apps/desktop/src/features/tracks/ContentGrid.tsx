@@ -391,11 +391,16 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
   )
 
   const favReqRef = useRef(0)
-  useEffect(() => () => { favReqRef.current += 1 }, [])
+  const favBusyRef = useRef(false)
+  useEffect(() => () => {
+    favReqRef.current += 1
+    favBusyRef.current = false
+  }, [])
   /** 收进选定收藏夹。folderId 为 null 表示默认夹。 */
   const favTo = async (folderId: number | null): Promise<void> => {
     const track = picking
-    if (!track || favBusy) return
+    if (!track || favBusyRef.current) return
+    favBusyRef.current = true
     const req = ++favReqRef.current
     setFavBusy(true)
     try {
@@ -406,7 +411,10 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
     } catch {
       // store 里已经提示过，这里只负责收尾
     } finally {
-      if (favReqRef.current === req) setFavBusy(false)
+      if (favReqRef.current === req) {
+        favBusyRef.current = false
+        setFavBusy(false)
+      }
     }
   }
 

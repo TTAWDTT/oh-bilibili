@@ -551,9 +551,15 @@ export function WatchView({
   }, [])
 
   const favReqRef = useRef(0)
-  useEffect(() => () => { favReqRef.current += 1 }, [track.key])
+  const favBusyRef = useRef(false)
+  useEffect(() => () => {
+    favReqRef.current += 1
+    favBusyRef.current = false
+    setFavBusy(false)
+  }, [track.key])
   const favTo = async (folderId: number | null): Promise<void> => {
-    if (favBusy) return
+    if (favBusyRef.current) return
+    favBusyRef.current = true
     const req = ++favReqRef.current
     setFavBusy(true)
     try {
@@ -565,7 +571,10 @@ export function WatchView({
     } catch {
       // store 里已经提示过，这里只负责收尾
     } finally {
-      if (favReqRef.current === req) setFavBusy(false)
+      if (favReqRef.current === req) {
+        favBusyRef.current = false
+        setFavBusy(false)
+      }
     }
   }
 

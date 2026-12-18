@@ -1130,13 +1130,15 @@ export function WatchPlayer({
   const [helpOpen, setHelpOpen] = useState(false)
   const shortcutBindings = useShortcutSettings()
   const playKey = bindingLabel(shortcutBindings.playPause, isMacOS)
+const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
+
   /** 镜像画面只翻转视频元素，弹幕和字幕保持正向。 */
   const [mirror, setMirror] = useState(false)
   const [statsOn, setStatsOn] = useState(false)
   useEffect(() => {
     if (!shotMenu) return
     const frame = requestAnimationFrame(() => {
-      const first = shotMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      const first = shotMenuRef.current?.querySelector<HTMLButtonElement>(MENU_ITEM_SELECTOR)
       ;(first ?? shotMenuRef.current)?.focus({ preventScroll: true })
     })
     const onPointerDown = (event: PointerEvent): void => {
@@ -1516,7 +1518,7 @@ export function WatchPlayer({
           tabIndex={-1}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR)]
             if (items.length === 0) return
             const index = items.indexOf(document.activeElement as HTMLButtonElement)
             event.preventDefault()

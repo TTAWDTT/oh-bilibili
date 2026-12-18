@@ -47,8 +47,11 @@ export function PlaybackProgress() {
 
   const anyTrackKey = snapshot?.track?.key ?? null
 
+  const commitSeq = useRef(0)
+
   // 换曲目/重载清单时，上一首的拖动手势和预览都不能留到新曲目上。
   useEffect(() => {
+    commitSeq.current += 1
     setScrub(null)
     setHover(null)
   }, [anyTrackKey, cid, duration])
@@ -56,7 +59,6 @@ export function PlaybackProgress() {
   const ratio = scrub ?? (duration > 0 ? Math.min(1, now / duration) : 0)
   const preview = scrub ?? hover ?? (focused ? ratio : null)
 
-  const commitSeq = useRef(0)
   const commit = (value: number): void => {
     if (duration <= 0) return
     const seq = ++commitSeq.current
@@ -109,7 +111,10 @@ export function PlaybackProgress() {
           value={ratio}
           label="播放进度"
           step={0.01}
-          onChange={setScrub}
+          onChange={(value) => {
+            commitSeq.current += 1
+            setScrub(value)
+          }}
           onCommit={commit}
           onCancel={() => setScrub(null)}
           onHover={setHover}
