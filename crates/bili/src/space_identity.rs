@@ -290,15 +290,16 @@ impl Source {
     }
 
     pub async fn space_profile(&self, mid: u64) -> Result<SpaceProfile, BiliError> {
-        let settings = self.space_settings(mid).await;
-        let details = self
-            .client
-            .signed_get(
-                &format!("{API}/x/space/wbi/acc/info"),
+        let info_url = format!("{API}/x/space/wbi/acc/info");
+        let (settings, details) = tokio::join!(
+            self.space_settings(mid),
+            self.client.signed_get(
+                &info_url,
                 vec![("mid", mid.to_string())],
                 Duration::from_millis(600),
-            )
-            .await?;
+            ),
+        );
+        let details = details?;
         let privacy = settings
             .as_ref()
             .map(|v| &v["data"]["privacy"])

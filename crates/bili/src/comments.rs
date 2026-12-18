@@ -90,7 +90,7 @@ struct RawReply {
     #[serde(default)]
     rpid_str: Option<String>,
     #[serde(default)]
-    rpid: Option<i64>,
+    rpid: Option<u64>,
     #[serde(default)]
     member: Option<RawMember>,
     #[serde(default)]
@@ -354,7 +354,7 @@ pub fn cursor_page_from(value: &serde_json::Value, first: bool) -> CommentPage {
     // 置顶只在第一页补：调用方知道这次是不是空游标发出去的。
     if first {
         if let Some(top) = data["top_replies"].as_array() {
-            for raw in top {
+            for raw in top.iter().rev() {
                 let Some(mut c) = parse(raw) else { continue };
                 c.pinned = true;
                 match items.iter().position(|x| x.id == c.id) {
@@ -608,7 +608,7 @@ mod tests {
             "code": 0,
             "data": {
                 "cursor": { "all_count": 900, "is_end": false, "pagination_reply": { "next_offset": "o1" } },
-                "upper": { "rpid_str": "999", "rpid": 999 },
+                "upper": { "top": { "rpid_str": "999", "rpid": 999 } },
                 "top_replies": [
                     { "rpid_str": "999", "member": { "mid": 42, "uname": "UP" },
                       "content": { "message": "我在这里" }, "like": 10, "ctime": 1 }
@@ -849,6 +849,27 @@ mod tests {
         assert_eq!(page.total, 21);
         assert!(page.items.is_empty());
         assert!(!page.has_more);
+    }
+
+    #[test]
+    fn 多条置顶保持接口返回顺序() {
+        let value = serde_json::json!({
+            "code": 0,
+            "data": {
+                "cursor": { "all_count": 3, "is_end": true },
+                "top_replies": [
+                    { "rpid_str": "1", "member": { "mid": 1, "uname": "A" }, "content": { "message": "第一" } },
+                    { "rpid_str": "2", "member": { "mid": 2, "uname": "B" }, "content": { "message": "第二" } }
+                ],
+                "replies": [
+                    { "rpid_str": "3", "member": { "mid": 3, "uname": "C" }, "content": { "message": "第三" } }
+                ]
+            }
+        });
+        let page = cursor_page_from(&value, true);
+        let ids: Vec<&str> = page.items.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2", "3"]);
+        assert!(page.items[0].pinned && page.items[1].pinned && !page.items[2].pinned);
     }
 
     #[test]

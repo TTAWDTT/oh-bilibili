@@ -5,7 +5,7 @@
 #include <cwchar>
 
 enum { RouteUnknown, RouteHeadphones, RouteSpeakers, RouteOther, RouteDisconnected };
-using Notify = void (*)(const wchar_t *, size_t, bool);
+using Notify = void (*)(const wchar_t *, size_t, bool, bool);
 
 class EndpointReader {
     HRESULT apartment;
@@ -65,19 +65,19 @@ public:
         *out = nullptr; return E_NOINTERFACE;
     }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR id) override {
-        if (flow == eRender && role == eConsole) notify(id, id ? std::wcslen(id) : 0, false);
+        if (flow == eRender && role == eConsole) notify(id, id ? std::wcslen(id) : 0, false, false);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR id) override {
         if (!id) return S_OK;
-        notify(id, std::wcslen(id), true);
+        notify(id, std::wcslen(id), true, false);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR id, DWORD state) override {
         if (!id) return S_OK;
         if (state & (DEVICE_STATE_UNPLUGGED | DEVICE_STATE_NOTPRESENT | DEVICE_STATE_DISABLED))
-            notify(id, std::wcslen(id), true);
+            notify(id, std::wcslen(id), true, false);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
@@ -102,7 +102,7 @@ extern "C" int listen_route_start(Notify callback) {
     if (SUCCEEDED(subscription->reader.devices->GetDefaultAudioEndpoint(eRender, eConsole, &initial))) {
         wchar_t *id = nullptr;
         if (SUCCEEDED(initial->GetId(&id))) {
-            callback(id, std::wcslen(id), false);
+            callback(id, std::wcslen(id), false, true);
             CoTaskMemFree(id);
         }
         initial->Release();
