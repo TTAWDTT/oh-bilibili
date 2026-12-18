@@ -52,22 +52,43 @@ struct EndpointEvent {
 }
 
 #[cfg(any(windows, test))]
+#[derive(Default)]
+struct EndpointTracker {
+    current: Option<Vec<u16>>,
+    saw_live: bool,
+    lost_before_initial: Vec<Vec<u16>>,
+}
+
+#[cfg(any(windows, test))]
 impl EndpointEvent {
-    fn update(self, current: &mut Option<Vec<u16>>, saw_live: &mut bool) -> bool {
+    fn update(self, state: &mut EndpointTracker) -> bool {
         if self.initial {
-            if *saw_live {
+            if state.saw_live
+                || self
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| state.lost_before_initial.contains(id))
+            {
                 return false;
             }
-        } else {
-            *saw_live = true;
+            state.current = self.id;
+            state.lost_before_initial.clear();
+            return true;
         }
         if self.lost {
-            if self.id != *current || current.is_none() {
+            if !state.saw_live {
+                if let Some(id) = self.id.clone() {
+                    state.lost_before_initial.push(id);
+                }
+            }
+            if self.id != state.current || state.current.is_none() {
                 return false;
             }
-            *current = None;
+            state.current = None;
         } else {
-            *current = self.id;
+            state.saw_live = true;
+            state.lost_before_initial.clear();
+            state.current = self.id;
         }
         true
     }
@@ -102,13 +123,12 @@ pub fn watch_output(engine: Arc<Engine>) {
     }
     std::thread::spawn(move || {
         let mut route = OutputRoute::default();
-        let mut current = None;
-        let mut saw_live = false;
+        let mut state = EndpointTracker::default();
         for event in receiver {
-            if !event.update(&mut current, &mut saw_live) {
+            if !event.update(&mut state) {
                 continue;
             }
-            let id = current.as_ref().map_or(std::ptr::null(), |id| id.as_ptr());
+            let id = state.current.as_ref().map_or(std::ptr::null(), |id| id.as_ptr());
             route.apply(headphones(unsafe { listen_endpoint_kind(id) }), &engine);
         }
     });
@@ -181,50 +201,79 @@ mod tests {
 
     #[test]
     fn losing_the_only_windows_endpoint_clears_the_route_once() {
-        let mut current = None;
-        let mut saw_live = false;
+        let mut state = EndpointTracker::default();
         let headphone = Some(vec![1, 0]);
         let other = Some(vec![2, 0]);
+        // 无关设备在 initial 到达前断开，不能吞掉初始默认输出设备。
+        assert!(!EndpointEvent {
+            id: other.clone(),
+            lost: true,
+            initial: false,
+        }
+        .update(&mut state));
+        assert!(EndpointEvent {
+            id: headphone.clone(),
+            lost: false,
+            initial: true,
+        }
+        .update(&mut state));
+        assert_eq!(state.current, headphone);
         assert!(EndpointEvent {
             id: headphone.clone(),
             lost: false,
             initial: false,
         }
-        .update(&mut current, &mut saw_live));
+        .update(&mut state));
         assert!(!EndpointEvent {
             id: other.clone(),
             lost: false,
             initial: true,
         }
-        .update(&mut current, &mut saw_live));
-        assert_eq!(current, headphone);
+        .update(&mut state));
+        assert_eq!(state.current, headphone);
         assert!(!EndpointEvent {
             id: other,
             lost: true,
             initial: false,
         }
-        .update(&mut current, &mut saw_live));
-        assert_eq!(current, headphone);
+        .update(&mut state));
+        assert_eq!(state.current, headphone);
         assert!(EndpointEvent {
             id: headphone.clone(),
             lost: true,
             initial: false,
         }
-        .update(&mut current, &mut saw_live));
-        assert_eq!(current, None);
+        .update(&mut state));
+        assert_eq!(state.current, None);
         assert!(!EndpointEvent {
             id: headphone.clone(),
             lost: true,
             initial: false,
         }
-        .update(&mut current, &mut saw_live));
+        .update(&mut state));
         assert!(EndpointEvent {
             id: headphone.clone(),
             lost: false,
             initial: false,
         }
-        .update(&mut current, &mut saw_live));
-        assert_eq!(current, headphone);
+        .update(&mut state));
+        assert_eq!(state.current, headphone);
+
+        // 若 initial 对应设备本身在启动瞬间已断开，则忽略该陈旧 initial。
+        let mut lost_initial = EndpointTracker::default();
+        assert!(!EndpointEvent {
+            id: headphone.clone(),
+            lost: true,
+            initial: false,
+        }
+        .update(&mut lost_initial));
+        assert!(!EndpointEvent {
+            id: headphone,
+            lost: false,
+            initial: true,
+        }
+        .update(&mut lost_initial));
+        assert_eq!(lost_initial.current, None);
     }
 
     #[cfg(target_os = "macos")]

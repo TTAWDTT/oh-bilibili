@@ -144,15 +144,24 @@ fn message_page_from(value: &serde_json::Value, kind: MessageKind, page: u32) ->
     }
 }
 
-fn is_bilibili_url(url: &str) -> bool {
-    let Some(authority) = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()) else {
-        return false;
-    };
-    if authority.contains('@') {
-        return false;
+fn extract_bilibili_bvid(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port_or_known_default() != Some(443)
+    {
+        return None;
     }
-    let host = authority.split(':').next().unwrap_or_default().to_ascii_lowercase();
-    host == "bilibili.com" || host.ends_with(".bilibili.com")
+    let domain = parsed.domain()?;
+    if !(domain.eq_ignore_ascii_case("bilibili.com")
+        || domain.to_ascii_lowercase().ends_with(".bilibili.com"))
+    {
+        return None;
+    }
+    let id = parsed.path().strip_prefix("/video/")?.split('/').next()?;
+    (id.len() == 12 && id.starts_with("BV") && id.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| id.to_string())
 }
 
 fn message_item_from(entry: &serde_json::Value, kind: MessageKind) -> MessageItem {
@@ -161,19 +170,7 @@ fn message_item_from(entry: &serde_json::Value, kind: MessageKind) -> MessageIte
         .as_str()
         .and_then(crate::clean_https_url)
         .unwrap_or_default();
-    let bvid = is_bilibili_url(&url)
-        .then(|| {
-            url.split("/video/")
-                .nth(1)
-                .map(|tail| tail.split(['/', '?', '#']).next().unwrap_or_default())
-                .filter(|id| {
-                    id.len() == 12
-                        && id.starts_with("BV")
-                        && id.bytes().all(|c| c.is_ascii_alphanumeric())
-                })
-                .map(str::to_string)
-        })
-        .flatten();
+    let bvid = extract_bilibili_bvid(&url);
     let users = if kind == MessageKind::Like {
         entry["users"]
             .as_array()
@@ -542,6 +539,31 @@ mod tests {
                         "id": 2,
                         "user": { "mid": 7, "nickname": "B" },
                         "item": { "uri": "https://evil.example/video/BV1JxNnz9ENZ", "title": "非站内链接" }
+                    },
+                    {
+                        "id": 3,
+                        "user": { "mid": 8, "nickname": "C" },
+                        "item": { "uri": "https://t.bilibili.com/123?next=/video/BV1JxNnz9ENZ", "title": "查询参数伪造" }
+                    },
+                    {
+                        "id": 4,
+                        "user": { "mid": 9, "nickname": "D" },
+                        "item": { "uri": "https://www.bilibili.com/read/cv123#comment/video/BV1JxNnz9ENZ", "title": "锚点伪造" }
+                    },
+                    {
+                        "id": 5,
+                        "user": { "mid": 10, "nickname": "E" },
+                        "item": { "uri": "https://bilibili.com:8443/video/BV1JxNnz9ENZ", "title": "非默认端口" }
+                    },
+                    {
+                        "id": 6,
+                        "user": { "mid": 11, "nickname": "F" },
+                        "item": { "uri": "https://bilibili.com:443\\evil/video/BV1JxNnz9ENZ", "title": "反斜杠路径" }
+                    },
+                    {
+                        "id": 7,
+                        "user": { "mid": 12, "nickname": "G" },
+                        "item": { "uri": "https://bilibili.com:abc/video/BV1JxNnz9ENZ", "title": "非法端口" }
                     }
                 ]
             }
@@ -551,8 +573,9 @@ mod tests {
         assert_eq!(p2.next_cursor.as_deref(), Some("9007199254740993:1762914540"));
         assert_eq!(p2.items[0].users[0].mid, 42);
         assert_eq!(p2.items[0].url, "");
-        assert_eq!(p2.items[0].bvid, None);
-        assert_eq!(p2.items[1].bvid, None);
+        for item in &p2.items {
+            assert_eq!(item.bvid, None, "不应提取 bvid: {}", item.title);
+        }
 
         let maxed = unread_from(
             &json!({ "reply": u64::MAX, "at": 1, "like": 2 }),

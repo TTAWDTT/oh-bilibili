@@ -89,10 +89,14 @@ pub fn strip_tags(raw: &str) -> String {
             .first()
             .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!');
         if starts_tag {
-            if let Some(gt) = after.find('>') {
-                rest = &after[gt + 1..];
-                continue;
-            }
+            let Some(gt) = after.find('>') else {
+                out.push('<');
+                out.push_str(after);
+                rest = "";
+                break;
+            };
+            rest = &after[gt + 1..];
+            continue;
         }
         out.push('<');
         rest = after;
@@ -266,6 +270,8 @@ mod tests {
         assert_eq!(strip_tags("歌名 <3 好听"), "歌名 <3 好听");
         assert_eq!(strip_tags("A < B > C"), "A < B > C");
         assert_eq!(strip_tags("<em>关键词</em> &amp;lt;x&amp;gt;"), "关键词 &lt;x&gt;");
+        let unclosed = "<a".repeat(20_000);
+        assert_eq!(strip_tags(&unclosed), unclosed);
     }
 
     fn cand(title: &str, dur: u64, typ: u32, play: u64) -> Candidate {

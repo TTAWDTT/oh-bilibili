@@ -96,7 +96,7 @@ pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
     wait_for_launcher(std::process::Command::new("open").arg("-R").arg(path))
 }
 
-#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg(any(all(test, target_os = "macos"), not(any(windows, target_os = "macos"))))]
 fn reveal_parent(path: &std::path::Path) -> std::io::Result<&std::path::Path> {
     let parent = path
         .parent()
