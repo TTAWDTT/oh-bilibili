@@ -28,17 +28,28 @@ export function LibraryView() {
   const [renaming, setRenaming] = useState<Playlist | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<Playlist | null>(null)
+  const [actionBusy, setActionBusy] = useState(false)
 
   const submitRename = async (): Promise<void> => {
-    if (!renaming) return
-    const updated = await renamePlaylist(renaming.id, renameText)
-    if (updated) setRenaming(null)
+    if (!renaming || actionBusy) return
+    setActionBusy(true)
+    try {
+      const updated = await renamePlaylist(renaming.id, renameText)
+      if (updated) setRenaming(null)
+    } finally {
+      setActionBusy(false)
+    }
   }
 
   const confirmDelete = async (): Promise<void> => {
-    if (!deleting) return
-    const ok = await deletePlaylist(deleting.id)
-    if (ok) setDeleting(null)
+    if (!deleting || actionBusy) return
+    setActionBusy(true)
+    try {
+      const ok = await deletePlaylist(deleting.id)
+      if (ok) setDeleting(null)
+    } finally {
+      setActionBusy(false)
+    }
   }
 
   return (
@@ -109,35 +120,39 @@ export function LibraryView() {
               aria-label="新歌单名"
               autoFocus
               required
+              maxLength={32}
+              disabled={actionBusy}
               value={renameText}
               onChange={(event) => setRenameText(event.target.value)}
               className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
             />
             <button
               type="submit"
-              disabled={!renameText.trim()}
+              disabled={!renameText.trim() || actionBusy}
               className="t press rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
             >
               保存
             </button>
           </form>
         </Modal>
-        <Modal open={deleting !== null} title="删除歌单？" description={null} onClose={() => setDeleting(null)} width="max-w-sm">
+        <Modal open={deleting !== null} title="删除歌单？" description={null} onClose={() => { if (!actionBusy) setDeleting(null) }} width="max-w-sm">
           <p className="text-[14px] leading-relaxed text-[var(--text-1)]">
             将删除本地歌单《{deleting?.name}》，不会删除本地已下载的音频文件。
           </p>
           <div className="mt-5 flex justify-end gap-2">
             <button
               type="button"
+              disabled={actionBusy}
               onClick={() => setDeleting(null)}
-              className="t press rounded-[6px] border border-[var(--line)] px-3 py-1.5 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+              className="t press rounded-[6px] border border-[var(--line)] px-3 py-1.5 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-40"
             >
               取消
             </button>
             <button
               type="button"
+              disabled={actionBusy}
               onClick={() => void confirmDelete()}
-              className="t press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
+              className="t press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-[var(--status-on-fill)] hover:opacity-90 disabled:opacity-40"
             >
               删除歌单
             </button>
@@ -184,7 +199,17 @@ function PlaylistCard({
   }, [id, revision, retryCount])
 
   const playPlaylist = async (): Promise<void> => {
-    const list = tracks ?? (await ipc.libraryTracks(id).catch(() => []))
+    let list: Track[]
+    if (tracks) {
+      list = [...tracks]
+    } else {
+      try {
+        list = await ipc.libraryTracks(id)
+      } catch (cause) {
+        toastFailure('播放歌单', cause)
+        return
+      }
+    }
     if (list.length === 0) return
     await playContext(
       list.map((t) => t.key),

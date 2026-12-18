@@ -16,8 +16,13 @@ export function loadLaterGroups(account: number | undefined): LaterGroup[] {
   }
 }
 
-export function saveLaterGroups(account: number | undefined, groups: LaterGroup[]): void {
-  localStorage.setItem(`oh-bilibili:later-groups:${account ?? 'guest'}`, JSON.stringify(groups))
+export function saveLaterGroups(account: number | undefined, groups: LaterGroup[]): boolean {
+  try {
+    localStorage.setItem(`oh-bilibili:later-groups:${account ?? 'guest'}`, JSON.stringify(groups))
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function hasFinishedLater(track: WatchLaterEntry, history = 0, progress?: WatchProgress): boolean {

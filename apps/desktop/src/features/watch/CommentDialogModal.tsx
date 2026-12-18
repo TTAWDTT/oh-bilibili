@@ -158,7 +158,11 @@ export function CommentDialogModal({
     try {
       const page = await ipc.watchDialog(trackKey, root, anchor, next)
       if (seq !== seqRef.current) return
-      setItems((prev) => (next === null ? page.items : [...prev, ...page.items]))
+      setItems((prev) => {
+        if (next === null) return page.items
+        const seen = new Set(prev.map((item) => item.id))
+        return [...prev, ...page.items.filter((item) => !seen.has(item.id))]
+      })
       setCursor(page.next)
       // B 站会在这条对话已经说完时照样给一个 next_offset，下一页是空的。
       // 满一页才认为可能还有下一页。

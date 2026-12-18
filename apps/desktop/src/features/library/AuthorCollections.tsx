@@ -21,6 +21,8 @@ export function AuthorCollections({ view, mid }: { view: AuthorRoute; mid: numbe
 
   useEffect(() => {
     let active = true
+    setFailed(false)
+    setDirectory(null)
     const request: Promise<Directory> = shelf
       ? spaceCollectionWorks(mid, shelf.kind, shelf.id, page).then(([entries, total]) => ({ kind: 'works', entries, total }))
       : spaceCollections(mid, page).then(([entries, total]) => ({ kind: 'collections', entries, total }))

@@ -50,8 +50,11 @@ export function Select<T extends string | number>({
   }
 
   function keyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     const { key } = event
     if (event.metaKey || event.ctrlKey || event.altKey) return
+    const now = performance.now()
+    const typingActive = now - typed.current.at < 600 && typed.current.text.length > 0
     if (key === 'Tab') {
       if (open) list.current!.hidePopover()
       return
@@ -59,7 +62,7 @@ export function Select<T extends string | number>({
     if (key === 'Escape') {
       if (!open) return
       list.current!.hidePopover()
-    } else if (key === 'Enter' || key === ' ') {
+    } else if (key === 'Enter' || (key === ' ' && !typingActive)) {
       if (open) choose(active)
       else show(event.currentTarget)
     } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
@@ -70,9 +73,22 @@ export function Select<T extends string | number>({
         : Math.min(indices.length - 1, Math.max(0, position + (key === 'ArrowDown' ? 1 : -1)))
       setActive(indices[next] ?? -1)
     } else if (key.length === 1) {
-      const now = performance.now()
-      const prefix = (now - typed.current.at < 600 ? typed.current.text : '') + key.toLocaleLowerCase()
-      const found = options.findIndex(option => !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix))
+      const lower = key.toLocaleLowerCase()
+      const repeated = typingActive && typed.current.text === lower
+      const prefix = typingActive && !repeated ? typed.current.text + lower : lower
+      const matches = (index: number) => {
+        const option = options[index]
+        return Boolean(option && !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix))
+      }
+      let found = -1
+      const start = repeated ? active + 1 : 0
+      for (let offset = 0; offset < options.length; offset += 1) {
+        const idx = (start + offset) % options.length
+        if (matches(idx)) {
+          found = idx
+          break
+        }
+      }
       if (found >= 0 || open) typed.current = { text: prefix, at: now }
       if (found >= 0) {
         if (!open) show(event.currentTarget)
@@ -86,6 +102,10 @@ export function Select<T extends string | number>({
     event.preventDefault()
     event.stopPropagation()
   }
+
+  useEffect(() => {
+    if (disabled && anchor) list.current?.hidePopover()
+  }, [disabled, anchor])
 
   useEffect(() => {
     if (!anchor) return

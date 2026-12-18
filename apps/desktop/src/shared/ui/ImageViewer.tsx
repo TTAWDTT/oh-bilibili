@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { toastDone, toastFailure } from '../../app/notice'
 import { saveOriginalImage } from '../lib/ipc'
+import { isTopOverlay } from './dialogStack'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
@@ -28,12 +29,23 @@ function ZoomablePhoto({ src }: { src: string }) {
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const drag = useRef<{ x: number; y: number } | null>(null)
+  const activePointerId = useRef<number | null>(null)
+  const wheelDelta = useRef(0)
+  const zoomRef = useRef(zoom)
+  const offsetRef = useRef(offset)
+  zoomRef.current = zoom
+  offsetRef.current = offset
   const stopWindowDrag = useRef<(() => void) | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const img = useRef<HTMLImageElement>(null)
   const clearWindowDrag = () => {
     stopWindowDrag.current?.()
     stopWindowDrag.current = null
+  }
+  const endDrag = () => {
+    drag.current = null
+    activePointerId.current = null
+    clearWindowDrag()
   }
   useEffect(() => clearWindowDrag, [])
   function move(x: number, y: number, scale: number) {
@@ -44,9 +56,29 @@ function ZoomablePhoto({ src }: { src: string }) {
   }
   function changeZoom(index: number) {
     const next = Math.min(scales.length - 1, Math.max(0, index))
-    move(offset.x, offset.y, scales[next]!)
+    move(offsetRef.current.x, offsetRef.current.y, scales[next]!)
     setZoom(next)
   }
+  useEffect(() => {
+    const el = frame.current
+    if (!el) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1
+      const dy = event.deltaY * factor
+      if (dy === 0) return
+      if (wheelDelta.current !== 0 && Math.sign(wheelDelta.current) !== Math.sign(dy)) {
+        wheelDelta.current = 0
+      }
+      wheelDelta.current += dy
+      if (Math.abs(wheelDelta.current) < 40) return
+      const step = Math.sign(-wheelDelta.current)
+      wheelDelta.current = 0
+      changeZoom(zoomRef.current + step)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
   async function save() {
     setSaving(true)
     try { toastDone('已保存原图', await saveOriginalImage(src)) }
@@ -55,10 +87,10 @@ function ZoomablePhoto({ src }: { src: string }) {
   }
   return <>
     <div className="picture-viewport" ref={frame} data-zoomed={zoom > 0}
-      onWheel={event => changeZoom(zoom + Math.sign(-event.deltaY))}
       onPointerDown={event => {
-        if (!zoom || event.button !== 0) return
+        if (!zoom || event.button !== 0 || activePointerId.current !== null) return
         clearWindowDrag()
+        activePointerId.current = event.pointerId
         drag.current = { x: event.clientX - offset.x, y: event.clientY - offset.y }
         let captured = false
         try {
@@ -68,32 +100,40 @@ function ZoomablePhoto({ src }: { src: string }) {
           // 合成事件不支持指针捕获时，靠 window 兜底结束拖动。
         }
         if (!captured) {
-          const endDrag = () => {
-            drag.current = null
-            clearWindowDrag()
+          const finishPointer = (ev: Event) => {
+            if (ev instanceof PointerEvent && activePointerId.current !== null && ev.pointerId !== activePointerId.current) return
+            endDrag()
           }
-          window.addEventListener('pointerup', endDrag)
-          window.addEventListener('pointercancel', endDrag)
-          window.addEventListener('blur', endDrag)
+          window.addEventListener('pointerup', finishPointer)
+          window.addEventListener('pointercancel', finishPointer)
+          window.addEventListener('blur', finishPointer)
           stopWindowDrag.current = () => {
-            window.removeEventListener('pointerup', endDrag)
-            window.removeEventListener('pointercancel', endDrag)
-            window.removeEventListener('blur', endDrag)
+            window.removeEventListener('pointerup', finishPointer)
+            window.removeEventListener('pointercancel', finishPointer)
+            window.removeEventListener('blur', finishPointer)
           }
         }
       }}
       onPointerMove={event => {
-        if (drag.current) move(event.clientX - drag.current.x, event.clientY - drag.current.y, scales[zoom]!)
+        if (drag.current && activePointerId.current === event.pointerId) {
+          move(event.clientX - drag.current.x, event.clientY - drag.current.y, scales[zoom]!)
+        }
       }}
       onPointerUp={event => {
-        drag.current = null
-        clearWindowDrag()
+        if (activePointerId.current !== event.pointerId) return
+        endDrag()
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId)
         }
       }}
-      onPointerCancel={() => { drag.current = null; clearWindowDrag() }}
-      onLostPointerCapture={() => { drag.current = null; clearWindowDrag() }}
+      onPointerCancel={event => {
+        if (activePointerId.current !== event.pointerId) return
+        endDrag()
+      }}
+      onLostPointerCapture={event => {
+        if (activePointerId.current !== event.pointerId) return
+        endDrag()
+      }}
       onDoubleClick={() => changeZoom(zoom ? 0 : 2)}>
       {failed ? <span>图片加载失败</span> : <img ref={img} src={src} alt="原图" draggable={false}
         onError={() => setFailed(true)} referrerPolicy="no-referrer"
@@ -110,26 +150,34 @@ function ZoomablePhoto({ src }: { src: string }) {
 
 export function ImageViewer() {
   const photo = useGallery(state => state.photo)
+  const viewerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!photo) return
     const keyDown = (event: KeyboardEvent) => {
-      if (!['Escape', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+      if (event.key !== 'Escape' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      if (!isTopOverlay(viewerRef.current?.closest<HTMLElement>('[role="dialog"]') ?? null)) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        closePhoto()
+        return
+      }
+      if (photo.pictures.length <= 1) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (event.key === 'Escape') closePhoto()
-      else stepPhoto(event.key === 'ArrowLeft' ? -1 : 1)
+      stepPhoto(event.key === 'ArrowLeft' ? -1 : 1)
     }
     window.addEventListener('keydown', keyDown, true)
     return () => window.removeEventListener('keydown', keyDown, true)
   }, [photo])
   return <Modal open={photo !== null} title="查看图片" description={null} onClose={closePhoto} width="max-w-[960px]">
-    {photo && <>
-      <ZoomablePhoto key={photo.pictures[photo.index]} src={photo.pictures[photo.index]!} />
+    {photo && <div ref={viewerRef}>
+      <ZoomablePhoto key={`${photo.index}:${photo.pictures[photo.index]}`} src={photo.pictures[photo.index]!} />
       {photo.pictures.length > 1 && <div className="picture-tools">
         <button type="button" aria-label="上一张" onClick={() => stepPhoto(-1)}><Icon name="chevronLeft" size={16} /></button>
         <span className="num">{photo.index + 1} / {photo.pictures.length}</span>
         <button type="button" aria-label="下一张" onClick={() => stepPhoto(1)}><Icon name="chevronRight" size={16} /></button>
       </div>}
-    </>}
+    </div>}
   </Modal>
 }

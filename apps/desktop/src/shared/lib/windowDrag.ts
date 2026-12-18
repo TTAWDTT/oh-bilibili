@@ -20,22 +20,26 @@ function watchMacDrag(startX: number, startY: number) {
   const appWindow = getCurrentWindow()
   const origin = Promise.all([appWindow.outerPosition(), appWindow.scaleFactor(), appWindow.isMaximized()])
   const listeners = new AbortController()
-  const stop = () => listeners.abort()
+  let active = true
+  const stop = () => {
+    active = false
+    listeners.abort()
+  }
   let fallback: Promise<boolean> | undefined
   function move(event: PointerEvent) {
     const dx = event.screenX - startX
     const dy = event.screenY - startY
     if (!fallback && Math.max(Math.abs(dx), Math.abs(dy)) < 2) return
     fallback ??= origin.then(async ([p, , maximized]) => {
-      if (maximized) return false
+      if (maximized || !active) return false
       const current = await appWindow.outerPosition()
       return p.x === current.x && p.y === current.y
-    })
+    }).catch(() => false)
     void Promise.all([fallback, origin]).then(([manual, [p, scale]]) => {
-      if (manual) return appWindow.setPosition(new PhysicalPosition(
+      if (manual && active) return appWindow.setPosition(new PhysicalPosition(
         Math.round(p.x + dx * scale), Math.round(p.y + dy * scale),
       ))
-    })
+    }).catch(() => {})
   }
   const { signal } = listeners
   window.addEventListener('pointermove', move, { signal })

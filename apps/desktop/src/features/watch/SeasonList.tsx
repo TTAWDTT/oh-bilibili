@@ -151,9 +151,11 @@ export function SeasonList({
                           新
                         </span>
                       ) : null}
-                      {ep.duration_ms ? formatTime(ep.duration_ms) : ''}
-                      {ep.views ? ` · ${formatCount(ep.views)}` : ''}
-                      {resume ? ` · ${resume}` : ''}
+                      {[
+                        ep.duration_ms ? formatTime(ep.duration_ms) : '',
+                        ep.views ? formatCount(ep.views) : '',
+                        resume || '',
+                      ].filter(Boolean).join(' · ')}
                     </span>
                   </span>
                 </button>

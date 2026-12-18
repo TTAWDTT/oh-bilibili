@@ -10,6 +10,7 @@ const width = 176
 const editable = 'input, textarea, [contenteditable="true"]'
 
 export function showContextMenu(event: MouseEvent<HTMLElement>, actions: Action[]) {
+  if (actions.length === 0) return
   const target = event.target as HTMLElement
   const row = event.currentTarget
   if (!row.contains(target) || target.closest(editable)) return
@@ -41,12 +42,16 @@ export function ContextMenu() {
         menu.anchor.trigger?.focus({ preventScroll: true })
         return
       }
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
       event.stopPropagation()
-      const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
+      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+      if (buttons.length === 0) return
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
-      buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? buttons.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+      buttons[next]?.focus()
     }}>
       {menu.actions.map(action => <button type="button" role="menuitem" key={action.label}
         className="block w-full rounded px-3 py-2 text-left text-[13px] text-[var(--text-1)] hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)]"

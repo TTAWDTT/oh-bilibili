@@ -1,5 +1,5 @@
 import { useEffect, useState, type RefObject } from 'react'
-import { toastDone } from '../../app/notice'
+import { toastDone, toastFailure } from '../../app/notice'
 import { copyText } from '../../shared/lib/clipboard'
 import { Icon } from '../../shared/ui/Icon'
 
@@ -93,9 +93,10 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
     seekMs === null ? null : `定位画面 ${seekMs} ms`,
   ].filter(Boolean).join(' · ')
   const copy = (): void => {
-    void copyText([reason, picture, frames, timings].filter(Boolean).join('\n')).then((ok) =>
-      toastDone(ok ? '已复制播放诊断' : '复制失败'),
-    )
+    void copyText([reason, picture, frames, timings].filter(Boolean).join('\n')).then((ok) => {
+      if (ok) toastDone('已复制播放诊断')
+      else toastFailure('复制播放诊断', { class: 'internal', message: '剪贴板不可用' })
+    })
   }
   const button = 't rounded border border-white/25 px-2 py-1 text-[11px] hover:bg-white/15 disabled:opacity-40'
   return (

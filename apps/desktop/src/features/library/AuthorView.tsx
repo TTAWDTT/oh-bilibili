@@ -388,7 +388,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
           ) : mid && section === 'dynamics' ? (
             <AuthorDynamics key={mid} mid={mid} view={view} />
           ) : mid && section === 'collections' ? (
-            <AuthorCollections key={`${view.shelf?.kind}-${view.shelf?.id}-${view.shelfPage ?? 1}`} view={view} mid={mid} />
+            <AuthorCollections key={`${mid}-${view.shelf?.kind}-${view.shelf?.id}-${view.shelfPage ?? 1}`} view={view} mid={mid} />
           ) : section === 'masterpieces' ? (
             masterpieceFailed ? (
               <EmptyState icon="biliTv" compact title="代表作暂时没取到" action={{

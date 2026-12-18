@@ -28,7 +28,7 @@ export function splitMatches(text: string, query: string): MatchPart[] {
 
 /** SRT 时间码：`00:01:02,345`。 */
 function srtTime(ms: number): string {
-  const total = Math.max(0, ms)
+  const total = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0
   const hours = Math.floor(total / 3_600_000)
   const minutes = Math.floor((total % 3_600_000) / 60_000)
   const seconds = Math.floor((total % 60_000) / 1000)
