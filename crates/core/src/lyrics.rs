@@ -172,8 +172,21 @@ pub fn lyric_queries(raw: &str) -> Vec<String> {
     out
 }
 
+const MAX_LRC_BYTES: u64 = 2 * 1024 * 1024;
+
 fn read_lrc_file(path: &std::path::Path) -> Option<LyricDoc> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_LRC_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_LRC_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_LRC_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(bytes).ok()?;
     let doc = parse_lrc(&raw);
     (!doc.lines.is_empty()).then_some(doc)
 }
@@ -533,5 +546,14 @@ mod real_lrc_tests {
         for w in doc.lines.windows(2) {
             assert!(w[0].at_ms < w[1].at_ms, "时间戳应递增：{} -> {}", w[0].at_ms, w[1].at_ms);
         }
+    }
+
+    #[test]
+    fn 超过上限的本地歌词文件被拒绝() {
+        let dir = tempfile::tempdir().unwrap();
+        let oversized = dir.path().join("big.lrc");
+        let content = format!("[00:01.00] {}", "a".repeat(super::MAX_LRC_BYTES as usize + 10));
+        std::fs::write(&oversized, content).unwrap();
+        assert!(super::read_lrc_file(&oversized).is_none());
     }
 }

@@ -982,3 +982,30 @@ async fn seek_async_在非播放态调整定位也会广播状态事件() {
     let event = rx.try_recv().expect("seek_async 必须广播 AppEvent::State");
     assert!(matches!(event, AppEvent::State { snapshot } if snapshot.position_ms == 30_000));
 }
+
+#[test]
+fn 异常倍速下的播完定时与非有限音量不会把输出音量变成无效值或静音() {
+    let dir = tempfile::Builder::new()
+        .prefix("bilimusic-sleep-nan-")
+        .tempdir()
+        .unwrap();
+    let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+        .unwrap();
+    engine.set_volume(0.8);
+    {
+        let player = lock(&engine.player);
+        player.set_volume(f32::NAN);
+        assert!((player.volume() - 0.8).abs() < 1e-6);
+        player.set_speed(0.0);
+    }
+    *lock(&engine.sleep) = Some(SleepTimer::EndOfTrack);
+    engine.update_sleep_timer(1_000);
+    let volume = lock(&engine.player).volume();
+    assert!(volume.is_finite() && (0.0..=1.0).contains(&volume));
+    assert!(volume > 0.79, "异常倍速不得把音量变成静音或 NaN：{volume}");
+
+    lock(&engine.player).set_speed(-1.0);
+    engine.update_sleep_timer(2_000);
+    let volume_after_neg = lock(&engine.player).volume();
+    assert!(volume_after_neg.is_finite() && volume_after_neg > 0.79);
+}

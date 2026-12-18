@@ -147,10 +147,12 @@ pub fn upsert<'a>(
 
 /// 当前目录里还没在追更目录展示过的稿，按目录顺序。
 pub fn new_keys(follow: &StoredSeasonFollow) -> Vec<String> {
+    let seen: std::collections::HashSet<&str> =
+        follow.seen_keys.iter().map(String::as_str).collect();
     follow
         .episodes
         .iter()
-        .filter(|episode| !follow.seen_keys.iter().any(|seen| seen == &episode.key))
+        .filter(|episode| !seen.contains(episode.key.as_str()))
         .map(|episode| episode.key.clone())
         .collect()
 }
@@ -271,14 +273,16 @@ pub fn acknowledge(
     episode_keys: &[String],
     now_ms: i64,
 ) -> Vec<String> {
-    let fresh = episode_keys
-        .iter()
-        .filter(|key| {
-            follow.episodes.iter().any(|episode| &episode.key == *key)
-                && !follow.seen_keys.iter().any(|seen| seen == *key)
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let episodes: std::collections::HashSet<&str> =
+        follow.episodes.iter().map(|episode| episode.key.as_str()).collect();
+    let mut seen: std::collections::HashSet<&str> =
+        follow.seen_keys.iter().map(String::as_str).collect();
+    let mut fresh = Vec::new();
+    for key in episode_keys {
+        if episodes.contains(key.as_str()) && seen.insert(key.as_str()) {
+            fresh.push(key.clone());
+        }
+    }
     for key in &fresh {
         follow.seen_keys.push(key.clone());
     }

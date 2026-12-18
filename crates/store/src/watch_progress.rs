@@ -55,7 +55,7 @@ impl Library {
 
     pub fn import_watch_progress(&self, legacy: &HashMap<String, WatchProgress>) -> Result<()> {
         let mut conn = self.connection()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (key, progress) in legacy {
             let history = tx.query_row(
                 "SELECT h.track_id, h.page_no, h.position_ms FROM history h
@@ -64,6 +64,13 @@ impl Library {
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<u32>>(1)?, row.get::<_, i64>(2)?)),
             ).optional()?;
             let last_page = history.and_then(|(_, page, _)| page).or(progress.last_page);
+            let existing_has_last_page: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
+                    [key],
+                    |row| row.get(0),
+                )?;
+            let mark_last_page = !existing_has_last_page && progress.last_page.is_some();
             let mut insert = tx.prepare_cached(
                 "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -82,7 +89,7 @@ impl Library {
                     Some((_, None, at)) if last_page == Some(part.page) && part.position_ms == 0 && !part.finished => at,
                     _ => part.position_ms as i64,
                 };
-                insert.execute(params![key, part.page, position, part.duration_ms.map(|ms| ms as i64), part.finished, progress.last_page == Some(part.page)])?;
+                insert.execute(params![key, part.page, position, part.duration_ms.map(|ms| ms as i64), part.finished, mark_last_page && progress.last_page == Some(part.page)])?;
             }
             if let (Some((id, _, _)), Some(page)) = (history, last_page) {
                 tx.execute(
@@ -194,5 +201,90 @@ mod tests {
         let p2 = &after.get("BV1WP0000001").unwrap().parts[1];
         assert!(p2.finished);
         assert_eq!(p2.position_ms, 0);
+    }
+
+    #[test]
+    fn import_watch_progress_仅保留一条last_page标记() {
+        let lib = Library::open_in_memory().unwrap();
+        let mut first = HashMap::new();
+        first.insert(
+            "BV1LASTPAGE1".to_string(),
+            WatchProgress {
+                last_page: Some(2),
+                parts: vec![WatchPart {
+                    page: 2,
+                    position_ms: 12_000,
+                    duration_ms: Some(60_000),
+                    finished: false,
+                }],
+            },
+        );
+        lib.import_watch_progress(&first).unwrap();
+
+        let mut second = HashMap::new();
+        second.insert(
+            "BV1LASTPAGE1".to_string(),
+            WatchProgress {
+                last_page: Some(1),
+                parts: vec![WatchPart {
+                    page: 1,
+                    position_ms: 3_000,
+                    duration_ms: Some(60_000),
+                    finished: false,
+                }],
+            },
+        );
+        lib.import_watch_progress(&second).unwrap();
+
+        let flagged: i64 = lib
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM watch_parts WHERE provider_key = 'BV1LASTPAGE1' AND last_page = 1",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(flagged, 1);
+        let got = lib.watch_progress(&["BV1LASTPAGE1".into()]).unwrap();
+        assert_eq!(got.get("BV1LASTPAGE1").unwrap().last_page, Some(2));
+    }
+
+    #[test]
+    fn import_watch_progress_在写锁竞争时等待而不是立即报busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let lib = Library::open(&path).unwrap();
+        let mut other = rusqlite::Connection::open(&path).unwrap();
+        let tx = other
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut batch = HashMap::new();
+            batch.insert(
+                "BV1WAIT00001".to_string(),
+                WatchProgress {
+                    last_page: Some(1),
+                    parts: vec![WatchPart {
+                        page: 1,
+                        position_ms: 4_000,
+                        duration_ms: Some(30_000),
+                        finished: false,
+                    }],
+                },
+            );
+            done_tx.send(lib.import_watch_progress(&batch)).unwrap();
+        });
+        assert!(matches!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(120)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        tx.commit().unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(6))
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
     }
 }

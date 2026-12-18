@@ -579,24 +579,27 @@ impl Engine {
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         self.restore_queue_bookmark();
-        if !lock(&self.queue).jump_by_key(key) {
+        let (is_offline, snapshot_or_track) = {
             let mut queue = lock(&self.queue);
-            let was_empty = queue.is_empty();
-            queue.set_offline(false);
-            let id = queue.insert_next(track.clone());
-            queue.jump(id);
-            if was_empty && *lock(&self.shuffle_pref) {
-                queue.set_shuffle(true);
+            if !queue.jump_by_key(key) {
+                let was_empty = queue.is_empty();
+                queue.set_offline(false);
+                let id = queue.insert_next(track.clone());
+                queue.jump(id);
+                if was_empty && *lock(&self.shuffle_pref) {
+                    queue.set_shuffle(true);
+                }
             }
-        }
-        if lock(&self.queue).current().is_some_and(|entry| entry.offline) {
+            (queue.current().is_some_and(|entry| entry.offline), track)
+        };
+        if is_offline {
             let resume_ms = self.offline_queue_resume_ms(key, resume);
             let snapshot = self.start_local_inner(key, false, resume_ms)?;
             *lock(&self.pending_resume) = None;
             self.persist_queue();
             return Ok(snapshot);
         }
-        self.start_playback(&track, None, resume, false).await
+        self.start_playback(&snapshot_or_track, None, resume, false).await
     }
 
     fn offline_queue_resume_ms(&self, key: &TrackKey, resume: Option<HistoryResume>) -> Option<u64> {
@@ -965,6 +968,8 @@ impl Engine {
 
         let resume_ms = prepared.as_ref().map_or(resume_ms, |(audio, _)| audio.position_ms());
         let origin = proxy_origin.trim_end_matches('/');
+        let mut save_profiles = false;
+        let mut paused_history: Option<(TrackKey, u64)> = None;
         let (manifest_url, audio_quality) = opening.commit(|| {
             let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
             let mut state = lock(&self.state);
@@ -1002,7 +1007,7 @@ impl Engine {
                     .map(|p| p.quality.kbps());
                 (None, kbps)
             };
-            self.select_online_audio(&detail);
+            save_profiles = self.select_online_audio_in_memory(&detail);
             if options.refresh_media {
                 self.discard_preloaded_page(key, cid);
             }
@@ -1020,7 +1025,8 @@ impl Engine {
                 *lock(&self.pending_resume) = (!options.paused).then(|| (key.clone(), resume_ms));
                 let token = self.begin_playback_state(&mut state, &detail.track, false);
                 if options.paused {
-                    self.start_paused(&mut state, key, token, prepared, resume_ms);
+                    self.start_paused_state(&mut state, token, prepared);
+                    paused_history = Some((key.clone(), resume_ms));
                 } else {
                     *lock(&self.pending_prepared) = Some((token, prepared));
                     self.emit(AppEvent::Buffering { track: detail.track.clone(), position_ms: resume_ms });
@@ -1034,6 +1040,18 @@ impl Engine {
             });
             Ok((local(crate::tickets::Payload::Doc(mpd)), audio_quality))
         })?;
+        if save_profiles || paused_history.is_some() {
+            let engine = Arc::clone(self);
+            let _ = tokio::task::spawn_blocking(move || {
+                if save_profiles {
+                    engine.persist_audio_profiles();
+                }
+                if let Some((history_key, at)) = paused_history {
+                    engine.record_history_start(&history_key, at);
+                }
+            })
+            .await;
+        }
 
         self.emit_state();
         let qualities = crate::dash_bridge::quality_list(&video);
@@ -1524,20 +1542,17 @@ impl Engine {
         self.tickets.redeem_for_watch(handle, watch)
     }
 
-    /// 这次加载还是不是当前那一次。
-    fn load_is_current(&self, token: LoadToken) -> bool {
-        lock(&self.state).token() == Some(token)
-    }
-
     async fn fetch_and_load(
-        &self,
+        self: &Arc<Self>,
         key: &TrackKey,
         token: LoadToken,
         resume_page: Option<u32>,
         backup_line: bool,
     ) -> Result<Prepared, WireError> {
-        lock(&self.player)
-            .connect_output()
+        let engine = Arc::clone(self);
+        tokio::task::spawn_blocking(move || lock(&engine.player).connect_output())
+            .await
+            .map_err(|e| WireError::internal(e.to_string()))?
             .map_err(|e| WireError::internal(e.to_string()))?;
         let mut detail = self.source.detail(key).await?;
         // 多 P 视频的 `detail.cid` 是第一 P。观看页切到第 N P 时音轨也得跟着换，
@@ -1588,14 +1603,18 @@ impl Engine {
     ) -> Result<Prepared, WireError> {
         let quality = stream.quality;
         let media = self.open_online_audio(stream, prefix, backup_line).await?;
-        let state = lock(&self.state);
-        if state.token() != Some(token) {
-            return Err(WireError::internal("加载已过期，用户点了别的"));
+        let save_profiles = {
+            let state = lock(&self.state);
+            if state.token() != Some(token) {
+                return Err(WireError::internal("加载已过期，用户点了别的"));
+            }
+            let save = detail.is_some_and(|d| self.select_online_audio_in_memory(d));
+            self.load_media(media, false)?;
+            save
+        };
+        if save_profiles {
+            self.persist_audio_profiles();
         }
-        if let Some(detail) = detail {
-            self.select_online_audio(detail);
-        }
-        self.load_media(media, false)?;
         Ok(Prepared { quality, duration })
     }
 
@@ -1615,15 +1634,26 @@ impl Engine {
         .map_err(WireError::internal)
     }
 
-    fn select_online_audio(&self, detail: &bilimusic_bili::TrackDetail) {
+    fn select_online_audio_in_memory(&self, detail: &bilimusic_bili::TrackDetail) -> bool {
         let mut profiles = lock(&self.audio_profiles);
         let key = detail.track.key.as_opaque();
-        if profiles.remember_series(key, detail.pages.len(), detail.season.as_ref()) {
-            if let Err(error) = profiles.save(&self.library) {
-                eprintln!("记录合集声音设置失败：{error}");
-            }
-        }
+        let changed = profiles.remember_series(key, detail.pages.len(), detail.season.as_ref());
         profiles.select(key);
+        changed
+    }
+
+    fn persist_audio_profiles(&self) {
+        let profiles = lock(&self.audio_profiles);
+        if let Err(error) = profiles.save(&self.library) {
+            eprintln!("记录合集声音设置失败：{error}");
+        }
+    }
+
+    #[cfg(test)]
+    fn select_online_audio(&self, detail: &bilimusic_bili::TrackDetail) {
+        if self.select_online_audio_in_memory(detail) {
+            self.persist_audio_profiles();
+        }
     }
 
     fn load_media(&self, media: Media, local: bool) -> Result<(), WireError> {
@@ -2128,12 +2158,21 @@ impl Engine {
                 if snapshot.duration_ms == 0 {
                     FADE_MS
                 } else {
-                    snapshot.duration_ms.saturating_sub(snapshot.position_ms) as f32 / snapshot.speed
+                    let speed = if snapshot.speed.is_finite() && snapshot.speed > 0.0 {
+                        snapshot.speed.clamp(0.5, 2.0)
+                    } else {
+                        1.0
+                    };
+                    snapshot.duration_ms.saturating_sub(snapshot.position_ms) as f32 / speed
                 }
             }
             None => FADE_MS,
         };
-        let gain = (remaining_ms / FADE_MS).min(1.0);
+        let gain = if remaining_ms.is_finite() {
+            (remaining_ms / FADE_MS).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self.update_output_volume(|output| output.sleep_gain = gain);
         if remaining_ms > 0.0 || !matches!(timer, Some(SleepTimer::Minutes { .. })) {
             return;
@@ -2599,11 +2638,16 @@ impl Engine {
             let started = player.is_started();
             if player.load_failed() || (local && ended && !started) {
                 drop(player);
-                if !self.load_is_current(token) {
+                let mut st = lock(&self.state);
+                if st.token() != Some(token) {
                     return false;
                 }
-                *lock(&self.pending_prepared) = None;
-                let mut st = lock(&self.state);
+                {
+                    let mut pending = lock(&self.pending_prepared);
+                    if pending.as_ref().is_some_and(|(pending_token, _)| *pending_token == token) {
+                        *pending = None;
+                    }
+                }
                 *st = std::mem::replace(&mut *st, PlayerState::Idle)
                     .fail(crate::state::Fault::Decode("音轨打不开".into()));
                 drop(st);
@@ -2676,6 +2720,11 @@ impl Engine {
         true
     }
 
+    fn start_paused_state(&self, state: &mut PlayerState, token: LoadToken, prepared: Prepared) {
+        *state = std::mem::replace(state, PlayerState::Idle).stream_ready(token, prepared).pause();
+    }
+
+    #[cfg(test)]
     fn start_paused(
         &self, state: &mut PlayerState, key: &TrackKey, token: LoadToken, prepared: Prepared, at: u64,
     ) {
@@ -3135,12 +3184,15 @@ impl Engine {
         let track = self.track_of(key)?;
         if self.is_local_track(key) {
             let download_path = self.download_path(key.as_opaque());
-            return Ok(lyrics::from_local_in(
-                &track,
-                download_path.as_deref().map(Path::new),
-                &self.downloads_dir,
-            )
-            .unwrap_or_else(LyricDoc::empty));
+            let downloads_dir = self.downloads_dir.clone();
+            let doc = tokio::task::spawn_blocking(move || {
+                lyrics::from_local_in(&track, download_path.as_deref().map(Path::new), &downloads_dir)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(LyricDoc::empty);
+            return Ok(doc);
         }
         let page = self.active_page(key);
         let recording = (key.clone(), page.as_ref().map(|page| page.cid));
@@ -3192,11 +3244,19 @@ impl Engine {
             _ => recording.0.as_opaque().to_string(),
         };
         let download_path = self.download_path(&download_key);
-        match lyrics::from_local_in(
-            track,
-            download_path.as_deref().map(Path::new),
-            &self.downloads_dir,
-        ) {
+        let local_track = track.clone();
+        let downloads_dir = self.downloads_dir.clone();
+        let local_doc = tokio::task::spawn_blocking(move || {
+            lyrics::from_local_in(
+                &local_track,
+                download_path.as_deref().map(Path::new),
+                &downloads_dir,
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+        match local_doc {
             Some(doc) => (doc, true),
             None => {
                 #[cfg(not(test))]

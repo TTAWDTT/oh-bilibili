@@ -49,6 +49,13 @@ impl SeriesAudio {
         let mut audio: Self = saved
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        for profile in audio.profiles.values_mut() {
+            profile.speed = if profile.speed.is_finite() {
+                profile.speed.clamp(0.5, 2.0)
+            } else {
+                1.0
+            };
+        }
         for followed in crate::season_follow::load(library).unwrap_or_default() {
             let scope = followed.id.to_string();
             for episode in followed.episodes {
@@ -166,5 +173,24 @@ mod tests {
         let mut restored = SeriesAudio::load(&library).unwrap();
         restored.select("video");
         assert_eq!(restored.current(), audio.current());
+    }
+
+    #[test]
+    fn 读取存档时把异常倍速限制在合法范围() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(&dir.path().join("library.sqlite")).unwrap();
+        library
+            .set_setting(
+                KEY,
+                r#"{"by_track":{"a":"zero","b":"neg","c":"huge"},"profiles":{"zero":{"speed":0.0,"normalize":false,"voice":false},"neg":{"speed":-1.0,"normalize":false,"voice":false},"huge":{"speed":99.0,"normalize":false,"voice":false}}}"#,
+            )
+            .unwrap();
+        let mut audio = SeriesAudio::load(&library).unwrap();
+        audio.select("a");
+        assert_eq!(audio.current().speed, 0.5);
+        audio.select("b");
+        assert_eq!(audio.current().speed, 0.5);
+        audio.select("c");
+        assert_eq!(audio.current().speed, 2.0);
     }
 }

@@ -22,22 +22,24 @@ fn back_up_corrupt_database(path: &Path) -> Result<PathBuf> {
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().ok_or_else(|| StoreError::Invalid("缺少数据库文件名".into()))?;
     let backup = tempfile::Builder::new().prefix("library-corrupt-").tempdir_in(parent)?;
-    let mut files = Vec::new();
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for suffix in ["-wal", "-shm", ""] {
         let mut filename = name.to_os_string();
         filename.push(suffix);
         let source = parent.join(&filename);
-        match fs::copy(&source, backup.path().join(filename)) {
-            Ok(_) => files.push(source),
+        let destination = backup.path().join(&filename);
+        match fs::rename(&source, &destination) {
+            Ok(()) => moved.push((source, destination)),
             Err(error) if !suffix.is_empty() && error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                for (orig, dst) in moved.into_iter().rev() {
+                    let _ = fs::rename(dst, orig);
+                }
+                return Err(error.into());
+            }
         }
     }
-    let backup = backup.keep();
-    for file in files {
-        fs::remove_file(file)?;
-    }
-    Ok(backup)
+    Ok(backup.keep())
 }
 
 #[cfg(test)]
@@ -79,6 +81,34 @@ mod tests {
         worker.join().unwrap();
         assert!(backup.is_none());
         assert_eq!(reopened.get_setting("original")?.as_deref(), Some("1"));
+        Ok(())
+    }
+
+    #[test]
+    fn 损坏数据库连同伴随文件一起移入备份目录() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.sqlite");
+        let wal = dir.path().join("library.sqlite-wal");
+        let shm = dir.path().join("library.sqlite-shm");
+        fs::write(&path, b"corrupt main")?;
+        fs::write(&wal, b"corrupt wal")?;
+        fs::write(&shm, b"corrupt shm")?;
+        // 直接测试 back_up_corrupt_database 可避免 SQLite pragma_update(WAL) 先截断 -wal 掩盖搬移行为。
+        let backup = back_up_corrupt_database(&path)?;
+        assert_eq!(fs::read(backup.join("library.sqlite"))?, b"corrupt main");
+        assert_eq!(fs::read(backup.join("library.sqlite-wal"))?, b"corrupt wal");
+        assert_eq!(fs::read(backup.join("library.sqlite-shm"))?, b"corrupt shm");
+        assert!(!path.exists() && !wal.exists() && !shm.exists());
+
+        fs::write(&path, b"corrupt main 2")?;
+        fs::write(&wal, b"wal 2")?;
+        fs::write(&shm, b"shm 2")?;
+        let (_, recovered_backup) = Library::open_recovering(&path)?;
+        let recovered_backup = recovered_backup.expect("应返回备份目录");
+        assert_eq!(fs::read(recovered_backup.join("library.sqlite"))?, b"corrupt main 2");
+        assert!(recovered_backup.join("library.sqlite-wal").exists());
+        assert!(recovered_backup.join("library.sqlite-shm").exists());
+        assert!(Library::open_recovering(&path)?.1.is_none());
         Ok(())
     }
 
