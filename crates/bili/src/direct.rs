@@ -143,7 +143,7 @@ impl Source {
         owner: u64,
         mid: u64,
         mime: &str,
-        encoded: &str,
+        encoded: String,
         device: &str,
     ) -> Result<DirectMessage, BiliError> {
         use base64::Engine as _;
@@ -169,12 +169,22 @@ impl Source {
                 "图片为空或超过大小限制（GIF 1 MB，其他图片 20 MB）".into(),
             ));
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|_| BiliError::Parse("无法读取所选图片".into()))?;
-        if bytes.is_empty() || bytes.len() > limit {
-            return Err(BiliError::Parse(
-                "图片为空或超过大小限制（GIF 1 MB，其他图片 20 MB）".into(),
+        let bytes = tokio::task::spawn_blocking(move || {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| BiliError::Parse("无法读取所选图片".into()))?;
+            if bytes.is_empty() || bytes.len() > limit {
+                return Err(BiliError::Parse(
+                    "图片为空或超过大小限制（GIF 1 MB，其他图片 20 MB）".into(),
+                ));
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| BiliError::Parse("无法读取所选图片".into()))??;
+        if self.nav().mid != Some(owner) {
+            return Err(BiliError::NeedsLogin(
+                "登录账号已更换，请重新选择联系人".into(),
             ));
         }
         let csrf = self.direct_csrf()?;
@@ -210,7 +220,7 @@ impl Source {
         content: Value,
         device: &str,
     ) -> Result<DirectMessage, BiliError> {
-        let csrf = self.direct_csrf()?;
+        let _ = self.direct_csrf()?;
         let url = self
             .client
             .signed_url(
@@ -223,6 +233,12 @@ impl Source {
             )
             .await
             .map_err(direct_error)?;
+        if self.nav().mid != Some(owner) {
+            return Err(BiliError::NeedsLogin(
+                "登录账号已更换，请重新选择联系人".into(),
+            ));
+        }
+        let csrf = self.direct_csrf()?;
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -342,7 +358,7 @@ fn fill_user_cards(sessions: &mut [DirectSession], cards: &Value) {
         if let Some(name) = card["name"].as_str().filter(|n| !n.is_empty()) {
             session.name = name.to_owned();
         }
-        session.avatar = media_url(&card["face"]).unwrap_or_default();
+        session.avatar = image_url(&card["face"]).unwrap_or_default();
     }
 }
 
@@ -362,16 +378,21 @@ fn history_from(
             if !name.starts_with('[') || !name.ends_with(']') {
                 return None;
             }
-            let image = media_url(&entry["gif_url"]).or_else(|| media_url(&entry["url"]))?;
+            let image = image_url(&entry["gif_url"]).or_else(|| image_url(&entry["url"]))?;
             Some((name, image))
         })
         .collect();
     let mut withdrawals = Vec::new();
-    let mut latest = None;
+    let mut latest_seqno: Option<u64> = None;
+    let mut latest_at: Option<u64> = None;
     let mut first = None;
     let mut entries: Vec<_> = rows
         .iter()
         .filter_map(|msg| {
+            let seqno = number(&msg["msg_seqno"]);
+            if let Some(seqno) = seqno.filter(|&n| n > 0) {
+                first = Some(first.map_or(seqno, |n: u64| n.min(seqno)));
+            }
             let sender_mid = number(&msg["sender_uid"])?;
             let receiver = number(&msg["receiver_id"])?;
             if number(&msg["receiver_type"]) != Some(1)
@@ -380,20 +401,20 @@ fn history_from(
             {
                 return None;
             }
-            let seqno = number(&msg["msg_seqno"])?;
+            let seqno = seqno?;
+            latest_seqno = latest_seqno.max(Some(seqno));
+            if let Some(at) = number(&msg["timestamp"]) {
+                latest_at = latest_at.max(Some(at));
+            }
             let at = number(&msg["timestamp"]).unwrap_or_default();
             if number(&msg["msg_type"]) == Some(5) {
                 withdrawals.push(DirectWithdrawal {
                     target_id: number(&msg["content"])?.to_string(),
                     remove: flag(&msg["sys_cancel"]),
                 });
-                latest = latest.max(Some((seqno, at)));
-                first = Some(first.map_or(seqno, |n: u64| n.min(seqno)));
                 return None;
             }
             let id = number(&msg["msg_key"])?.to_string();
-            latest = latest.max(Some((seqno, at)));
-            first = Some(first.map_or(seqno, |n: u64| n.min(seqno)));
             let (text, image, cards) = received_content(msg, sender_mid);
             Some((
                 seqno,
@@ -414,14 +435,14 @@ fn history_from(
         })
         .collect();
     entries.sort_by_key(|entry| entry.0);
-    let min_seqno = number(&data["min_seqno"]).or(first);
+    let min_seqno = number(&data["min_seqno"]).filter(|&n| n > 0).or(first);
     let next_cursor = older_cursor(data, cursor, min_seqno);
     Ok(DirectHistory {
         items: entries.into_iter().map(|entry| entry.1).collect(),
         withdrawals,
         next_cursor,
-        latest_seqno: latest.map(|(seq, _)| seq.to_string()),
-        latest_at: latest.map(|(_, at)| at),
+        latest_seqno: latest_seqno.map(|seq| seq.to_string()),
+        latest_at,
     })
 }
 
@@ -473,7 +494,7 @@ fn describe_message(kind: u64, content: &Value) -> (String, Option<String>) {
             .to_owned(),
         2 | 6 => {
             let label = if kind == 2 { "[图片]" } else { "[表情]" };
-            return (label.into(), media_url(&content["url"]));
+            return (label.into(), image_url(&content["url"]));
         }
         3 => "[语音] 请在哔哩哔哩手机端收听".into(),
         4 | 7 | 14 | 15 => format!("[分享]{title}"),
@@ -492,11 +513,11 @@ fn describe_message(kind: u64, content: &Value) -> (String, Option<String>) {
 
 fn media_url(value: &Value) -> Option<String> {
     let raw = value.as_str()?.trim();
-    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+    if raw.is_empty() || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
         return None;
     }
     let candidate = if let Some(rest) = raw.strip_prefix("//") {
-        if rest.starts_with('/') || rest.starts_with('\\') {
+        if rest.starts_with('/') {
             return None;
         }
         format!("https://{rest}")
@@ -515,8 +536,24 @@ fn media_url(value: &Value) -> Option<String> {
     Some(url.into())
 }
 
+/// 私信图片、头像、表情和卡片封面只接受 B 站静态图片域名，避免渲染时访问任意外部或内网主机。
+fn image_url(value: &Value) -> Option<String> {
+    let normalized = media_url(value)?;
+    let url = reqwest::Url::parse(&normalized).ok()?;
+    if !matches!(url.port(), None | Some(443)) {
+        return None;
+    }
+    let host = url.domain()?;
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let allowed = host == "hdslb.com"
+        || host.ends_with(".hdslb.com")
+        || host == "biliimg.com"
+        || host.ends_with(".biliimg.com");
+    allowed.then_some(normalized)
+}
+
 fn direct_image_content(data: &Value, image_type: &str) -> Result<Value, BiliError> {
-    let url = media_url(&data["image_url"]);
+    let url = image_url(&data["image_url"]);
     match (
         url,
         number(&data["image_width"]),
@@ -775,15 +812,75 @@ mod tests {
     }
 
     #[test]
-    fn 私信图片地址拒绝空主机空白和非法协议() {
+    fn 私信图片地址拒绝空主机空白非法协议与非静态域名() {
         assert_eq!(media_url(&json!("//")), None);
         assert_eq!(media_url(&json!("///evil.com/a.png")), None);
         assert_eq!(media_url(&json!("//i0.hdslb.com/a b.png")), None);
-        assert_eq!(media_url(&json!("javascript:alert(1)")), None);
         assert_eq!(media_url(&json!("https://u:p@i0.hdslb.com/a.png")), None);
+        assert_eq!(media_url(&json!("https:\\\\i0.hdslb.com/a.png")), None);
+        assert_eq!(media_url(&json!("javascript:alert(1)")), None);
         assert_eq!(
             media_url(&json!("//i0.hdslb.com/bfs/im/a.png")).as_deref(),
             Some("https://i0.hdslb.com/bfs/im/a.png")
         );
+        assert_eq!(image_url(&json!("https://evil.example/tracker.png")), None);
+        assert_eq!(image_url(&json!("http://127.0.0.1:8080/x.png")), None);
+        assert_eq!(image_url(&json!("https://i0.hdslb.com.evil.example/a.png")), None);
+        assert_eq!(image_url(&json!("https://evil-hdslb.com/a.png")), None);
+        assert_eq!(image_url(&json!("https://i0.hdslb.com:8443/a.png")), None);
+        assert_eq!(image_url(&json!("http://i0.hdslb.com:8080/a.png")), None);
+        assert_eq!(image_url(&json!("https://i0.hdslb.com../a.png")), None);
+        assert_eq!(
+            image_url(&json!("https://hdslb.com/bfs/im/a.png")).as_deref(),
+            Some("https://hdslb.com/bfs/im/a.png")
+        );
+        assert_eq!(
+            image_url(&json!("//archive.biliimg.com/bfs/im/a.png")).as_deref(),
+            Some("https://archive.biliimg.com/bfs/im/a.png")
+        );
+        assert_eq!(
+            image_url(&json!("http://i0.hdslb.com/bfs/im/a.png")).as_deref(),
+            Some("https://i0.hdslb.com/bfs/im/a.png")
+        );
+        assert_eq!(
+            message_content(&json!({"msg_type":2,"content":{"url":"https://evil.example/a.png"}})).1,
+            None
+        );
+        assert!(
+            direct_image_content(&json!({"image_url":"https://evil.example/a.png","image_width":10,"image_height":10,"img_size":1.0}), "png")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn 不可解析撤回与被过滤行仍推进聊天游标() {
+        let data = json!({
+            "has_more": 1,
+            "messages": [
+                {"msg_seqno":"50","msg_key":"1","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":5,"content":"not-a-number","timestamp":12},
+                {"msg_seqno":"48","msg_key":"2","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":1,"content":"{\"content\":\"hi\"}","timestamp":10},
+                {"msg_seqno":"40","msg_key":"3","receiver_type":2,"receiver_id":4,"sender_uid":2,"msg_type":1,"timestamp":8}
+            ]
+        });
+        let page = history_from(&data, 2, 4, None).unwrap();
+        assert_eq!(page.latest_seqno.as_deref(), Some("50"));
+        assert_eq!(page.latest_at, Some(12));
+        assert_eq!(page.next_cursor.as_deref(), Some("40"));
+        assert_eq!(page.items.len(), 1);
+        assert!(page.withdrawals.is_empty());
+
+        let zero_min = json!({
+            "has_more": 1,
+            "min_seqno": 0,
+            "messages": [
+                {"msg_seqno":"55","msg_key":"1","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":5,"content":"bad"},
+                {"msg_seqno":"45","msg_key":"2","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":1,"content":"{\"content\":\"hi\"}","timestamp":9},
+                {"msg_seqno":"0","msg_key":"3","receiver_type":2,"receiver_id":4,"sender_uid":2,"msg_type":1,"timestamp":1}
+            ]
+        });
+        let page2 = history_from(&zero_min, 2, 4, None).unwrap();
+        assert_eq!(page2.latest_seqno.as_deref(), Some("55"));
+        assert_eq!(page2.latest_at, Some(9));
+        assert_eq!(page2.next_cursor.as_deref(), Some("45"));
     }
 }

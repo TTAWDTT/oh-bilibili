@@ -91,11 +91,17 @@ impl From<CookieFile> for SessionCookies {
 #[derive(Default)]
 struct CookieJar {
     dirty: bool,
+    version: u64,
     entries: HashMap<String, String>,
     refresh_token: Option<String>,
 }
 
 impl CookieJar {
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.version = self.version.wrapping_add(1);
+    }
+
     fn snapshot(&self) -> SessionCookies {
         SessionCookies {
             cookies: self
@@ -106,6 +112,14 @@ impl CookieJar {
             refresh_token: self.refresh_token.clone(),
         }
     }
+}
+
+pub struct PendingSessionRotation {
+    old_token: String,
+    new_token: String,
+    cookies: HashMap<String, String>,
+    prepared_version: u64,
+    pub snapshot: SessionCookies,
 }
 
 pub struct Client {
@@ -269,7 +283,7 @@ impl Client {
         let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         jar.entries.extend(session.cookies);
         jar.refresh_token = session.refresh_token;
-        jar.dirty = true;
+        jar.mark_dirty();
     }
 
     pub(crate) fn refresh_token(&self) -> Option<String> {
@@ -280,7 +294,7 @@ impl Client {
         let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         if jar.refresh_token != token {
             jar.refresh_token = token;
-            jar.dirty = true;
+            jar.mark_dirty();
         }
     }
 
@@ -290,6 +304,7 @@ impl Client {
             for (k, v) in pairs {
                 jar.entries.insert(k.clone(), v.clone());
             }
+            jar.version = jar.version.wrapping_add(1);
         }
     }
 
@@ -302,7 +317,7 @@ impl Client {
             jar.entries.retain(|k, _| keep.contains(&k.as_str()));
             let cleared_token = jar.refresh_token.take().is_some();
             if jar.entries.len() != before || cleared_token {
-                jar.dirty = true;
+                jar.mark_dirty();
             }
         }
         if let Ok(mut nav) = self.nav.write() {
@@ -599,10 +614,7 @@ impl Client {
                 value["message"].as_str().unwrap_or("未登录").into(),
             )),
             -352 | -412 => {
-                if code == -352 {
-                    *self.keys.write().expect("WBI 密钥缓存") = None;
-                }
-                self.set_cooldown(RISK_COOLDOWN).await;
+                self.record_risk_code(code).await;
                 Err(BiliError::RateLimited {
                     retry_after: RISK_COOLDOWN,
                     message: value["message"].as_str().unwrap_or("风控").into(),
@@ -615,14 +627,10 @@ impl Client {
         }
     }
 
-    /// 取原始字节并限制体积上限，避免超大响应在校验前占满内存。
-    pub async fn get_bytes_bounded(
-        &self,
-        url: &str,
-        min_interval: Duration,
+    pub(crate) async fn read_bytes_bounded(
+        mut resp: reqwest::Response,
         max_bytes: usize,
     ) -> Result<Vec<u8>, BiliError> {
-        let mut resp = self.get_raw(url, min_interval).await?;
         if resp
             .content_length()
             .is_some_and(|len| len > max_bytes as u64)
@@ -641,6 +649,53 @@ impl Client {
             out.extend_from_slice(&chunk);
         }
         Ok(out)
+    }
+
+    pub(crate) async fn read_text_bounded(
+        resp: reqwest::Response,
+        max_bytes: usize,
+    ) -> Result<String, BiliError> {
+        let bytes = Self::read_bytes_bounded(resp, max_bytes).await?;
+        Ok(String::from_utf8(bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
+    }
+
+    pub(crate) async fn record_risk_status(&self, response: &reqwest::Response) -> bool {
+        let status = response.status();
+        if status.is_success() {
+            return true;
+        }
+        match status.as_u16() {
+            429 => {
+                let wait = parse_retry_after(response.headers()).unwrap_or(RISK_COOLDOWN);
+                self.set_cooldown(wait).await;
+            }
+            412 => {
+                self.set_cooldown(RISK_COOLDOWN).await;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub(crate) async fn record_risk_code(&self, code: i64) {
+        if matches!(code, -352 | -412) {
+            if code == -352 {
+                *self.keys.write().expect("WBI 密钥缓存") = None;
+            }
+            self.set_cooldown(RISK_COOLDOWN).await;
+        }
+    }
+
+    /// 取原始字节并限制体积上限，避免超大响应在校验前占满内存。
+    pub async fn get_bytes_bounded(
+        &self,
+        url: &str,
+        min_interval: Duration,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, BiliError> {
+        let resp = self.get_raw(url, min_interval).await?;
+        Self::read_bytes_bounded(resp, max_bytes).await
     }
 
     /// 取原始字节。弹幕接口给的是压缩流，需要调用方自己解。
@@ -711,7 +766,9 @@ impl Client {
                 changed = true;
             }
         }
-        jar.dirty |= changed;
+        if changed {
+            jar.mark_dirty();
+        }
     }
 
     fn response_cookie_updates(
@@ -763,36 +820,71 @@ impl Client {
             .map(|(name, value, _)| (name, value))
     }
 
-    pub(crate) fn rotate_session(
+    pub(crate) fn prepare_session_rotation(
         &self,
         old_token: &str,
         new_token: String,
         headers: &reqwest::header::HeaderMap,
-        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
-    ) -> Option<String> {
-        let cookies: HashMap<_, _> = Self::response_cookies(headers).collect();
+    ) -> Option<(String, PendingSessionRotation)> {
+        let cookies: HashMap<String, String> = Self::response_cookies(headers)
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
         cookies.get("SESSDATA").filter(|value| !value.is_empty())?;
         let csrf = cookies
             .get("bili_jct")
             .filter(|value| !value.is_empty())?
-            .to_string();
-        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+            .clone();
+        let jar = self.jar.read().unwrap_or_else(|error| error.into_inner());
         if jar.refresh_token.as_deref() != Some(old_token) {
             return None;
         }
-        let mut renewed = CookieJar {
-            dirty: false,
-            entries: jar.entries.clone(),
-            refresh_token: Some(new_token),
+        let mut entries = jar.entries.clone();
+        entries.extend(cookies.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let snapshot = SessionCookies {
+            cookies: entries.into_iter().collect(),
+            refresh_token: Some(new_token.clone()),
         };
-        renewed.entries.extend(
-            cookies
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), value.to_owned())),
-        );
-        save(&renewed.snapshot()).ok()?;
-        *jar = renewed;
-        Some(csrf)
+        Some((
+            csrf,
+            PendingSessionRotation {
+                old_token: old_token.to_owned(),
+                new_token,
+                cookies,
+                prepared_version: jar.version,
+                snapshot,
+            },
+        ))
+    }
+
+    pub(crate) fn commit_rotated_session(
+        &self,
+        pending: PendingSessionRotation,
+        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
+    ) -> bool {
+        let still_current = self
+            .jar
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .refresh_token
+            .as_deref()
+            == Some(pending.old_token.as_str());
+        if !still_current {
+            return false;
+        }
+        if save(&pending.snapshot).is_err() {
+            return false;
+        }
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+        if jar.refresh_token.as_deref() != Some(pending.old_token.as_str()) {
+            return false;
+        }
+        jar.entries.extend(pending.cookies);
+        jar.refresh_token = Some(pending.new_token);
+        if jar.version == pending.prepared_version {
+            jar.dirty = false;
+        }
+        jar.version = jar.version.wrapping_add(1);
+        true
     }
 
     pub fn set_cookie(&self, name: &str, value: &str) {
@@ -801,7 +893,7 @@ impl Client {
             return;
         }
         jar.entries.insert(name.to_string(), value.to_string());
-        jar.dirty = true;
+        jar.mark_dirty();
     }
 
     /// 取走「变脏」标记：返回 true 就说明该落盘了。
@@ -902,7 +994,8 @@ impl Client {
 
     async fn set_cooldown(&self, dur: Duration) {
         let mut guard = self.cooldown.lock().await;
-        *guard = Some(Instant::now() + dur);
+        let until = Instant::now() + dur;
+        *guard = Some(guard.map_or(until, |existing| existing.max(until)));
     }
     #[cfg(test)]
     pub(crate) fn for_test_origin(origin: &str) -> Result<Client, BiliError> {

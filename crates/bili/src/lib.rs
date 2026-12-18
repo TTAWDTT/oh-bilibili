@@ -489,12 +489,24 @@ impl Source {
         self.client.refresh_nav().await
     }
 
-    pub async fn refresh_session_and_save(
+    pub async fn refresh_session_and_save<F, Fut>(
         &self,
-        save: impl FnOnce(&client::SessionCookies) -> std::io::Result<()>,
-    ) -> Result<client::NavState, BiliError> {
-        let _ = self.client.renew_session(save).await;
+        persist_and_commit: F,
+    ) -> Result<client::NavState, BiliError>
+    where
+        F: FnOnce(client::PendingSessionRotation) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let _ = self.client.renew_session(persist_and_commit).await;
         self.refresh_session().await
+    }
+
+    pub fn commit_rotated_session(
+        &self,
+        pending: client::PendingSessionRotation,
+        save: impl FnOnce(&client::SessionCookies) -> std::io::Result<()>,
+    ) -> bool {
+        self.client.commit_rotated_session(pending, save)
     }
 
     /// 搜索并排序。返回的 Track 里已经不含任何 B 站标识。
@@ -655,6 +667,10 @@ impl Source {
     }
 
     pub async fn logout(&self) {
+        self.clear_cookies_sync();
+    }
+
+    pub fn clear_cookies_sync(&self) {
         self.client.clear_cookies();
     }
 
