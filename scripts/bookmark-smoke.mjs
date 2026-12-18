@@ -100,9 +100,9 @@ export async function checkBookmarks(page, web, wait, check) {
   await wait(`${noteStorage} && !${noteStorage}.includes('${draft}')`)
   check('取消笔记草稿不会被下一次书签写入', true)
   await click(element('[data-bookmark-export]'))
-  await wait(`document.querySelector('[role="status"]')?.textContent.includes('笔记已导出')`)
+  await wait(`[...document.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes('笔记已导出'))`)
   check('导出 Markdown 返回文件路径', await page.evaluate(`
-    document.querySelector('[role="status"]').textContent.includes('.md')
+    [...document.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes('笔记已导出') && node.textContent.includes('.md'))
   `))
 
   await page.viewport(380, 560)
