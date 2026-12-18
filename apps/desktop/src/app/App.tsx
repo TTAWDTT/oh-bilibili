@@ -178,7 +178,7 @@ function CurrentView({ view }: { view: View }) {
     case 'following':
       return <FollowingView />
     case 'search':
-      return <SearchPanel key={`${view.query}:${Boolean(view.local)}`} query={view.query} local={!!view.local} />
+      return <SearchPanel key={`${view.query}:${Boolean(view.local)}`} query={view.query} local={!!view.local} {...(view.tab ? { initialTab: view.tab } : {})} />
   }
 }
 

@@ -106,6 +106,7 @@ export function DownloadsView() {
     try {
       await ipc.downloadRename(renaming.key, filename)
       setRenaming(null)
+      setRenameBusy(false)
       await useDownloadsStore.getState().load()
       toastDone('文件已改名')
     } catch (cause) { reportActionError('文件改名', cause) }

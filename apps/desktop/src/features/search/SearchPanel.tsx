@@ -50,13 +50,14 @@ function searchKey(query: string, tab: SearchTab, partition: string, order: stri
   return [query, tab, partition, order, duration].join('\u0000')
 }
 
-export function SearchPanel({ query, local = false }: { query: string; local?: boolean }) {
+export function SearchPanel({ query, local = false, initialTab }: { query: string; local?: boolean; initialTab?: SearchTab }) {
   const partition = useAppStore((state) => state.currentPartition)
   const order = useAppStore((state) => state.currentOrder)
   const duration = useAppStore((state) => state.currentDuration)
 
   const trimmed = query.trim()
-  const bootKey = searchKey(trimmed, searchMemory?.tab ?? 'all', partition, order, duration)
+  const bootTab = initialTab ?? searchMemory?.tab ?? 'all'
+  const bootKey = searchKey(trimmed, bootTab, partition, order, duration)
   const restoreRef = useRef<SearchMemory | null | undefined>(undefined)
   if (restoreRef.current === undefined) {
     restoreRef.current =
@@ -93,7 +94,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const [nonce, setNonce] = useState(0)
   const [usersNonce, setUsersNonce] = useState(0)
   /** B 站搜索页的结果分类。默认综合，视频与 UP 主分开看。 */
-  const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
+  const [onlineTab, setTab] = useState<SearchTab>(initialTab ?? restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
   const key = searchKey(trimmed, onlineTab, partition, order, duration)
   const keyRef = useRef(key)
@@ -373,7 +374,9 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
 
   const selectTab = (value: SearchTab | 'local'): void => {
     if (value !== 'local') setTab(value)
-    if (local !== (value === 'local')) setHeroQuery(query, value === 'local')
+    if (local !== (value === 'local')) {
+      setHeroQuery(query, value === 'local', value === 'local' ? undefined : value)
+    }
     scrollerRef.current?.scrollTo({ top: 0 })
   }
 

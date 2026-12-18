@@ -44,11 +44,12 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
         first.focus()
       }
     }
+    const dialog = dialogRef.current
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('keydown', onKey)
       const active = document.activeElement
-      if (previous?.isConnected && (!active || active === document.body || panel.current?.contains(active))) {
+      if (previous?.isConnected && (!active || active === document.body || dialog?.contains(active))) {
         previous.focus()
       }
     }

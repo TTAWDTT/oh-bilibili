@@ -93,8 +93,9 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     try {
       if (destination === 'queue') {
         const queue = await ipc.queueAppend(posts.map(trackFromPost))
-        if (!stillActive()) return
+        // 播放队列是全局状态，离开当前页后也要同步。
         usePlayerStore.setState({ queue })
+        if (!stillActive()) return
       } else {
         for (const post of posts) {
           if (!stillActive()) return

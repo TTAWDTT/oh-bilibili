@@ -138,13 +138,11 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       }
     },
     upsert: (view) => {
-      set((state) => {
-        const prev = state.items?.find((item) => item.key === view.key)
-        if (!prev || prev.state !== view.state || prev.path !== view.path) {
-          structuralRev += 1
-        }
-        return { items: merge(state.items, view) }
-      })
+      const prev = get().items?.find((item) => item.key === view.key)
+      if (!prev || prev.state !== view.state || prev.path !== view.path) {
+        structuralRev += 1
+      }
+      set((state) => ({ items: merge(state.items, view) }))
     },
   }
 })
