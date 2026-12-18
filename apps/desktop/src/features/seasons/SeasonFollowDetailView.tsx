@@ -76,18 +76,19 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
     }
   }, [id, attempt])
 
+  const startingRef = useRef(false)
   useEffect(() => {
     let alive = true
     const check = async (): Promise<void> => {
       try {
         const active = await ipc.seasonFollowDownloadActive(id)
-        if (!alive) return
+        if (!alive || startingRef.current) return
         setDownloading(active)
         if (!active) {
           await Promise.all([useDownloadsStore.getState().load(), useSeasonFollowStore.getState().load(false)])
         }
       } catch {
-        if (alive) setDownloading(false)
+        if (alive && !startingRef.current) setDownloading(false)
       }
     }
     void check()
@@ -105,14 +106,17 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
   const offlineKeys = open?.detail.season.episodes.filter((episode) => localKeys.has(episode.key)).map((episode) => episode.key) ?? []
 
   const downloadRemaining = async (): Promise<void> => {
+    if (startingRef.current || busy || downloading) return
+    startingRef.current = true
     setBusy(true)
-    setDownloading(true)
     try {
       const count = await ipc.seasonFollowDownloadRemaining(id)
       await Promise.all([useDownloadsStore.getState().load(), useSeasonFollowStore.getState().load(false)])
       if (!mountedRef.current) return
-      if (count > 0) toastDone('已创建下载任务', `${count} 个视频`)
-      else {
+      if (count > 0) {
+        setDownloading(true)
+        toastDone('已创建下载任务', `${count} 个视频`)
+      } else {
         setDownloading(false)
         toastWarn('没有需要下载的视频', '未看的都已经在下载列表里，或者已经看完')
       }
@@ -122,6 +126,7 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
         reportActionError('下载未看', cause)
       }
     } finally {
+      startingRef.current = false
       if (mountedRef.current) setBusy(false)
     }
   }
@@ -189,11 +194,12 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
         <button
           type="button"
           onClick={() => void downloadRemaining()}
-          disabled={downloading}
+          disabled={downloading || busy}
+          aria-busy={busy || undefined}
           className="t press flex h-8 items-center gap-1.5 rounded-[4px] bg-[var(--accent-fill)] px-3.5 text-[13px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:cursor-default disabled:opacity-35"
         >
           <Icon name="download" size={13} />
-          {downloading ? '下载中…' : '下载未看'}
+          {downloading ? '下载中…' : busy ? '准备中…' : '下载未看'}
         </button>
         <button
           type="button"

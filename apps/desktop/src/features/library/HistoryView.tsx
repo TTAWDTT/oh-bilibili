@@ -275,8 +275,13 @@ export function HistoryView() {
     }
   }
 
+  const [clearing, setClearing] = useState(false)
+  const clearingRef = useRef(false)
   /** 清空全部历史。 */
   const clearAll = async (): Promise<void> => {
+    if (clearingRef.current) return
+    clearingRef.current = true
+    setClearing(true)
     try {
       await ipc.historyClear()
       historyMemory.entries = []
@@ -285,6 +290,7 @@ export function HistoryView() {
       historyMemory.focusKey = null
       if (!mountedRef.current) return
       entriesRef.current = []
+      hasMoreRef.current = false
       revision.current += 1
       loadGen.current += 1
       loadingMoreToken.current += 1
@@ -302,6 +308,9 @@ export function HistoryView() {
       toastDone('历史已清空')
     } catch (e) {
       if (mountedRef.current) reportActionError('清空历史', e)
+    } finally {
+      clearingRef.current = false
+      if (mountedRef.current) setClearing(false)
     }
   }
 
@@ -380,15 +389,18 @@ export function HistoryView() {
               <span className="text-[12px] text-[var(--text-3)]">清空后无法恢复</span>
               <button
                 type="button"
+                disabled={clearing}
+                aria-busy={clearing || undefined}
                 onClick={() => void clearAll()}
-                className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
+                className="bili-press rounded-[6px] bg-[var(--danger)] px-3 py-1 text-[13px] text-[var(--status-on-fill)] hover:opacity-90 disabled:opacity-50"
               >
-                清空
+                {clearing ? '清空中…' : '清空'}
               </button>
               <button
                 type="button"
+                disabled={clearing}
                 onClick={() => setConfirmingClear(false)}
-                className="bili-press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+                className="bili-press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-50"
               >
                 取消
               </button>

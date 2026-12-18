@@ -6,6 +6,7 @@ import { useAppStore } from '../../app/appStore'
 import type { Followed, Track } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { formatCount, formatDuration } from '../../shared/lib/format'
+import { isImeComposing } from '../../shared/lib/ime'
 import * as ipc from '../../shared/lib/ipc'
 import { Avatar } from '../../shared/ui/Avatar'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -381,8 +382,9 @@ export function FollowingView() {
             value={query}
             onChange={(event) => changeQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Escape') {
+              if (event.key === 'Escape' && query && !isImeComposing(event)) {
                 event.preventDefault()
+                event.stopPropagation()
                 changeQuery('')
               }
             }}

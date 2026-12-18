@@ -1,4 +1,5 @@
 import type { SeasonView } from '../../shared/lib/contract'
+import { setCappedCache } from '../../shared/lib/legacyWatchProgress.ts'
 
 /**
  * 合集标记：某一稿属于哪个合集、这个合集一共几稿。
@@ -25,9 +26,10 @@ export function rememberSeason(season: SeasonView | null | undefined, currentKey
   if (currentKey && !keys.includes(currentKey)) keys.push(currentKey)
   if (keys.length === 0) return
   const mark: SeasonMark = { id: season.id, title: season.title, count: season.work_count ?? null }
+  const encoded = JSON.stringify({ id: mark.id, title: mark.title, workCount: mark.count })
   try {
     for (const key of keys) {
-      localStorage.setItem(`${PREFIX}${key}`, JSON.stringify({ id: mark.id, title: mark.title, workCount: mark.count }))
+      setCappedCache(PREFIX, key, encoded)
     }
   } catch {
     // 隐私模式写不进去：只是少了书脊，不影响观看

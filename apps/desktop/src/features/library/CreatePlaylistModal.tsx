@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
+import { isImeComposing } from '../../shared/lib/ime'
 import { useLibraryStore } from './libraryStore'
 import { Modal } from '../../shared/ui/Modal'
 
@@ -13,22 +14,41 @@ export function CreatePlaylistModal({ open, onClose }: CreatePlaylistModalProps)
   const navigate = useAppStore((state) => state.navigate)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const reqRef = useRef(0)
 
   useEffect(() => {
     if (open) {
       setName('')
+      busyRef.current = false
       setBusy(false)
+    } else {
+      reqRef.current += 1
+      busyRef.current = false
+    }
+    return () => {
+      reqRef.current += 1
+      busyRef.current = false
     }
   }, [open])
 
   const submit = async (): Promise<void> => {
-    if (busy || name.trim().length === 0) return
+    if (busyRef.current || name.trim().length === 0) return
+    const req = ++reqRef.current
+    busyRef.current = true
     setBusy(true)
-    const playlist = await create(name)
-    setBusy(false)
-    if (playlist) {
-      onClose()
-      navigate({ kind: 'playlist', id: playlist.id, name: playlist.name })
+    try {
+      const playlist = await create(name)
+      if (reqRef.current !== req) return
+      if (playlist) {
+        onClose()
+        navigate({ kind: 'playlist', id: playlist.id, name: playlist.name })
+      }
+    } finally {
+      if (reqRef.current === req) {
+        busyRef.current = false
+        setBusy(false)
+      }
     }
   }
 
@@ -37,7 +57,7 @@ export function CreatePlaylistModal({ open, onClose }: CreatePlaylistModalProps)
       open={open}
       title="新建歌单"
       description="歌单只存在本机；登录后点赞与收藏会同步到 B 站账号。"
-      onClose={onClose}
+      onClose={() => { if (!busyRef.current) onClose() }}
     >
       <form
         onSubmit={(event) => {
@@ -49,7 +69,11 @@ export function CreatePlaylistModal({ open, onClose }: CreatePlaylistModalProps)
           autoFocus
           value={name}
           maxLength={32}
+          disabled={busy}
           onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault()
+          }}
           placeholder="给歌单起个名字"
           aria-label="歌单名"
           className="t w-full rounded-[4px] border border-[var(--line)] bg-[var(--ga1)] px-4 py-3 text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-2)] focus:border-[var(--accent)]"
@@ -57,8 +81,9 @@ export function CreatePlaylistModal({ open, onClose }: CreatePlaylistModalProps)
         <div className="mt-4 flex items-center justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
-            className="t press rounded-[4px] h-8 px-4 text-[14px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+            disabled={busy}
+            onClick={() => { if (!busyRef.current) onClose() }}
+            className="t press rounded-[4px] h-8 px-4 text-[14px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-40"
           >
             取消
           </button>

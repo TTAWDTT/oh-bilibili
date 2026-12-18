@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
+import { isImeComposing } from '../../shared/lib/ime'
 import * as ipc from '../../shared/lib/ipc'
 import { useLibraryStore } from './libraryStore'
 import { Modal } from '../../shared/ui/Modal'
@@ -23,6 +24,20 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
+  const busyRef = useRef(false)
+  const reqRef = useRef(0)
+
+  useEffect(() => {
+    if (!open) {
+      reqRef.current += 1
+      busyRef.current = false
+      setBusy(false)
+    }
+    return () => {
+      reqRef.current += 1
+      busyRef.current = false
+    }
+  }, [open, track?.key])
   const [contained, setContained] = useState<ReadonlySet<number>>(new Set())
 
   useEffect(() => {
@@ -67,26 +82,45 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
 
   const choose = async (playlistId: number): Promise<void> => {
     const playlist = playlists?.find((item) => item.id === playlistId)
-    if (!playlist || busy || checking) return
+    if (!playlist || busyRef.current || checking) return
+    const req = ++reqRef.current
+    busyRef.current = true
     setBusy(true)
-    const ok = await add(playlist, track.key)
-    setBusy(false)
-    if (ok) onClose()
+    try {
+      const ok = await add(playlist, track.key)
+      if (reqRef.current !== req) return
+      if (ok) onClose()
+    } finally {
+      if (reqRef.current === req) {
+        busyRef.current = false
+        setBusy(false)
+      }
+    }
   }
 
   const createAndAdd = async (): Promise<void> => {
-    if (name.trim().length === 0 || busy) return
+    if (name.trim().length === 0 || busyRef.current) return
+    const req = ++reqRef.current
+    busyRef.current = true
     setBusy(true)
-    const playlist = await create(name)
-    if (playlist) {
-      const ok = await add(playlist, track.key)
-      if (ok) onClose()
+    try {
+      const playlist = await create(name)
+      if (reqRef.current !== req) return
+      if (playlist) {
+        const ok = await add(playlist, track.key)
+        if (reqRef.current !== req) return
+        if (ok) onClose()
+      }
+    } finally {
+      if (reqRef.current === req) {
+        busyRef.current = false
+        setBusy(false)
+      }
     }
-    setBusy(false)
   }
 
   return (
-    <Modal open={open} title="加入歌单" description={`${track.title} · ${track.artist}`} onClose={onClose}>
+    <Modal open={open} title="加入歌单" description={`${track.title} · ${track.artist}`} onClose={() => { if (!busyRef.current) onClose() }}>
       <div className="flex flex-col">
         {error && <PageError compact inline={!!playlists?.length} error={error} title="歌单列表没取到" retry={load} />}
         {error && !playlists?.length ? null : playlists === null ? (
@@ -130,7 +164,11 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
         <input
           value={name}
           maxLength={32}
+          disabled={busy}
           onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault()
+          }}
           placeholder="新建歌单并加入"
           aria-label="新歌单名"
           className="t min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--ga1)] px-3 py-1 text-[14px] text-[var(--text-1)] placeholder:text-[var(--text-2)] focus:border-[var(--accent)]"
