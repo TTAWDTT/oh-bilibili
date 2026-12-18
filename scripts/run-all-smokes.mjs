@@ -1,6 +1,7 @@
 // 一次启动 Vite，依次跑完所有无头 Chrome 冒烟套件（watch-smoke 核心与全部模块化子套件 + 独立冒烟脚本）。
 // 支持按套件名过滤：node scripts/run-all-smokes.mjs browse-layout typography
 import { spawn } from 'node:child_process'
+import { rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -99,6 +100,19 @@ let vite = null
 let viteExited = null
 let viteStderr = ''
 let activeChild = null
+let activeProfileDir = null
+
+const MAX_OUTPUT_CHARS = 256 * 1024
+const OUTPUT_HEAD_CHARS = 32 * 1024
+
+function appendBounded(buffer, chunk) {
+  const next = buffer + chunk
+  if (next.length <= MAX_OUTPUT_CHARS) return next
+  const head = next.slice(0, OUTPUT_HEAD_CHARS)
+  const tail = next.slice(-(MAX_OUTPUT_CHARS - OUTPUT_HEAD_CHARS))
+  const marker = '\n…[输出过长，中间已截断]…\n'
+  return head + marker + tail
+}
 
 async function waitForWeb(url) {
   const deadline = Date.now() + 20_000
@@ -176,8 +190,8 @@ function runSuite(suite, webUrl, cdpPort, profileDir) {
         killTree(child, 'SIGKILL')
       }, 3000)
     }, timeoutMs)
-    child.stdout.on('data', (chunk) => { output += chunk.toString() })
-    child.stderr.on('data', (chunk) => { output += chunk.toString() })
+    child.stdout.on('data', (chunk) => { output = appendBounded(output, chunk.toString()) })
+    child.stderr.on('data', (chunk) => { output = appendBounded(output, chunk.toString()) })
     child.on('error', (error) => {
       finish({
         suite,
@@ -242,6 +256,14 @@ async function waitWithTimeout(promise, ms) {
 const cleanupSync = () => {
   killTree(activeChild, 'SIGTERM')
   killTree(vite, 'SIGTERM')
+  if (activeProfileDir) {
+    try {
+      rmSync(activeProfileDir, { recursive: true, force: true })
+    } catch {
+      // ignore cleanup failures during signal exit
+    }
+    activeProfileDir = null
+  }
 }
 const cleanup = async () => {
   killTree(activeChild, 'SIGTERM')
@@ -265,10 +287,12 @@ try {
     const cdpPort = await freePort()
     const profileDir = join(tmpdir(), `oh-bilibili-smoke-${cdpPort}`)
     let result
+    activeProfileDir = profileDir
     try {
       result = await runSuite(suite, webUrl, cdpPort, profileDir)
     } finally {
       await rm(profileDir, { recursive: true, force: true }).catch(() => {})
+      if (activeProfileDir === profileDir) activeProfileDir = null
     }
     const secs = (result.ms / 1000).toFixed(1)
     if (result.ok) {

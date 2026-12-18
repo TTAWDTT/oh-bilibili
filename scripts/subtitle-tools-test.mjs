@@ -29,6 +29,17 @@ assert.equal(
 )
 
 assert.equal(
+  toSrt([{ at_ms: 999.6, end_ms: 1999.7, text: '小数毫秒进位' }]),
+  '1\r\n00:00:01,000 --> 00:00:02,000\r\n小数毫秒进位\r\n',
+  'SRT 时间码四舍五入后应正确进位到秒',
+)
+assert.equal(
+  toSrt([{ at_ms: -500, end_ms: Number.NaN, text: '异常时间兜底' }]),
+  '1\r\n00:00:00,000 --> 00:00:00,000\r\n异常时间兜底\r\n',
+  '负数或 NaN 时间码应兜底为 00:00:00,000',
+)
+
+assert.equal(
   toPlainText(cues),
   '[00:00] 预览字幕第一句\n[01:02] Hello World 第二句\n[60:00] 第三句',
   '纯文本每行 [mm:ss] 台词',

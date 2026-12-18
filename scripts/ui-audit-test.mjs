@@ -140,4 +140,28 @@ assert.equal(
   'data-type、属性值里的 type= 和撇号后的裸 <button> 都必须检出',
 )
 
+// 11. 注释、字符串、模板与正则中的伪 className 和伪 <button> 不得误报，而含 spread 的缺 type <button> 仍应检出
+const literalNoise = `
+// <button>注释里的伪标签</button>
+// className="bg-[var(--accent)] text-white"
+const str = '<button>字符串</button>'
+const tpl = \`className="bg-[var(--accent)] text-white"\`
+const re = /<button className="bg-[var(--accent)] text-white">/
+export function SpreadDemo(props: Record<string, unknown>) {
+  return (
+    <div>
+      {/<button/.test(str) ? null : <span className={\`base \${'ok'}\`} />}
+      <button {...props} data-type="primary">缺 type</button>
+      <button {...props} type="button">有 type</button>
+    </div>
+  )
+}
+`
+assert.equal(extractClassNameBlocks(literalNoise).length, 1, '注释、字符串、模板、正则内的伪 className 应被跳过')
+assert.equal(
+  auditSource(literalNoise, 'features/demo/SpreadDemo.tsx').filter((f) => f.rule === '<button> 缺少显式 type 属性').length,
+  1,
+  '仅应检出缺少显式 type 的原生 <button {...props}>',
+)
+
 console.log('ui-audit: all passed')

@@ -86,18 +86,21 @@ const PAIR_RULES = [
     name: '深底 + 深字（文字完全不可见）',
     a: /(?<![:\w-])bg-black\/\d+\b/,
     b: /(?<![:\w-])text-\[var\(--text-[123]\)\]/,
+    skipDarkContext: false,
     hint: '深色遮罩上用了深色文字，改用 text-white',
   },
   {
     name: '主题色实心背景 + 固定白字',
     a: /(?<![:\w-])bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\]/,
     b: /(?<![:\w-])text-white\b/,
+    skipDarkContext: false,
     hint: '强调色使用 --accent-fill 和 --accent-on-fill，语义色使用 --status-on-fill',
   },
   {
     name: '悬停主题色实心背景 + 悬停固定白字',
     a: /(?<![:\w-])hover:bg-\[var\(--(?:accent[\w-]*|danger|warn|ok|coin)\)\]/,
     b: /(?<![:\w-])hover:text-white\b/,
+    skipDarkContext: false,
     hint: '悬停强调色使用 hover:bg-[var(--accent-fill)] 和 hover:text-[var(--accent-on-fill)]',
   },
 ]
@@ -120,195 +123,242 @@ function lineNumberAt(source, index) {
   return line
 }
 
+const REGEX_PREV_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'of', 'await', 'yield',
+])
+const REGEX_PREV_CHARS = new Set(['', '(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>'])
+const QUOTE_CODE_PREV_CHARS = new Set(['', '(', '[', '{', ',', ';', ':', '?', '=', '+', '!'])
+
+function skipComment(source, index) {
+  if (source[index] !== '/') return -1
+  if (source[index + 1] === '/') {
+    const nl = source.indexOf('\n', index)
+    return nl < 0 ? source.length : nl + 1
+  }
+  if (source[index + 1] === '*') {
+    const close = source.indexOf('*/', index + 2)
+    return close < 0 ? source.length : close + 2
+  }
+  return -1
+}
+
+function skipQuoted(source, start, quote = source[start]) {
+  for (let i = start + 1; i < source.length; i += 1) {
+    if (source[i] === '\\') { i += 1; continue }
+    if (source[i] === quote) return i + 1
+  }
+  return source.length
+}
+
+function skipRegex(source, start) {
+  let inClass = false
+  for (let i = start + 1; i < source.length; i += 1) {
+    const ch = source[i]
+    if (ch === '\\') { i += 1; continue }
+    if (ch === '\n' || ch === '\r') return -1
+    if (ch === '[') inClass = true
+    else if (ch === ']') inClass = false
+    else if (ch === '/' && !inClass) {
+      let end = i + 1
+      while (end < source.length && /[a-z]/i.test(source[end])) end += 1
+      return end
+    }
+  }
+  return -1
+}
+
+function prevNonSpaceInfo(source, index) {
+  let j = index - 1
+  while (j >= 0 && /\s/.test(source[j])) j -= 1
+  if (j < 0) return { ch: '', word: '' }
+  const ch = source[j]
+  if (!/[A-Za-z0-9_$]/.test(ch)) return { ch, word: '' }
+  let start = j
+  while (start > 0 && /[A-Za-z0-9_$]/.test(source[start - 1])) start -= 1
+  return { ch, word: source.slice(start, j + 1) }
+}
+
+function canStartRegex(source, index) {
+  const { ch, word } = prevNonSpaceInfo(source, index)
+  return REGEX_PREV_KEYWORDS.has(word) || REGEX_PREV_CHARS.has(ch)
+}
+
+function canStartCodeQuote(source, index) {
+  const { ch, word } = prevNonSpaceInfo(source, index)
+  return REGEX_PREV_KEYWORDS.has(word) || QUOTE_CODE_PREV_CHARS.has(ch)
+}
+
+/** 通用 JS/TS 词法遍历器：统一处理注释、引号、模板字面量插值与正则字面量。 */
+function scanJs(source, start, end, hooks) {
+  const stack = hooks.initialStack ? [...hooks.initialStack] : []
+  let quote = hooks.initialQuote ?? null
+  for (let i = start; i < end; i += 1) {
+    const ch = source[i]
+    if (quote) {
+      if (ch === '\\') {
+        hooks.onQuoteChar?.(ch + (source[i + 1] ?? ''), quote, stack)
+        i += 1
+        continue
+      }
+      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
+        hooks.onTemplateExprStart?.(stack)
+        quote = null
+        stack.push('tpl-expr')
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+        if (hooks.onQuoteEnd?.(i, stack) === false) return i + 1
+        continue
+      }
+      hooks.onQuoteChar?.(ch, quote, stack)
+      continue
+    }
+    const afterComment = skipComment(source, i)
+    if (afterComment >= 0) {
+      i = afterComment - 1
+      continue
+    }
+    if (ch === '/' && canStartRegex(source, i)) {
+      const afterRegex = skipRegex(source, i)
+      if (afterRegex >= 0) {
+        hooks.onToken?.(source.slice(i, afterRegex), stack)
+        i = afterRegex - 1
+        continue
+      }
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      hooks.onQuoteStart?.(ch, i, stack)
+      continue
+    }
+    if (hooks.onCodeChar?.(ch, i, stack) === false) return i + 1
+    if (ch === '{') {
+      stack.push('brace')
+    } else if (ch === '}') {
+      const top = stack.pop()
+      if (top === 'tpl-expr') {
+        quote = '`'
+        hooks.onTemplateResume?.(stack)
+      }
+      if (hooks.onBraceClose?.(top, i, stack) === false) return i + 1
+    }
+  }
+  return end
+}
+
 /**
  * 提取 JSX className 属性块（支持单行字符串、多行数组、嵌套模板字面量）。
- * 返回每块内所有字符串片段及它们是否处于无条件（非三元分支）位置。
+ * 跳过注释、字符串字面量、模板字面量与正则字面量中的伪匹配。
  */
 export function extractClassNameBlocks(source) {
   const blocks = []
-  const re = /\bclassName\s*=\s*/g
-  let match
-  while ((match = re.exec(source))) {
-    const start = match.index
-    const i = match.index + match[0].length
-    const opener = source[i]
-    if (opener === '"' || opener === "'") {
-      let end = -1
-      for (let j = i + 1; j < source.length; j += 1) {
-        if (source[j] === '\\') { j += 1; continue }
-        if (source[j] === opener) { end = j; break }
-      }
-      if (end < 0) continue
-      const text = source.slice(i + 1, end)
-      blocks.push({ start, end: end + 1, raw: source.slice(start, end + 1), segments: [{ text, unconditional: true }] })
-      re.lastIndex = end + 1
+  let i = 0
+  while (i < source.length) {
+    const ch = source[i]
+    const afterComment = skipComment(source, i)
+    if (afterComment >= 0) {
+      i = afterComment
       continue
     }
-    if (opener !== '{') continue
-    const stack = ['brace']
-    let quote = null
-    let end = -1
-    for (let j = i + 1; j < source.length; j += 1) {
-      const ch = source[j]
-      if (quote) {
-        if (ch === '\\') { j += 1; continue }
-        if (quote === '`' && ch === '$' && source[j + 1] === '{') {
-          quote = null
-          stack.push('tpl-expr')
-          j += 1
-          continue
-        }
-        if (ch === quote) quote = null
+    if (ch === '/' && canStartRegex(source, i)) {
+      const afterRegex = skipRegex(source, i)
+      if (afterRegex >= 0) {
+        i = afterRegex
         continue
-      }
-      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
-      if (ch === '/' && source[j + 1] === '/') {
-        const nl = source.indexOf('\n', j)
-        j = nl < 0 ? source.length : nl
-        continue
-      }
-      if (ch === '/' && source[j + 1] === '*') {
-        const close = source.indexOf('*/', j + 2)
-        j = close < 0 ? source.length : close + 1
-        continue
-      }
-      if (ch === '{') stack.push('brace')
-      else if (ch === '}') {
-        const top = stack.pop()
-        if (top === 'tpl-expr') quote = '`'
-        else if (stack.length === 0) { end = j + 1; break }
       }
     }
-    if (end < 0) continue
-    const raw = source.slice(start, end)
-    const inner = source.slice(i + 1, end - 1)
-    const segments = parseClassSegments(inner)
-    blocks.push({ start, end, raw, segments })
-    re.lastIndex = end
+    if ((ch === '"' || ch === "'" || ch === '`') && canStartCodeQuote(source, i)) {
+      i = skipQuoted(source, i, ch)
+      continue
+    }
+    if (
+      source.startsWith('className', i) &&
+      !/[A-Za-z0-9_$-]/.test(source[i - 1] ?? '') &&
+      /[\s=]/.test(source[i + 9] ?? '')
+    ) {
+      let j = i + 9
+      while (j < source.length && /\s/.test(source[j])) j += 1
+      if (source[j] !== '=') {
+        i += 9
+        continue
+      }
+      j += 1
+      while (j < source.length && /\s/.test(source[j])) j += 1
+      const opener = source[j]
+      if (opener === '"' || opener === "'") {
+        const after = skipQuoted(source, j, opener)
+        if (after > j) {
+          const text = source.slice(j + 1, after - 1)
+          blocks.push({ start: i, end: after, raw: source.slice(i, after), segments: [{ text, unconditional: true }] })
+          i = after
+          continue
+        }
+      } else if (opener === '{') {
+        let end = -1
+        scanJs(source, j + 1, source.length, {
+          initialStack: ['brace'],
+          onBraceClose: (_top, idx, stack) => {
+            if (stack.length === 0) {
+              end = idx + 1
+              return false
+            }
+          },
+        })
+        if (end >= 0) {
+          const raw = source.slice(i, end)
+          const inner = source.slice(j + 1, end - 1)
+          blocks.push({ start: i, end, raw, segments: parseClassSegments(inner) })
+          i = end
+          continue
+        }
+      }
+    }
+    i += 1
   }
   return blocks
 }
 
 function isWholeTemplateLiteral(str) {
   if (!str.startsWith('`') || !str.endsWith('`') || str.length < 2) return false
-  const stack = []
-  let quote = '`'
-  for (let i = 1; i < str.length; i += 1) {
-    const ch = str[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (quote === '`' && ch === '$' && str[i + 1] === '{') {
-        quote = null
-        stack.push('tpl-expr')
-        i += 1
-        continue
+  let closedAt = -1
+  scanJs(str, 1, str.length, {
+    initialQuote: '`',
+    onQuoteEnd: (idx, stack) => {
+      if (stack.length === 0) {
+        closedAt = idx
+        return false
       }
-      if (ch === quote) {
-        quote = null
-        if (stack.length === 0) return i === str.length - 1
-      }
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
-    if (ch === '/' && str[i + 1] === '/') {
-      const nl = str.indexOf('\n', i)
-      i = nl < 0 ? str.length : nl
-      continue
-    }
-    if (ch === '/' && str[i + 1] === '*') {
-      const close = str.indexOf('*/', i + 2)
-      i = close < 0 ? str.length : close + 1
-      continue
-    }
-    if (ch === '{') stack.push('brace')
-    else if (ch === '}') {
-      const top = stack.pop()
-      if (top === 'tpl-expr') quote = '`'
-    }
-  }
-  return false
+    },
+  })
+  return closedAt === str.length - 1
 }
 
 function collectLiterals(source, unconditional, segments) {
-  const stack = []
-  let quote = null
   let cur = ''
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { cur += ch + (source[i + 1] ?? ''); i += 1; continue }
-      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
-        if (cur.trim()) segments.push({ text: cur, unconditional: unconditional && stack.length === 0 })
-        cur = ''
-        quote = null
-        stack.push('tpl-expr')
-        i += 1
-        continue
-      }
-      if (ch === quote) {
-        if (cur.trim()) segments.push({ text: cur, unconditional: unconditional && stack.length === 0 })
-        cur = ''
-        quote = null
-        continue
-      }
-      cur += ch
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '/') {
-      const nl = source.indexOf('\n', i)
-      i = nl < 0 ? source.length : nl
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '*') {
-      const close = source.indexOf('*/', i + 2)
-      i = close < 0 ? source.length : close + 1
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; cur = ''; continue }
-    if (ch === '{') stack.push('brace')
-    else if (ch === '}') {
-      const top = stack.pop()
-      if (top === 'tpl-expr') { quote = '`'; cur = '' }
-    }
+  const flush = (stack) => {
+    if (cur.trim()) segments.push({ text: cur, unconditional: unconditional && stack.length === 0 })
+    cur = ''
   }
+  scanJs(source, 0, source.length, {
+    onQuoteStart: () => { cur = '' },
+    onQuoteChar: (chunk) => { cur += chunk },
+    onTemplateExprStart: flush,
+    onQuoteEnd: (_idx, stack) => { flush(stack) },
+    onTemplateResume: () => { cur = '' },
+  })
 }
 
 function stripStringsAndComments(source) {
   let out = ''
-  const stack = []
-  let quote = null
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
-        quote = null
-        stack.push('tpl-expr')
-        out += ' '
-        i += 1
-        continue
-      }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '/') {
-      const nl = source.indexOf('\n', i)
-      i = nl < 0 ? source.length : nl
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '*') {
-      const close = source.indexOf('*/', i + 2)
-      i = close < 0 ? source.length : close + 1
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ' '; continue }
-    if (ch === '{') stack.push('brace')
-    else if (ch === '}') {
-      const top = stack.pop()
-      if (top === 'tpl-expr') { quote = '`'; out += ' '; continue }
-    }
-    out += ch
-  }
+  scanJs(source, 0, source.length, {
+    onQuoteStart: () => { out += ' ' },
+    onTemplateExprStart: () => { out += ' ' },
+    onTemplateResume: () => { out += ' ' },
+    onToken: () => { out += ' ' },
+    onCodeChar: (ch) => { out += ch },
+  })
   return out
 }
 
@@ -317,49 +367,25 @@ function splitTopLevel(input, delimiter) {
   let buf = ''
   let paren = 0
   let bracket = 0
-  const braceStack = []
-  let quote = null
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]
-    if (quote) {
-      buf += ch
-      if (ch === '\\') { buf += input[i + 1] ?? ''; i += 1; continue }
-      if (quote === '`' && ch === '$' && input[i + 1] === '{') {
-        buf += '{'
-        quote = null
-        braceStack.push('tpl-expr')
-        i += 1
-        continue
+  scanJs(input, 0, input.length, {
+    onQuoteStart: (ch) => { buf += ch },
+    onQuoteChar: (chunk) => { buf += chunk },
+    onTemplateExprStart: () => { buf += '${' },
+    onQuoteEnd: (idx) => { buf += input[idx] },
+    onToken: (tok) => { buf += tok },
+    onCodeChar: (ch, _idx, stack) => {
+      if (ch === '(') paren += 1
+      else if (ch === ')') paren -= 1
+      else if (ch === '[') bracket += 1
+      else if (ch === ']') bracket -= 1
+      else if (ch === delimiter && paren === 0 && bracket === 0 && stack.length === 0) {
+        parts.push(buf)
+        buf = ''
+        return
       }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '/' && input[i + 1] === '/') {
-      const nl = input.indexOf('\n', i)
-      i = nl < 0 ? input.length : nl
-      continue
-    }
-    if (ch === '/' && input[i + 1] === '*') {
-      const close = input.indexOf('*/', i + 2)
-      i = close < 0 ? input.length : close + 1
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; buf += ch; continue }
-    if (ch === '(') paren += 1
-    else if (ch === ')') paren -= 1
-    else if (ch === '[') bracket += 1
-    else if (ch === ']') bracket -= 1
-    else if (ch === '{') braceStack.push('brace')
-    else if (ch === '}') {
-      const top = braceStack.pop()
-      if (top === 'tpl-expr') quote = '`'
-    } else if (ch === delimiter && paren === 0 && bracket === 0 && braceStack.length === 0) {
-      parts.push(buf)
-      buf = ''
-      continue
-    }
-    buf += ch
-  }
+      buf += ch
+    },
+  })
   if (buf.trim()) parts.push(buf)
   return parts
 }
@@ -367,46 +393,22 @@ function splitTopLevel(input, delimiter) {
 function hasTopLevelConditional(input) {
   let paren = 0
   let bracket = 0
-  const braceStack = []
-  let quote = null
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (quote === '`' && ch === '$' && input[i + 1] === '{') {
-        quote = null
-        braceStack.push('tpl-expr')
-        i += 1
-        continue
+  let hit = false
+  scanJs(input, 0, input.length, {
+    onCodeChar: (ch, idx, stack) => {
+      if (ch === '(') paren += 1
+      else if (ch === ')') paren -= 1
+      else if (ch === '[') bracket += 1
+      else if (ch === ']') bracket -= 1
+      else if (paren === 0 && bracket === 0 && stack.length === 0) {
+        if (ch === '?' || ch === ':' || (ch === '&' && input[idx + 1] === '&') || (ch === '|' && input[idx + 1] === '|')) {
+          hit = true
+          return false
+        }
       }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '/' && input[i + 1] === '/') {
-      const nl = input.indexOf('\n', i)
-      i = nl < 0 ? input.length : nl
-      continue
-    }
-    if (ch === '/' && input[i + 1] === '*') {
-      const close = input.indexOf('*/', i + 2)
-      i = close < 0 ? input.length : close + 1
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
-    if (ch === '(') paren += 1
-    else if (ch === ')') paren -= 1
-    else if (ch === '[') bracket += 1
-    else if (ch === ']') bracket -= 1
-    else if (ch === '{') braceStack.push('brace')
-    else if (ch === '}') {
-      const top = braceStack.pop()
-      if (top === 'tpl-expr') quote = '`'
-    } else if (paren === 0 && bracket === 0 && braceStack.length === 0) {
-      if (ch === '?' || ch === ':') return true
-      if ((ch === '&' && input[i + 1] === '&') || (ch === '|' && input[i + 1] === '|')) return true
-    }
-  }
-  return false
+    },
+  })
+  return hit
 }
 
 export function parseClassSegments(expr) {
@@ -439,50 +441,14 @@ export function parseClassSegments(expr) {
   return segments
 }
 
-/** 跳过 JSX 属性中的 `{...}` 表达式（支持嵌套大括号、字符串、注释和嵌套模板字面量）。 */
+/** 跳过 JSX 属性中的 `{...}` 表达式（复用统一词法遍历器）。 */
 function skipJsxExpr(source, start) {
-  let i = start + 1
-  const braceStack = ['jsx-expr']
-  let quote = null
-  while (i < source.length && braceStack.length > 0) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 2; continue }
-      if (quote === '`' && ch === '$' && source[i + 1] === '{') {
-        quote = null
-        braceStack.push('tpl-expr')
-        i += 2
-        continue
-      }
-      if (ch === quote) quote = null
-      i += 1
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '/') {
-      const nl = source.indexOf('\n', i)
-      i = nl < 0 ? source.length : nl + 1
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '*') {
-      const close = source.indexOf('*/', i + 2)
-      i = close < 0 ? source.length : close + 2
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch
-      i += 1
-      continue
-    }
-    if (ch === '{') { braceStack.push('brace'); i += 1; continue }
-    if (ch === '}') {
-      const top = braceStack.pop()
-      if (top === 'tpl-expr') quote = '`'
-      i += 1
-      continue
-    }
-    i += 1
-  }
-  return i
+  return scanJs(source, start + 1, source.length, {
+    initialStack: ['jsx-expr'],
+    onBraceClose: (_top, _idx, stack) => {
+      if (stack.length === 0) return false
+    },
+  })
 }
 
 /** 提取 TSX 中的原生 <button ...> 开始标签并准确解析顶层属性名以判断显式 type 属性。 */
@@ -491,17 +457,20 @@ export function extractButtonOpenTags(source) {
   let i = 0
   while (i < source.length) {
     const ch = source[i]
-    if (ch === '/' && source[i + 1] === '/') {
-      const prev = i > 0 ? source[i - 1] : '\n'
-      if (prev !== ':') {
-        const nl = source.indexOf('\n', i)
-        i = nl < 0 ? source.length : nl + 1
+    const afterComment = skipComment(source, i)
+    if (afterComment >= 0) {
+      i = afterComment
+      continue
+    }
+    if (ch === '/' && canStartRegex(source, i)) {
+      const afterRegex = skipRegex(source, i)
+      if (afterRegex >= 0) {
+        i = afterRegex
         continue
       }
     }
-    if (ch === '/' && source[i + 1] === '*') {
-      const close = source.indexOf('*/', i + 2)
-      i = close < 0 ? source.length : close + 2
+    if ((ch === '"' || ch === "'" || ch === '`') && canStartCodeQuote(source, i)) {
+      i = skipQuoted(source, i, ch)
       continue
     }
     if (ch === '<' && source.startsWith('<button', i) && /[\s/>]/.test(source[i + 7] ?? '')) {
@@ -511,14 +480,9 @@ export function extractButtonOpenTags(source) {
       while (j < source.length) {
         while (j < source.length && /\s/.test(source[j])) j += 1
         if (j >= source.length) break
-        if (source[j] === '/' && source[j + 1] === '/') {
-          const nl = source.indexOf('\n', j)
-          j = nl < 0 ? source.length : nl + 1
-          continue
-        }
-        if (source[j] === '/' && source[j + 1] === '*') {
-          const close = source.indexOf('*/', j + 2)
-          j = close < 0 ? source.length : close + 2
+        const afterTagComment = skipComment(source, j)
+        if (afterTagComment >= 0) {
+          j = afterTagComment
           continue
         }
         if (source[j] === '/' && source[j + 1] === '>') {
@@ -548,13 +512,7 @@ export function extractButtonOpenTags(source) {
           while (j < source.length && /\s/.test(source[j])) j += 1
           if (attrName === 'type') hasType = true
           if (source[j] === '"' || source[j] === "'") {
-            const q = source[j]
-            j += 1
-            while (j < source.length) {
-              if (source[j] === '\\') { j += 2; continue }
-              if (source[j] === q) { j += 1; break }
-              j += 1
-            }
+            j = skipQuoted(source, j, source[j])
           } else if (source[j] === '{') {
             j = skipJsxExpr(source, j)
           }
@@ -601,6 +559,7 @@ export function auditSource(source, rel) {
       const prevLine = line > 1 ? lines[line - 2] : ''
       if (block.raw.includes('ui-audit-ok') || prevLine.includes('ui-audit-ok')) continue
       for (const rule of PAIR_RULES) {
+        if (darkContext && rule.skipDarkContext) continue
         const sameSegHit = block.segments.some((seg) => rule.a.test(seg.text) && rule.b.test(seg.text))
         const uncondA = block.segments.some((seg) => seg.unconditional && rule.a.test(seg.text))
         const uncondB = block.segments.some((seg) => seg.unconditional && rule.b.test(seg.text))
