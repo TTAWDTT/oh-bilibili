@@ -532,6 +532,7 @@ impl Client {
             .header("Accept-Language", "zh-CN,zh;q=0.9");
         let resp = self.send(req).await?;
         let status = resp.status();
+        let retry_after = parse_retry_after(resp.headers());
         if self.accepts_cookies(resp.url()) {
             self.absorb_cookies(resp.headers());
         }
@@ -540,12 +541,35 @@ impl Client {
             .await
             .map_err(|e| BiliError::Network(e.to_string()))?;
 
-        self.classify(status.as_u16(), &body, allow_guest).await
+        self.classify(status.as_u16(), retry_after, &body, allow_guest).await
+    }
+
+    async fn classify_non_2xx(
+        &self,
+        status: u16,
+        retry_after: Option<Duration>,
+        body: &str,
+        message: Option<&str>,
+    ) -> BiliError {
+        if status == 429 {
+            let wait = retry_after.unwrap_or(RISK_COOLDOWN);
+            self.set_cooldown(wait).await;
+            return BiliError::RateLimited {
+                retry_after: wait,
+                message: message.unwrap_or("请求过于频繁").into(),
+            };
+        }
+        if status == 412 {
+            self.set_cooldown(RISK_COOLDOWN).await;
+        }
+        let head: String = body.chars().take(120).collect();
+        BiliError::Blocked { status, head }
     }
 
     async fn classify(
         &self,
         status: u16,
+        retry_after: Option<Duration>,
         body: &str,
         allow_guest: bool,
     ) -> Result<Value, BiliError> {
@@ -553,16 +577,22 @@ impl Client {
         let value: Value = match serde_json::from_str(body) {
             Ok(v) => v,
             Err(_) => {
-                let head: String = body.chars().take(120).collect();
-                if status == 412 {
-                    self.set_cooldown(RISK_COOLDOWN).await;
-                }
-                return Err(BiliError::Blocked { status, head });
+                return Err(self.classify_non_2xx(status, retry_after, body, None).await);
             }
         };
 
-        let code = value["code"].as_i64().unwrap_or(0);
+        let non_2xx = !(200..300).contains(&status);
+        let msg = value["message"]
+            .as_str()
+            .or_else(|| value["error"].as_str());
+        let Some(code) = value.get("code").and_then(Value::as_i64) else {
+            if non_2xx {
+                return Err(self.classify_non_2xx(status, retry_after, body, msg).await);
+            }
+            return Ok(value);
+        };
         match code {
+            0 if non_2xx => Err(self.classify_non_2xx(status, retry_after, body, msg).await),
             0 => Ok(value),
             -101 if allow_guest => Ok(value),
             -101 => Err(BiliError::NeedsLogin(
@@ -687,7 +717,11 @@ impl Client {
     fn response_cookie_updates(
         headers: &reqwest::header::HeaderMap,
     ) -> impl Iterator<Item = (&str, &str, bool)> {
-        headers.get_all("set-cookie").iter().filter_map(|raw| {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok());
+        headers.get_all("set-cookie").iter().filter_map(move |raw| {
             let mut parts = raw.to_str().ok()?.split(';');
             let pair = parts.next()?;
             let (name, value) = pair.split_once('=')?;
@@ -695,12 +729,28 @@ impl Client {
             if name.is_empty() {
                 return None;
             }
-            let expired = parts.any(|attr| {
-                attr.split_once('=').is_some_and(|(k, v)| {
-                    k.trim().eq_ignore_ascii_case("max-age")
-                        && v.trim().parse::<i64>().is_ok_and(|secs| secs <= 0)
-                })
-            });
+            let mut max_age: Option<i64> = None;
+            let mut expires_raw: Option<&str> = None;
+            for attr in parts {
+                let Some((k, v)) = attr.split_once('=') else {
+                    continue;
+                };
+                let k = k.trim();
+                let v = v.trim();
+                if k.eq_ignore_ascii_case("max-age") {
+                    if let Ok(secs) = v.parse::<i64>() {
+                        max_age = Some(secs);
+                    }
+                } else if k.eq_ignore_ascii_case("expires") {
+                    expires_raw = Some(v);
+                }
+            }
+            let expired = match max_age {
+                Some(secs) => secs <= 0,
+                None => expires_raw
+                    .zip(now_secs)
+                    .is_some_and(|(raw, now)| http_date_is_expired(raw, now)),
+            };
             Some((name, value.trim(), expired))
         })
     }
@@ -777,6 +827,7 @@ impl Client {
     ) -> Result<Value, BiliError> {
         let resp = self.send_session_post(url, body).await?;
         let status = resp.status();
+        let retry_after = parse_retry_after(resp.headers());
         if self.accepts_cookies(resp.url()) {
             self.absorb_cookies(resp.headers());
         }
@@ -784,7 +835,7 @@ impl Client {
             .text()
             .await
             .map_err(|e| BiliError::Network(e.to_string()))?;
-        self.classify(status.as_u16(), &body, false).await
+        self.classify(status.as_u16(), retry_after, &body, false).await
     }
 
     pub(crate) async fn send_session_post(
@@ -1151,4 +1202,171 @@ mod cookie_scope_tests {
             );
         }
     }
+
+    #[test]
+    fn expires_过去时间会标记_cookie_过期且_max_age_优先() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.append(
+            "set-cookie",
+            "OLD=abc; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/".parse().unwrap(),
+        );
+        headers.append(
+            "set-cookie",
+            "LIVE=abc; Expires=Wed, 01 Jan 2098 00:00:00 GMT; Path=/".parse().unwrap(),
+        );
+        headers.append(
+            "set-cookie",
+            "KEEP=abc; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/".parse().unwrap(),
+        );
+        headers.append(
+            "set-cookie",
+            "DROP=abc; Max-Age=0; Expires=Wed, 01 Jan 2098 00:00:00 GMT; Path=/".parse().unwrap(),
+        );
+        let got: Vec<(&str, &str, bool)> = Client::response_cookie_updates(&headers).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("OLD", "abc", true),
+                ("LIVE", "abc", false),
+                ("KEEP", "abc", false),
+                ("DROP", "abc", true),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn 无_code_或伪_code_0_的非_2xx_响应不会被当成成功() {
+        let client = Client::new().unwrap();
+        assert!(matches!(
+            client.classify(502, None, "{\"error\":\"bad gateway\"}", false).await,
+            Err(crate::BiliError::Blocked { status: 502, .. })
+        ));
+        assert!(matches!(
+            client.classify(502, None, "{\"code\":0}", false).await,
+            Err(crate::BiliError::Blocked { status: 502, .. })
+        ));
+        assert!(matches!(
+            client.classify(429, Some(std::time::Duration::from_secs(7)), "{\"message\":\"too many requests\"}", false).await,
+            Err(crate::BiliError::RateLimited { retry_after, .. }) if retry_after == std::time::Duration::from_secs(7)
+        ));
+        assert!(client.wait_cooldown().await.is_err(), "429 应进入冷却窗口");
+        assert!(matches!(
+            client.classify(429, Some(std::time::Duration::from_secs(5)), "<html>429</html>", false).await,
+            Err(crate::BiliError::RateLimited { .. })
+        ));
+        assert!(client.classify(200, None, "{\"ok\":true}", false).await.is_ok());
+        assert!(matches!(
+            client.classify(412, None, "{\"message\":\"blocked\"}", false).await,
+            Err(crate::BiliError::Blocked { status: 412, .. })
+        ));
+        assert!(!super::http_date_is_expired("Thu, 01 Jan 999999999999999999 00:00:00 GMT", 1_700_000_000));
+        assert!(!super::http_date_is_expired("Thu, 01 Jan -5 00:00:00 GMT", 1_700_000_000));
+        assert!(!super::http_date_is_expired("Thu, 01 Jan +5 00:00:00 GMT", 1_700_000_000));
+        assert!(!super::http_date_is_expired("Mon, 30 Feb 2026 00:00:00 GMT", 1_800_000_000));
+        assert!(!super::http_date_is_expired("Fri, 31 Apr 2026 00:00:00 GMT", 1_800_000_000));
+        assert!(super::http_date_is_expired("Thu, 29 Feb 2024 00:00:00 GMT", 1_800_000_000));
+    }
+}
+
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let raw = headers.get("retry-after")?.to_str().ok()?.trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = raw.parse::<u64>().ok()?.clamp(1, 300);
+    Some(Duration::from_secs(secs))
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// 解析 IMF-fixdate / RFC 850 格式的 HTTP 日期并判断是否已过期（无需外部时间库）。
+fn http_date_is_expired(raw: &str, now_secs: i64) -> bool {
+    let body = raw
+        .trim()
+        .split_once(',')
+        .map_or(raw.trim(), |(_, rest)| rest.trim());
+    let mut parts = body.split_whitespace();
+    let Some(date_or_day) = parts.next() else {
+        return false;
+    };
+    let (day_str, mon_str, year_str, time_str) = if let Some((d, rest)) = date_or_day.split_once('-') {
+        let Some((m, y)) = rest.split_once('-') else {
+            return false;
+        };
+        let Some(t) = parts.next() else {
+            return false;
+        };
+        (d, m, y, t)
+    } else {
+        let (Some(m), Some(y), Some(t)) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        (date_or_day, m, y, t)
+    };
+    if day_str.is_empty()
+        || !day_str.bytes().all(|b| b.is_ascii_digit())
+        || year_str.is_empty()
+        || !year_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(day) = day_str.parse::<u32>() else { return false };
+    let month: u32 = match mon_str.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return false,
+    };
+    let Ok(mut year) = year_str.parse::<i64>() else { return false };
+    if year_str.len() == 2 {
+        year += if year >= 70 { 1900 } else { 2000 };
+    }
+    if !(1601..=9999).contains(&year) || !(1..=days_in_month(year, month)).contains(&day) {
+        return false;
+    }
+    let mut hms = time_str.split(':');
+    let (Some(h), Some(m), Some(s)) = (
+        hms.next().and_then(|v| v.parse::<i64>().ok()),
+        hms.next().and_then(|v| v.parse::<i64>().ok()),
+        hms.next().and_then(|v| v.parse::<i64>().ok()),
+    ) else {
+        return false;
+    };
+    if !(0..24).contains(&h) || !(0..60).contains(&m) || !(0..61).contains(&s) {
+        return false;
+    }
+    // Howard Hinnant 公历日期转 Unix 天数算法。
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let ts = days
+        .saturating_mul(86_400)
+        .saturating_add(h * 3600 + m * 60 + s);
+    ts <= now_secs
 }

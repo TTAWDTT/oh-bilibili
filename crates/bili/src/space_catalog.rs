@@ -231,7 +231,9 @@ impl Catalog {
                             .map(|s| s.chars().take(100).collect())
                     })
                     .unwrap_or_else(|| "图文动态".into());
-                let id = v["opus_id"].as_str()?;
+                let id = v["opus_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?;
                 (
                     title,
                     &v["cover"]["url"],
@@ -309,9 +311,7 @@ impl Catalog {
                         "https://www.bilibili.com/audio/au{}",
                         v["id"].as_u64()?
                     )),
-                    _ => string(&v["link"])
-                        .filter(|s| s.starts_with("https://"))
-                        .map_or(Unavailable, web),
+                    _ => clean_web_url(&v["link"]).map_or(Unavailable, web),
                 };
                 let detail = if gone {
                     Some("已失效".into())
@@ -409,9 +409,10 @@ fn clean_web_url(value: &Value) -> Option<String> {
 fn more_by_total(data: &Value, key: &str, page: u64) -> Option<bool> {
     let size = data["ps"]
         .as_u64()
-        .or_else(|| data["page_size"].as_u64())
+        .filter(|&n| n > 0)
+        .or_else(|| data["page_size"].as_u64().filter(|&n| n > 0))
         .unwrap_or(SIZE);
-    data[key].as_u64().map(|total| page * size < total)
+    data[key].as_u64().map(|total| page.saturating_mul(size) < total)
 }
 
 #[cfg(test)]
@@ -466,5 +467,12 @@ mod tests {
             &items[0].destination,
             Destination::Web { url } if url == "https://www.biligame.com/detail/?id=1"
         ));
+    }
+
+    #[test]
+    fn more_by_total_handles_zero_page_size_and_overflow() {
+        assert_eq!(more_by_total(&json!({"ps": 0, "total": 13}), "total", 1), Some(true));
+        assert_eq!(more_by_total(&json!({"ps": 0, "total": 12}), "total", 1), Some(false));
+        assert_eq!(more_by_total(&json!({"ps": u64::MAX, "total": 10}), "total", 2), Some(false));
     }
 }

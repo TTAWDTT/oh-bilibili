@@ -42,8 +42,22 @@ pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
     } else {
         return None;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    (!host.is_empty()).then_some(normalized)
+    if rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('\\') {
+        return None;
+    }
+    let url = reqwest::Url::parse(&normalized).ok()?;
+    if url.scheme() != "https"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some(url.into())
 }
 
 /// 校验 B 站视频标识：`BV` 后接 10 位 ASCII 字母数字，或 `av` 后接 1..=20 位 ASCII 数字。
@@ -292,14 +306,69 @@ fn xml_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn xml_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+            i += 1;
+        }
+        let key = &attrs[key_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let quote = bytes[i];
+        if quote != b'"' && quote != b'\'' {
+            continue;
+        }
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        let val = &attrs[val_start..i];
+        if i < bytes.len() {
+            i += 1;
+        }
+        if key == name {
+            return Some(val);
+        }
+    }
+    None
+}
+
 fn danmaku_heat_buckets(items: &[DanmakuLine], buckets: usize, duration_ms: u64) -> Vec<u32> {
     let duration = if duration_ms > 0 {
         duration_ms as f64 / 1000.0
     } else {
-        items.iter().map(|line| line.secs).fold(1.0_f64, f64::max)
+        items
+            .iter()
+            .map(|line| line.secs)
+            .filter(|secs| secs.is_finite() && *secs >= 0.0)
+            .fold(1.0_f64, f64::max)
     };
     let mut heat = vec![0; buckets];
+    if buckets == 0 || !duration.is_finite() || duration <= 0.0 {
+        return heat;
+    }
     for line in items {
+        if !line.secs.is_finite() || line.secs < 0.0 {
+            continue;
+        }
         let index = ((line.secs / duration) * (buckets as f64 - 1.0)).round() as usize;
         heat[index.min(buckets - 1)] += 1;
     }
@@ -1465,9 +1534,15 @@ impl Source {
             if text.is_empty() || text.chars().count() > 40 {
                 continue;
             }
-            let Some(p) = attrs.split('"').nth(1) else { continue };
+            let Some(p) = xml_attr(attrs, "p") else { continue };
             let fields: Vec<&str> = p.split(',').collect();
-            let secs = fields.first().and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+            let Some(secs) = fields
+                .first()
+                .and_then(|t| t.parse::<f64>().ok())
+                .filter(|s| s.is_finite() && *s >= 0.0)
+            else {
+                continue;
+            };
             // 第 4 个字段是十进制 RGB，B 站默认白色 16777215；
             // 第 2 个是位置：1 滚动、4 底部、5 顶部。
             let color = fields
@@ -1558,7 +1633,7 @@ impl Source {
                 artist: item["owner"]["name"].as_str().unwrap_or("").to_string(),
                 // 这条接口的 duration 是秒，别的地方（feed、详情）也都是秒，唯独这里之前漏了换算，
                 // 结果相关推荐每一行的时长都渲染成 0:00。
-                duration: item["duration"].as_u64().map(|s| Millis(s * 1000)),
+                duration: item["duration"].as_u64().map(|s| Millis(s.saturating_mul(1000))),
                 cover: wire::norm_cover(item["pic"].as_str().unwrap_or("")),
                 accent: None,
                 views: item["stat"]["view"].as_u64(),
@@ -1664,7 +1739,7 @@ mod wire {
                     bvid: bvid.to_string(),
                     title: search::strip_tags(ep["title"].as_str().unwrap_or("（无标题）")),
                     cover: norm_cover(arc["pic"].as_str().unwrap_or("")),
-                    duration_ms: arc["duration"].as_u64().unwrap_or(0) * 1000,
+                    duration_ms: arc["duration"].as_u64().unwrap_or(0).saturating_mul(1000),
                     views: arc["stat"]["view"].as_u64(),
                 });
             }
@@ -1711,7 +1786,7 @@ mod wire {
                             no: p["page"].as_u64()? as u32,
                             cid: p["cid"].as_u64()?,
                             title: search::strip_tags(p["part"].as_str().unwrap_or("")),
-                            duration_ms: p["duration"].as_u64().unwrap_or(0) * 1000,
+                            duration_ms: p["duration"].as_u64().unwrap_or(0).saturating_mul(1000),
                         })
                     })
                     .collect()
@@ -1740,7 +1815,7 @@ mod wire {
             key: key.clone(),
             title: search::strip_tags(data["title"].as_str().unwrap_or("（无标题）")),
             artist: data["owner"]["name"].as_str().unwrap_or("").to_string(),
-            duration: data["duration"].as_u64().map(|s| Millis(s * 1000)),
+            duration: data["duration"].as_u64().map(|s| Millis(s.saturating_mul(1000))),
             cover: norm_cover(data["pic"].as_str().unwrap_or("")),
             accent: None,
             views: data["stat"]["view"].as_u64(),
@@ -1806,7 +1881,8 @@ mod wire {
                 let quality = Quality::from_bili_id(id)?;
                 let url = a["baseUrl"]
                     .as_str()
-                    .or_else(|| a["base_url"].as_str())?
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| a["base_url"].as_str().filter(|s| !s.is_empty()))?
                     .to_string();
                 Some(AudioStream {
                     backup: audio_backup(a, &url),
@@ -1817,14 +1893,21 @@ mod wire {
             })
             .collect();
 
-        out.sort_by(|a, b| b.quality.cmp(&a.quality));
+        out.sort_by(|a, b| b.quality.cmp(&a.quality).then(b.bandwidth.cmp(&a.bandwidth)));
         if out.is_empty() {
             // 全部是未知 id（B 站以后加新档位时会这样）：退到第一档，不要直接失败。
             // 界面显示的码率会按实际带宽算，不会撒谎。
-            let first = audio.first().ok_or_else(|| BiliError::Parse("没有可用音轨".into()))?;
+            let first = audio
+                .iter()
+                .find(|item| {
+                    item["baseUrl"].as_str().is_some_and(|s| !s.is_empty())
+                        || item["base_url"].as_str().is_some_and(|s| !s.is_empty())
+                })
+                .ok_or_else(|| BiliError::Parse("没有可用音轨".into()))?;
             let url = first["baseUrl"]
                 .as_str()
-                .or_else(|| first["base_url"].as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| first["base_url"].as_str().filter(|s| !s.is_empty()))
                 .ok_or_else(|| BiliError::Parse("音轨没有 url".into()))?;
             // 按实测带宽推断档位，而不是硬写一个可能错的标签。
             let bandwidth = first["bandwidth"].as_u64().unwrap_or(0);
@@ -2158,5 +2241,35 @@ mod offline_guard_tests {
             .expect_err("分块流超出上限必须直接拒绝");
         assert!(matches!(err, BiliError::Parse(ref msg) if msg.contains("体积限制")));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn url_xml_热度与音频流解析边界正确() {
+        assert_eq!(clean_https_url("//\\evil.com/a"), None);
+        assert_eq!(clean_https_url("https://user:pass@example.com/a"), None);
+        assert_eq!(clean_https_url("//i0.hdslb.com/a.jpg"), Some("https://i0.hdslb.com/a.jpg".into()));
+
+        assert_eq!(xml_attr("id=\"1\" foo_p=\"bad\" p=\"12.5,4,16711680\"", "p"), Some("12.5,4,16711680"));
+        let heat = danmaku_heat_buckets(
+            &[
+                DanmakuLine { secs: f64::INFINITY, text: "x".into(), color: 0, mode: 1 },
+                DanmakuLine { secs: f64::NAN, text: "y".into(), color: 0, mode: 1 },
+                DanmakuLine { secs: 5.0, text: "z".into(), color: 0, mode: 1 },
+            ],
+            4,
+            0,
+        );
+        assert_eq!(heat.iter().sum::<u32>(), 1);
+
+        let streams = wire::audio_streams(&serde_json::json!({
+            "data": { "dash": { "audio": [
+                { "id": 30280, "baseUrl": "", "base_url": "https://cdn/low", "bandwidth": 100 },
+                { "id": 30280, "baseUrl": "https://cdn/high", "bandwidth": 300 }
+            ]}}
+        }))
+        .unwrap();
+        assert_eq!(streams.len(), 2);
+        assert_eq!(streams[0].url, "https://cdn/high");
+        assert_eq!(streams[1].url, "https://cdn/low");
     }
 }
