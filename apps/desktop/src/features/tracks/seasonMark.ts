@@ -1,4 +1,5 @@
 import type { SeasonView } from '../../shared/lib/contract'
+import { setCappedCache } from '../../shared/lib/legacyWatchProgress.ts'
 
 /**
  * 合集标记：某一稿属于哪个合集、这个合集一共几稿。
@@ -20,14 +21,19 @@ const PREFIX = 'oh-bilibili:season-of:'
 export function rememberSeason(season: SeasonView | null | undefined, currentKey?: string): void {
   if (!season) return
   const keys = [...new Set(season.episodes.map((episode) => episode.key).filter(Boolean))]
-  // 打开的那一稿本身也算：有的接口只在目录里给别的集，
-  // 或者当前这集被折叠在别的 section 里，漏掉它等于这张卡永远没有入口。
-  if (currentKey && !keys.includes(currentKey)) keys.push(currentKey)
+  // 打开的那一稿本身也算并移到末尾：超 200 集截断时绝不把当前观看集自身淘汰掉。
+  if (currentKey) {
+    const idx = keys.indexOf(currentKey)
+    if (idx >= 0) keys.splice(idx, 1)
+    keys.push(currentKey)
+  }
   if (keys.length === 0) return
+  const kept = keys.slice(-200)
   const mark: SeasonMark = { id: season.id, title: season.title, count: season.work_count ?? null }
+  const encoded = JSON.stringify({ id: mark.id, title: mark.title, workCount: mark.count })
   try {
-    for (const key of keys) {
-      localStorage.setItem(`${PREFIX}${key}`, JSON.stringify({ id: mark.id, title: mark.title, workCount: mark.count }))
+    for (const key of kept) {
+      setCappedCache(PREFIX, key, encoded)
     }
   } catch {
     // 隐私模式写不进去：只是少了书脊，不影响观看

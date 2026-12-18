@@ -6,6 +6,7 @@ import * as ipc from '../../shared/lib/ipc'
 import type { Track, WatchProgress, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { formatTime } from '../../shared/lib/format'
+import { isImeComposing } from '../../shared/lib/ime'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Cover } from '../../shared/ui/Cover'
@@ -130,11 +131,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
           const remaining = persisted
             .map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !removed.has(key)) }))
             .filter((entry) => entry.keys.length > 0)
-          try {
-            saveLaterGroups(account, remaining)
-          } catch {
-            // 离开或切号后静默清理失败不弹错误。
-          }
+          saveLaterGroups(account, remaining)
         }
       }
       return
@@ -448,6 +445,9 @@ function WatchLaterList({ account }: { account: number | undefined }) {
             value={renameDraft}
             maxLength={32}
             onChange={(event) => setRenameDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault()
+            }}
             className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-3 py-2 text-[14px]"
           />
           <button

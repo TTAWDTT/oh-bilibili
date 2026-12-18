@@ -1,6 +1,8 @@
 // 合集书脊标记：用真实模块跑断言，覆盖稿数去重、当前稿兜底与损坏数据。
 const store = new Map()
 globalThis.localStorage = {
+  get length() { return store.size },
+  key: (index) => [...store.keys()][index] ?? null,
   getItem: (key) => (store.has(key) ? store.get(key) : null),
   setItem: (key, value) => store.set(key, value),
   removeItem: (key) => store.delete(key),
@@ -44,6 +46,25 @@ store.set('oh-bilibili:season-of:BVbroken', '{not json')
 check('损坏的标记当没有', readSeasonMark('BVbroken') === null)
 store.set('oh-bilibili:season-of:BVhalf', JSON.stringify({ id: 1 }))
 check('缺稿数的标记当没有', readSeasonMark('BVhalf') === null)
+rememberSeason(
+  {
+    id: 9,
+    work_count: 250,
+    title: '超大合集',
+    episodes: Array.from({ length: 220 }, (_, index) => ({
+      key: `BVcap${index}`,
+      title: `第 ${index} 集`,
+      cover: null,
+      duration_ms: 1000,
+      views: null,
+      current: index === 0,
+    })),
+  },
+  'BVcap0',
+)
+const cappedCount = [...store.keys()].filter((k) => k.startsWith('oh-bilibili:season-of:')).length
+check('合集标记数量受缓存上限约束', cappedCount <= 200)
+check('超长合集截断后仍保留当前观看集标记', readSeasonMark('BVcap0')?.id === 9)
 
 if (failed > 0) process.exit(1)
 console.log('season mark ok')
