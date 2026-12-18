@@ -143,7 +143,7 @@ function CurrentView({ view }: { view: View }) {
     case 'library':
       return <LibraryView />
     case 'playlist':
-      return <PlaylistView id={view.id} name={view.name} />
+      return <PlaylistView key={view.id} id={view.id} name={view.name} />
     case 'liked':
       return <LikedView />
     case 'downloads':

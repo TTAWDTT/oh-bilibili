@@ -65,7 +65,10 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   }, [id])
 
   useEffect(() => {
-    if (missing) return
+    if (missing) {
+      loadedId.current = null
+      return
+    }
     let cancelled = false
     if (loadedId.current !== id) {
       loadedId.current = id

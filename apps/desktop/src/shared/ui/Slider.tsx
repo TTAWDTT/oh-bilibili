@@ -189,14 +189,14 @@ export function Slider({
         <div
           className="absolute inset-y-0 left-0 rounded-full"
           style={{
-            width: `${clamp(value, 0, 1) * 100}%`,
+            width: `${safeValue * 100}%`,
             background: 'var(--accent)',
           }}
         />
         <div
           data-slider-thumb
           className="t pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--accent)] bg-[var(--panel)] shadow-sm opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-active:opacity-100"
-          style={{ left: `${clamp(value, 0, 1) * 100}%` }}
+          style={{ left: `${safeValue * 100}%` }}
         />
       </div>
     </div>

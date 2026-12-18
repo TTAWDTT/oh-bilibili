@@ -33,7 +33,7 @@ function watchMacDrag(startX: number, startY: number) {
     const dy = event.screenY - startY
     if (!fallback && Math.max(Math.abs(dx), Math.abs(dy)) < 2) return
     fallback ??= origin.then(async ([p, , maximized]) => {
-      if (maximized || cancelled || (!active && !isFinal)) return false
+      if (maximized || cancelled) return false
       const current = await appWindow.outerPosition()
       return p.x === current.x && p.y === current.y
     }).catch(() => false)

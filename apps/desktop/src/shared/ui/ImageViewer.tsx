@@ -91,10 +91,10 @@ function ZoomablePhoto({ src }: { src: string }) {
   return <>
     <div className="picture-viewport" ref={frame} data-zoomed={zoom > 0}
       onPointerDown={event => {
-        if (!zoom || event.button !== 0 || activePointerId.current !== null) return
+        if (!zoomRef.current || event.button !== 0 || activePointerId.current !== null) return
         clearWindowDrag()
         activePointerId.current = event.pointerId
-        drag.current = { x: event.clientX - offset.x, y: event.clientY - offset.y }
+        drag.current = { x: event.clientX - offsetRef.current.x, y: event.clientY - offsetRef.current.y }
         let captured = false
         try {
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -119,7 +119,7 @@ function ZoomablePhoto({ src }: { src: string }) {
       }}
       onPointerMove={event => {
         if (drag.current && activePointerId.current === event.pointerId) {
-          move(event.clientX - drag.current.x, event.clientY - drag.current.y, scales[zoom]!)
+          move(event.clientX - drag.current.x, event.clientY - drag.current.y, scales[zoomRef.current]!)
         }
       }}
       onPointerUp={event => {
