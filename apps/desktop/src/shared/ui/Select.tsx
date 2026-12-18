@@ -42,27 +42,43 @@ export function Select<T extends string | number>({
     menu.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 4)) + 'px'
   }, [anchor])
 
+  function hide() {
+    const menu = list.current
+    if (menu?.matches(':popover-open')) menu.hidePopover()
+  }
+
   function choose(index: number) {
     const option = options[index]
     if (!option || option.disabled) return
-    list.current!.hidePopover()
+    hide()
     onChange(option.value)
   }
 
+  const clearTyped = () => {
+    typed.current = { text: '', at: 0 }
+  }
+
   function keyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     const { key } = event
     if (event.metaKey || event.ctrlKey || event.altKey) return
+    const now = performance.now()
+    const typingActive = now - typed.current.at < 600 && typed.current.text.length > 0
     if (key === 'Tab') {
-      if (open) list.current!.hidePopover()
+      clearTyped()
+      if (open) hide()
       return
     }
     if (key === 'Escape') {
+      clearTyped()
       if (!open) return
-      list.current!.hidePopover()
-    } else if (key === 'Enter' || key === ' ') {
+      hide()
+    } else if (key === 'Enter' || (key === ' ' && !typingActive)) {
+      clearTyped()
       if (open) choose(active)
       else show(event.currentTarget)
     } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+      clearTyped()
       if (!open) show(event.currentTarget)
       const indices = options.flatMap((option, i) => option.disabled ? [] : [i])
       const position = indices.indexOf(open ? active : selected)
@@ -70,9 +86,22 @@ export function Select<T extends string | number>({
         : Math.min(indices.length - 1, Math.max(0, position + (key === 'ArrowDown' ? 1 : -1)))
       setActive(indices[next] ?? -1)
     } else if (key.length === 1) {
-      const now = performance.now()
-      const prefix = (now - typed.current.at < 600 ? typed.current.text : '') + key.toLocaleLowerCase()
-      const found = options.findIndex(option => !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix))
+      const lower = key.toLocaleLowerCase()
+      const repeated = typingActive && typed.current.text === lower
+      const prefix = typingActive && !repeated ? typed.current.text + lower : lower
+      const matches = (index: number) => {
+        const option = options[index]
+        return Boolean(option && !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix))
+      }
+      let found = -1
+      const start = repeated ? active + 1 : 0
+      for (let offset = 0; offset < options.length; offset += 1) {
+        const idx = (start + offset) % options.length
+        if (matches(idx)) {
+          found = idx
+          break
+        }
+      }
       if (found >= 0 || open) typed.current = { text: prefix, at: now }
       if (found >= 0) {
         if (!open) show(event.currentTarget)
@@ -88,9 +117,13 @@ export function Select<T extends string | number>({
   }
 
   useEffect(() => {
+    if (disabled && anchor) hide()
+  }, [disabled, anchor])
+
+  useEffect(() => {
     if (!anchor) return
     const menu = list.current!
-    const close = () => menu.hidePopover()
+    const close = () => { if (menu.matches(':popover-open')) menu.hidePopover() }
     const scroll = (event: Event) => {
       if (shouldDismissOnScroll(event.target, menu, anchor)) close()
     }
@@ -131,12 +164,12 @@ export function Select<T extends string | number>({
     <button {...attributes} type="button" popoverTarget={id} role="combobox" aria-label={label} aria-controls={id} ref={ref}
       value={value ?? ''} disabled={disabled} aria-expanded={open} aria-activedescendant={open && active >= 0 ? id + '-' + active : undefined}
       className="choice-trigger" onKeyDown={keyDown}
-      onBlur={() => { if (open) list.current!.hidePopover() }}
-      onClick={event => { event.preventDefault(); if (open) list.current!.hidePopover(); else show(event.currentTarget) }}>
+      onBlur={() => { if (open) hide() }}
+      onClick={event => { event.preventDefault(); if (open) hide(); else show(event.currentTarget) }}>
       <span className="truncate">{options[selected]?.label ?? label}</span><Icon name="chevronRight" size={12} className="rotate-90 shrink-0" />
     </button>
     <div id={id} ref={list} popover="auto" role={open ? 'listbox' : undefined} aria-label={label} className="choice-menu"
-      onToggle={event => { if (event.newState === 'closed') setAnchor(null) }}
+      onToggle={event => { if (event.newState === 'closed') { clearTyped(); setAnchor(null) } }}
       onMouseDown={event => event.preventDefault()} onClick={event => event.preventDefault()}>
       {open && menuOptions()}
     </div>

@@ -37,10 +37,15 @@ function HighlightsView() {
   const [error, setError] = useState<WireError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [removing, setRemoving] = useState<Highlight | null>(null)
+  const [removingBusy, setRemovingBusy] = useState(false)
   const navigate = useAppStore((state) => state.navigate)
   useEffect(() => {
+    let alive = true
     setError(null)
-    void listHighlights().then(setItems).catch(cause => setError(toWireError(cause)))
+    void listHighlights()
+      .then((list) => { if (alive) setItems(list) })
+      .catch((cause) => { if (alive) setError(toWireError(cause)) })
+    return () => { alive = false }
   }, [attempt])
 
   async function exportImage(card: Highlight) {
@@ -53,11 +58,14 @@ function HighlightsView() {
   }
 
   async function remove(card: Highlight) {
+    if (removingBusy) return
+    setRemovingBusy(true)
     try {
       await removeHighlight(card.id)
       setItems((before) => before?.filter((item) => item.id !== card.id) ?? [])
       setRemoving(null)
     } catch (e) { toastFailure('移除名场面', e) }
+    finally { setRemovingBusy(false) }
   }
 
   if (error) return <PageError error={error} title="读取名场面失败" retry={() => setAttempt(n => n + 1)} />
@@ -92,10 +100,13 @@ function HighlightsView() {
         </article>)}
       </div>
     </div>
-    <Modal open={!!removing} onClose={() => setRemoving(null)} title="移除名场面？" description={removing?.title ?? null}>
-      <div className="flex justify-end gap-3 text-[13px]">
-        <button type="button" onClick={() => setRemoving(null)}>取消</button>
-        <button type="button" className="rounded bg-[var(--accent-fill)] px-3 py-1.5 text-[var(--accent-on-fill)]" onClick={() => removing && void remove(removing)}>移除</button>
+    <Modal open={!!removing} onClose={() => { if (!removingBusy) setRemoving(null) }} title="移除名场面？" description={removing?.title ?? null}>
+      <div className="flex justify-end gap-2 text-[13px]">
+        <button type="button" disabled={removingBusy} onClick={() => setRemoving(null)}
+          className="t press rounded-[6px] border border-[var(--line)] px-3 py-1.5 text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-40">取消</button>
+        <button type="button" disabled={removingBusy}
+          className="t press rounded-[6px] bg-[var(--accent-fill)] px-3 py-1.5 text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
+          onClick={() => removing && void remove(removing)}>{removingBusy ? '移除中…' : '移除'}</button>
       </div>
     </Modal>
   </section>

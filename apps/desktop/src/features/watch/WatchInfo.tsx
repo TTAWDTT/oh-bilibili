@@ -387,6 +387,10 @@ export function WatchInfo({
   }
 
   const startHold = (): void => {
+    if (holdTimer.current !== null) {
+      window.clearTimeout(holdTimer.current)
+      holdTimer.current = null
+    }
     skipPointerClick.current = false
     holdTimer.current = window.setTimeout(() => {
       setHolding(true)
@@ -655,16 +659,23 @@ export function WatchInfo({
               </label>
             ) : null}
             <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  closeCoin(true)
-                  onCoin(coinPick, alsoLike)
-                }}
-                className="t press h-8 flex-1 rounded-[4px] bg-[var(--accent-fill)] text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
-              >
-                投 {coinPick} 枚
-              </button>
+              {(() => {
+                const maxPick = Math.max(0, 2 - coins)
+                const pick = maxPick > 0 ? Math.min(coinPick, maxPick) : 0
+                return (
+                  <button
+                    type="button"
+                    disabled={maxPick === 0}
+                    onClick={() => {
+                      closeCoin(true)
+                      onCoin(pick, alsoLike)
+                    }}
+                    className="t press h-8 flex-1 rounded-[4px] bg-[var(--accent-fill)] text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-45"
+                  >
+                    {maxPick === 0 ? '已投满 2 枚' : `投 ${pick} 枚`}
+                  </button>
+                )
+              })()}
               <button
                 type="button"
                 onClick={() => closeCoin(true)}

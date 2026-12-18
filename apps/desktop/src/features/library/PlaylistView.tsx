@@ -25,6 +25,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState(name)
   const [deleting, setDeleting] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
   const [filter, setFilter] = useState('')
   const playlists = useLibraryStore((state) => state.playlists)
   const live = playlists?.find((item) => item.id === id)
@@ -42,6 +43,14 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const snapshot = usePlayerStore((state) => state.snapshot)
 
   const loadedId = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (missing) replace({ kind: 'library' })
@@ -56,7 +65,10 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   }, [id])
 
   useEffect(() => {
-    if (missing) return
+    if (missing) {
+      loadedId.current = null
+      return
+    }
     let cancelled = false
     if (loadedId.current !== id) {
       loadedId.current = id
@@ -80,29 +92,41 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   if (missing) return null
 
   const submitRename = async (): Promise<void> => {
-    const updated = await renamePlaylist(id, renameText)
-    if (!updated) return
-    setRenaming(false)
-    replace({ kind: 'playlist', id, name: updated.name })
+    if (actionBusy) return
+    setActionBusy(true)
+    try {
+      const updated = await renamePlaylist(id, renameText)
+      if (!updated || !mountedRef.current || loadedId.current !== id) return
+      setRenaming(false)
+      replace({ kind: 'playlist', id, name: updated.name })
+    } finally {
+      if (mountedRef.current) setActionBusy(false)
+    }
   }
 
   const confirmDelete = async (): Promise<void> => {
-    const ok = await deletePlaylist(id)
-    if (!ok) return
-    setDeleting(false)
-    replace({ kind: 'library' })
+    if (actionBusy) return
+    setActionBusy(true)
+    try {
+      const ok = await deletePlaylist(id)
+      if (!ok || !mountedRef.current || loadedId.current !== id) return
+      setDeleting(false)
+      replace({ kind: 'library' })
+    } finally {
+      if (mountedRef.current) setActionBusy(false)
+    }
   }
 
   const handleRemoveTrack = async (track: Track): Promise<void> => {
     const ok = await removeTrack(id, track.key)
-    if (ok) {
+    if (ok && loadedId.current === id) {
       setTracks((prev) => prev?.filter((item) => item.key !== track.key) ?? prev)
     }
   }
 
   const handleMoveTrack = async (fromKey: string, beforeKey: string | null): Promise<void> => {
     const updated = await reorderTrack(id, fromKey, beforeKey)
-    if (updated) setTracks(updated)
+    if (updated && loadedId.current === id) setTracks(updated)
   }
 
   const needle = filter.trim().toLocaleLowerCase()
@@ -279,7 +303,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
         </div>
       </div>
 
-      <Modal open={renaming} title="重命名歌单" description={null} onClose={() => setRenaming(false)} width="max-w-sm">
+      <Modal open={renaming} title="重命名歌单" description={null} onClose={() => { if (!actionBusy) setRenaming(false) }} width="max-w-sm">
         <form
           className="flex gap-2"
           onSubmit={(event) => {
@@ -291,13 +315,15 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
             aria-label="新歌单名"
             autoFocus
             required
+            maxLength={32}
+            disabled={actionBusy}
             value={renameText}
             onChange={(event) => setRenameText(event.target.value)}
             className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
           />
           <button
             type="submit"
-            disabled={!renameText.trim()}
+            disabled={!renameText.trim() || actionBusy}
             className="t press rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-[13px] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
           >
             保存
@@ -305,22 +331,24 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
         </form>
       </Modal>
 
-      <Modal open={deleting} title="删除歌单？" description={null} onClose={() => setDeleting(false)} width="max-w-sm">
+      <Modal open={deleting} title="删除歌单？" description={null} onClose={() => { if (!actionBusy) setDeleting(false) }} width="max-w-sm">
         <p className="text-[14px] leading-relaxed text-[var(--text-1)]">
           将删除本地歌单《{displayName}》，不会删除本地已下载的音频文件。
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
+            disabled={actionBusy}
             onClick={() => setDeleting(false)}
-            className="t press rounded-[6px] border border-[var(--line)] px-3 py-1.5 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+            className="t press rounded-[6px] border border-[var(--line)] px-3 py-1.5 text-[13px] text-[var(--text-2)] hover:text-[var(--text-1)] disabled:opacity-40"
           >
             取消
           </button>
           <button
             type="button"
+            disabled={actionBusy}
             onClick={() => void confirmDelete()}
-            className="t press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-[var(--status-on-fill)] hover:opacity-90"
+            className="t press rounded-[6px] bg-[var(--danger)] px-3 py-1.5 text-[13px] text-[var(--status-on-fill)] hover:opacity-90 disabled:opacity-40"
           >
             删除歌单
           </button>

@@ -48,7 +48,7 @@ export function FavoriteDirectory({ folders, pickedId, onPick, compact }: Direct
   const turnPage = (direction: number) => {
     const strip = list.current!
     const cardWidth = strip.firstElementChild!.getBoundingClientRect().width
-    const step = cardWidth + parseFloat(getComputedStyle(strip).columnGap)
+    const step = cardWidth + (parseFloat(getComputedStyle(strip).columnGap) || 0)
     strip.scrollBy({ left: direction * Math.max(1, Math.floor(strip.clientWidth / step)) * step })
   }
 

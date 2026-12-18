@@ -8,7 +8,7 @@ export function useCardGrid(minCardWidth: number) {
     const sidebar = workspace.querySelector<HTMLElement>('.bili-sidebar')
     const updateColumns = () => {
       const style = getComputedStyle(grid)
-      const gap = parseFloat(style.columnGap)
+      const gap = parseFloat(style.columnGap) || 0
       const navWidth = sidebar?.getBoundingClientRect().width ?? 0
       const fullWidth = navWidth ? parseFloat(style.getPropertyValue('--sidebar-full')) : 0
       const limit = parseFloat(style.getPropertyValue('--page-max-width')) || parseFloat(style.getPropertyValue('--browse-max')) || Infinity

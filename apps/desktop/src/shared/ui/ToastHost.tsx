@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { Toast, ToastTone } from '../../app/appStore'
 import { useAppStore } from '../../app/appStore'
@@ -12,10 +12,41 @@ const TONE: Record<ToastTone, { icon: IconName; tint: string; edge: string }> = 
   success: { icon: 'check', tint: 'text-[var(--ok)]', edge: 'border-[var(--ok)]/30' },
 }
 
+const TOAST_TTL_MS = 5200
+
 function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  const remainingRef = useRef(TOAST_TTL_MS)
+  const startedRef = useRef<number | null>(null)
+  const timerRef = useRef<number | null>(null)
+  const hoveredRef = useRef(false)
+  const focusedRef = useRef(false)
+
+  const pauseTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    if (startedRef.current !== null) {
+      remainingRef.current = Math.min(TOAST_TTL_MS, Math.max(400, remainingRef.current - (performance.now() - startedRef.current)))
+      startedRef.current = null
+    }
+  }
+
+  const startTimer = () => {
+    if (hoveredRef.current || focusedRef.current || timerRef.current !== null) return
+    startedRef.current = performance.now()
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      startedRef.current = null
+      onDismiss(toast.id)
+    }, remainingRef.current)
+  }
+
   useEffect(() => {
-    const timer = window.setTimeout(() => onDismiss(toast.id), 5200)
-    return () => window.clearTimeout(timer)
+    remainingRef.current = TOAST_TTL_MS
+    startTimer()
+    return pauseTimer
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toast.id, onDismiss])
 
   const tone = TONE[toast.tone]
@@ -23,6 +54,15 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
     <div
       className={`toast-in pointer-events-auto flex items-start gap-2 rounded-[8px] border ${tone.edge} bg-[var(--panel)] px-4 py-3 shadow-[var(--shadow-popover)]`}
       role={toast.tone === 'error' ? 'alert' : 'status'}
+      onMouseEnter={() => { hoveredRef.current = true; pauseTimer() }}
+      onMouseLeave={() => { hoveredRef.current = false; startTimer() }}
+      onFocus={() => { focusedRef.current = true; pauseTimer() }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          focusedRef.current = false
+          startTimer()
+        }
+      }}
     >
       <span className={`mt-[1px] shrink-0 ${tone.tint}`}>
         <Icon name={tone.icon} size={16} />

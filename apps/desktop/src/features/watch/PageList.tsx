@@ -95,7 +95,7 @@ export function PageList({
                     setQuery('')
                     return
                   }
-                  if (event.key === 'Enter' && onlyMatch) onPage(onlyMatch.no)
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && onlyMatch) onPage(onlyMatch.no)
                 }}
                 placeholder="P62 或标题"
                 aria-label="找分集"
@@ -155,9 +155,9 @@ export function PageList({
                       <span className="text-[var(--text-3)]">{formatTime(page.duration_ms)}</span>
                     ) : null}
                     {active ? null : finished ? (
-                      <span className={active ? 'text-[var(--accent)]' : 'text-[var(--text-3)]'}>已看完</span>
+                      <span className="text-[var(--text-3)]">已看完</span>
                     ) : known ? (
-                      <span className={active ? 'text-[var(--accent)]' : 'text-[var(--text-2)]'}>
+                      <span className="text-[var(--text-2)]">
                         播至 {formatTime(seen)}
                       </span>
                     ) : null}

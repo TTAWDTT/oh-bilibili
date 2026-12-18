@@ -7,7 +7,11 @@ export const pageCountKey = 'oh-bilibili:page-count:'
 const CACHE_LIMIT = 200
 
 function storageKeys(): string[] {
-  return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index) ?? '')
+  try {
+    return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index) ?? '')
+  } catch {
+    return []
+  }
 }
 
 export function readLegacyWatchProgress(): { records: Record<string, WatchProgress>; keys: string[] } {
@@ -54,11 +58,33 @@ export function clearLegacyHistory(key?: string): void {
   } catch {}
 }
 
+function entryTimestamp(raw: string | null): number {
+  if (!raw) return 0
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return 0
+    return parsed.reduce((max, item) => {
+      const at = typeof item?.leftAt === 'number' && Number.isFinite(item.leftAt) ? item.leftAt : 0
+      return Math.max(max, at)
+    }, 0)
+  } catch {
+    return 0
+  }
+}
+
 export function setCappedCache(prefix: string, key: string, value: string): void {
   const name = prefix + key
   localStorage.setItem(name, value)
-  const older = storageKeys().filter((entry) => entry.startsWith(prefix) && entry !== name)
-  for (const entry of older.slice(0, Math.max(0, older.length - CACHE_LIMIT + 1))) {
+  const keys = storageKeys().filter((entry) => entry.startsWith(prefix) && entry !== name)
+  if (keys.length < CACHE_LIMIT) return
+  const removeCount = keys.length - CACHE_LIMIT + 1
+  const ordered = prefix === recentPositionKey
+    ? keys
+        .map((entry) => ({ entry, at: entryTimestamp(localStorage.getItem(entry)) }))
+        .sort((left, right) => left.at - right.at)
+        .map(({ entry }) => entry)
+    : keys
+  for (const entry of ordered.slice(0, removeCount)) {
     localStorage.removeItem(entry)
   }
 }

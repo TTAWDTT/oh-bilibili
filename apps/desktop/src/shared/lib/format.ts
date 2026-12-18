@@ -1,4 +1,5 @@
 export function clamp(value: number, min: number, max: number): number {
+  if (Number.isNaN(value)) return min
   return Math.min(max, Math.max(min, value))
 }
 
@@ -22,7 +23,8 @@ export function formatDuration(ms: number | null): string {
 }
 
 export function formatSpan(ms: number): string {
-  const total = Math.round(ms / 1000)
+  if (!Number.isFinite(ms)) return '0 秒'
+  const total = Math.max(0, Math.round(ms / 1000))
   if (total < 60) return `${total} 秒`
   if (total < 3600) {
     const minutes = Math.floor(total / 60)
@@ -55,6 +57,7 @@ export function initials(title: string): string {
  * B 站的说法是「1.1亿」「8.3万」。
  */
 export function formatCount(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return '0'
   if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`
   if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
   return String(n)

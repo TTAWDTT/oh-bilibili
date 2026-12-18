@@ -128,6 +128,12 @@
   opacity: 1;
 }
 
+@media (hover: none), (max-width: 767px) {
+  [data-row='track'] > div:last-child {
+    opacity: 1;
+  }
+}
+
 /* 直播的「LIVE」红点与封面上那三根跳动的电平条：B 站直播卡上最认得出的两处动效。 */
 @keyframes bili-live-pulse {
   0%,
@@ -736,13 +742,32 @@ button:disabled {
   opacity: 0.5;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .bili-playing-bars i,
+  .bili-card-enter,
+  .bili-suggest,
+  .bili-icon-pop {
+    animation: none;
+  }
+  .bili-icon-hover,
+  .bili-focus-scale,
+  .bili-range::-webkit-slider-thumb {
+    transition: none;
+  }
+  .bili-icon-hover:hover,
+  .bili-focus-scale:focus-within,
+  .bili-range:hover::-webkit-slider-thumb,
+  .bili-range:focus-visible::-webkit-slider-thumb {
+    transform: none;
+  }
+}
+
 /* 输入框兜底：聚焦时给一圈 B 站蓝，任何输入框都不会「点了没反应」 */
 input:not([type='checkbox']):not([type='radio']):focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 35%, transparent);
-  border-radius: 4px;
 }
 
 /* 可点击的容器：hover 时给一点点背景，提示它可以点 */
