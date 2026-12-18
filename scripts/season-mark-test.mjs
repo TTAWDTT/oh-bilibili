@@ -57,12 +57,14 @@ rememberSeason(
       cover: null,
       duration_ms: 1000,
       views: null,
-      current: false,
+      current: index === 0,
     })),
   },
+  'BVcap0',
 )
 const cappedCount = [...store.keys()].filter((k) => k.startsWith('oh-bilibili:season-of:')).length
 check('合集标记数量受缓存上限约束', cappedCount <= 200)
+check('超长合集截断后仍保留当前观看集标记', readSeasonMark('BVcap0')?.id === 9)
 
 if (failed > 0) process.exit(1)
 console.log('season mark ok')

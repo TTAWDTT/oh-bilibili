@@ -28,11 +28,9 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
   const reqRef = useRef(0)
 
   useEffect(() => {
-    if (!open) {
-      reqRef.current += 1
-      busyRef.current = false
-      setBusy(false)
-    }
+    reqRef.current += 1
+    busyRef.current = false
+    setBusy(false)
     return () => {
       reqRef.current += 1
       busyRef.current = false
@@ -43,7 +41,6 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
   useEffect(() => {
     if (open) {
       setName('')
-      setBusy(false)
     } else {
       setContained(new Set())
       setChecking(false)
