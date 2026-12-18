@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { toastDone, toastInfo } from '../../app/notice'
+import { isImeComposing } from '../../shared/lib/ime'
 import { isMacOS } from '../../shared/lib/runtime'
 import {
   DEFAULT_BINDINGS,
@@ -51,7 +52,7 @@ export function ShortcutTable() {
         setListening(null)
         return
       }
-      if (isModifierOnly(event.code) || event.isComposing || !event.code) return
+      if (isModifierOnly(event.code) || isImeComposing(event) || !event.code) return
       if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
         toastInfo('Tab 用于切换焦点，请选其他键')
         return

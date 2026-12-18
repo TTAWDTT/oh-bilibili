@@ -184,6 +184,9 @@
   .stage-cover::before {
     animation: none;
   }
+  .stage-tonearm {
+    transition: none;
+  }
 }
 
 @media (max-width: 639px) {

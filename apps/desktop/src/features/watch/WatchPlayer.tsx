@@ -2,6 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutE
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
+import { isImeComposing } from '../../shared/lib/ime'
 import * as ipc from '../../shared/lib/ipc'
 import type { QualityOption, Track, WatchView as WatchData } from '../../shared/lib/contract'
 import { formatCount, formatTime } from '../../shared/lib/format'
@@ -167,7 +168,7 @@ function DanmakuComposer({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) onSend()
+          if (event.key === 'Enter' && !isImeComposing(event)) onSend()
         }}
         placeholder="发弹幕"
         aria-label="发弹幕"
@@ -1129,13 +1130,15 @@ export function WatchPlayer({
   const [helpOpen, setHelpOpen] = useState(false)
   const shortcutBindings = useShortcutSettings()
   const playKey = bindingLabel(shortcutBindings.playPause, isMacOS)
+const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
+
   /** 镜像画面只翻转视频元素，弹幕和字幕保持正向。 */
   const [mirror, setMirror] = useState(false)
   const [statsOn, setStatsOn] = useState(false)
   useEffect(() => {
     if (!shotMenu) return
     const frame = requestAnimationFrame(() => {
-      const first = shotMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      const first = shotMenuRef.current?.querySelector<HTMLButtonElement>(MENU_ITEM_SELECTOR)
       ;(first ?? shotMenuRef.current)?.focus({ preventScroll: true })
     })
     const onPointerDown = (event: PointerEvent): void => {
@@ -1515,7 +1518,7 @@ export function WatchPlayer({
           tabIndex={-1}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR)]
             if (items.length === 0) return
             const index = items.indexOf(document.activeElement as HTMLButtonElement)
             event.preventDefault()
@@ -1540,7 +1543,8 @@ export function WatchPlayer({
           </button>
           <button
             type="button"
-            role="menuitem"
+            role="menuitemcheckbox"
+            aria-checked={loopOne}
             onClick={() => {
               closeShotMenu(true)
               setLoopOne(!loopOne)
@@ -1548,11 +1552,12 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             循环播放
-            <span className="text-[11px] text-white/35">{loopOne ? '✓' : ''}</span>
+            <span className="text-[11px] text-white/80">{loopOne ? '✓' : ''}</span>
           </button>
           <button
             type="button"
-            role="menuitem"
+            role="menuitemcheckbox"
+            aria-checked={mirror}
             onClick={() => {
               closeShotMenu(true)
               setMirror(!mirror)
@@ -1560,12 +1565,13 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             镜像画面
-            <span className="text-[11px] text-white/35">{mirror ? '✓' : ''}</span>
+            <span className="text-[11px] text-white/80">{mirror ? '✓' : ''}</span>
           </button>
           <div className="my-1 h-px bg-white/10" />
           <button
             type="button"
-            role="menuitem"
+            role="menuitemcheckbox"
+            aria-checked={cinema && !osFullscreen}
             onClick={() => {
               closeShotMenu(true)
               toggleWebFullscreen()
@@ -1573,14 +1579,15 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             网页全屏
-            <span className="text-[11px] text-white/35">
+            <span className="text-[11px] text-white/75">
               {cinema && !osFullscreen ? '✓ ' : ''}
               {bindingLabel(shortcutBindings.webFullscreen, isMacOS)}
             </span>
           </button>
           <button
             type="button"
-            role="menuitem"
+            role="menuitemcheckbox"
+            aria-checked={cinema && osFullscreen}
             onClick={() => {
               closeShotMenu(true)
               const full = cinema && osFullscreen
@@ -1589,7 +1596,7 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             全屏
-            <span className="text-[11px] text-white/35">
+            <span className="text-[11px] text-white/75">
               {cinema && osFullscreen ? '✓ ' : ''}
               {bindingLabel(shortcutBindings.fullscreen, isMacOS)}
             </span>
@@ -1625,7 +1632,8 @@ export function WatchPlayer({
           <div className="my-1 h-px bg-white/10" />
           <button
             type="button"
-            role="menuitem"
+            role="menuitemcheckbox"
+            aria-checked={statsOn}
             onClick={() => {
               closeShotMenu(true)
               setStatsOn(!statsOn)
@@ -1633,7 +1641,7 @@ export function WatchPlayer({
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             播放诊断
-            <span className="text-[11px] text-white/35">{statsOn ? '✓' : ''}</span>
+            <span className="text-[11px] text-white/80">{statsOn ? '✓' : ''}</span>
           </button>
           <button
             type="button"
@@ -1912,6 +1920,7 @@ export function WatchPlayer({
                 >
                   <button
                     type="button"
+                    aria-pressed={subTrack === null}
                     onClick={() => {
                       selectSubTrack(null)
                       finishMenuSelection()
@@ -1926,6 +1935,7 @@ export function WatchPlayer({
                     <button
                       key={t.lan}
                       type="button"
+                      aria-pressed={subTrack === t.lan}
                       onClick={() => {
                         selectSubTrack(t.lan)
                         finishMenuSelection()
@@ -2148,6 +2158,7 @@ export function WatchPlayer({
                   <button
                     key={rate}
                     type="button"
+                    aria-pressed={rate === speed}
                     onClick={() => {
                       void setSpeed(rate)
                       finishMenuSelection()

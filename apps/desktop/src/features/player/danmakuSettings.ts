@@ -47,16 +47,21 @@ type Stored = Pick<
 const DEFAULT_AREA = 0.25
 const KEY = ['bilimusic', 'danmaku'].join('.')
 
+function finiteInRange(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, value))
+}
+
 function load(): Stored {
   try {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const v = JSON.parse(raw) as Partial<DanmakuSettings>
       return {
-        enabled: v.enabled ?? true,
-        opacity: v.opacity ?? 0.9,
-        size: v.size ?? 13,
-        speed: v.speed ?? 1,
+        enabled: typeof v.enabled === 'boolean' ? v.enabled : true,
+        opacity: finiteInRange(v.opacity, 0.2, 1, 0.9),
+        size: finiteInRange(v.size, 11, 22, 13),
+        speed: finiteInRange(v.speed, 0.5, 2.5, 1),
         area: v.area === 0.5 || v.area === 1 ? v.area : DEFAULT_AREA,
         blockWords: Array.isArray(v.blockWords)
           ? v.blockWords.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)

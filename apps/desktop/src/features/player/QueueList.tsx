@@ -2,6 +2,7 @@ import * as ipc from '../../shared/lib/ipc'
 import { Icon } from '../../shared/ui/Icon'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
+import { isImeComposing } from '../../shared/lib/ime'
 import { formatDuration } from '../../shared/lib/format'
 import { watchViewForTrack } from '../../shared/lib/watchTarget'
 import type { Track } from '../../shared/lib/contract'
@@ -296,6 +297,9 @@ export function QueueList() {
             maxLength={32}
             value={saveName}
             onChange={(event) => setSaveName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault()
+            }}
             className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
           />
           <button

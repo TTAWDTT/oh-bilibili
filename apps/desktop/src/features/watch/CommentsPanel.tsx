@@ -22,7 +22,18 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { Icon } from '../../shared/ui/Icon'
 import { LevelBadge } from '../../shared/ui/LevelBadge'
+import { isImeComposing } from '../../shared/lib/ime'
 import { useAuthStore } from '../auth/authStore'
+
+function mergeUniqueComments(prev: Comment[], next: Comment[]): Comment[] {
+  const seen = new Set(prev.map((item) => item.id))
+  const added = next.filter((item) => {
+    if (seen.has(item.id)) return false
+    seen.add(item.id)
+    return true
+  })
+  return [...prev, ...added]
+}
 import { clearRecentEmote, readRecentEmote, type RecentEmote, writeRecentEmote } from './recentEmote'
 import { CommentMedalBadge, CommentText, TimeSource, type SeekTime } from './CommentRichText'
 import { CommentDialogModal } from './CommentDialogModal'
@@ -228,7 +239,9 @@ const CommentRow = memo(function CommentRow({
     try {
       const res = await ipc.watchReplies(trackKey, c.id, cursor)
       if (seq !== repliesSeq.current) return
-      setLoadedReplies((prev) => (cursor === null ? res.items : [...prev, ...res.items]))
+      setLoadedReplies((prev) =>
+        cursor === null ? mergeUniqueComments([], res.items) : mergeUniqueComments(prev, res.items),
+      )
       setRepliesCursor(res.next)
       setRepliesHasMore(res.has_more)
       setRepliesLoaded(true)
@@ -720,7 +733,7 @@ export function CommentsPanel({
     try {
       const res: CommentPage = await ipc.watchComments(trackKey, cursorRef.current, hot)
       if (seq !== seqRef.current) return
-      setItems((prev) => [...prev, ...res.items])
+      setItems((prev) => mergeUniqueComments(prev, res.items))
       setTotal(res.total)
       cursorRef.current = res.next
       setHasMore(res.next !== null)
@@ -870,7 +883,10 @@ export function CommentsPanel({
     }
   }
 
+  const deletingRef = useRef(new Set<string>())
   const remove = useCallback(async (c: Comment, root: string): Promise<void> => {
+    if (deletingRef.current.has(c.id)) return
+    deletingRef.current.add(c.id)
     const contextSeq = contextSeqRef.current
     try {
       await ipc.commentDel(trackKey, c.id)
@@ -888,6 +904,8 @@ export function CommentsPanel({
       setTotal((previous) => Math.max(0, previous - 1))
     } catch (e) {
       if (contextSeq === contextSeqRef.current) reportActionError('删除评论', e)
+    } finally {
+      deletingRef.current.delete(c.id)
     }
   }, [changeReply, trackKey])
 
@@ -940,7 +958,7 @@ export function CommentsPanel({
               setReplyTo(null)
               return
             }
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
               event.preventDefault()
               void submit()
             }
@@ -1000,7 +1018,19 @@ export function CommentsPanel({
               ) : emotes === null ? (
                 <BiliLoader compact label="正在读表情…" />
               ) : emotes.length === 0 ? (
-                <p className="px-2 py-3 text-[12px] text-[var(--text-3)]">表情没取到</p>
+                <div className="flex items-center justify-between gap-2 px-2 py-3 text-[12px] text-[var(--text-3)]">
+                  <span>表情没取到</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmotes(null)
+                      setEmotesFailed(false)
+                    }}
+                    className="text-[var(--accent)] hover:underline"
+                  >
+                    重试
+                  </button>
+                </div>
               ) : (
                 <div className="grid max-h-[220px] grid-cols-6 gap-1 overflow-y-auto sm:grid-cols-8">
                   {emotes

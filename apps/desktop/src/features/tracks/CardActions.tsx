@@ -116,7 +116,7 @@ export function CardActions({
           setMoreOpen(false)
         }}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
+          if (event.key !== 'Escape' || !moreOpen) return
           event.preventDefault()
           event.stopPropagation()
           setMoreOpen(false)

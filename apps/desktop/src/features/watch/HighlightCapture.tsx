@@ -1,5 +1,5 @@
 import { Select } from '../../shared/ui/Select'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Modal } from '../../shared/ui/Modal'
 import { formatTime } from '../../shared/lib/format'
 import type { Track } from '../../shared/lib/contract'
@@ -20,8 +20,11 @@ export function HighlightCapture({ draft, onClose }: { draft: HighlightDraft; on
   const [title, setTitle] = useState(draft.track.title)
   const [quote, setQuote] = useState(draft.quotes[0] ?? '')
   const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
 
   async function save() {
+    if (savingRef.current || !title.trim()) return
+    savingRef.current = true
     setSaving(true)
     const { frame, track, page, atMs, thumbnail } = draft
     try {
@@ -33,6 +36,7 @@ export function HighlightCapture({ draft, onClose }: { draft: HighlightDraft; on
       onClose()
     } catch (error) {
       toastFailure('收藏名场面', error)
+      savingRef.current = false
       setSaving(false)
     }
   }

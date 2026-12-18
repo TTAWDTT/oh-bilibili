@@ -550,17 +550,31 @@ export function WatchView({
     return () => setWatchFavHandler(null)
   }, [])
 
+  const favReqRef = useRef(0)
+  const favBusyRef = useRef(false)
+  useEffect(() => () => {
+    favReqRef.current += 1
+    favBusyRef.current = false
+    setFavBusy(false)
+  }, [track.key])
   const favTo = async (folderId: number | null): Promise<void> => {
+    if (favBusyRef.current) return
+    favBusyRef.current = true
+    const req = ++favReqRef.current
     setFavBusy(true)
     try {
       await favToStore(track, folderId)
+      if (favReqRef.current !== req) return
       setFavDelta((n) => n + 1)
       toastDone('已收藏', folderId === null ? '收进了默认收藏夹' : '已收进所选收藏夹')
       setPickingFav(false)
     } catch {
       // store 里已经提示过，这里只负责收尾
     } finally {
-      setFavBusy(false)
+      if (favReqRef.current === req) {
+        favBusyRef.current = false
+        setFavBusy(false)
+      }
     }
   }
 

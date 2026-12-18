@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { clamp, formatTime } from '../../shared/lib/format'
 import { readPlayhead } from '../../shared/lib/playhead'
 import * as ipc from '../../shared/lib/ipc'
@@ -47,8 +47,11 @@ export function PlaybackProgress() {
 
   const anyTrackKey = snapshot?.track?.key ?? null
 
+  const commitSeq = useRef(0)
+
   // 换曲目/重载清单时，上一首的拖动手势和预览都不能留到新曲目上。
   useEffect(() => {
+    commitSeq.current += 1
     setScrub(null)
     setHover(null)
   }, [anyTrackKey, cid, duration])
@@ -58,14 +61,19 @@ export function PlaybackProgress() {
 
   const commit = (value: number): void => {
     if (duration <= 0) return
+    const seq = ++commitSeq.current
     setScrub(value)
     // 拖到最右等于「这首听完了」。解码器不接受落在时长上的 seek
     // （实测原地不动后从头重放），直接按切歌处理。
     if (!snapshot?.local && snapshot?.phase !== 'stopped' && value > 0.999) {
-      void next().finally(() => setScrub(null))
+      void next().finally(() => {
+        if (seq === commitSeq.current) setScrub(null)
+      })
       return
     }
-    void seek(value * duration).finally(() => setScrub(null))
+    void seek(value * duration).finally(() => {
+      if (seq === commitSeq.current) setScrub(null)
+    })
   }
 
   return (
@@ -103,7 +111,10 @@ export function PlaybackProgress() {
           value={ratio}
           label="播放进度"
           step={0.01}
-          onChange={setScrub}
+          onChange={(value) => {
+            commitSeq.current += 1
+            setScrub(value)
+          }}
           onCommit={commit}
           onCancel={() => setScrub(null)}
           onHover={setHover}
