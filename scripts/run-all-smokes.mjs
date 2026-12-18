@@ -105,17 +105,46 @@ let activeProfileDir = null
 const MAX_OUTPUT_CHARS = 256 * 1024
 const OUTPUT_HEAD_CHARS = 32 * 1024
 const MAX_FAILED_LINES = 100
+const MAX_LINE_CHARS = 1024
 const TRUNCATION_MARKER = '\n…[输出过长，中间已截断]…\n'
 
-function appendBounded(state, chunk) {
-  state.pendingLine += chunk
-  const parts = state.pendingLine.split('\n')
-  state.pendingLine = parts.pop() ?? ''
-  for (const line of parts) {
-    if (line.trimStart().startsWith('✗') && state.failedLines.length < MAX_FAILED_LINES && !state.failedSet.has(line)) {
-      state.failedSet.add(line)
-      state.failedLines.push(line)
+function recordFailedLine(state, rawLine) {
+  const line = rawLine.length > MAX_LINE_CHARS ? `${rawLine.slice(0, MAX_LINE_CHARS)}…` : rawLine
+  if (line.trimStart().startsWith('✗') && state.failedLines.length < MAX_FAILED_LINES && !state.failedSet.has(line)) {
+    state.failedSet.add(line)
+    state.failedLines.push(line)
+  }
+}
+
+function appendBounded(state, chunk, stream = 'stdout') {
+  const pendingKey = stream === 'stderr' ? 'pendingStderr' : 'pendingStdout'
+  const overflowKey = stream === 'stderr' ? 'overflowStderr' : 'overflowStdout'
+  let cursor = 0
+  while (cursor < chunk.length) {
+    const nl = chunk.indexOf('\n', cursor)
+    if (nl < 0) {
+      const rest = chunk.slice(cursor)
+      if (!state[overflowKey]) {
+        const room = MAX_LINE_CHARS - state[pendingKey].length
+        if (rest.length <= room) {
+          state[pendingKey] += rest
+        } else {
+          state[pendingKey] += rest.slice(0, Math.max(0, room))
+          state[overflowKey] = true
+        }
+      }
+      break
     }
+    const piece = chunk.slice(cursor, nl)
+    if (state[overflowKey]) {
+      recordFailedLine(state, `${state[pendingKey]}…`)
+      state[pendingKey] = ''
+      state[overflowKey] = false
+    } else {
+      recordFailedLine(state, state[pendingKey] + piece)
+      state[pendingKey] = ''
+    }
+    cursor = nl + 1
   }
   const next = state.output + chunk
   if (next.length <= MAX_OUTPUT_CHARS) {
@@ -127,12 +156,16 @@ function appendBounded(state, chunk) {
   state.output = next.slice(0, OUTPUT_HEAD_CHARS) + TRUNCATION_MARKER + next.slice(-tailBudget)
 }
 
-function flushPendingLine(state) {
-  const line = state.pendingLine
-  state.pendingLine = ''
-  if (line.trimStart().startsWith('✗') && state.failedLines.length < MAX_FAILED_LINES && !state.failedSet.has(line)) {
-    state.failedSet.add(line)
-    state.failedLines.push(line)
+function flushPendingLines(state) {
+  if (state.pendingStdout) {
+    recordFailedLine(state, state.overflowStdout ? `${state.pendingStdout}…` : state.pendingStdout)
+    state.pendingStdout = ''
+    state.overflowStdout = false
+  }
+  if (state.pendingStderr) {
+    recordFailedLine(state, state.overflowStderr ? `${state.pendingStderr}…` : state.pendingStderr)
+    state.pendingStderr = ''
+    state.overflowStderr = false
   }
 }
 
@@ -202,14 +235,23 @@ function runSuite(suite, webUrl, cdpPort, profileDir) {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     activeChild = child
-    const out = { output: '', pendingLine: '', failedLines: [], failedSet: new Set(), truncated: false }
+    const out = {
+      output: '',
+      pendingStdout: '',
+      pendingStderr: '',
+      overflowStdout: false,
+      overflowStderr: false,
+      failedLines: [],
+      failedSet: new Set(),
+      truncated: false,
+    }
     let settled = false
     let timedOut = false
     let killTimer = null
     const finish = (result) => {
       if (settled) return
       settled = true
-      flushPendingLine(out)
+      flushPendingLines(out)
       clearTimeout(suiteTimer)
       if (!timedOut && killTimer) clearTimeout(killTimer)
       if (activeChild === child) activeChild = null
@@ -217,14 +259,14 @@ function runSuite(suite, webUrl, cdpPort, profileDir) {
     }
     const suiteTimer = setTimeout(() => {
       timedOut = true
-      appendBounded(out, `\n套件超时（超过 ${(timeoutMs / 1000).toFixed(0)} 秒），正在终止进程组`)
+      appendBounded(out, `\n套件超时（超过 ${(timeoutMs / 1000).toFixed(0)} 秒），正在终止进程组\n`, 'stderr')
       killTree(child, 'SIGTERM')
       killTimer = setTimeout(() => {
         killTree(child, 'SIGKILL')
       }, 3000)
     }, timeoutMs)
-    child.stdout.on('data', (chunk) => { appendBounded(out, chunk.toString()) })
-    child.stderr.on('data', (chunk) => { appendBounded(out, chunk.toString()) })
+    child.stdout.on('data', (chunk) => { appendBounded(out, chunk.toString(), 'stdout') })
+    child.stderr.on('data', (chunk) => { appendBounded(out, chunk.toString(), 'stderr') })
     child.on('error', (error) => {
       finish({
         suite,
@@ -339,7 +381,7 @@ try {
       console.log(`✗ [${index + 1}/${selected.length}] ${suite.name} (${secs}s, ${reason})`)
       const lines = result.output.trim().split('\n').filter(Boolean)
       const tailLines = lines.slice(-25)
-      const extra = result.truncated ? ['…[输出过长，中间已截断；已保留全部前置 ✗ 失败行]…'] : []
+      const extra = result.truncated ? [`…[输出过长，中间已截断；已保留前 ${MAX_FAILED_LINES} 条 ✗ 失败行]…`] : []
       const shown = [...new Set([...extra, ...(result.failedLines ?? []), ...tailLines])].join('\n')
       if (shown) console.log(shown)
       failures.push(result)
