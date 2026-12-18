@@ -1,7 +1,7 @@
-import { isFinished } from '../../shared/lib/playbackProgress'
+import { isFinished } from '../../shared/lib/playbackProgress.ts'
 import type { WatchLaterEntry } from '../../shared/lib/ipc'
 import type { WatchProgress } from '../../shared/lib/contract'
-import { knownPageCount } from '../tracks/pageSpineLabel'
+import { knownPageCount } from '../tracks/pageSpineLabel.ts'
 
 export type LaterGroup = { name: string; keys: string[] }
 
