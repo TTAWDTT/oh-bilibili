@@ -46,8 +46,8 @@ type SearchMemory = {
 /** 搜索结果按查询条件缓存：从视频页返回时不该重新搜一遍，也不该跳回顶部。 */
 let searchMemory: SearchMemory | null = null
 
-function searchKey(query: string, partition: string, order: string, duration: number): string {
-  return [query, partition, order, duration].join('\u0000')
+function searchKey(query: string, tab: SearchTab, partition: string, order: string, duration: number): string {
+  return [query, tab, partition, order, duration].join('\u0000')
 }
 
 export function SearchPanel({ query, local = false }: { query: string; local?: boolean }) {
@@ -56,7 +56,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   const duration = useAppStore((state) => state.currentDuration)
 
   const trimmed = query.trim()
-  const bootKey = searchKey(trimmed, partition, order, duration)
+  const bootKey = searchKey(trimmed, searchMemory?.tab ?? 'all', partition, order, duration)
   const restoreRef = useRef<SearchMemory | null | undefined>(undefined)
   if (restoreRef.current === undefined) {
     restoreRef.current =
@@ -95,7 +95,7 @@ export function SearchPanel({ query, local = false }: { query: string; local?: b
   /** B 站搜索页的结果分类。默认综合，视频与 UP 主分开看。 */
   const [onlineTab, setTab] = useState<SearchTab>(restored?.tab ?? 'all')
   const tab = local ? 'local' : onlineTab
-  const key = searchKey(trimmed, partition, order, duration)
+  const key = searchKey(trimmed, onlineTab, partition, order, duration)
   const keyRef = useRef(key)
   keyRef.current = key
   const ownsResults = paging.key === key
