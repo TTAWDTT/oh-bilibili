@@ -48,11 +48,19 @@ pub fn watch_output(engine: Arc<Engine>) {
 struct EndpointEvent {
     id: Option<Vec<u16>>,
     lost: bool,
+    initial: bool,
 }
 
 #[cfg(any(windows, test))]
 impl EndpointEvent {
-    fn update(self, current: &mut Option<Vec<u16>>) -> bool {
+    fn update(self, current: &mut Option<Vec<u16>>, saw_live: &mut bool) -> bool {
+        if self.initial {
+            if *saw_live {
+                return false;
+            }
+        } else {
+            *saw_live = true;
+        }
         if self.lost {
             if self.id != *current || current.is_none() {
                 return false;
@@ -69,18 +77,18 @@ impl EndpointEvent {
 pub fn watch_output(engine: Arc<Engine>) {
     use std::sync::{mpsc, OnceLock};
     extern "C" {
-        fn listen_route_start(callback: extern "C" fn(*const u16, usize, bool)) -> i32;
+        fn listen_route_start(callback: extern "C" fn(*const u16, usize, bool, bool)) -> i32;
         fn listen_endpoint_kind(id: *const u16) -> u32;
     }
     static ENDPOINTS: OnceLock<mpsc::Sender<EndpointEvent>> = OnceLock::new();
-    extern "C" fn notify(id: *const u16, len: usize, lost: bool) {
+    extern "C" fn notify(id: *const u16, len: usize, lost: bool, initial: bool) {
         let endpoint = if id.is_null() {
             None
         } else {
             Some(unsafe { std::slice::from_raw_parts(id, len + 1) }.to_vec())
         };
         if let Some(queue) = ENDPOINTS.get() {
-            let _ = queue.send(EndpointEvent { id: endpoint, lost });
+            let _ = queue.send(EndpointEvent { id: endpoint, lost, initial });
         }
     }
     let (sender, receiver) = mpsc::channel();
@@ -95,8 +103,9 @@ pub fn watch_output(engine: Arc<Engine>) {
     std::thread::spawn(move || {
         let mut route = OutputRoute::default();
         let mut current = None;
+        let mut saw_live = false;
         for event in receiver {
-            if !event.update(&mut current) {
+            if !event.update(&mut current, &mut saw_live) {
                 continue;
             }
             let id = current.as_ref().map_or(std::ptr::null(), |id| id.as_ptr());
@@ -173,35 +182,48 @@ mod tests {
     #[test]
     fn losing_the_only_windows_endpoint_clears_the_route_once() {
         let mut current = None;
+        let mut saw_live = false;
         let headphone = Some(vec![1, 0]);
         let other = Some(vec![2, 0]);
         assert!(EndpointEvent {
             id: headphone.clone(),
-            lost: false
+            lost: false,
+            initial: false,
         }
-        .update(&mut current));
+        .update(&mut current, &mut saw_live));
+        assert!(!EndpointEvent {
+            id: other.clone(),
+            lost: false,
+            initial: true,
+        }
+        .update(&mut current, &mut saw_live));
+        assert_eq!(current, headphone);
         assert!(!EndpointEvent {
             id: other,
-            lost: true
+            lost: true,
+            initial: false,
         }
-        .update(&mut current));
+        .update(&mut current, &mut saw_live));
         assert_eq!(current, headphone);
         assert!(EndpointEvent {
             id: headphone.clone(),
-            lost: true
+            lost: true,
+            initial: false,
         }
-        .update(&mut current));
+        .update(&mut current, &mut saw_live));
         assert_eq!(current, None);
         assert!(!EndpointEvent {
             id: headphone.clone(),
-            lost: true
+            lost: true,
+            initial: false,
         }
-        .update(&mut current));
+        .update(&mut current, &mut saw_live));
         assert!(EndpointEvent {
             id: headphone.clone(),
-            lost: false
+            lost: false,
+            initial: false,
         }
-        .update(&mut current));
+        .update(&mut current, &mut saw_live));
         assert_eq!(current, headphone);
     }
 

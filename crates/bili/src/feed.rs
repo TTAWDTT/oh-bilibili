@@ -24,7 +24,7 @@ pub fn items_from(value: &serde_json::Value) -> Vec<Track> {
                 key: TrackKey::from_provider(bvid),
                 title,
                 artist: v["owner"]["name"].as_str().unwrap_or("").to_string(),
-                duration: duration.map(|s| Millis(s * 1000)),
+                duration: duration.and_then(|s| s.checked_mul(1000)).map(Millis),
                 cover: v["pic"].as_str().and_then(crate::clean_https_url),
                 accent: None,
                 views: v["stat"]["view"].as_u64(),
@@ -72,5 +72,18 @@ mod tests {
     fn 风控返回时给空列表() {
         let items = items_from(&serde_json::json!({ "code": -352, "message": "风控校验失败" }));
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn 超大时长不会溢出崩溃() {
+        let raw = serde_json::json!({
+            "code": 0,
+            "data": { "item": [
+                { "bvid": "BV1MAX", "title": "边界时长", "duration": u64::MAX }
+            ] }
+        });
+        let items = items_from(&raw);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].duration, None);
     }
 }

@@ -49,13 +49,20 @@ static unsigned route(AudioDeviceID device) {
     return transport ? Other : Unknown;
 }
 
+static int source_attached = 0;
+
 static void default_changed(void) {
     AudioDeviceID next = number(kAudioObjectSystemObject, output.mSelector, output.mScope);
     if (current != next) {
-        if (current) AudioObjectRemovePropertyListenerBlock(current, &source, dispatch_get_main_queue(), source_listener);
+        if (current && source_attached) {
+            AudioObjectRemovePropertyListenerBlock(current, &source, dispatch_get_main_queue(), source_listener);
+            source_attached = 0;
+        }
         current = next;
-        if (next && AudioObjectHasProperty(next, &source))
-            AudioObjectAddPropertyListenerBlock(next, &source, dispatch_get_main_queue(), source_listener);
+        if (next && AudioObjectHasProperty(next, &source)) {
+            if (AudioObjectAddPropertyListenerBlock(next, &source, dispatch_get_main_queue(), source_listener) == noErr)
+                source_attached = 1;
+        }
     }
     changed(route(next));
 }
@@ -71,9 +78,9 @@ int listen_route_start(void (*callback)(unsigned)) {
 
 unsigned listen_awake_create(void) {
     IOPMAssertionID assertion = kIOPMNullAssertionID;
-    IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
+    IOReturn status = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
         CFSTR("oh-bilibili audio playback"), &assertion);
-    return assertion;
+    return status == kIOReturnSuccess ? assertion : kIOPMNullAssertionID;
 }
 
 void listen_awake_release(unsigned assertion) {

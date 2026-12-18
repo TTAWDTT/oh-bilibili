@@ -96,12 +96,21 @@ pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
     wait_for_launcher(std::process::Command::new("open").arg("-R").arg(path))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
-    let folder = path
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn reveal_parent(path: &std::path::Path) -> std::io::Result<&std::path::Path> {
+    let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("文件路径没有上级目录"))?;
-    open(folder.as_os_str())
+    Ok(if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
+    open(reveal_parent(path)?.as_os_str())
 }
 
 #[cfg(target_os = "macos")]
@@ -117,6 +126,19 @@ fn wait_for_launcher(command: &mut std::process::Command) -> std::io::Result<()>
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 相对文件名定位目录回退到当前目录() {
+        assert_eq!(
+            reveal_parent(std::path::Path::new("foo.m4a")).unwrap(),
+            std::path::Path::new(".")
+        );
+        assert_eq!(
+            reveal_parent(std::path::Path::new("/a/b")).unwrap(),
+            std::path::Path::new("/a")
+        );
+        assert!(reveal_parent(std::path::Path::new("/")).is_err());
+    }
 
     #[test]
     fn 系统启动器返回子进程失败() {

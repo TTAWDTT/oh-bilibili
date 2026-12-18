@@ -126,15 +126,16 @@ fn message_page_from(value: &serde_json::Value, kind: MessageKind, page: u32) ->
         .map(|list| list.iter().map(|entry| message_item_from(entry, kind)).collect())
         .unwrap_or_default();
     let cursor = &data["cursor"];
-    let has_more = !cursor["is_end"].as_bool().unwrap_or(true);
-    let next_cursor = if has_more {
-        cursor["id"]
-            .as_u64()
-            .zip(cursor["time"].as_u64())
+    let ended = cursor["is_end"].as_bool().unwrap_or(true);
+    let parse_u64 = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    let next_cursor = if !ended {
+        parse_u64(&cursor["id"])
+            .zip(parse_u64(&cursor["time"]))
             .map(|(id, time)| format!("{id}:{time}"))
     } else {
         None
     };
+    let has_more = !ended && next_cursor.is_some();
     MessagePage {
         items,
         page,
@@ -143,17 +144,36 @@ fn message_page_from(value: &serde_json::Value, kind: MessageKind, page: u32) ->
     }
 }
 
+fn is_bilibili_url(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()) else {
+        return false;
+    };
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    host == "bilibili.com" || host.ends_with(".bilibili.com")
+}
+
 fn message_item_from(entry: &serde_json::Value, kind: MessageKind) -> MessageItem {
     let item = &entry["item"];
-    let url = item["uri"].as_str().unwrap_or_default().to_string();
-    let bvid = url
-        .split("/video/")
-        .nth(1)
-        .map(|tail| tail.split(['/', '?', '#']).next().unwrap_or_default())
-        .filter(|id| {
-            id.len() == 12 && id.starts_with("BV") && id.bytes().all(|c| c.is_ascii_alphanumeric())
+    let url = item["uri"]
+        .as_str()
+        .and_then(crate::clean_https_url)
+        .unwrap_or_default();
+    let bvid = is_bilibili_url(&url)
+        .then(|| {
+            url.split("/video/")
+                .nth(1)
+                .map(|tail| tail.split(['/', '?', '#']).next().unwrap_or_default())
+                .filter(|id| {
+                    id.len() == 12
+                        && id.starts_with("BV")
+                        && id.bytes().all(|c| c.is_ascii_alphanumeric())
+                })
+                .map(str::to_string)
         })
-        .map(str::to_string);
+        .flatten();
     let users = if kind == MessageKind::Like {
         entry["users"]
             .as_array()
@@ -204,7 +224,10 @@ fn message_item_from(entry: &serde_json::Value, kind: MessageKind) -> MessageIte
 
 fn message_user_from(value: &serde_json::Value) -> MessageUser {
     MessageUser {
-        mid: value["mid"].as_u64().unwrap_or_default(),
+        mid: value["mid"]
+            .as_u64()
+            .or_else(|| value["mid"].as_str()?.parse().ok())
+            .unwrap_or_default(),
         name: value["nickname"].as_str().unwrap_or_default().to_string(),
         avatar: value["avatar"]
             .as_str()
@@ -217,14 +240,19 @@ fn unread_from(data: &serde_json::Value, sessions: &serde_json::Value) -> Messag
     let reply = data["reply"].as_u64().unwrap_or_default();
     let at = data["at"].as_u64().unwrap_or_default();
     let like = data["like"].as_u64().unwrap_or_default();
-    let direct = sessions["follow_unread"].as_u64().unwrap_or_default()
-        + sessions["unfollow_unread"].as_u64().unwrap_or_default();
+    let direct = sessions["follow_unread"]
+        .as_u64()
+        .unwrap_or_default()
+        .saturating_add(sessions["unfollow_unread"].as_u64().unwrap_or_default());
     MessageUnread {
         reply,
         at,
         like,
         direct,
-        total: reply + at + like + direct,
+        total: reply
+            .saturating_add(at)
+            .saturating_add(like)
+            .saturating_add(direct),
     }
 }
 
@@ -237,7 +265,7 @@ mod tests {
     fn 回复消息取用户正文视频与毫秒时间() {
         let value = json!({
             "data": {
-                "cursor": { "is_end": false },
+                "cursor": { "is_end": false, "id": 1123756542017547_u64, "time": 1785296619_u64 },
                 "items": [{
                     "id": 1123756542017547_u64,
                     "user": {
@@ -375,7 +403,7 @@ mod tests {
         let value = json!({
             "data": {
                 "total": {
-                    "cursor": { "is_end": false },
+                    "cursor": { "is_end": false, "id": 1123756542017547_u64, "time": 1785296619_u64 },
                     "items": [{
                         "id": 1150594165293056_u64,
                         "users": [
@@ -490,5 +518,47 @@ mod tests {
             10
         );
         assert_eq!(unread_from(&serde_json::Value::Null, &sessions).total, 6);
+    }
+
+    #[test]
+    fn 缺失游标时不再标记has_more并兼容字符串游标与mid且拦截非法链接和溢出() {
+        let missing_cursor = json!({
+            "data": { "cursor": { "is_end": false }, "items": [] }
+        });
+        let p = message_page_from(&missing_cursor, MessageKind::Reply, 1);
+        assert!(!p.has_more);
+        assert_eq!(p.next_cursor, None);
+
+        let string_cursor = json!({
+            "data": {
+                "cursor": { "is_end": false, "id": "9007199254740993", "time": "1762914540" },
+                "items": [
+                    {
+                        "id": 1,
+                        "user": { "mid": "42", "nickname": "A" },
+                        "item": { "uri": "javascript:alert(1)", "title": "坏链接" }
+                    },
+                    {
+                        "id": 2,
+                        "user": { "mid": 7, "nickname": "B" },
+                        "item": { "uri": "https://evil.example/video/BV1JxNnz9ENZ", "title": "非站内链接" }
+                    }
+                ]
+            }
+        });
+        let p2 = message_page_from(&string_cursor, MessageKind::Reply, 1);
+        assert!(p2.has_more);
+        assert_eq!(p2.next_cursor.as_deref(), Some("9007199254740993:1762914540"));
+        assert_eq!(p2.items[0].users[0].mid, 42);
+        assert_eq!(p2.items[0].url, "");
+        assert_eq!(p2.items[0].bvid, None);
+        assert_eq!(p2.items[1].bvid, None);
+
+        let maxed = unread_from(
+            &json!({ "reply": u64::MAX, "at": 1, "like": 2 }),
+            &json!({ "follow_unread": u64::MAX, "unfollow_unread": 5 }),
+        );
+        assert_eq!(maxed.direct, u64::MAX);
+        assert_eq!(maxed.total, u64::MAX);
     }
 }

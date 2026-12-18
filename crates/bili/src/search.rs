@@ -80,15 +80,24 @@ const MUSIC_TYP: [u32; 2] = [3, 1008];
 
 pub fn strip_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    for ch in raw.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+    let mut rest = raw;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after = &rest[lt + 1..];
+        let starts_tag = after
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!');
+        if starts_tag {
+            if let Some(gt) = after.find('>') {
+                rest = &after[gt + 1..];
+                continue;
+            }
         }
+        out.push('<');
+        rest = after;
     }
+    out.push_str(rest);
     out.replace("&quot;", "\"")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -243,15 +252,20 @@ mod tests {
         ];
         let mut seen = std::collections::HashMap::new();
         for id in ids {
-            if let Some(prev) = seen.insert(id, id) {
-                let _ = prev;
-            }
+            assert!(seen.insert(id, id).is_none(), "重复分区 id: {id}");
         }
         // 直接验证函数返回值互不矛盾：每个 id 只能映射到一个名字
         for id in [171u32, 130, 193, 3] {
             assert_eq!(partition_name(id), Some("音乐"), "id {id} 应该属于音乐");
         }
         assert_eq!(partition_name(4), Some("游戏"));
+    }
+
+    #[test]
+    fn strip_tags_保留非标签尖括号并移除闭合标签() {
+        assert_eq!(strip_tags("歌名 <3 好听"), "歌名 <3 好听");
+        assert_eq!(strip_tags("A < B > C"), "A < B > C");
+        assert_eq!(strip_tags("<em>关键词</em> &amp;lt;x&amp;gt;"), "关键词 &lt;x&gt;");
     }
 
     fn cand(title: &str, dur: u64, typ: u32, play: u64) -> Candidate {
