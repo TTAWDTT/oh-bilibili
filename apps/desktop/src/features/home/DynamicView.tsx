@@ -137,7 +137,10 @@ function DynamicFeed({ account }: { account: number | null }) {
         const seen = new Set(prev.map((item) => item.id))
         return [...prev, ...page.items.filter((item) => !seen.has(item.id))]
       })
-      if (!append) scrollerRef.current?.scrollTo({ top: 0 })
+      if (!append) {
+        allTop.current = 0
+        scrollerRef.current?.scrollTo({ top: 0 })
+      }
       setOffset(page.offset)
       setHasMore(page.has_more)
       setLoaded(true)

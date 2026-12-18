@@ -12,7 +12,7 @@ import { toastWarn, toastWire } from './notice'
 /** 一次性把启动时的快照拉齐，并把 bilimusic://event 分流到各个 store。 */
 export function useBootstrap(): void {
   useEffect(() => {
-    void prepareWatchProgress()
+    void prepareWatchProgress().catch(() => {})
     void health().then(({ database_backup }) => {
       if (database_backup) toastWarn('本地曲库已重建', `损坏的数据库已保留在 ${database_backup}`)
     }).catch(() => {})
@@ -78,7 +78,7 @@ export function useBootstrap(): void {
     }).then((stop) => {
       if (cancelled) stop()
       else dispose = stop
-    })
+    }).catch(() => {})
 
     return () => {
       cancelled = true

@@ -102,7 +102,7 @@ function seekBy(delta: number): void {
 export function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.isComposing) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       const target = keyTarget(document.activeElement)
       const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey
       if (plainKey && (

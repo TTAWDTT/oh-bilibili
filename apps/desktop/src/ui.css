@@ -165,6 +165,12 @@
   animation: bili-live-pulse 1.6s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .bili-live-dot {
+    animation: none;
+  }
+}
+
 .precious-editing-desk {
   display: none;
 }

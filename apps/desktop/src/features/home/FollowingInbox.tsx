@@ -1,7 +1,8 @@
 import { Select } from '../../shared/ui/Select'
-import { useEffect, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import type { InboxFilters } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
+import { useAuthStore } from '../auth/authStore'
 import { inboxGroups, readPosts, trackFromPost } from './followingInboxModel'
 import { toWireError } from '../../shared/lib/errors'
 import { formatDuration } from '../../shared/lib/format'
@@ -32,13 +33,18 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
   const [tags, setTags] = useState(() => new Map(tagsByKey))
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const activeRef = useRef(true)
+  useEffect(() => {
+    activeRef.current = true
+    return () => { activeRef.current = false }
+  }, [])
   const keys = items.map((item) => item.bvid).join(',')
 
   useEffect(() => {
     if (!expanded || !keys) return
     let closed = false
     setFailed(false)
-    const missing = keys.split(',').filter(key => !tagsByKey.has(key))
+    const missing = [...new Set(keys.split(','))].filter((key) => key && !tagsByKey.has(key))
     let limited = false
     async function loadTags() {
       while (missing.length && !closed && !limited) {
@@ -81,14 +87,20 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
   }
 
   async function addPicked(destination: 'queue' | 'later', posts = picked) {
+    const actor = useAuthStore.getState().auth?.user?.mid
+    const stillActive = () => activeRef.current && useAuthStore.getState().auth?.user?.mid === actor
     setBusy(true)
     try {
       if (destination === 'queue') {
         const queue = await ipc.queueAppend(posts.map(trackFromPost))
+        // 播放队列是全局状态，离开当前页后也要同步。
         usePlayerStore.setState({ queue })
+        if (!stillActive()) return
       } else {
         for (const post of posts) {
+          if (!stillActive()) return
           await ipc.watchLaterSet(post.bvid, true)
+          if (!stillActive()) return
           setSelected((prev) => {
             const next = new Set(prev)
             next.delete(post.bvid)
@@ -96,13 +108,15 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
           })
         }
       }
+      if (!stillActive()) return
       setSelected(new Set())
       setSelecting(false)
       toastDone(destination === 'queue' ? '已加入听视频队列' : '已加入稍后再看')
     } catch (cause) {
+      if (!stillActive()) return
       toastFailure(destination === 'queue' ? '加入听视频队列' : '加入稍后再看', cause)
     } finally {
-      setBusy(false)
+      if (activeRef.current) setBusy(false)
     }
   }
 

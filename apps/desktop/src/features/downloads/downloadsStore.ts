@@ -124,7 +124,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       try {
         const items = await ipc.downloadCancel(key)
         structuralRev += 1
-        set({ items })
+        set({ items, error: null })
         const stillActive = items.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running'))
         if (hadActive && !stillActive) toastDone('已取消下载')
       } catch (cause) {
@@ -138,6 +138,10 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       }
     },
     upsert: (view) => {
+      const prev = get().items?.find((item) => item.key === view.key)
+      if (!prev || prev.state !== view.state || prev.path !== view.path) {
+        structuralRev += 1
+      }
       set((state) => ({ items: merge(state.items, view) }))
     },
   }

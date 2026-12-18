@@ -152,7 +152,7 @@ export async function checkUiCraft(page, web, wait, check) {
 
   await page.viewport(380, 780)
   await route('messages')
-  const directTab = one('nav[aria-label="消息分类"] [aria-label="私信"]')
+  const directTab = one('nav[aria-label="消息分类"] :is(button[aria-label="私信"],button[aria-label^="私信，"])')
   await click(directTab)
   const contact = one('[data-direct-peer="5000"]')
   if (!await wait(contact)) throw Error('私信联系人未加载')

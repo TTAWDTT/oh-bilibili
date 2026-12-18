@@ -181,14 +181,15 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
   }, [kind, accountMid])
 
   useEffect(() => {
-    if (!initialCached || initialCached.page === 0) {
+    const unreadCount = accountMid ? (useAppStore.getState().messageUnread?.[kind] ?? 0) : 0
+    if (!initialCached || initialCached.page === 0 || unreadCount > 0) {
       void load(null, 1)
     }
     return () => {
       request.current += 1
       pending.current = false
     }
-  }, [load, initialCached])
+  }, [load, initialCached, accountMid, kind])
 
   useEffect(() => {
     if (page === 0) return
@@ -223,6 +224,19 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
       className="min-h-0 flex-1 overflow-y-auto pb-10"
     >
       <div className={`${CONTENT} flex flex-col gap-3 py-5`}>
+        {items.length > 0 ? (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={loading}
+              aria-label="刷新消息"
+              onClick={() => void load(null, 1)}
+              className="t press rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+            >
+              {loading ? '刷新中…' : '刷新'}
+            </button>
+          </div>
+        ) : null}
         {page === 0 && loading ? <BiliLoader label="正在取消息…" /> : null}
         {error && items.length === 0 ? (
           <PageError error={error} title="消息没取到" retry={() => void load(null, 1)} />
@@ -291,23 +305,26 @@ export function MessagesView({ view }: { view: Extract<View, { kind: 'messages' 
             <PageTitle flush>消息中心</PageTitle>
           </div>
           <nav aria-label="消息分类" className="mt-3 flex flex-wrap gap-x-4 sm:gap-x-6">
-            {TABS.map((tab) => (
+            {TABS.map((tab) => {
+              const count = unread?.[tab.kind] ?? 0
+              return (
               <button
                 key={tab.kind}
                 type="button"
-                aria-label={tab.label}
+                aria-label={count > 0 ? `${tab.label}，${formatCount(count)} 条未读` : tab.label}
                 aria-current={kind === tab.kind ? 'page' : undefined}
                 onClick={() => replace({ kind: 'messages', tab: tab.kind })}
                 className={`t relative flex items-center gap-1.5 border-b-2 pb-3 text-[14px] ${kind === tab.kind ? 'border-[var(--accent)] font-medium text-[var(--accent)]' : 'border-transparent text-[var(--text-2)] hover:text-[var(--accent)]'}`}
               >
                 {tab.label}
-                {unread && unread[tab.kind] > 0 ? (
-                  <span className="num rounded-full bg-[var(--accent-soft)] px-1.5 text-[11px] leading-[18px] text-[var(--accent)]">
-                    {formatCount(unread[tab.kind])}
+                {count > 0 ? (
+                  <span aria-hidden="true" className="num rounded-full bg-[var(--accent-soft)] px-1.5 text-[11px] leading-[18px] text-[var(--accent)]">
+                    {formatCount(count)}
                   </span>
                 ) : null}
               </button>
-            ))}
+              )
+            })}
           </nav>
         </div>
       </header>
