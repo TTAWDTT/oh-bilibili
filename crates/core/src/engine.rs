@@ -1790,6 +1790,18 @@ impl Engine {
     /// 队列是从快照恢复的，音频从未加载过；这种状态下 `player.play()` 是空操作，
     /// 用户点了播放键会觉得「点了没反应」。
     pub async fn toggle_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
+        self.toggle_or_load_inner(false).await
+    }
+
+    /// 显式播放意图：永不把正在播放的曲目切回暂停。
+    pub async fn play_or_load(self: &Arc<Self>) -> Result<PlayerSnapshot, WireError> {
+        self.toggle_or_load_inner(true).await
+    }
+
+    async fn toggle_or_load_inner(
+        self: &Arc<Self>,
+        play_only: bool,
+    ) -> Result<PlayerSnapshot, WireError> {
         let watching = *lock(&self.mode) == crate::wire::PlayMode::Watch;
         let (phase, failed, refresh_watch) = {
             let state = lock(&self.state).clone();
@@ -1833,7 +1845,35 @@ impl Engine {
         if let Some(key) = idle_key {
             return self.play_key(&key).await;
         }
+        if play_only {
+            return Ok(self.resume_only());
+        }
         Ok(self.toggle())
+    }
+
+    fn resume_only(&self) -> PlayerSnapshot {
+        if matches!(*lock(&self.state), PlayerState::Ended { .. }) {
+            return self.seek(0);
+        }
+        let already_playing = {
+            let player = lock(&self.player);
+            if !player.is_paused() && player.clock().is_playing() {
+                true
+            } else {
+                player.play();
+                false
+            }
+        };
+        if already_playing {
+            return self.snapshot();
+        }
+        {
+            let mut st = lock(&self.state);
+            let current = std::mem::replace(&mut *st, PlayerState::Idle);
+            *st = current.play();
+        }
+        self.emit_state();
+        self.snapshot()
     }
 
     pub fn toggle(&self) -> PlayerSnapshot {

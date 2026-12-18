@@ -132,8 +132,14 @@ impl Engine {
             hint,
         )
         .await;
+        let same_watch = match mode {
+            PlayMode::Watch => self.watch_gate.is_key(key.as_opaque()),
+            PlayMode::Listen => true,
+        };
         if self.token.load(std::sync::atomic::Ordering::SeqCst) == token
             && *lock(&self.mode) == mode
+            && same_watch
+            && self.active_page(key).is_some_and(|p| p.no == current)
         {
             *lock(&self.preloaded_page) = Some(page);
         }

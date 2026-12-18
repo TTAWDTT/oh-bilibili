@@ -251,11 +251,11 @@ impl Engine {
                     return Ok(current);
                 }
             }
-            let available = self.allowed_download(&view.key, &list)?;
-            if available == Some(0) { return Err(WireError::input("limit", "下载空间已满，请清理文件或调高上限")); }
             let retry_path = existing
                 .filter(|d| d.state == "failed")
                 .and_then(|d| d.path.clone());
+            let available = self.allowed_download(&view.key, &list, retry_path.is_some())?;
+            if available == Some(0) { return Err(WireError::input("limit", "下载空间已满，请清理文件或调高上限")); }
             let (job_id, superseded) = self
                 .download_jobs
                 .begin(&view.key)
@@ -310,6 +310,9 @@ impl Engine {
                 if !staged {
                     return Ok(path);
                 }
+                if probe_error.is_some() && retry_path.is_some() {
+                    return Err(LOCAL_AUDIO_DECODE_ERROR.into());
+                }
                 let target = dir.join(path.file_name().ok_or("没有音频文件名")?);
                 if list.iter().any(|item| {
                     item.key != view_key
@@ -321,7 +324,9 @@ impl Engine {
                     return Err("同名文件属于另一条下载，请先给它改名".into());
                 }
                 let retry = retry_path.as_deref().map(Path::new);
-                let limit = engine.allowed_download(&view_key, &list).map_err(|error| error.to_string())?;
+                let limit = engine
+                    .allowed_download(&view_key, &list, retry.is_some())
+                    .map_err(|error| error.to_string())?;
                 download_space::accept_download(&path, target, &view_key, limit, retry)
                     .map_err(|error| error.to_string())
             });
@@ -445,6 +450,9 @@ const AUDIO_EXTS: [&str; 7] = ["m4a", "webm", "opus", "mp3", "flac", "aac", "ogg
 
 pub(super) fn download_part(key: &str) -> Option<(&str, u32)> {
     let (bvid, part) = key.rsplit_once("_p")?;
+    if part.is_empty() || part.starts_with('0') || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let page = part.parse::<std::num::NonZeroU32>().ok()?.get();
     bvid.starts_with("BV").then_some((bvid, page))
 }

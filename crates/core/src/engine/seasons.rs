@@ -115,54 +115,89 @@ impl Engine {
     }
 
     pub async fn season_follow_refresh_all(
-        &self,
+        self: &Arc<Self>,
     ) -> Result<crate::season_follow::SeasonFollowRefresh, WireError> {
-        let _guard = self.season_follow_gate.lock().await;
-        let mut follows = crate::season_follow::load(&self.library)?;
-        let now = unix_time_ms();
-        let mut changed = false;
+        let targets: Vec<(u64, String)> = {
+            let _guard = self.season_follow_gate.lock().await;
+            crate::season_follow::load(&self.library)?
+                .into_iter()
+                .map(|follow| (follow.id, follow.anchor_key))
+                .collect()
+        };
+        let mut fetched = Vec::with_capacity(targets.len());
         let mut failed = Vec::new();
-        for follow in &mut follows {
-            let key = TrackKey::from_provider(follow.anchor_key.clone());
+        for (id, anchor_key) in targets {
+            let key = TrackKey::from_provider(anchor_key);
             match self.source.refresh_detail(&key).await {
                 Ok(detail) => {
                     if let Some(season) = season_view(detail.season.as_ref(), &key) {
-                        if crate::season_follow::refresh(follow, &season, now) {
-                            changed = true;
-                        } else {
-                            failed.push(follow.id);
-                        }
+                        fetched.push((id, season));
                     } else {
-                        failed.push(follow.id);
+                        failed.push(id);
                     }
                 }
                 Err(error) => {
-                    eprintln!("合集 {} 更新检查失败：{}", follow.id, error);
-                    failed.push(follow.id);
+                    eprintln!("合集 {id} 更新检查失败：{error}");
+                    failed.push(id);
                 }
             }
         }
+        let now = unix_time_ms();
+        let (items, changed) = {
+            let _guard = self.season_follow_gate.lock().await;
+            let mut follows = crate::season_follow::load(&self.library)?;
+            let mut changed = false;
+            for (id, season) in fetched {
+                let Some(follow) = follows.iter_mut().find(|item| item.id == id) else {
+                    continue;
+                };
+                if crate::season_follow::refresh(follow, &season, now) {
+                    changed = true;
+                } else {
+                    failed.push(id);
+                }
+            }
+            if changed {
+                crate::season_follow::save(&self.library, &follows)?;
+            }
+            (self.season_summaries(&follows)?, changed)
+        };
         if changed {
-            crate::season_follow::save(&self.library, &follows)?;
-            self.trim_older_downloads(&follows, self.download_policy()?.keep_recent)?;
+            self.trim_older_downloads_fresh("合集刷新后").await;
         }
-        Ok(crate::season_follow::SeasonFollowRefresh {
-            items: self.season_summaries(&follows)?,
-            failed,
+        Ok(crate::season_follow::SeasonFollowRefresh { items, failed })
+    }
+
+    async fn trim_older_downloads_fresh(self: &Arc<Self>, context: &'static str) {
+        let engine = Arc::clone(self);
+        let joined = tokio::task::spawn_blocking(move || {
+            let _guard = engine.season_follow_gate.blocking_lock();
+            let follows = crate::season_follow::load(&engine.library)?;
+            let policy = engine.download_policy()?;
+            engine.trim_older_downloads(&follows, policy.keep_recent)
         })
+        .await;
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("{context}清理旧下载失败：{error}"),
+            Err(error) => eprintln!("{context}清理旧下载任务中断：{error}"),
+        }
     }
 
     pub async fn season_follow_open(
-        &self,
+        self: &Arc<Self>,
         id: u64,
     ) -> Result<crate::season_follow::SeasonFollowOpen, WireError> {
-        let _guard = self.season_follow_gate.lock().await;
-        let mut follows = crate::season_follow::load(&self.library)?;
-        let index = follows
-            .iter()
-            .position(|follow| follow.id == id)
-            .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
-        let key = TrackKey::from_provider(follows[index].anchor_key.clone());
+        let anchor_key = {
+            let _guard = self.season_follow_gate.lock().await;
+            let follows = crate::season_follow::load(&self.library)?;
+            follows
+                .iter()
+                .find(|follow| follow.id == id)
+                .map(|follow| follow.anchor_key.clone())
+                .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?
+        };
+        let key = TrackKey::from_provider(anchor_key);
         let season = match self.source.refresh_detail(&key).await {
             Ok(detail) => season_view(detail.season.as_ref(), &key),
             Err(error) => {
@@ -170,18 +205,29 @@ impl Engine {
                 None
             }
         };
-        let history = self.season_history(&follows)?;
-        let open = crate::season_follow::open(
-            &mut follows[index],
-            season.as_ref(),
-            unix_time_ms(),
-            &history,
-        );
+        let open = {
+            let _guard = self.season_follow_gate.lock().await;
+            let mut follows = crate::season_follow::load(&self.library)?;
+            let index = follows
+                .iter()
+                .position(|follow| follow.id == id)
+                .ok_or_else(|| WireError::input("id", "这个合集已经没有追更了"))?;
+            let history = self.season_history(&follows)?;
+            let open = crate::season_follow::open(
+                &mut follows[index],
+                season.as_ref(),
+                unix_time_ms(),
+                &history,
+            );
+            if open.refreshed {
+                crate::season_follow::save(&self.library, &follows)?;
+            }
+            self.season_summaries(std::slice::from_ref(&follows[index]))?;
+            open
+        };
         if open.refreshed {
-            crate::season_follow::save(&self.library, &follows)?;
-            self.trim_older_downloads(&follows, self.download_policy()?.keep_recent)?;
+            self.trim_older_downloads_fresh("打开合集刷新后").await;
         }
-        self.season_summaries(std::slice::from_ref(&follows[index]))?;
         Ok(open)
     }
 

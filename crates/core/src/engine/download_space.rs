@@ -17,9 +17,10 @@ pub struct DownloadSpace {
     pub heard: Vec<String>,
 }
 
-fn sizes(items: &[DownloadView]) -> BTreeMap<String, u64> {
+fn sizes(items: &[DownloadView], exclude_key: Option<&str>) -> BTreeMap<String, u64> {
     items
         .iter()
+        .filter(|item| exclude_key.is_none_or(|key| item.key != key))
         .filter_map(|item| {
             let metadata = std::fs::metadata(item.path.as_ref()?).ok()?;
             metadata
@@ -30,10 +31,10 @@ fn sizes(items: &[DownloadView]) -> BTreeMap<String, u64> {
 }
 
 impl DownloadPolicy {
-    pub(super) fn remaining(&self, items: &[DownloadView]) -> Option<u64> {
+    pub(super) fn remaining(&self, items: &[DownloadView], exclude_key: Option<&str>) -> Option<u64> {
         (self.limit_mib > 0).then(|| {
             (u64::from(self.limit_mib) * 1_048_576)
-                .saturating_sub(sizes(items).values().sum::<u64>())
+                .saturating_sub(sizes(items, exclude_key).values().sum::<u64>())
         })
     }
 }
@@ -97,6 +98,7 @@ impl Engine {
         &self,
         key: &str,
         items: &[DownloadView],
+        exclude_self: bool,
     ) -> Result<Option<u64>, WireError> {
         let policy = self.download_policy()?;
         if policy.keep_recent > 0 {
@@ -109,12 +111,12 @@ impl Engine {
                 ));
             }
         }
-        Ok(policy.remaining(items))
+        Ok(policy.remaining(items, exclude_self.then_some(key)))
     }
 
     pub fn download_space(&self) -> Result<DownloadSpace, WireError> {
         let items = self.downloads();
-        let sizes = sizes(&items);
+        let sizes = sizes(&items, None);
         let current = self.snapshot();
 
         let mut heard = Vec::new();
@@ -201,7 +203,7 @@ impl Engine {
             .iter_mut()
             .find(|item| item.key == key && item.state == "done")
             .ok_or_else(|| WireError::input("key", "没有这条已完成的下载"))?;
-        let old = Path::new(
+        let old = PathBuf::from(
             item.path
                 .as_deref()
                 .ok_or_else(|| WireError::input("key", "没有音频文件"))?,
@@ -216,14 +218,14 @@ impl Engine {
             return Ok(());
         }
         if let Ok(meta) = std::fs::symlink_metadata(&new) {
-            if meta.file_type().is_symlink() || !super::downloads::same_existing_path(old, &new) {
+            if meta.file_type().is_symlink() || !super::downloads::same_existing_path(&old, &new) {
                 return Err(WireError::input("name", "同名文件已经存在"));
             }
         }
-        std::fs::rename(old, &new).map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
+        std::fs::rename(&old, &new).map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
         let text = new.to_string_lossy().into_owned();
         if let Err(err) = self.library.update_download(key, Some(&text), "done", None) {
-            std::fs::rename(&new, old)
+            std::fs::rename(&new, &old)
                 .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
             return Err(err.into());
         }
@@ -257,8 +259,8 @@ pub(super) fn accept_download(
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                std::fs::rename(&target, path)?;
-                return Err(error);
+                // 新文件已落盘到目标路径，绝不能退回即将销毁的 staging 临时目录。
+                eprintln!("清理旧下载文件失败（{}）：{error}", old.display());
             }
         }
     }
@@ -295,6 +297,48 @@ mod tests {
             .expect("同键文件应允许覆盖");
         assert_eq!(accepted, target);
         assert_eq!(std::fs::read(&target).unwrap(), b"1234567890");
+
+        // 旧 retry_path 删除失败时，新落盘的 target 必须保留且返回成功。
+        let retry_src = dir.path().join("staged2.m4a");
+        std::fs::write(&retry_src, b"new-audio-bytes").unwrap();
+        let unremovable_old = dir.path().join("old-dir");
+        std::fs::create_dir(&unremovable_old).unwrap();
+        let accepted = accept_download(
+            &retry_src,
+            target.clone(),
+            "BV1TARGET001",
+            Some(100),
+            Some(&unremovable_old),
+        )
+        .expect("旧文件删除失败不得回滚销毁新文件");
+        assert_eq!(accepted, target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-audio-bytes");
+
+        // remaining 排除正在重试替换的自身旧文件。
+        let big = dir.path().join("big.m4a");
+        std::fs::write(&big, vec![0u8; 6 * 1_048_576]).unwrap();
+        let views = vec![DownloadView {
+            key: "BV1RETRY0001".into(),
+            title: "retry".into(),
+            cover: None,
+            state: "failed".into(),
+            progress: 0.0,
+            path: Some(big.to_string_lossy().into_owned()),
+            error: Some("err".into()),
+        }];
+        let policy = DownloadPolicy {
+            limit_mib: 10,
+            keep_recent: 0,
+        };
+        assert_eq!(policy.remaining(&views, None), Some(4 * 1_048_576));
+        assert_eq!(policy.remaining(&views, Some("BV1RETRY0001")), Some(10 * 1_048_576));
+        assert_eq!(super::super::downloads::download_part("BV1xx411c7mD_p+2"), None);
+        assert_eq!(super::super::downloads::download_part("BV1xx411c7mD_p01"), None);
+        assert_eq!(super::super::downloads::download_part("BV1xx411c7mD_p02"), None);
+        assert_eq!(
+            super::super::downloads::download_part("BV1xx411c7mD_p2"),
+            Some(("BV1xx411c7mD", 2))
+        );
     }
 
     #[test]
