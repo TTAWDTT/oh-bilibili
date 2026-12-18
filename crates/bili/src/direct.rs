@@ -182,6 +182,11 @@ impl Source {
         })
         .await
         .map_err(|_| BiliError::Parse("无法读取所选图片".into()))??;
+        if self.nav().mid != Some(owner) {
+            return Err(BiliError::NeedsLogin(
+                "登录账号已更换，请重新选择联系人".into(),
+            ));
+        }
         let csrf = self.direct_csrf()?;
         let file = reqwest::multipart::Part::bytes(bytes)
             .file_name(format!("image.{image_type}"))
@@ -378,13 +383,14 @@ fn history_from(
         })
         .collect();
     let mut withdrawals = Vec::new();
-    let mut latest = None;
+    let mut latest_seqno: Option<u64> = None;
+    let mut latest_at: Option<u64> = None;
     let mut first = None;
     let mut entries: Vec<_> = rows
         .iter()
         .filter_map(|msg| {
             let seqno = number(&msg["msg_seqno"]);
-            if let Some(seqno) = seqno {
+            if let Some(seqno) = seqno.filter(|&n| n > 0) {
                 first = Some(first.map_or(seqno, |n: u64| n.min(seqno)));
             }
             let sender_mid = number(&msg["sender_uid"])?;
@@ -396,8 +402,11 @@ fn history_from(
                 return None;
             }
             let seqno = seqno?;
+            latest_seqno = latest_seqno.max(Some(seqno));
+            if let Some(at) = number(&msg["timestamp"]) {
+                latest_at = latest_at.max(Some(at));
+            }
             let at = number(&msg["timestamp"]).unwrap_or_default();
-            latest = latest.max(Some((seqno, at)));
             if number(&msg["msg_type"]) == Some(5) {
                 withdrawals.push(DirectWithdrawal {
                     target_id: number(&msg["content"])?.to_string(),
@@ -426,14 +435,14 @@ fn history_from(
         })
         .collect();
     entries.sort_by_key(|entry| entry.0);
-    let min_seqno = number(&data["min_seqno"]).or(first);
+    let min_seqno = number(&data["min_seqno"]).filter(|&n| n > 0).or(first);
     let next_cursor = older_cursor(data, cursor, min_seqno);
     Ok(DirectHistory {
         items: entries.into_iter().map(|entry| entry.1).collect(),
         withdrawals,
         next_cursor,
-        latest_seqno: latest.map(|(seq, _)| seq.to_string()),
-        latest_at: latest.map(|(_, at)| at),
+        latest_seqno: latest_seqno.map(|seq| seq.to_string()),
+        latest_at,
     })
 }
 
@@ -531,7 +540,11 @@ fn media_url(value: &Value) -> Option<String> {
 fn image_url(value: &Value) -> Option<String> {
     let normalized = media_url(value)?;
     let url = reqwest::Url::parse(&normalized).ok()?;
-    let host = url.domain()?.trim_end_matches('.');
+    if !matches!(url.port(), None | Some(443)) {
+        return None;
+    }
+    let host = url.domain()?;
+    let host = host.strip_suffix('.').unwrap_or(host);
     let allowed = host == "hdslb.com"
         || host.ends_with(".hdslb.com")
         || host == "biliimg.com"
@@ -813,6 +826,14 @@ mod tests {
         assert_eq!(image_url(&json!("https://evil.example/tracker.png")), None);
         assert_eq!(image_url(&json!("http://127.0.0.1:8080/x.png")), None);
         assert_eq!(image_url(&json!("https://i0.hdslb.com.evil.example/a.png")), None);
+        assert_eq!(image_url(&json!("https://evil-hdslb.com/a.png")), None);
+        assert_eq!(image_url(&json!("https://i0.hdslb.com:8443/a.png")), None);
+        assert_eq!(image_url(&json!("http://i0.hdslb.com:8080/a.png")), None);
+        assert_eq!(image_url(&json!("https://i0.hdslb.com../a.png")), None);
+        assert_eq!(
+            image_url(&json!("https://hdslb.com/bfs/im/a.png")).as_deref(),
+            Some("https://hdslb.com/bfs/im/a.png")
+        );
         assert_eq!(
             image_url(&json!("//archive.biliimg.com/bfs/im/a.png")).as_deref(),
             Some("https://archive.biliimg.com/bfs/im/a.png")
@@ -847,5 +868,19 @@ mod tests {
         assert_eq!(page.next_cursor.as_deref(), Some("40"));
         assert_eq!(page.items.len(), 1);
         assert!(page.withdrawals.is_empty());
+
+        let zero_min = json!({
+            "has_more": 1,
+            "min_seqno": 0,
+            "messages": [
+                {"msg_seqno":"55","msg_key":"1","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":5,"content":"bad"},
+                {"msg_seqno":"45","msg_key":"2","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":1,"content":"{\"content\":\"hi\"}","timestamp":9},
+                {"msg_seqno":"0","msg_key":"3","receiver_type":2,"receiver_id":4,"sender_uid":2,"msg_type":1,"timestamp":1}
+            ]
+        });
+        let page2 = history_from(&zero_min, 2, 4, None).unwrap();
+        assert_eq!(page2.latest_seqno.as_deref(), Some("55"));
+        assert_eq!(page2.latest_at, Some(9));
+        assert_eq!(page2.next_cursor.as_deref(), Some("45"));
     }
 }

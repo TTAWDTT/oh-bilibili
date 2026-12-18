@@ -91,11 +91,17 @@ impl From<CookieFile> for SessionCookies {
 #[derive(Default)]
 struct CookieJar {
     dirty: bool,
+    version: u64,
     entries: HashMap<String, String>,
     refresh_token: Option<String>,
 }
 
 impl CookieJar {
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.version = self.version.wrapping_add(1);
+    }
+
     fn snapshot(&self) -> SessionCookies {
         SessionCookies {
             cookies: self
@@ -106,6 +112,14 @@ impl CookieJar {
             refresh_token: self.refresh_token.clone(),
         }
     }
+}
+
+pub struct PendingSessionRotation {
+    old_token: String,
+    new_token: String,
+    cookies: HashMap<String, String>,
+    prepared_version: u64,
+    pub snapshot: SessionCookies,
 }
 
 pub struct Client {
@@ -269,7 +283,7 @@ impl Client {
         let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         jar.entries.extend(session.cookies);
         jar.refresh_token = session.refresh_token;
-        jar.dirty = true;
+        jar.mark_dirty();
     }
 
     pub(crate) fn refresh_token(&self) -> Option<String> {
@@ -280,7 +294,7 @@ impl Client {
         let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         if jar.refresh_token != token {
             jar.refresh_token = token;
-            jar.dirty = true;
+            jar.mark_dirty();
         }
     }
 
@@ -290,6 +304,7 @@ impl Client {
             for (k, v) in pairs {
                 jar.entries.insert(k.clone(), v.clone());
             }
+            jar.version = jar.version.wrapping_add(1);
         }
     }
 
@@ -302,7 +317,7 @@ impl Client {
             jar.entries.retain(|k, _| keep.contains(&k.as_str()));
             let cleared_token = jar.refresh_token.take().is_some();
             if jar.entries.len() != before || cleared_token {
-                jar.dirty = true;
+                jar.mark_dirty();
             }
         }
         if let Ok(mut nav) = self.nav.write() {
@@ -641,7 +656,8 @@ impl Client {
         max_bytes: usize,
     ) -> Result<String, BiliError> {
         let bytes = Self::read_bytes_bounded(resp, max_bytes).await?;
-        String::from_utf8(bytes).map_err(|_| BiliError::Parse("响应不是合法文本".into()))
+        Ok(String::from_utf8(bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
     }
 
     pub(crate) async fn record_risk_status(&self, response: &reqwest::Response) -> bool {
@@ -750,7 +766,9 @@ impl Client {
                 changed = true;
             }
         }
-        jar.dirty |= changed;
+        if changed {
+            jar.mark_dirty();
+        }
     }
 
     fn response_cookie_updates(
@@ -805,9 +823,9 @@ impl Client {
     pub(crate) fn prepare_session_rotation(
         &self,
         old_token: &str,
-        new_token: &str,
+        new_token: String,
         headers: &reqwest::header::HeaderMap,
-    ) -> Option<(String, HashMap<String, String>, SessionCookies)> {
+    ) -> Option<(String, PendingSessionRotation)> {
         let cookies: HashMap<String, String> = Self::response_cookies(headers)
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect();
@@ -824,23 +842,48 @@ impl Client {
         entries.extend(cookies.iter().map(|(k, v)| (k.clone(), v.clone())));
         let snapshot = SessionCookies {
             cookies: entries.into_iter().collect(),
-            refresh_token: Some(new_token.to_owned()),
+            refresh_token: Some(new_token.clone()),
         };
-        Some((csrf, cookies, snapshot))
+        Some((
+            csrf,
+            PendingSessionRotation {
+                old_token: old_token.to_owned(),
+                new_token,
+                cookies,
+                prepared_version: jar.version,
+                snapshot,
+            },
+        ))
     }
 
-    pub(crate) fn commit_session_rotation(
+    pub(crate) fn commit_rotated_session(
         &self,
-        old_token: &str,
-        new_token: String,
-        cookies: HashMap<String, String>,
+        pending: PendingSessionRotation,
+        save: impl FnOnce(&SessionCookies) -> std::io::Result<()>,
     ) -> bool {
-        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
-        if jar.refresh_token.as_deref() != Some(old_token) {
+        let still_current = self
+            .jar
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .refresh_token
+            .as_deref()
+            == Some(pending.old_token.as_str());
+        if !still_current {
             return false;
         }
-        jar.entries.extend(cookies);
-        jar.refresh_token = Some(new_token);
+        if save(&pending.snapshot).is_err() {
+            return false;
+        }
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+        if jar.refresh_token.as_deref() != Some(pending.old_token.as_str()) {
+            return false;
+        }
+        jar.entries.extend(pending.cookies);
+        jar.refresh_token = Some(pending.new_token);
+        if jar.version == pending.prepared_version {
+            jar.dirty = false;
+        }
+        jar.version = jar.version.wrapping_add(1);
         true
     }
 
@@ -850,7 +893,7 @@ impl Client {
             return;
         }
         jar.entries.insert(name.to_string(), value.to_string());
-        jar.dirty = true;
+        jar.mark_dirty();
     }
 
     /// 取走「变脏」标记：返回 true 就说明该落盘了。
@@ -951,7 +994,8 @@ impl Client {
 
     async fn set_cooldown(&self, dur: Duration) {
         let mut guard = self.cooldown.lock().await;
-        *guard = Some(Instant::now() + dur);
+        let until = Instant::now() + dur;
+        *guard = Some(guard.map_or(until, |existing| existing.max(until)));
     }
     #[cfg(test)]
     pub(crate) fn for_test_origin(origin: &str) -> Result<Client, BiliError> {

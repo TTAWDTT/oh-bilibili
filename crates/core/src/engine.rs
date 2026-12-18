@@ -164,6 +164,7 @@ impl Drop for LyricTask {
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
+    cookie_file_gate: Mutex<()>,
     /// 下载目录，允许测试注入独立目录以隔离宿主机文件系统。
     downloads_dir: PathBuf,
     source: Source,
@@ -194,7 +195,7 @@ pub struct Engine {
     sleep: Mutex<Option<SleepTimer>>,
     events: tokio::sync::broadcast::Sender<AppEvent>,
     http: reqwest::Client,
-    media_http: Mutex<Option<reqwest::blocking::Client>>,
+    media_http: tokio::sync::OnceCell<reqwest::blocking::Client>,
     image_http: reqwest::Client,
     allow_loopback_images: Arc<AtomicBool>,
     downloads: Mutex<Vec<DownloadView>>,
@@ -311,6 +312,7 @@ impl Engine {
 
         Ok(Arc::new(Engine {
             cookie_file,
+            cookie_file_gate: Mutex::new(()),
             downloads_dir,
             source,
             library,
@@ -341,7 +343,7 @@ impl Engine {
                 .redirect(crate::safe_media_redirect_policy())
                 .build()
                 .map_err(|error| WireError::internal(error.to_string()))?,
-            media_http: Mutex::new(None),
+            media_http: tokio::sync::OnceCell::new(),
             image_http,
             allow_loopback_images,
             downloads: Mutex::new(Vec::new()),
@@ -1661,28 +1663,22 @@ impl Engine {
             None => (stream.url, prefix),
         };
         let headers = self.source.stream_headers();
-        let existing_client = lock(&self.media_http).clone();
-        let (client, result) = tokio::task::spawn_blocking(move || {
-            let client = match existing_client {
-                Some(client) => client,
-                None => match RemoteMedia::build_client() {
-                    Ok(client) => client,
-                    Err(err) => return (None, Err(err)),
-                },
-            };
-            let opened = RemoteMedia::open_with_client(client.clone(), url, headers, prefix)
-                .map(Media::new);
-            (Some(client), opened)
+        let client = self
+            .media_http
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(RemoteMedia::build_client)
+                    .await
+                    .map_err(|error| error.to_string())?
+            })
+            .await
+            .map_err(WireError::internal)?
+            .clone();
+        tokio::task::spawn_blocking(move || {
+            RemoteMedia::open_with_client(client, url, headers, prefix).map(Media::new)
         })
         .await
-        .map_err(|error| WireError::internal(error.to_string()))?;
-        if let Some(client) = client {
-            let mut slot = lock(&self.media_http);
-            if slot.is_none() {
-                *slot = Some(client);
-            }
-        }
-        result.map_err(WireError::internal)
+        .map_err(|error| WireError::internal(error.to_string()))?
+        .map_err(WireError::internal)
     }
 
     fn select_online_audio_in_memory(&self, detail: &bilimusic_bili::TrackDetail) -> bool {
@@ -3398,13 +3394,20 @@ impl Engine {
     }
 
     /// 重新拉一次设备指纹与登录态。网络恢复后由设置页触发，不用重启。
-    pub async fn refresh_session(&self) -> Result<AuthSnapshot, WireError> {
-        let cookie_file = self.cookie_file.clone();
+    pub async fn refresh_session(self: &Arc<Self>) -> Result<AuthSnapshot, WireError> {
+        let engine = Arc::clone(self);
         self.source
-            .refresh_session_and_save(move |session| async move {
-                tokio::task::spawn_blocking(move || write_cookies_to(&cookie_file, &session))
-                    .await
-                    .map_err(std::io::Error::other)?
+            .refresh_session_and_save(move |pending| async move {
+                tokio::task::spawn_blocking(move || {
+                    let _guard = lock(&engine.cookie_file_gate);
+                    engine
+                        .source
+                        .commit_rotated_session(pending, |session| {
+                            write_cookies_to(&engine.cookie_file, session)
+                        })
+                })
+                .await
+                .unwrap_or(false)
             })
             .await?;
         let auth = self.auth();
@@ -3414,6 +3417,7 @@ impl Engine {
 
     /// 把当前 cookie 写进应用数据目录。含登录令牌，只存本机。
     fn persist_cookies(&self, dirty_only: bool) {
+        let _guard = lock(&self.cookie_file_gate);
         if let Err(error) = self.source.save_session(dirty_only, |session| self.write_cookies(session)) {
             eprintln!("保存登录状态失败：{error}");
         }
@@ -3501,12 +3505,14 @@ impl Engine {
     }
 
     pub async fn auth_logout(&self) -> AuthSnapshot {
-        self.source.logout().await;
-        let _ = std::fs::remove_file(&self.cookie_file);
-        self.emit(AppEvent::AuthChanged {
-            auth: self.auth(),
-        });
-        self.auth()
+        {
+            let _guard = lock(&self.cookie_file_gate);
+            self.source.clear_cookies_sync();
+            let _ = std::fs::remove_file(&self.cookie_file);
+        }
+        let auth = self.auth();
+        self.emit(AppEvent::AuthChanged { auth: auth.clone() });
+        auth
     }
 
     /// 发一条弹幕，落在 `progress_ms` 这一刻。

@@ -113,27 +113,43 @@ fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
         || v4.is_documentation()
         || octets[0] == 0
         || octets[0] >= 240
-        || matches!(octets, [100, 64..=127, _, _])
+        || matches!(
+            octets,
+            [100, 64..=127, _, _] | [192, 0, 0, _] | [198, 18..=19, _, _]
+        )
 }
 
 fn is_non_public_v6(v6: std::net::Ipv6Addr) -> bool {
     let s = v6.segments();
     let nat64_well_known = matches!(s, [0x0064, 0xff9b, 0, 0, 0, 0, _, _]);
     let nat64_local = s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001;
+    let ipv4_translated = matches!(s, [0, 0, 0, 0, 0xffff, 0, _, _]);
     let teredo = s[0] == 0x2001 && s[1] == 0x0000;
+    let benchmarking = s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000;
+    let documentation =
+        (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x3fff && (s[1] & 0xf000) == 0);
+    let discard = matches!(s, [0x0100, 0, 0, 0, _, _, _, _]);
+    let site_local = (s[0] & 0xffc0) == 0xfec0;
     let six_to_four_non_public = s[0] == 0x2002
         && is_non_public_v4(std::net::Ipv4Addr::from((u32::from(s[1]) << 16) | u32::from(s[2])));
     let nat64_non_public = nat64_well_known
+        && is_non_public_v4(std::net::Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7])));
+    let translated_non_public = ipv4_translated
         && is_non_public_v4(std::net::Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7])));
     v6.is_loopback()
         || v6.is_unspecified()
         || v6.is_multicast()
         || (s[0] & 0xffc0) == 0xfe80
         || (s[0] & 0xfe00) == 0xfc00
+        || site_local
+        || discard
+        || benchmarking
+        || documentation
         || nat64_local
         || teredo
         || six_to_four_non_public
         || nat64_non_public
+        || translated_non_public
         || v6.to_ipv4_mapped().is_some_and(is_non_public_v4)
         || v6.to_ipv4().is_some_and(is_non_public_v4)
 }
@@ -156,7 +172,8 @@ fn is_local_or_link_local_host(url: &reqwest::Url) -> bool {
     false
 }
 
-/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网地址跳往本机、内网或链路本地地址。
+/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网地址跳往本机、内网或保留地址字面量。
+/// 不在 DNS 解析阶段拦截私网 IP，以免误伤 Clash/Surge 等 TUN 代理使用的 198.18.0.0/15 Fake-IP。
 pub fn is_allowed_media_redirect(origin: &reqwest::Url, next: &reqwest::Url) -> bool {
     if !matches!(next.scheme(), "http" | "https")
         || !next.username().is_empty()
@@ -297,10 +314,11 @@ impl RemoteMedia {
             .header("Range", format!("bytes={}-{}", self.pos, end))
             .send()
             .map_err(|err| {
-                if err.is_redirect() || err.is_builder() {
-                    io::Error::new(io::ErrorKind::InvalidInput, err)
+                let sanitized = err.without_url();
+                if sanitized.is_redirect() || sanitized.is_builder() {
+                    io::Error::new(io::ErrorKind::InvalidInput, sanitized)
                 } else {
-                    io::Error::other(err)
+                    io::Error::other(sanitized)
                 }
             })?;
         let response_end = match body.status() {
@@ -321,6 +339,12 @@ impl RemoteMedia {
             reqwest::StatusCode::OK if self.pos == 0 => {
                 self.total = body.content_length().or(self.total);
                 self.total
+            }
+            reqwest::StatusCode::OK => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "音频源忽略了 Range 请求并返回 200 OK",
+                ));
             }
             status => {
                 let kind = match status.as_u16() {
@@ -655,13 +679,22 @@ mod reconnect_tests {
             "http://192.168.1.1/router",
             "http://100.64.0.1/cgnat",
             "http://0.1.2.3/this-net",
+            "http://192.0.0.1/ietf",
+            "http://198.18.0.1/benchmark",
             "http://240.0.0.1/reserved",
             "http://[::ffff:127.0.0.1]/secret",
+            "http://[::ffff:0:127.0.0.1]/translated",
+            "http://[::ffff:0:169.254.169.254]/translated-meta",
             "http://[::127.0.0.1]/secret",
             "http://[64:ff9b::127.0.0.1]/nat64-loopback",
             "http://[64:ff9b::10.0.0.1]/nat64-private",
             "http://[64:ff9b:1::1]/nat64-local",
             "http://[2001::1]/teredo",
+            "http://[2001:2::1]/bench6",
+            "http://[2001:db8::1]/doc6",
+            "http://[3fff::1]/doc6-new",
+            "http://[100::1]/discard",
+            "http://[fec0::1]/site-local",
             "http://[2002:7f00:0001::1]/six-to-four-loopback",
             "http://[fc00::1]/ula",
             "file:///etc/passwd",
@@ -706,6 +739,29 @@ mod reconnect_tests {
         let err = media.read(&mut buf).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         assert_eq!(hits.load(Ordering::SeqCst), 2, "404 应只请求一次而不退避重试");
+
+        let hits2 = Arc::new(AtomicUsize::new(0));
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let counter2 = hits2.clone();
+        std::thread::spawn(move || {
+            for stream in listener2.incoming() {
+                let Ok(mut s) = stream else { break };
+                let n = counter2.fetch_add(1, Ordering::SeqCst);
+                let mut head = [0u8; 2048];
+                let _ = s.read(&mut head);
+                if n == 0 {
+                    let _ = s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1024\r\nContent-Length: 1\r\nConnection: close\r\n\r\na");
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+        let mut media2 = RemoteMedia::open(format!("http://127.0.0.1:{port2}/b"), Vec::new()).unwrap();
+        media2.seek(SeekFrom::Start(64)).unwrap();
+        let err2 = media2.read(&mut buf).unwrap_err();
+        assert_eq!(err2.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(hits2.load(Ordering::SeqCst), 2, "非零偏移收到 200 OK 不应重试");
     }
 
     #[tokio::test]
