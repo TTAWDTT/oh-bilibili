@@ -1437,11 +1437,14 @@ async fn danmaku_send(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn download_remove_record(
+async fn download_remove_record(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<Vec<DownloadView>, WireError> {
-    engine.download_remove_record(&key)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.download_remove_record(&key))
+        .await
+        .map_err(|error| WireError::internal(format!("移除下载记录中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1465,8 +1468,14 @@ async fn download_space(engine: tauri::State<'_, Arc<Engine>>) -> Result<Downloa
 }
 
 #[tauri::command]
-fn download_set_policy(engine: tauri::State<'_, Arc<Engine>>, policy: DownloadPolicy) -> Result<(), WireError> {
-    engine.set_download_policy(policy)
+async fn download_set_policy(
+    engine: tauri::State<'_, Arc<Engine>>,
+    policy: DownloadPolicy,
+) -> Result<(), WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.set_download_policy(policy))
+        .await
+        .map_err(|error| WireError::internal(format!("更新下载策略中断：{error}")))?
 }
 
 #[tauri::command]
@@ -1544,10 +1553,26 @@ async fn run_system_action(
         .map_err(|e| WireError::internal(format!("系统启动任务失败：{e}")))?
 }
 
+fn truncate_chars_and_bytes(input: &str, max_chars: usize, max_bytes: usize) -> String {
+    let mut chars = 0;
+    let mut end = 0;
+    for (idx, ch) in input.char_indices() {
+        let next_end = idx + ch.len_utf8();
+        if chars >= max_chars || next_end > max_bytes {
+            break;
+        }
+        chars += 1;
+        end = next_end;
+    }
+    input[..end].to_string()
+}
+
 /// 把截图写到系统图片目录的 `oh-bilibili` 文件夹。文件名只接受安全字符，
 /// 前端传来的标题不能决定落盘路径的目录部分。
 fn screenshot_stem(name: &str) -> String {
     const MAX_CHARS: usize = 80;
+    // macOS/Linux 单段文件名上限 255 字节；预留后缀与扩展名空间，防止中文或 emoji 超限。
+    const MAX_BYTES: usize = 200;
     let cleaned: String = name
         .chars()
         .map(|c| match c {
@@ -1556,19 +1581,20 @@ fn screenshot_stem(name: &str) -> String {
         })
         .collect();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    let mut cleaned = if cleaned.chars().count() <= MAX_CHARS {
+    let mut cleaned = if cleaned.chars().count() <= MAX_CHARS && cleaned.len() <= MAX_BYTES {
         cleaned.to_string()
     } else if let Some((prefix, suffix)) = preserve_suffix(cleaned) {
-        let suffix_len = suffix.chars().count();
-        if suffix_len >= MAX_CHARS {
-            suffix.chars().take(MAX_CHARS).collect()
+        let suffix_chars = suffix.chars().count();
+        let suffix_bytes = suffix.len();
+        if suffix_chars >= MAX_CHARS || suffix_bytes >= MAX_BYTES {
+            truncate_chars_and_bytes(suffix, MAX_CHARS, MAX_BYTES)
         } else {
-            let head: String = prefix.chars().take(MAX_CHARS - suffix_len).collect();
+            let head = truncate_chars_and_bytes(prefix, MAX_CHARS - suffix_chars, MAX_BYTES - suffix_bytes);
             let head = head.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
             format!("{head}{suffix}")
         }
     } else {
-        cleaned.chars().take(MAX_CHARS).collect()
+        truncate_chars_and_bytes(cleaned, MAX_CHARS, MAX_BYTES)
     };
     if cfg!(windows) && windows_device_name(&cleaned) {
         cleaned.insert(0, '_');
@@ -2192,6 +2218,13 @@ mod tests {
         assert!(shot_a.ends_with("-03-45"), "实际: {shot_a}");
         assert!(shot_b.ends_with("-1-05-12"), "实际: {shot_b}");
         assert_ne!(shot_a, shot_b);
+        let cjk = "中".repeat(90);
+        let cjk_stem = screenshot_stem(&format!("{cjk} [BV1xx411c7mD]"));
+        assert!(cjk_stem.len() <= 200, "字节长度超限: {}", cjk_stem.len());
+        assert!(cjk_stem.ends_with(" [BV1xx411c7mD]"), "实际: {cjk_stem}");
+        let emoji = "🎵".repeat(90);
+        let emoji_stem = screenshot_stem(&emoji);
+        assert!(emoji_stem.len() <= 200, "字节长度超限: {}", emoji_stem.len());
     }
 
     #[cfg(windows)]

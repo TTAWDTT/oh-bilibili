@@ -35,9 +35,10 @@ impl MediaSession {
             hwnd,
         };
         let mut controls = MediaControls::new(config)?;
+        let seeks = Arc::new(SeekCoalescer::default());
         controls.attach({
             let engine = engine.clone();
-            move |event| handle_event(event, engine.clone())
+            move |event| handle_event_with(event, engine.clone(), &seeks)
         })?;
         Ok(Self {
             controls,
@@ -382,9 +383,28 @@ mod tests {
     }
 }
 
+#[derive(Default)]
+struct SeekCoalescer(std::sync::Mutex<SeekPending>);
+
+#[derive(Default)]
+struct SeekPending {
+    track_key: Option<String>,
+    target_ms: Option<u64>,
+    in_flight_ms: Option<u64>,
+    running: bool,
+}
+
+#[cfg(test)]
 fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
+    static TEST_SEEKS: std::sync::OnceLock<Arc<SeekCoalescer>> = std::sync::OnceLock::new();
+    let seeks = TEST_SEEKS.get_or_init(|| Arc::new(SeekCoalescer::default()));
+    handle_event_with(event, engine, seeks);
+}
+
+fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>) {
     match event {
-        MediaControlEvent::Play if engine.snapshot().phase == "playing" => {}
+        MediaControlEvent::Play
+            if matches!(engine.snapshot().phase.as_str(), "playing" | "loading") => {}
         MediaControlEvent::Pause => {
             engine.pause();
         }
@@ -418,29 +438,95 @@ fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
                 }
             });
         }
-        MediaControlEvent::SetPosition(MediaPosition(position)) => seek_to(engine, position),
-        MediaControlEvent::Seek(direction) => seek_by(engine, direction, Duration::from_secs(5)),
-        MediaControlEvent::SeekBy(direction, step) => seek_by(engine, direction, step),
+        MediaControlEvent::SetPosition(MediaPosition(position)) => {
+            let ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
+            schedule_seek(engine, seeks, ms);
+        }
+        MediaControlEvent::Seek(direction) => {
+            seek_by(engine, seeks, direction, Duration::from_secs(5));
+        }
+        MediaControlEvent::SeekBy(direction, step) => {
+            seek_by(engine, seeks, direction, step);
+        }
         _ => {}
     }
 }
 
-fn seek_by(engine: Arc<Engine>, direction: SeekDirection, step: Duration) {
-    let current = Duration::from_millis(engine.snapshot().position_ms);
-    seek_to(engine, match direction {
-        SeekDirection::Forward => current.saturating_add(step),
-        SeekDirection::Backward => current.saturating_sub(step),
-    });
+fn seek_by(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, direction: SeekDirection, step: Duration) {
+    let snapshot = engine.snapshot();
+    let current_key = snapshot.track.as_ref().map(|track| track.key.as_opaque().to_owned());
+    let step_ms = u64::try_from(step.as_millis()).unwrap_or(u64::MAX);
+    let target_ms = {
+        let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
+        let same_track = guard.track_key == current_key;
+        let base = if same_track {
+            guard.target_ms.or(guard.in_flight_ms).unwrap_or(snapshot.position_ms)
+        } else {
+            snapshot.position_ms
+        };
+        let raw = match direction {
+            SeekDirection::Forward => base.saturating_add(step_ms),
+            SeekDirection::Backward => base.saturating_sub(step_ms),
+        };
+        let clamped = if snapshot.duration_ms > 0 {
+            raw.min(snapshot.duration_ms)
+        } else {
+            raw
+        };
+        guard.track_key = current_key;
+        if guard.running {
+            guard.target_ms = Some(clamped);
+            return;
+        }
+        guard.target_ms = None;
+        guard.in_flight_ms = Some(clamped);
+        guard.running = true;
+        clamped
+    };
+    spawn_seek_worker(engine, Arc::clone(seeks), target_ms);
 }
 
-fn seek_to(engine: Arc<Engine>, position: Duration) {
+fn schedule_seek(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, position_ms: u64) {
+    let current_key = engine.snapshot().track.map(|track| track.key.as_opaque().to_owned());
+    {
+        let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.track_key = current_key;
+        if guard.running {
+            guard.target_ms = Some(position_ms);
+            return;
+        }
+        guard.target_ms = None;
+        guard.in_flight_ms = Some(position_ms);
+        guard.running = true;
+    }
+    spawn_seek_worker(engine, Arc::clone(seeks), position_ms);
+}
+
+fn spawn_seek_worker(engine: Arc<Engine>, seeks: Arc<SeekCoalescer>, initial_ms: u64) {
     tauri::async_runtime::spawn(async move {
-        let position_ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
-        if let Err(error) = engine.seek_async(position_ms).await {
-            engine.emit_public(AppEvent::Notice {
-                error,
-                op: "调整播放进度".into(),
-            });
+        let mut next = initial_ms;
+        loop {
+            if let Err(error) = engine.seek_async(next).await {
+                engine.emit_public(AppEvent::Notice {
+                    error,
+                    op: "调整播放进度".into(),
+                });
+            }
+            let maybe_next = {
+                let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pending) = guard.target_ms.take() {
+                    guard.in_flight_ms = Some(pending);
+                    Some(pending)
+                } else {
+                    guard.in_flight_ms = None;
+                    guard.running = false;
+                    None
+                }
+            };
+            match maybe_next {
+                Some(target) => next = target,
+                None => break,
+            }
         }
     });
 }

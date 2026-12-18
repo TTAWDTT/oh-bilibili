@@ -46,7 +46,11 @@ struct RawVideo {
 
 impl From<RawVideo> for VideoStream {
     fn from(r: RawVideo) -> VideoStream {
-        let url = r.base_url_camel.or(r.base_url).unwrap_or_default();
+        let url = r
+            .base_url_camel
+            .filter(|s| !s.is_empty())
+            .or_else(|| r.base_url.filter(|s| !s.is_empty()))
+            .unwrap_or_default();
         let backup = r.backup_url_camel.into_iter().chain(r.backup_url).flatten()
             .find(|candidate| !candidate.is_empty() && candidate != &url);
         VideoStream {
@@ -128,13 +132,20 @@ pub fn to_video_mpd(video: &[VideoStream], duration_ms: u64, handle_of: impl Fn(
     out.push_str(&format!(
         "<AdaptationSet contentType=\"video\" mimeType=\"video/mp4\" segmentAlignment=\"true\" startWithSAP=\"1\" frameRate=\"{frame}\" maxWidth=\"{max_w}\" maxHeight=\"{max_h}\">\n"
     ));
+    let mut seen_ids = std::collections::HashMap::<u32, usize>::new();
     for v in picks {
+        let count = seen_ids.entry(v.id).or_insert(0);
+        let rep_id = if *count == 0 {
+            format!("v{}", v.id)
+        } else {
+            format!("v{}-{}", v.id, *count)
+        };
+        *count += 1;
         out.push_str(&format!(
-            "<Representation id=\"v{id}\" bandwidth=\"{bw}\" codecs=\"{codecs}\" width=\"{w}\" height=\"{h}\">\
+            "<Representation id=\"{rep_id}\" bandwidth=\"{bw}\" codecs=\"{codecs}\" width=\"{w}\" height=\"{h}\">\
 <BaseURL>{base}</BaseURL>\
 <SegmentBase indexRange=\"{index}\"><Initialization range=\"{init}\"/></SegmentBase>\
 </Representation>\n",
-            id = v.id,
             bw = v.bandwidth,
             codecs = xml_escape(&v.codecs),
             w = v.width,
@@ -237,5 +248,28 @@ mod tests {
         assert!(mpd.contains("<BaseURL>http://127.0.0.1:9/m/a&amp;b&lt;c&gt;&quot;&apos;</BaseURL>"));
         assert!(mpd.contains("indexRange=\"11-20&apos;&lt;&gt;\""));
         assert!(mpd.contains("Initialization range=\"0-10&quot;&amp;\""));
+    }
+
+    #[test]
+    fn 空_camel_base_url_回退到_snake_且重复档位生成唯一_id() {
+        let raw: RawVideo = serde_json::from_value(serde_json::json!({
+            "id": 80,
+            "baseUrl": "",
+            "base_url": "https://cdn.example/video.m4s",
+            "bandwidth": 1200,
+            "codecs": "avc1.640028",
+            "width": 1920,
+            "height": 1080,
+            "SegmentBase": { "Initialization": "0-10", "indexRange": "11-20" }
+        }))
+        .unwrap();
+        let stream: VideoStream = raw.into();
+        assert_eq!(stream.url, "https://cdn.example/video.m4s");
+
+        let mut second = stream.clone();
+        second.bandwidth = 900;
+        let mpd = to_video_mpd(&[stream, second], 10_000, |_| "http://127.0.0.1:9/v".into());
+        assert!(mpd.contains("id=\"v80\""), "{mpd}");
+        assert!(mpd.contains("id=\"v80-1\""), "{mpd}");
     }
 }
