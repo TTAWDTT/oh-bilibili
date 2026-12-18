@@ -98,6 +98,7 @@ impl Engine {
         &self,
         key: &str,
         items: &[DownloadView],
+        exclude_self: bool,
     ) -> Result<Option<u64>, WireError> {
         let policy = self.download_policy()?;
         if policy.keep_recent > 0 {
@@ -110,7 +111,7 @@ impl Engine {
                 ));
             }
         }
-        Ok(policy.remaining(items, Some(key)))
+        Ok(policy.remaining(items, exclude_self.then_some(key)))
     }
 
     pub fn download_space(&self) -> Result<DownloadSpace, WireError> {
@@ -197,18 +198,16 @@ impl Engine {
         {
             return Err(WireError::input("name", "请输入不含路径或特殊符号的文件名"));
         }
-        let old = {
-            let items = lock(&self.downloads);
-            let item = items
-                .iter()
-                .find(|item| item.key == key && item.state == "done")
-                .ok_or_else(|| WireError::input("key", "没有这条已完成的下载"))?;
-            PathBuf::from(
-                item.path
-                    .as_deref()
-                    .ok_or_else(|| WireError::input("key", "没有音频文件"))?,
-            )
-        };
+        let mut items = lock(&self.downloads);
+        let item = items
+            .iter_mut()
+            .find(|item| item.key == key && item.state == "done")
+            .ok_or_else(|| WireError::input("key", "没有这条已完成的下载"))?;
+        let old = PathBuf::from(
+            item.path
+                .as_deref()
+                .ok_or_else(|| WireError::input("key", "没有音频文件"))?,
+        );
         let mut filename = std::ffi::OsString::from(name);
         if let Some(ext) = old.extension() {
             filename.push(".");
@@ -230,23 +229,9 @@ impl Engine {
                 .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
             return Err(err.into());
         }
-        let old_text = old.to_string_lossy();
-        let updated = {
-            let mut items = lock(&self.downloads);
-            if let Some(item) = items.iter_mut().find(|item| {
-                item.key == key
-                    && item.state == "done"
-                    && item.path.as_deref() == Some(old_text.as_ref())
-            }) {
-                item.path = Some(text);
-                true
-            } else {
-                false
-            }
-        };
-        if updated {
-            self.emit(AppEvent::DownloadsChanged);
-        }
+        item.path = Some(text);
+        drop(items);
+        self.emit(AppEvent::DownloadsChanged);
         Ok(())
     }
 }

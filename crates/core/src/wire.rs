@@ -95,7 +95,7 @@ impl From<bilimusic_bili::error::BiliError> for WireError {
             },
             B::Api { code, message } => {
                 let text = format!("接口错误 {code}：{message}");
-                if matches!(code, -500 | -504 | -509 | -1) {
+                if matches!(code, -500 | -504 | -509) {
                     WireError::Retryable {
                         message: text,
                         retry_after_ms: None,
@@ -489,17 +489,19 @@ mod tests {
 
     #[test]
     fn 临时上游接口错误映射为可重试() {
-        for code in [-500, -504, -509, -1] {
+        for code in [-500, -504, -509] {
             let err = WireError::from(BiliError::Api {
                 code,
                 message: "temp".into(),
             });
             assert!(matches!(err, WireError::Retryable { .. }), "code={code}");
         }
-        let permanent = WireError::from(BiliError::Api {
-            code: -404,
-            message: "gone".into(),
-        });
-        assert!(matches!(permanent, WireError::Internal { .. }));
+        for code in [-1, -404] {
+            let permanent = WireError::from(BiliError::Api {
+                code,
+                message: "gone".into(),
+            });
+            assert!(matches!(permanent, WireError::Internal { .. }), "code={code}");
+        }
     }
 }

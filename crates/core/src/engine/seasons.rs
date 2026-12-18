@@ -115,7 +115,7 @@ impl Engine {
     }
 
     pub async fn season_follow_refresh_all(
-        &self,
+        self: &Arc<Self>,
     ) -> Result<crate::season_follow::SeasonFollowRefresh, WireError> {
         let targets: Vec<(u64, String)> = {
             let _guard = self.season_follow_gate.lock().await;
@@ -143,7 +143,7 @@ impl Engine {
             }
         }
         let now = unix_time_ms();
-        let (items, trim_target) = {
+        let (items, changed) = {
             let _guard = self.season_follow_gate.lock().await;
             let mut follows = crate::season_follow::load(&self.library)?;
             let mut changed = false;
@@ -160,22 +160,32 @@ impl Engine {
             if changed {
                 crate::season_follow::save(&self.library, &follows)?;
             }
-            let items = self.season_summaries(&follows)?;
-            let trim_target = changed.then_some(follows);
-            (items, trim_target)
+            (self.season_summaries(&follows)?, changed)
         };
-        if let Some(follows) = trim_target {
-            if let Ok(policy) = self.download_policy() {
-                if let Err(error) = self.trim_older_downloads(&follows, policy.keep_recent) {
-                    eprintln!("合集刷新后清理旧下载失败：{error}");
-                }
-            }
+        if changed {
+            self.trim_older_downloads_fresh("合集刷新后").await;
         }
         Ok(crate::season_follow::SeasonFollowRefresh { items, failed })
     }
 
+    async fn trim_older_downloads_fresh(self: &Arc<Self>, context: &'static str) {
+        let engine = Arc::clone(self);
+        let joined = tokio::task::spawn_blocking(move || {
+            let _guard = engine.season_follow_gate.blocking_lock();
+            let follows = crate::season_follow::load(&engine.library)?;
+            let policy = engine.download_policy()?;
+            engine.trim_older_downloads(&follows, policy.keep_recent)
+        })
+        .await;
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("{context}清理旧下载失败：{error}"),
+            Err(error) => eprintln!("{context}清理旧下载任务中断：{error}"),
+        }
+    }
+
     pub async fn season_follow_open(
-        &self,
+        self: &Arc<Self>,
         id: u64,
     ) -> Result<crate::season_follow::SeasonFollowOpen, WireError> {
         let anchor_key = {
@@ -195,7 +205,7 @@ impl Engine {
                 None
             }
         };
-        let (open, trim_target) = {
+        let open = {
             let _guard = self.season_follow_gate.lock().await;
             let mut follows = crate::season_follow::load(&self.library)?;
             let index = follows
@@ -213,15 +223,10 @@ impl Engine {
                 crate::season_follow::save(&self.library, &follows)?;
             }
             self.season_summaries(std::slice::from_ref(&follows[index]))?;
-            let trim_target = open.refreshed.then_some(follows);
-            (open, trim_target)
+            open
         };
-        if let Some(follows) = trim_target {
-            if let Ok(policy) = self.download_policy() {
-                if let Err(error) = self.trim_older_downloads(&follows, policy.keep_recent) {
-                    eprintln!("打开合集刷新后清理旧下载失败：{error}");
-                }
-            }
+        if open.refreshed {
+            self.trim_older_downloads_fresh("打开合集刷新后").await;
         }
         Ok(open)
     }

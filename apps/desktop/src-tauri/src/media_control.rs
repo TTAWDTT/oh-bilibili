@@ -420,12 +420,8 @@ fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
 fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>) {
     match event {
         MediaControlEvent::Play => {
-            let phase = engine.snapshot().phase;
-            if phase == "playing" || (phase == "loading" && !engine.is_paused()) {
-                return;
-            }
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = engine.toggle_or_load().await {
+                if let Err(error) = engine.play_or_load().await {
                     engine.emit_public(AppEvent::Notice { error, op: "播放".into() });
                 }
             });
