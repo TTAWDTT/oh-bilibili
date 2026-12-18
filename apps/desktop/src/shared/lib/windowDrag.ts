@@ -21,29 +21,31 @@ function watchMacDrag(startX: number, startY: number) {
   const origin = Promise.all([appWindow.outerPosition(), appWindow.scaleFactor(), appWindow.isMaximized()])
   const listeners = new AbortController()
   let active = true
-  const stop = () => {
+  let cancelled = false
+  const stop = (cancel = false) => {
     active = false
+    if (cancel) cancelled = true
     listeners.abort()
   }
   let fallback: Promise<boolean> | undefined
-  function move(event: PointerEvent) {
+  function move(event: PointerEvent, isFinal = false) {
     const dx = event.screenX - startX
     const dy = event.screenY - startY
     if (!fallback && Math.max(Math.abs(dx), Math.abs(dy)) < 2) return
     fallback ??= origin.then(async ([p, , maximized]) => {
-      if (maximized || !active) return false
+      if (maximized || cancelled || (!active && !isFinal)) return false
       const current = await appWindow.outerPosition()
       return p.x === current.x && p.y === current.y
     }).catch(() => false)
     void Promise.all([fallback, origin]).then(([manual, [p, scale]]) => {
-      if (manual && active) return appWindow.setPosition(new PhysicalPosition(
+      if (manual && !cancelled && (active || isFinal)) return appWindow.setPosition(new PhysicalPosition(
         Math.round(p.x + dx * scale), Math.round(p.y + dy * scale),
       ))
     }).catch(() => {})
   }
   const { signal } = listeners
-  window.addEventListener('pointermove', move, { signal })
-  window.addEventListener('pointerup', event => { move(event); stop() }, { signal })
-  window.addEventListener('pointercancel', stop, { signal })
-  window.addEventListener('blur', stop, { signal })
+  window.addEventListener('pointermove', (event) => move(event), { signal })
+  window.addEventListener('pointerup', (event) => { move(event, true); stop(false) }, { signal })
+  window.addEventListener('pointercancel', () => stop(true), { signal })
+  window.addEventListener('blur', () => stop(true), { signal })
 }

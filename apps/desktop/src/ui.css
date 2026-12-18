@@ -743,7 +743,6 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bili-buffer-spin,
   .bili-playing-bars i,
   .bili-card-enter,
   .bili-suggest,

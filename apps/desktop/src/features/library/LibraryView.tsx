@@ -108,7 +108,7 @@ export function LibraryView() {
         )}
 
         <CreatePlaylistModal open={creating} onClose={() => setCreating(false)} />
-        <Modal open={renaming !== null} title="重命名歌单" description={null} onClose={() => setRenaming(null)} width="max-w-sm">
+        <Modal open={renaming !== null} title="重命名歌单" description={null} onClose={() => { if (!actionBusy) setRenaming(null) }} width="max-w-sm">
           <form
             className="flex gap-2"
             onSubmit={(event) => {

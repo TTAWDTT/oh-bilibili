@@ -52,10 +52,13 @@ function ZoomablePhoto({ src }: { src: string }) {
     if (!frame.current || !img.current) return
     const maxX = Math.max(0, (img.current.clientWidth * scale - frame.current.clientWidth) / 2)
     const maxY = Math.max(0, (img.current.clientHeight * scale - frame.current.clientHeight) / 2)
-    setOffset({ x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-maxY, Math.min(maxY, y)) })
+    const next = { x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-maxY, Math.min(maxY, y)) }
+    offsetRef.current = next
+    setOffset(next)
   }
   function changeZoom(index: number) {
     const next = Math.min(scales.length - 1, Math.max(0, index))
+    zoomRef.current = next
     move(offsetRef.current.x, offsetRef.current.y, scales[next]!)
     setZoom(next)
   }

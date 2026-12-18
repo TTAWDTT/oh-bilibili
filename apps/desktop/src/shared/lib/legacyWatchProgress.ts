@@ -75,11 +75,16 @@ function entryTimestamp(raw: string | null): number {
 export function setCappedCache(prefix: string, key: string, value: string): void {
   const name = prefix + key
   localStorage.setItem(name, value)
-  const older = storageKeys()
-    .filter((entry) => entry.startsWith(prefix) && entry !== name)
-    .map((entry) => ({ entry, at: entryTimestamp(localStorage.getItem(entry)) }))
-    .sort((left, right) => left.at - right.at)
-  for (const { entry } of older.slice(0, Math.max(0, older.length - CACHE_LIMIT + 1))) {
+  const keys = storageKeys().filter((entry) => entry.startsWith(prefix) && entry !== name)
+  if (keys.length < CACHE_LIMIT) return
+  const removeCount = keys.length - CACHE_LIMIT + 1
+  const ordered = prefix === recentPositionKey
+    ? keys
+        .map((entry) => ({ entry, at: entryTimestamp(localStorage.getItem(entry)) }))
+        .sort((left, right) => left.at - right.at)
+        .map(({ entry }) => entry)
+    : keys
+  for (const entry of ordered.slice(0, removeCount)) {
     localStorage.removeItem(entry)
   }
 }

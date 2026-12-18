@@ -25,6 +25,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState(name)
   const [deleting, setDeleting] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
   const [filter, setFilter] = useState('')
   const playlists = useLibraryStore((state) => state.playlists)
   const live = playlists?.find((item) => item.id === id)
@@ -42,6 +43,14 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   const snapshot = usePlayerStore((state) => state.snapshot)
 
   const loadedId = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (missing) replace({ kind: 'library' })
@@ -79,17 +88,16 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
 
   if (missing) return null
 
-  const [actionBusy, setActionBusy] = useState(false)
   const submitRename = async (): Promise<void> => {
     if (actionBusy) return
     setActionBusy(true)
     try {
       const updated = await renamePlaylist(id, renameText)
-      if (!updated) return
+      if (!updated || !mountedRef.current || loadedId.current !== id) return
       setRenaming(false)
       replace({ kind: 'playlist', id, name: updated.name })
     } finally {
-      setActionBusy(false)
+      if (mountedRef.current) setActionBusy(false)
     }
   }
 
@@ -98,11 +106,11 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
     setActionBusy(true)
     try {
       const ok = await deletePlaylist(id)
-      if (!ok) return
+      if (!ok || !mountedRef.current || loadedId.current !== id) return
       setDeleting(false)
       replace({ kind: 'library' })
     } finally {
-      setActionBusy(false)
+      if (mountedRef.current) setActionBusy(false)
     }
   }
 
@@ -292,7 +300,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
         </div>
       </div>
 
-      <Modal open={renaming} title="重命名歌单" description={null} onClose={() => setRenaming(false)} width="max-w-sm">
+      <Modal open={renaming} title="重命名歌单" description={null} onClose={() => { if (!actionBusy) setRenaming(false) }} width="max-w-sm">
         <form
           className="flex gap-2"
           onSubmit={(event) => {

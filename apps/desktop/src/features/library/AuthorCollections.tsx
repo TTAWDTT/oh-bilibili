@@ -19,17 +19,20 @@ export function AuthorCollections({ view, mid }: { view: AuthorRoute; mid: numbe
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
+  const shelfKind = shelf?.kind
+  const shelfId = shelf?.id
+
   useEffect(() => {
     let active = true
     setFailed(false)
     setDirectory(null)
-    const request: Promise<Directory> = shelf
-      ? spaceCollectionWorks(mid, shelf.kind, shelf.id, page).then(([entries, total]) => ({ kind: 'works', entries, total }))
+    const request: Promise<Directory> = shelfKind && shelfId !== undefined
+      ? spaceCollectionWorks(mid, shelfKind, shelfId, page).then(([entries, total]) => ({ kind: 'works', entries, total }))
       : spaceCollections(mid, page).then(([entries, total]) => ({ kind: 'collections', entries, total }))
     void request.then(result => { if (active) setDirectory(result) })
       .catch(() => { if (active) setFailed(true) })
     return () => { active = false }
-  }, [mid, shelf, page, attempt])
+  }, [mid, shelfKind, shelfId, page, attempt])
 
   const pages = Math.ceil((directory?.total ?? 0) / (shelf ? 30 : 12))
   const button = 'group min-w-0 text-left'

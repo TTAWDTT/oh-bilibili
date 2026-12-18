@@ -161,14 +161,12 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   }
 
   const saveGroups = (next: typeof groups): boolean => {
-    try {
-      saveLaterGroups(account, next)
-      setGroups(next)
-      return true
-    } catch (cause) {
-      reportActionError('保存本机清单', cause)
+    if (!saveLaterGroups(account, next)) {
+      reportActionError('保存本机清单', new Error('浏览器存储写入失败，可能已满或被禁用'))
       return false
     }
+    setGroups(next)
+    return true
   }
 
   const moveSelected = (name: string | null): void => {

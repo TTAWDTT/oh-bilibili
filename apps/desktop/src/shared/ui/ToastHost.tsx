@@ -27,14 +27,14 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
       timerRef.current = null
     }
     if (startedRef.current !== null) {
-      remainingRef.current = Math.max(400, remainingRef.current - (Date.now() - startedRef.current))
+      remainingRef.current = Math.min(TOAST_TTL_MS, Math.max(400, remainingRef.current - (performance.now() - startedRef.current)))
       startedRef.current = null
     }
   }
 
   const startTimer = () => {
     if (hoveredRef.current || focusedRef.current || timerRef.current !== null) return
-    startedRef.current = Date.now()
+    startedRef.current = performance.now()
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
       startedRef.current = null

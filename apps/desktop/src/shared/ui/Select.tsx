@@ -49,6 +49,10 @@ export function Select<T extends string | number>({
     onChange(option.value)
   }
 
+  const clearTyped = () => {
+    typed.current = { text: '', at: 0 }
+  }
+
   function keyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     const { key } = event
@@ -56,16 +60,20 @@ export function Select<T extends string | number>({
     const now = performance.now()
     const typingActive = now - typed.current.at < 600 && typed.current.text.length > 0
     if (key === 'Tab') {
+      clearTyped()
       if (open) list.current!.hidePopover()
       return
     }
     if (key === 'Escape') {
+      clearTyped()
       if (!open) return
       list.current!.hidePopover()
     } else if (key === 'Enter' || (key === ' ' && !typingActive)) {
+      clearTyped()
       if (open) choose(active)
       else show(event.currentTarget)
     } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+      clearTyped()
       if (!open) show(event.currentTarget)
       const indices = options.flatMap((option, i) => option.disabled ? [] : [i])
       const position = indices.indexOf(open ? active : selected)
@@ -104,7 +112,7 @@ export function Select<T extends string | number>({
   }
 
   useEffect(() => {
-    if (disabled && anchor) list.current?.hidePopover()
+    if (disabled && anchor && list.current?.matches(':popover-open')) list.current.hidePopover()
   }, [disabled, anchor])
 
   useEffect(() => {
@@ -156,7 +164,7 @@ export function Select<T extends string | number>({
       <span className="truncate">{options[selected]?.label ?? label}</span><Icon name="chevronRight" size={12} className="rotate-90 shrink-0" />
     </button>
     <div id={id} ref={list} popover="auto" role={open ? 'listbox' : undefined} aria-label={label} className="choice-menu"
-      onToggle={event => { if (event.newState === 'closed') setAnchor(null) }}
+      onToggle={event => { if (event.newState === 'closed') { clearTyped(); setAnchor(null) } }}
       onMouseDown={event => event.preventDefault()} onClick={event => event.preventDefault()}>
       {open && menuOptions()}
     </div>

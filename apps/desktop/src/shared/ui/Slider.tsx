@@ -160,7 +160,7 @@ export function Slider({
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={Math.round(value * 100)}
+      aria-valuenow={Math.round(safeValue * 100)}
       aria-valuetext={ariaValueText}
       aria-disabled={disabled}
       onPointerDown={onPointerDown}

@@ -5,7 +5,7 @@ type VirtualListProps<T> = {
   items: readonly T[]
   rowHeight: number
   renderRow: (item: T, index: number) => ReactNode
-  getKey?: (item: T, index: number) => string | number
+  getKey?: ((item: T, index: number) => string | number) | undefined
   id?: string | undefined
 }
 
