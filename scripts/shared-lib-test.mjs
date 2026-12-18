@@ -97,11 +97,11 @@ assert.equal(
   resolveBrowserPath(
     'win32',
     { ProgramFiles: 'C:\\PF' },
-    (p) => p.includes('Google/Chrome'),
+    (p) => p.replaceAll('\\', '/').includes('Google/Chrome'),
     '/tmp',
   ),
-  'C:\\PF/Google/Chrome/Application/chrome.exe'.replaceAll('/', process.platform === 'win32' ? '\\' : '/'),
-  'Windows 应回退探测 Chrome',
+  'C:\\PF\\Google\\Chrome\\Application\\chrome.exe',
+  'Windows 应回退探测 Chrome 且始终使用反斜杠',
 )
 assert.equal(
   resolveBrowserPath(

@@ -1,6 +1,6 @@
 // 一次启动 Vite，依次跑完所有无头 Chrome 冒烟套件（watch-smoke 核心与全部模块化子套件 + 独立冒烟脚本）。
 // 支持按套件名过滤：node scripts/run-all-smokes.mjs browse-layout typography
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -104,14 +104,36 @@ let activeProfileDir = null
 
 const MAX_OUTPUT_CHARS = 256 * 1024
 const OUTPUT_HEAD_CHARS = 32 * 1024
+const MAX_FAILED_LINES = 100
+const TRUNCATION_MARKER = '\n…[输出过长，中间已截断]…\n'
 
-function appendBounded(buffer, chunk) {
-  const next = buffer + chunk
-  if (next.length <= MAX_OUTPUT_CHARS) return next
-  const head = next.slice(0, OUTPUT_HEAD_CHARS)
-  const tail = next.slice(-(MAX_OUTPUT_CHARS - OUTPUT_HEAD_CHARS))
-  const marker = '\n…[输出过长，中间已截断]…\n'
-  return head + marker + tail
+function appendBounded(state, chunk) {
+  state.pendingLine += chunk
+  const parts = state.pendingLine.split('\n')
+  state.pendingLine = parts.pop() ?? ''
+  for (const line of parts) {
+    if (line.trimStart().startsWith('✗') && state.failedLines.length < MAX_FAILED_LINES && !state.failedSet.has(line)) {
+      state.failedSet.add(line)
+      state.failedLines.push(line)
+    }
+  }
+  const next = state.output + chunk
+  if (next.length <= MAX_OUTPUT_CHARS) {
+    state.output = next
+    return
+  }
+  state.truncated = true
+  const tailBudget = Math.max(0, MAX_OUTPUT_CHARS - OUTPUT_HEAD_CHARS - TRUNCATION_MARKER.length)
+  state.output = next.slice(0, OUTPUT_HEAD_CHARS) + TRUNCATION_MARKER + next.slice(-tailBudget)
+}
+
+function flushPendingLine(state) {
+  const line = state.pendingLine
+  state.pendingLine = ''
+  if (line.trimStart().startsWith('✗') && state.failedLines.length < MAX_FAILED_LINES && !state.failedSet.has(line)) {
+    state.failedSet.add(line)
+    state.failedLines.push(line)
+  }
 }
 
 async function waitForWeb(url) {
@@ -132,8 +154,17 @@ async function waitForWeb(url) {
 }
 
 function killTree(child, signal) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return
-  if (process.platform !== 'win32' && typeof child.pid === 'number') {
+  if (!child) return
+  if (process.platform === 'win32') {
+    if (typeof child.pid === 'number' && child.exitCode === null && child.signalCode === null) {
+      try {
+        execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' })
+        return
+      } catch {
+        // 回退到单进程终止
+      }
+    }
+  } else if (typeof child.pid === 'number') {
     try {
       process.kill(-child.pid, signal)
       return
@@ -141,6 +172,7 @@ function killTree(child, signal) {
       // 进程组不存在时回退单进程终止
     }
   }
+  if (child.exitCode !== null || child.signalCode !== null) return
   try {
     child.kill(signal)
   } catch {
@@ -170,28 +202,29 @@ function runSuite(suite, webUrl, cdpPort, profileDir) {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     activeChild = child
-    let output = ''
+    const out = { output: '', pendingLine: '', failedLines: [], failedSet: new Set(), truncated: false }
     let settled = false
     let timedOut = false
     let killTimer = null
     const finish = (result) => {
       if (settled) return
       settled = true
+      flushPendingLine(out)
       clearTimeout(suiteTimer)
-      if (killTimer) clearTimeout(killTimer)
+      if (!timedOut && killTimer) clearTimeout(killTimer)
       if (activeChild === child) activeChild = null
       resolve(result)
     }
     const suiteTimer = setTimeout(() => {
       timedOut = true
-      output += `\n套件超时（超过 ${(timeoutMs / 1000).toFixed(0)} 秒），正在终止进程组`
+      appendBounded(out, `\n套件超时（超过 ${(timeoutMs / 1000).toFixed(0)} 秒），正在终止进程组`)
       killTree(child, 'SIGTERM')
       killTimer = setTimeout(() => {
         killTree(child, 'SIGKILL')
       }, 3000)
     }, timeoutMs)
-    child.stdout.on('data', (chunk) => { output = appendBounded(output, chunk.toString()) })
-    child.stderr.on('data', (chunk) => { output = appendBounded(output, chunk.toString()) })
+    child.stdout.on('data', (chunk) => { appendBounded(out, chunk.toString()) })
+    child.stderr.on('data', (chunk) => { appendBounded(out, chunk.toString()) })
     child.on('error', (error) => {
       finish({
         suite,
@@ -199,7 +232,9 @@ function runSuite(suite, webUrl, cdpPort, profileDir) {
         code: null,
         signal: null,
         ms: Date.now() - started,
-        output: `${output}\n${error.message}`.trim(),
+        output: `${out.output}\n${error.message}`.trim(),
+        failedLines: out.failedLines,
+        truncated: out.truncated,
       })
     })
     child.on('close', (code, signal) => {
@@ -209,7 +244,9 @@ function runSuite(suite, webUrl, cdpPort, profileDir) {
         code,
         signal: timedOut ? 'TIMEOUT' : signal,
         ms: Date.now() - started,
-        output,
+        output: out.output,
+        failedLines: out.failedLines,
+        truncated: out.truncated,
       })
     })
   })
@@ -301,9 +338,9 @@ try {
       const reason = result.signal === 'TIMEOUT' ? 'TIMEOUT' : `code=${result.code ?? result.signal}`
       console.log(`✗ [${index + 1}/${selected.length}] ${suite.name} (${secs}s, ${reason})`)
       const lines = result.output.trim().split('\n').filter(Boolean)
-      const failedLines = lines.filter((line) => line.trimStart().startsWith('✗'))
       const tailLines = lines.slice(-25)
-      const shown = [...new Set([...failedLines, ...tailLines])].join('\n')
+      const extra = result.truncated ? ['…[输出过长，中间已截断；已保留全部前置 ✗ 失败行]…'] : []
+      const shown = [...new Set([...extra, ...(result.failedLines ?? []), ...tailLines])].join('\n')
       if (shown) console.log(shown)
       failures.push(result)
     }

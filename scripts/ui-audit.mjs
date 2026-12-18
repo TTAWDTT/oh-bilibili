@@ -124,9 +124,9 @@ function lineNumberAt(source, index) {
 }
 
 const REGEX_PREV_KEYWORDS = new Set([
-  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'of', 'await', 'yield',
+  'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'of', 'await', 'yield', 'else', 'do',
 ])
-const REGEX_PREV_CHARS = new Set(['', '(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>'])
+const REGEX_PREV_CHARS = new Set(['', '(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '^', '~', '+', '-', '*', '%'])
 const QUOTE_CODE_PREV_CHARS = new Set(['', '(', '[', '{', ',', ';', ':', '?', '=', '+', '!'])
 
 function skipComment(source, index) {
@@ -150,6 +150,15 @@ function skipQuoted(source, start, quote = source[start]) {
   return source.length
 }
 
+function skipTemplateLiteral(source, start) {
+  return scanJs(source, start + 1, source.length, {
+    initialQuote: '`',
+    onQuoteEnd: (_idx, stack) => {
+      if (stack.length === 0) return false
+    },
+  })
+}
+
 function skipRegex(source, start) {
   let inClass = false
   for (let i = start + 1; i < source.length; i += 1) {
@@ -170,21 +179,26 @@ function skipRegex(source, start) {
 function prevNonSpaceInfo(source, index) {
   let j = index - 1
   while (j >= 0 && /\s/.test(source[j])) j -= 1
-  if (j < 0) return { ch: '', word: '' }
+  if (j < 0) return { ch: '', prev2: '', word: '' }
   const ch = source[j]
-  if (!/[A-Za-z0-9_$]/.test(ch)) return { ch, word: '' }
+  const prev2 = j > 0 ? source[j - 1] + ch : ch
+  if (!/[A-Za-z0-9_$]/.test(ch)) return { ch, prev2, word: '' }
   let start = j
   while (start > 0 && /[A-Za-z0-9_$]/.test(source[start - 1])) start -= 1
-  return { ch, word: source.slice(start, j + 1) }
+  return { ch, prev2, word: source.slice(start, j + 1) }
 }
 
 function canStartRegex(source, index) {
-  const { ch, word } = prevNonSpaceInfo(source, index)
+  if (index > 0 && source[index - 1] === '<') return false
+  const { ch, prev2, word } = prevNonSpaceInfo(source, index)
+  if (prev2 === '++' || prev2 === '--') return false
+  if (prev2 === '=>') return true
   return REGEX_PREV_KEYWORDS.has(word) || REGEX_PREV_CHARS.has(ch)
 }
 
 function canStartCodeQuote(source, index) {
-  const { ch, word } = prevNonSpaceInfo(source, index)
+  const { ch, prev2, word } = prevNonSpaceInfo(source, index)
+  if (prev2 === '&&' || prev2 === '||' || prev2 === '=>') return true
   return REGEX_PREV_KEYWORDS.has(word) || QUOTE_CODE_PREV_CHARS.has(ch)
 }
 
@@ -228,7 +242,7 @@ function scanJs(source, start, end, hooks) {
         continue
       }
     }
-    if (ch === '"' || ch === "'" || ch === '`') {
+    if ((ch === '"' || ch === "'" || ch === '`') && (!hooks.quoteGuard || hooks.quoteGuard(source, i))) {
       quote = ch
       hooks.onQuoteStart?.(ch, i, stack)
       continue
@@ -270,7 +284,7 @@ export function extractClassNameBlocks(source) {
       }
     }
     if ((ch === '"' || ch === "'" || ch === '`') && canStartCodeQuote(source, i)) {
-      i = skipQuoted(source, i, ch)
+      i = ch === '`' ? skipTemplateLiteral(source, i) : skipQuoted(source, i, ch)
       continue
     }
     if (
@@ -445,6 +459,7 @@ export function parseClassSegments(expr) {
 function skipJsxExpr(source, start) {
   return scanJs(source, start + 1, source.length, {
     initialStack: ['jsx-expr'],
+    quoteGuard: canStartCodeQuote,
     onBraceClose: (_top, _idx, stack) => {
       if (stack.length === 0) return false
     },
@@ -470,7 +485,7 @@ export function extractButtonOpenTags(source) {
       }
     }
     if ((ch === '"' || ch === "'" || ch === '`') && canStartCodeQuote(source, i)) {
-      i = skipQuoted(source, i, ch)
+      i = ch === '`' ? skipTemplateLiteral(source, i) : skipQuoted(source, i, ch)
       continue
     }
     if (ch === '<' && source.startsWith('<button', i) && /[\s/>]/.test(source[i + 7] ?? '')) {

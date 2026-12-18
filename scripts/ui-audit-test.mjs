@@ -140,28 +140,53 @@ assert.equal(
   'data-type、属性值里的 type= 和撇号后的裸 <button> 都必须检出',
 )
 
-// 11. 注释、字符串、模板与正则中的伪 className 和伪 <button> 不得误报，而含 spread 的缺 type <button> 仍应检出
+// 11. 注释、字符串、嵌套模板、正则、箭头/逻辑运算符后的伪代码，以及 JSX 闭合标签/撇号/自增除法回归
 const literalNoise = `
 // <button>注释里的伪标签</button>
-// className="bg-[var(--accent)] text-white"
+// className="bg-black/50 text-[var(--text-1)]"
 const str = '<button>字符串</button>'
-const tpl = \`className="bg-[var(--accent)] text-white"\`
-const re = /<button className="bg-[var(--accent)] text-white">/
-export function SpreadDemo(props: Record<string, unknown>) {
+const arrow = () => "assets/*"
+const logical = ok || "https://a.com"
+const tpl = \`x \${\`<button>fake</button>\`}: 'oops\`
+const re = /<button className="bg-black\\/50">/
+export function SpreadDemo(props: Record<string, unknown>, a: number, b: number) {
+  const r = a++ / b
+  if (r > 0) a(); else "<button>else</button>"
   return (
     <div>
+      <span>hi</span><button icon={<span>It's</span>} {...props} data-type="primary">缺 type</button>
+      <button onClick={() => <span>a</span>} type="button" data-x={() => <span>b</span>}>有 type</button>
       {/<button/.test(str) ? null : <span className={\`base \${'ok'}\`} />}
-      <button {...props} data-type="primary">缺 type</button>
-      <button {...props} type="button">有 type</button>
+      <span className="bg-[var(--accent)] text-white" />
     </div>
   )
 }
 `
-assert.equal(extractClassNameBlocks(literalNoise).length, 1, '注释、字符串、模板、正则内的伪 className 应被跳过')
+assert.equal(extractClassNameBlocks(literalNoise).length, 2, '注释/字符串/嵌套模板/正则内的伪 className 应被跳过，JSX 闭合标签后的真实 className 不得被吞')
+const noiseFindings = auditSource(literalNoise, 'features/demo/SpreadDemo.tsx')
 assert.equal(
-  auditSource(literalNoise, 'features/demo/SpreadDemo.tsx').filter((f) => f.rule === '<button> 缺少显式 type 属性').length,
+  noiseFindings.filter((f) => f.rule === '<button> 缺少显式 type 属性').length,
   1,
   '仅应检出缺少显式 type 的原生 <button {...props}>',
 )
+assert.equal(
+  noiseFindings.filter((f) => f.rule === '主题色实心背景 + 固定白字').length,
+  1,
+  '真实 JSX 内的主题色 + 白字必须检出，注释中的伪代码不得触发配对规则',
+)
+
+// 12. 闭合标签 </> 与 </span> 后的 className 必须被完整提取（回归 #458 评审 P0）
+const afterClose = `
+export function AfterClose() {
+  return (
+    <>
+      <span>ok</span>
+      <div className="bg-[var(--accent)] text-white" />
+    </>
+  )
+}
+`
+assert.equal(extractClassNameBlocks(afterClose).length, 1, '</span> 后的 className 不得被误判为正则起始')
+assert.equal(auditSource(afterClose, 'features/demo/AfterClose.tsx').length, 1)
 
 console.log('ui-audit: all passed')
