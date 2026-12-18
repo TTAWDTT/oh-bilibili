@@ -80,21 +80,14 @@ impl SeriesAudio {
     }
 
     pub fn profile_for(&self, key: &str, parts: usize, season: Option<&SeasonRef>) -> AudioProfile {
-        let scope = self
-            .by_track
-            .get(key)
-            .map(String::as_str)
-            .or_else(|| if season.is_none() && parts > 1 { Some(key) } else { None });
         let owned;
-        let scope = match scope {
-            Some(scope) => scope,
-            None => match season {
-                Some(season) => {
-                    owned = season.id.to_string();
-                    owned.as_str()
-                }
-                None => "",
-            },
+        let scope = match season {
+            Some(season) => {
+                owned = season.id.to_string();
+                owned.as_str()
+            }
+            None if parts > 1 => key,
+            None => self.by_track.get(key).map_or("", String::as_str),
         };
         self.profiles
             .get(scope)
@@ -192,5 +185,25 @@ mod tests {
         assert_eq!(audio.current().speed, 0.5);
         audio.select("c");
         assert_eq!(audio.current().speed, 2.0);
+    }
+
+    #[test]
+    fn 作品迁入合集时预读声音档案遵循与写入一致的优先级() {
+        let mut audio = SeriesAudio::default();
+        audio.remember_series("BV1MOVED", 2, None);
+        audio.select("BV1MOVED");
+        audio.update(|p| p.speed = 1.5);
+        audio.profiles.insert("42".into(), AudioProfile { speed: 1.25, normalize: true, voice: false });
+        let season = SeasonRef {
+            id: 42,
+            title: "新合集".into(),
+            work_count: Some(1),
+            episodes: vec![],
+        };
+        let preview = audio.profile_for("BV1MOVED", 2, Some(&season));
+        audio.remember_series("BV1MOVED", 2, Some(&season));
+        audio.select("BV1MOVED");
+        assert_eq!(preview, audio.current());
+        assert_eq!(preview.speed, 1.25);
     }
 }

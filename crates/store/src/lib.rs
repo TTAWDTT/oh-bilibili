@@ -2254,15 +2254,15 @@ mod tests {
         done_rx.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
         done_rx.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
         let lib = worker.join().unwrap();
-        let flagged: i64 = lib
+        let flagged: Vec<u32> = lib
             .with(|conn| {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM watch_parts WHERE provider_key = 'BVRK2' AND last_page = 1",
-                    [],
-                    |row| row.get(0),
-                )
+                let mut stmt = conn.prepare(
+                    "SELECT page FROM watch_parts WHERE provider_key = 'BVRK2' AND last_page = 1",
+                )?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect()
             })
             .unwrap();
-        assert_eq!(flagged, 1);
+        assert_eq!(flagged, vec![2]);
     }
 }

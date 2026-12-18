@@ -979,18 +979,14 @@ impl Engine {
             let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
             let mut state = lock(&self.state);
             let (audio, audio_quality) = if let Some((audio, prepared)) = prepared {
-                // 先预览并应用目标作品的声音档案再替换音轨，失败时回滚到旧档案，不污染 audio_profiles。
-                let (prev_profile, next_profile) = {
-                    let profiles = lock(&self.audio_profiles);
-                    (
-                        profiles.current(),
-                        profiles.profile_for(
-                            detail.track.key.as_opaque(),
-                            detail.pages.len(),
-                            detail.season.as_ref(),
-                        ),
-                    )
-                };
+                // 保持 audio_profiles 锁跨过应用、加载与回滚，避免并发调速在间隙被旧档案覆盖。
+                let mut profiles = lock(&self.audio_profiles);
+                let prev_profile = profiles.current();
+                let next_profile = profiles.profile_for(
+                    detail.track.key.as_opaque(),
+                    detail.pages.len(),
+                    detail.season.as_ref(),
+                );
                 let player = lock(&self.player);
                 next_profile.apply(&player);
                 if let Err(error) = player.load_prepared(audio, options.paused) {
@@ -998,6 +994,9 @@ impl Engine {
                     return Err(WireError::internal(error.to_string()));
                 }
                 drop(player);
+                let key_str = detail.track.key.as_opaque();
+                save_profiles = profiles.remember_series(key_str, detail.pages.len(), detail.season.as_ref());
+                profiles.select(key_str);
                 let kbps = Some(prepared.quality.kbps());
                 (Some(prepared), kbps)
             } else {
@@ -1010,9 +1009,9 @@ impl Engine {
                     .prepared()
                     .filter(|_| lock(&self.local_track).is_none())
                     .map(|p| p.quality.kbps());
+                save_profiles = self.select_online_audio_in_memory(&detail);
                 (None, kbps)
             };
-            save_profiles = self.select_online_audio_in_memory(&detail);
             if options.refresh_media {
                 self.discard_preloaded_page(key, cid);
             }
@@ -1625,14 +1624,11 @@ impl Engine {
             if state.token() != Some(token) {
                 return Err(WireError::internal("加载已过期，用户点了别的"));
             }
-            let (prev_profile, next_profile) = {
-                let profiles = lock(&self.audio_profiles);
-                let next = detail.map_or_else(
-                    || profiles.current(),
-                    |d| profiles.profile_for(d.track.key.as_opaque(), d.pages.len(), d.season.as_ref()),
-                );
-                (profiles.current(), next)
-            };
+            let mut profiles = lock(&self.audio_profiles);
+            let prev_profile = profiles.current();
+            let next_profile = detail.map_or(prev_profile, |d| {
+                profiles.profile_for(d.track.key.as_opaque(), d.pages.len(), d.season.as_ref())
+            });
             {
                 let player = lock(&self.player);
                 next_profile.apply(&player);
@@ -1641,7 +1637,12 @@ impl Engine {
                     return Err(WireError::internal(error.to_string()));
                 }
             }
-            detail.is_some_and(|d| self.select_online_audio_in_memory(d))
+            detail.is_some_and(|d| {
+                let key = d.track.key.as_opaque();
+                let changed = profiles.remember_series(key, d.pages.len(), d.season.as_ref());
+                profiles.select(key);
+                changed
+            })
         };
         if save_profiles {
             let engine = Arc::clone(self);

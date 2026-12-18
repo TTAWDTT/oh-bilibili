@@ -1029,6 +1029,8 @@ fn 异常倍速下的播完定时与非有限音量不会把输出音量变成�
     for bad_speed in [0.0f32, -1.0f32, f32::NAN] {
         lock(&engine.audio_profiles).update(|p| p.speed = bad_speed);
         engine.update_sleep_timer(1_000);
+        let sleep_gain = lock(&engine.volume).sleep_gain;
+        assert!(sleep_gain.is_finite() && sleep_gain > 0.99, "异常倍速 {bad_speed} 产生错误 sleep_gain：{sleep_gain}");
         let volume = lock(&engine.player).volume();
         assert!(volume.is_finite() && (0.0..=1.0).contains(&volume));
         assert!(volume > 0.79, "异常倍速 {bad_speed} 不得把音量变成静音或 NaN：{volume}");
