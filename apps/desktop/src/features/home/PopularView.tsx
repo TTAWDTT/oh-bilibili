@@ -4,6 +4,7 @@ import * as ipc from '../../shared/lib/ipc'
 import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { useAppStore } from '../../app/appStore'
+import { toastFailure } from '../../app/notice'
 import { Icon } from '../../shared/ui/Icon'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -118,7 +119,7 @@ export function PopularView() {
         aside={
           <button
             type="button"
-            onClick={() => void ipc.openExternal('https://www.bilibili.com/v/popular/all').catch(() => {})}
+            onClick={() => void ipc.openExternal('https://www.bilibili.com/v/popular/all').catch((cause) => toastFailure('打开热门规则', cause))}
             className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
           >
             <Icon name="info" size={12} />

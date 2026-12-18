@@ -18,15 +18,29 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
 }) {
   const [dialog, setDialog] = useState<'policy' | 'heard' | null>(null)
   const [selection, setSelection] = useState<string[]>([])
-  const [draft, setDraft] = useState(space.policy)
+  const [draft, setDraft] = useState({
+    limit_mib: String(space.policy.limit_mib),
+    keep_recent: String(space.policy.keep_recent),
+  })
   const [busy, setBusy] = useState(false)
   const used = Object.values(space.sizes).reduce((sum, n) => sum + n, 0)
 
+  const parseUint = (raw: string): number | null => {
+    const trimmed = raw.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const value = Number(trimmed)
+    return Number.isInteger(value) && value >= 0 && value <= 4_294_967_295 ? value : null
+  }
+  const limitValue = parseUint(draft.limit_mib)
+  const keepValue = parseUint(draft.keep_recent)
+  const policyValid = limitValue !== null && keepValue !== null
+
   const submit = async () => {
+    if (dialog === 'policy' && !policyValid) return
     setBusy(true)
     try {
       if (dialog === 'policy') {
-        await ipc.downloadSetPolicy(draft)
+        await ipc.downloadSetPolicy({ limit_mib: limitValue!, keep_recent: keepValue! })
         toastDone('下载设置已保存')
       } else {
         const { heard } = await ipc.downloadSpace()
@@ -55,7 +69,10 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
           <button key={value} type="button" aria-pressed={sort === value} onClick={() => onSort(value)}
             className="t px-2 py-1.5 text-[12px] text-[var(--text-2)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]">{label}</button>)}
       </div>
-      <button type="button" className={control} onClick={() => { setDraft(space.policy); setDialog('policy') }}>空间设置</button>
+      <button type="button" className={control} onClick={() => {
+        setDraft({ limit_mib: String(space.policy.limit_mib), keep_recent: String(space.policy.keep_recent) })
+        setDialog('policy')
+      }}>空间设置</button>
       <button type="button" className={control} disabled={space.heard.length === 0}
         onClick={() => { setSelection(space.heard); setDialog('heard') }}>清理听过的文件</button>
     </div>
@@ -65,15 +82,15 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
         {dialog === 'policy' ? <>
           <label className="flex items-center justify-between gap-2 text-[14px]">占用上限（MiB）
             <input className={control + ' w-24'} type="number" min="0" max="4294967295" step="1" required
-              value={draft.limit_mib} onChange={e => setDraft({ ...draft, limit_mib: Number(e.target.value) })} /></label>
+              value={draft.limit_mib} onChange={e => setDraft({ ...draft, limit_mib: e.target.value })} /></label>
           <label className="flex items-center justify-between gap-2 text-[14px]">追更合集保留最近几期
             <input className={control + ' w-24'} type="number" min="0" max="4294967295" step="1" required
-              value={draft.keep_recent} onChange={e => setDraft({ ...draft, keep_recent: Number(e.target.value) })} /></label>
+              value={draft.keep_recent} onChange={e => setDraft({ ...draft, keep_recent: e.target.value })} /></label>
           <p className="text-[12px] text-[var(--text-3)]">填 0 表示不限。设置保留期数后，会删除较早期的本地音频。</p>
         </> : <p className="text-[14px]">将从磁盘移除 {selection.length} 个有播放进度的文件，共 {fileSize(selection.reduce((sum, key) => sum + (space.sizes[key] ?? 0), 0))}。</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className={control} disabled={busy} onClick={() => setDialog(null)}>取消</button>
-          <button type="submit" disabled={busy} className={control}>{dialog === 'policy' ? draft.keep_recent ? '保存并清理较早期' : '保存设置' : '删除文件'}</button>
+          <button type="submit" disabled={busy || (dialog === 'policy' && !policyValid)} className={control}>{dialog === 'policy' ? keepValue ? '保存并清理较早期' : '保存设置' : '删除文件'}</button>
         </div>
       </form>
     </Modal>

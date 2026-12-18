@@ -184,7 +184,7 @@ export function RankingView({ initialRid: rid = 0 }: { initialRid?: number }) {
   const [error, setError] = useState<WireError | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const restoreTop = useRef(0)
-  const snapshot = usePlayerStore((state) => state.snapshot)
+  const activeKey = usePlayerStore((state) => state.snapshot?.track?.key ?? null)
 
   useEffect(() => {
     let cancelled = false
@@ -276,7 +276,7 @@ export function RankingView({ initialRid: rid = 0 }: { initialRid?: number }) {
               key={track.key}
               track={track}
               rank={index + 1}
-              active={track.key === snapshot?.track?.key}
+              active={track.key === activeKey}
               onOpen={() => navigate({ kind: 'watch', track }, undefined, `rank:${track.key}`)}
             />
           ))}

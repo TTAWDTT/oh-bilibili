@@ -34,10 +34,12 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
       const first = focusable[0]
       const last = focusable.at(-1)
       if (!first || !last) return
-      if (event.shiftKey && document.activeElement === first) {
+      const active = document.activeElement
+      const outside = !active || !panel.current.contains(active)
+      if (event.shiftKey && (outside || active === first)) {
         event.preventDefault()
         last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && (outside || active === last)) {
         event.preventDefault()
         first.focus()
       }
@@ -45,7 +47,10 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('keydown', onKey)
-      if (previous?.isConnected) previous.focus()
+      const active = document.activeElement
+      if (previous?.isConnected && (!active || active === document.body || panel.current?.contains(active))) {
+        previous.focus()
+      }
     }
   }, [closeRail])
 

@@ -4,11 +4,19 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 export function WindowsCaption() {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
+    let disposed = false
     const appWindow = getCurrentWindow()
-    const read = () => { void appWindow.isMaximized().then(setMaximized) }
+    const read = () => {
+      void appWindow.isMaximized()
+        .then((next) => { if (!disposed) setMaximized(next) })
+        .catch(() => {})
+    }
     read()
     const stop = appWindow.onResized(read)
-    return () => { void stop.then(unlisten => unlisten()) }
+    return () => {
+      disposed = true
+      void stop.then((unlisten) => unlisten()).catch(() => {})
+    }
   }, [])
 
   return <div className="windows-caption" role="group" aria-label="窗口">

@@ -99,14 +99,17 @@ export function DownloadsView() {
       setRetryingAll(false)
     }
   }
+  const [renameBusy, setRenameBusy] = useState(false)
   const rename = async (): Promise<void> => {
-    if (!renaming) return
+    if (!renaming || renameBusy) return
+    setRenameBusy(true)
     try {
       await ipc.downloadRename(renaming.key, filename)
       setRenaming(null)
       await useDownloadsStore.getState().load()
       toastDone('文件已改名')
     } catch (cause) { reportActionError('文件改名', cause) }
+    finally { setRenameBusy(false) }
   }
 
   useEffect(() => {
@@ -446,11 +449,11 @@ export function DownloadsView() {
           </>
         )}
       </div>
-      <Modal open={renaming !== null} title="文件改名" description={null} onClose={() => setRenaming(null)} width="max-w-sm">
+      <Modal open={renaming !== null} title="文件改名" description={null} onClose={() => { if (!renameBusy) setRenaming(null) }} width="max-w-sm">
         <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void rename() }}>
-          <input aria-label="文件名（保留扩展名）" autoFocus required value={filename} onChange={e => setFilename(e.target.value)}
-            className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-2 py-1" />
-          <button type="submit" disabled={!filename.trim()} className="rounded border border-[var(--line)] px-3 text-[13px]">保存</button>
+          <input aria-label="文件名（保留扩展名）" autoFocus required disabled={renameBusy} value={filename} onChange={e => setFilename(e.target.value)}
+            className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-2 py-1 disabled:opacity-50" />
+          <button type="submit" disabled={!filename.trim() || renameBusy} className="rounded border border-[var(--line)] px-3 text-[13px] disabled:opacity-50">{renameBusy ? '保存中…' : '保存'}</button>
         </form>
       </Modal>
       <Modal

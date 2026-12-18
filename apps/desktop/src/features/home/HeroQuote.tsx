@@ -75,15 +75,16 @@ export function useHeroQuote(key: string | undefined): Quote | null {
     void (async () => {
       try {
         const meta = await ipc.videoMeta(key)
+        if (!alive) return
         const page = meta.current_page || meta.pages[0]?.no || 1
         const cid = meta.pages.find((entry) => entry.no === page)?.cid
         if (!cid) return
         const lines = await ipc.danmakuColored(key, cid)
+        if (!alive) return
         const picked = pickQuote(filterDanmaku(lines, blockWords, blockTypes), page, meta.pages.length)
         if (!picked) return
         cache.current.set(quoteKey, picked)
-        // 轮播可能已经翻走：旧稿的响应只进缓存，不进画面。
-        if (alive) setLoaded({ key: quoteKey, quote: picked })
+        setLoaded({ key: quoteKey, quote: picked })
       } catch {
         // 取不到就维持普通首推，不做占位
       }

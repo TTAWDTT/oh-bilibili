@@ -238,6 +238,17 @@ export function TitleBar() {
   const [siteMenu, setSiteMenu] = useState<Anchor | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const openSeq = useRef(0)
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
+  )
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 767px)')
+    const sync = (event: MediaQueryListEvent) => setNarrow(event.matches)
+    setNarrow(query.matches)
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
 
   // 搜索快捷键和左侧栏都会递增 nonce，这里跟着聚焦。
   useEffect(() => {
@@ -420,6 +431,7 @@ export function TitleBar() {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
         }}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
           if (event.key === 'Escape') {
             if (!focused) return
             event.preventDefault()
@@ -460,6 +472,11 @@ export function TitleBar() {
             }}
             onClick={() => setFocused(true)}
             onFocus={() => setFocused(true)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+                event.preventDefault()
+              }
+            }}
             placeholder={local ? '搜索本地资料' : '搜索视频、UP 主'}
             aria-label="顶栏搜索"
             data-search-draft-changed={text.trim() !== currentQuery.trim() || undefined}
@@ -584,7 +601,7 @@ export function TitleBar() {
             items[(at + step + items.length) % items.length]?.focus()
           }}
         >
-          {window.innerWidth < 768 ? (
+          {narrow ? (
             <>
               <button
                 type="button"

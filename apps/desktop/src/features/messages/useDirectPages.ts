@@ -14,6 +14,8 @@ export function useDirectPages<T extends { at: number }>(
   applyUpdates?: (items: T[]) => T[],
 ) {
   const [page, setPage] = useState<PageState<T>>({ items: [], next: null, loaded: false, latestSeq: null, latestAt: null })
+  const pageRef = useRef(page)
+  pageRef.current = page
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WireError & { cursor: string | null } | null>(null)
   const pendingCursor = useRef<string | null | undefined>(undefined)
@@ -39,19 +41,20 @@ export function useDirectPages<T extends { at: number }>(
     try {
       const result = await fetchPage(cursor)
       if (generation.current !== ticket) return
-      setPage((old) => {
-        const keys = new Set(result.items.map(keyOf))
-        const overlap = cursor === null && old.loaded && old.items.some((item) => keys.has(keyOf(item)))
-        // 离开期间若新消息超过一页，用新游标补齐中间的记录。
-        return {
-          items: merge(old.items, result.items, newestFirst === (cursor === null)),
-          next: overlap ? old.next : result.next_cursor,
-          latestSeq: cursor === null ? result.latest_seqno ?? null : old.latestSeq,
-          latestAt: cursor === null ? result.latest_at ?? null : old.latestAt,
-          loaded: true,
-        }
-      })
-      setError((prev) => (prev && prev.cursor !== cursor && cursor === null ? prev : null))
+      const keys = new Set(result.items.map(keyOf))
+      const current = pageRef.current
+      const overlap = cursor === null && current.loaded && current.items.some((item) => keys.has(keyOf(item)))
+      const nextState: PageState<T> = {
+        items: merge(current.items, result.items, newestFirst === (cursor === null)),
+        next: overlap ? current.next : result.next_cursor,
+        latestSeq: cursor === null ? result.latest_seqno ?? null : current.latestSeq,
+        latestAt: cursor === null ? result.latest_at ?? null : current.latestAt,
+        loaded: true,
+      }
+      pageRef.current = nextState
+      setPage(nextState)
+      // 仅在首屏与旧列表重叠时保留分页错误；非重叠刷新已替换游标，必须清掉旧报错。
+      setError((prev) => (prev && prev.cursor !== cursor && cursor === null && overlap ? prev : null))
     } catch (cause) {
       if (generation.current !== ticket) return
       const failure = toWireError(cause)
@@ -80,8 +83,14 @@ export function useDirectPages<T extends { at: number }>(
   }, [load])
 
   const addLatest = (item: T) => setPage((old) => ({ ...old, items: merge(old.items, [item], newestFirst) }))
+  const upsertLatest = useCallback((key: number | string, build: (existing: T | undefined) => T) => {
+    setPage((old) => {
+      const existing = old.items.find((item) => keyOf(item) === key)
+      return { ...old, items: merge(old.items, [build(existing)], newestFirst) }
+    })
+  }, [keyOf, merge, newestFirst])
   const updateItem = useCallback((key: number | string, change: (item: T) => T) => {
     setPage((old) => ({ ...old, items: old.items.map((item) => keyOf(item) === key ? change(item) : item) }))
   }, [keyOf])
-  return { ...page, busy, error, load, addLatest, updateItem }
+  return { ...page, busy, error, load, addLatest, upsertLatest, updateItem }
 }

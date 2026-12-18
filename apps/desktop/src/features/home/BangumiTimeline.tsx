@@ -3,6 +3,7 @@ import { useCardGrid } from '../../shared/ui/useCardGrid'
 import { useEffect, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import { toWireError } from '../../shared/lib/errors'
+import { toastFailure } from '../../app/notice'
 import { Icon } from '../../shared/ui/Icon'
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -62,7 +63,7 @@ export function BangumiTimeline() {
         <h3 className="text-[14px] font-medium text-[var(--text-1)]">番剧更新表</h3>
         <button
           type="button"
-          onClick={() => void ipc.openExternal('https://www.bilibili.com/anime/timeline').catch(() => {})}
+          onClick={() => void ipc.openExternal('https://www.bilibili.com/anime/timeline').catch((cause) => toastFailure('打开完整时间表', cause))}
           className="t press flex items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
         >
           完整时间表
@@ -78,6 +79,7 @@ export function BangumiTimeline() {
             <button
               key={weekday}
               type="button"
+              aria-pressed={isActive}
               onClick={() => {
                 pickedMemory.weekday = weekday
                 setPicked(weekday)
@@ -105,7 +107,7 @@ export function BangumiTimeline() {
             <button
               key={`${ep.season_id}-${ep.pub_index}-${index}`}
               type="button"
-              onClick={() => void ipc.openExternal(ep.url).catch(() => {})}
+              onClick={() => void ipc.openExternal(ep.url).catch((cause) => toastFailure('打开番剧页面', cause))}
               title={ep.title}
               className="group flex min-w-0 items-center gap-2.5 text-left"
             >

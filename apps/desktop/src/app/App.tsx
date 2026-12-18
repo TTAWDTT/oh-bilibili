@@ -178,7 +178,7 @@ function CurrentView({ view }: { view: View }) {
     case 'following':
       return <FollowingView />
     case 'search':
-      return <SearchPanel key={view.query} query={view.query} local={!!view.local} />
+      return <SearchPanel key={`${view.query}:${Boolean(view.local)}`} query={view.query} local={!!view.local} />
   }
 }
 
@@ -198,14 +198,21 @@ function FocusRestore() {
     let tries = 0
     let timer: number | null = null
     const fixes: number[] = []
-    /** 用户一动就停：返回后的自动校正不能跟人抢滚动。 */
-    const cancelRestore = (): void => {
+    let cleaned = false
+    const cleanup = (): void => {
+      if (cleaned) return
+      cleaned = true
       if (timer !== null) window.clearTimeout(timer)
       for (const id of fixes) window.clearTimeout(id)
       fixes.length = 0
+      window.removeEventListener('wheel', onUserAction)
+      window.removeEventListener('pointerdown', onUserAction, true)
+      window.removeEventListener('keydown', onUserAction, true)
+      window.removeEventListener('touchstart', onUserAction)
     }
+    /** 用户一动就停：返回后的自动校正不能跟人抢滚动。 */
     const onUserAction = (): void => {
-      cancelRestore()
+      cleanup()
       const app = useAppStore.getState()
       if (app.returnFocus === focus) app.clearReturnFocus()
     }
@@ -240,6 +247,7 @@ function FocusRestore() {
         // 目标一直不出现（窗口化未渲染、入口已不在）就放弃，不要永远轮询。
         if (tries >= 30) {
           app.clearReturnFocus()
+          cleanup()
           return
         }
         tries += 1
@@ -261,16 +269,13 @@ function FocusRestore() {
       target.focus({ preventScroll: true })
       ensureVisible(target)
       fixes.push(window.setTimeout(() => ensureVisible(target), 250))
-      fixes.push(window.setTimeout(() => ensureVisible(target), 700))
+      fixes.push(window.setTimeout(() => {
+        ensureVisible(target)
+        cleanup()
+      }, 700))
     }
     run()
-    return () => {
-      cancelRestore()
-      window.removeEventListener('wheel', onUserAction)
-      window.removeEventListener('pointerdown', onUserAction, true)
-      window.removeEventListener('keydown', onUserAction, true)
-      window.removeEventListener('touchstart', onUserAction)
-    }
+    return cleanup
   }, [view])
   return null
 }

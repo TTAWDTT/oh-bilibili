@@ -112,8 +112,14 @@ export function DirectInbox({ me, emotes, selected, onSelect }: {
           const message = await part.submit()
           if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== me) return
           received(message)
-          const unread = sessions.items.find(item => item.mid === peer.mid)?.unread ?? 0
-          sessions.addLatest({ ...peer, preview: message.text, at: message.at, unread })
+          sessions.upsertLatest(peer.mid, (existing) => ({
+            ...peer,
+            name: existing?.name ?? peer.name,
+            avatar: existing?.avatar ?? peer.avatar,
+            preview: message.text,
+            at: message.at,
+            unread: existing?.unread ?? 0,
+          }))
           update(peer.mid, part.clear)
         } catch (cause) {
           if (!mountedRef.current || useAuthStore.getState().auth?.user?.mid !== me) return

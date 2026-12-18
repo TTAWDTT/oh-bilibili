@@ -411,7 +411,7 @@ export function HomeView() {
             onClick={canRetry ? retrySlow : refreshAll}
             className="t press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
           >
-            {canRetry ? '重试这一页' : '换一批'}
+            {canRetry ? (attempt.current.append ? '重试这一页' : '重新加载') : '换一批'}
           </button>
         </div>
       ) : null}
