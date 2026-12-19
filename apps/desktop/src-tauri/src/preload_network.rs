@@ -70,25 +70,34 @@ pub(crate) fn uses_wifi() -> bool {
         })
 }
 
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
+fn linux_default_wifi_iface(routes: &str) -> Option<&str> {
+    routes
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let dest = *fields.get(1)?;
+            let flags = u32::from_str_radix(fields.get(3)?, 16).ok()?;
+            let metric = fields.get(6)?.parse::<u32>().ok()?;
+            let mask = *fields.get(7)?;
+            (dest == "00000000" && mask == "00000000" && (flags & 0x1) != 0)
+                .then_some((metric, *fields.first()?))
+        })
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, name)| name)
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn uses_wifi() -> bool {
     let Ok(routes) = std::fs::read_to_string("/proc/net/route") else {
         return false;
     };
-    routes
-        .lines()
-        .filter_map(|line| {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            (fields.get(1)? == &"00000000")
-                .then_some((fields.get(6)?.parse::<u32>().ok()?, fields[0]))
-        })
-        .min_by_key(|(metric, _)| *metric)
-        .is_some_and(|(_, name)| {
-            std::path::Path::new("/sys/class/net")
-                .join(name)
-                .join("wireless")
-                .exists()
-        })
+    linux_default_wifi_iface(&routes).is_some_and(|name| {
+        std::path::Path::new("/sys/class/net")
+            .join(name)
+            .join("wireless")
+            .exists()
+    })
 }
 
 #[cfg(test)]
@@ -106,5 +115,10 @@ mod tests {
         assert!(Policy::Always.allows(|| panic!("所有网络均可预取")));
         assert!(!Policy::Wifi.allows(|| false));
         assert!(Policy::Wifi.allows(|| true));
+        let routes = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+            eth0\t00000000\t0101A8C0\t0002\t0\t0\t10\t00000000\t0\t0\t0\n\
+            eth1\t00000000\t0101A8C0\t0003\t0\t0\t20\tFFFFFF00\t0\t0\t0\n\
+            wlan0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
+        assert_eq!(linux_default_wifi_iface(routes), Some("wlan0"));
     }
 }

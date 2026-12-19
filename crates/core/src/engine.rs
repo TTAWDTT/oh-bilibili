@@ -1129,33 +1129,46 @@ impl Engine {
 
     /// 有页面标识时，同一个 BV 的旧页面只会关闭自己的打开请求或播放。
     pub fn close_watch_session(&self, key: Option<&TrackKey>, session: Option<&str>) -> PlayerSnapshot {
-        let mut gate = lock(&self.watch_gate.state);
-        let matches = |open: &mut WatchSession| {
-            key.is_none_or(|key| open.key == key.as_opaque())
-                && session.is_none_or(|session| open.session.as_deref() == Some(session))
+        let closed = {
+            let mut gate = lock(&self.watch_gate.state);
+            let matches = |open: &mut WatchSession| {
+                key.is_none_or(|key| open.key == key.as_opaque())
+                    && session.is_none_or(|session| open.session.as_deref() == Some(session))
+            };
+            gate.pending.take_if(matches);
+            gate.active.take_if(matches).is_some()
         };
-        gate.pending.take_if(matches);
-        let closed = gate.active.take_if(matches).is_some();
         if !closed || *lock(&self.mode) != crate::wire::PlayMode::Watch {
             return self.snapshot();
         }
         lock(&self.player).pause();
         let snapshot = self.snapshot();
         self.persist_history_progress();
-        let restore = self.restore_queue_bookmark();
-        let mut state = lock(&self.state);
-        *lock(&self.pending_prepared) = None;
-        lock(&self.player).stop();
-        *state = if restore {
-            *lock(&self.mode) = crate::wire::PlayMode::Listen;
-            *lock(&self.stopped_resume) = None;
-            PlayerState::Idle
-        } else {
-            self.stopped_state(&mut state, &snapshot)
+        let stop_watch = {
+            let gate = lock(&self.watch_gate.state);
+            if gate.active.is_some()
+                || gate.pending.is_some()
+                || *lock(&self.mode) != crate::wire::PlayMode::Watch
+            {
+                false
+            } else {
+                let restore = self.restore_queue_bookmark();
+                let mut state = lock(&self.state);
+                *lock(&self.pending_prepared) = None;
+                lock(&self.player).stop();
+                *state = if restore {
+                    *lock(&self.mode) = crate::wire::PlayMode::Listen;
+                    *lock(&self.stopped_resume) = None;
+                    PlayerState::Idle
+                } else {
+                    self.stopped_state(&mut state, &snapshot)
+                };
+                true
+            }
         };
-        drop(state);
-        drop(gate);
-        self.emit_state();
+        if stop_watch {
+            self.emit_state();
+        }
         self.snapshot()
     }
 
@@ -2863,6 +2876,10 @@ impl Engine {
         Ok(self.library.import_watch_progress(&legacy)?)
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         self.persist_history_progress();
@@ -3504,12 +3521,14 @@ impl Engine {
         Ok((label.to_string(), auth))
     }
 
-    pub async fn auth_logout(&self) -> AuthSnapshot {
-        {
-            let _guard = lock(&self.cookie_file_gate);
-            self.source.clear_cookies_sync();
-            let _ = std::fs::remove_file(&self.cookie_file);
-        }
+    pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
+        let engine = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = lock(&engine.cookie_file_gate);
+            engine.source.clear_cookies_sync();
+            let _ = std::fs::remove_file(&engine.cookie_file);
+        })
+        .await;
         let auth = self.auth();
         self.emit(AppEvent::AuthChanged { auth: auth.clone() });
         auth

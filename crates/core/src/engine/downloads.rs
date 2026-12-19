@@ -105,10 +105,19 @@ impl Engine {
             let late_cancelled = {
                 let mut list = lock(&self.downloads);
                 if delete_file {
-                    let current_path = list
+                    let in_memory_path = list
                         .iter()
                         .find(|d| d.key == key)
                         .and_then(|d| d.path.clone());
+                    let current_path = match in_memory_path {
+                        Some(path) => Some(path),
+                        None => self
+                            .library
+                            .downloads()?
+                            .into_iter()
+                            .find(|record| record.key.as_opaque() == key)
+                            .and_then(|record| record.path),
+                    };
                     if current_path.is_some() && current_path != unlinked_path {
                         let cancelled = self.download_jobs.cancel_key_detached(key);
                         drop(list);
@@ -204,9 +213,15 @@ impl Engine {
         self: &Arc<Self>,
         key: &TrackKey,
     ) -> Result<DownloadView, WireError> {
-        let helper = crate::download::find_helper()
-            .ok_or_else(|| WireError::internal("找不到 yt-dlp，请检查应用安装或 PATH"))?;
-        self.enqueue_download_in(key, helper, self.downloads_dir.clone())
+        let engine = Arc::clone(self);
+        let key = key.clone();
+        tokio::task::spawn_blocking(move || {
+            let helper = crate::download::find_helper()
+                .ok_or_else(|| WireError::internal("找不到 yt-dlp，请检查应用安装或 PATH"))?;
+            engine.enqueue_download_in(&key, helper, engine.downloads_dir.clone())
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("发起下载任务中断：{error}")))?
     }
 
     pub(super) fn enqueue_download_in(
@@ -2119,5 +2134,32 @@ printf '"%s"\n' "$file"
         let p2_doc = engine.lyrics_get(&multi.key).await.unwrap();
         assert_eq!(p2_doc.source, "lrc");
         assert_eq!(p2_doc.lines[0].text, "第二集伴随歌词");
+    }
+
+    #[test]
+    fn 重试期间删除音频会清理数据库保留的旧文件() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+            .unwrap();
+        let item = track("BV1RETRYDEL");
+        let old_audio = dir.path().join("old.m4a");
+        std::fs::write(&old_audio, b"old-audio").unwrap();
+        engine
+            .library
+            .save_download(&item, old_audio.to_str(), "running", None)
+            .unwrap();
+        lock(&engine.downloads).push(crate::wire::DownloadView {
+            key: item.key.as_opaque().into(),
+            title: item.title.clone(),
+            cover: item.cover.clone(),
+            state: "running".into(),
+            progress: 0.0,
+            path: None,
+            error: None,
+        });
+        let remaining = engine.download_delete_audio(item.key.as_opaque()).unwrap();
+        assert!(remaining.is_empty());
+        assert!(!old_audio.exists(), "重试期间内存 path 为空也必须删除数据库保留的旧文件");
+        assert!(engine.library.downloads().unwrap().is_empty());
     }
 }

@@ -138,15 +138,24 @@ impl DownloadJobs {
     }
 
     pub fn shutdown(&self) {
-        let mut state = super::engine::lock(&self.state);
-        state.closing = true;
-        state.active_by_key.clear();
-        for (_, mut child) in state.children.drain() {
+        let drained: Vec<_> = {
+            let mut state = super::engine::lock(&self.state);
+            state.closing = true;
+            state.active_by_key.clear();
+            let children: Vec<_> = state.children.drain().collect();
+            for (job_id, _) in &children {
+                state.killing.insert(*job_id);
+            }
+            children
+        };
+        for (_, mut child) in drained {
             let _ = child.kill();
             if let Err(error) = child.wait() {
                 eprintln!("等待下载进程退出失败：{error}");
             }
         }
+        let mut state = super::engine::lock(&self.state);
+        state.killing.clear();
         self.finished.notify_all();
         while state.active > 0 {
             state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
@@ -154,12 +163,14 @@ impl DownloadJobs {
     }
 
     fn wait_for(&self, job_id: u64, mut command: Command) -> io::Result<std::process::ExitStatus> {
-        let mut state = super::engine::lock(&self.state);
-        if state.closing {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "应用正在退出"));
-        }
-        if state.cancelled.contains(&job_id) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "下载已取消"));
+        {
+            let state = super::engine::lock(&self.state);
+            if state.closing {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "应用正在退出"));
+            }
+            if state.cancelled.contains(&job_id) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "下载已取消"));
+            }
         }
         let mut group = command.group();
         #[cfg(windows)]
@@ -167,7 +178,15 @@ impl DownloadJobs {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             group.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = group.spawn()?;
+        let mut child = group.spawn()?;
+        let mut state = super::engine::lock(&self.state);
+        if state.closing || state.cancelled.contains(&job_id) {
+            let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
+            drop(state);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
+        }
         state.children.insert(job_id, child);
 
         loop {
@@ -267,10 +286,30 @@ pub fn find_helper() -> Option<PathBuf> {
     find_in(std::env::split_paths(&std::env::var_os("PATH")?).filter(|path| path.is_absolute()))
 }
 
+const MAX_HELPER_STDOUT_BYTES: u64 = 1024 * 1024;
+
+fn is_executable_helper(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 fn find_in(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     dirs.into_iter()
         .map(|dir| dir.join(HELPER_NAME))
-        .find(|path| path.is_file())
+        .find(|path| is_executable_helper(path))
 }
 
 pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &str, available: Option<u64>) -> io::Result<PathBuf> {
@@ -307,7 +346,7 @@ pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &
 
     stdout.seek(SeekFrom::Start(0))?;
     let mut output = Vec::new();
-    stdout.read_to_end(&mut output)?;
+    stdout.take(MAX_HELPER_STDOUT_BYTES).read_to_end(&mut output)?;
     let canonical_dir = std::fs::canonicalize(dir)?;
     let output_path = output
         .split(|&byte| byte == b'\n')
@@ -470,5 +509,21 @@ mod helper_tests {
         )
         .expect_err("指向下载目录外部的符号链接必须被拒绝");
         assert!(err.to_string().contains("未返回下载文件"));
+    }
+
+    #[test]
+    fn find_in_跳过不可执行文件() {
+        let first = temp_dir("nonexec");
+        let second = temp_dir("exec");
+        let bad = first.path().join(super::HELPER_NAME);
+        let good = second.path().join(super::HELPER_NAME);
+        std::fs::write(&bad, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&good, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            super::find_in([first.path().to_path_buf(), second.path().to_path_buf()]),
+            Some(good)
+        );
     }
 }
