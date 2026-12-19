@@ -180,13 +180,18 @@ fn open_lrc_nonblock(path: &std::path::Path) -> Option<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
-        not(any(
-            target_arch = "mips",
-            target_arch = "mips64",
-            target_arch = "sparc",
-            target_arch = "sparc64",
-            target_arch = "alpha",
-        ))
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "loongarch64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "x86",
+            target_arch = "x86_64",
+        )
     ))]
     const O_NONBLOCK: i32 = 0x0800;
     #[cfg(any(
@@ -201,13 +206,18 @@ fn open_lrc_nonblock(path: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(not(any(
         all(
             any(target_os = "linux", target_os = "android"),
-            not(any(
-                target_arch = "mips",
-                target_arch = "mips64",
-                target_arch = "sparc",
-                target_arch = "sparc64",
-                target_arch = "alpha",
-            ))
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "loongarch64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "x86",
+                target_arch = "x86_64",
+            )
         ),
         target_os = "macos",
         target_os = "ios",
