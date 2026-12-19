@@ -105,8 +105,11 @@ setCappedCacheMany(pageCountKey, Array.from({ length: 210 }, (_, i) => ({ key: `
 assert.equal(store.size, 200, '批量写入应保持 200 条上限')
 assert.equal(store.has(`${pageCountKey}m0`), false, '批量写入应淘汰最早条目')
 assert.equal(store.has(`${pageCountKey}m209`), true, '批量写入应保留最新条目')
+setCappedCache(pageCountKey, 'm210', '210')
+assert.equal(store.has(`${pageCountKey}m10`), false, '后续单条写入应按正序淘汰最先写入的 m10')
+assert.equal(store.has(`${pageCountKey}m209`), true, '后续单条写入应保留末尾的 m209')
 
-// 配额在批量写入中途耗尽时应优先保留末尾条目，且淘汰候选不能重复删除或吞掉错误
+// 配额在批量写入中途耗尽时必须重新抛出错误，且淘汰候选不能重复删除
 store.clear()
 store.set(`${recentPositionKey}a`, JSON.stringify([{ page: 1, at: 1, leftAt: 1 }]))
 store.set(`${recentPositionKey}b`, JSON.stringify([{ page: 1, at: 1, leftAt: 2 }]))
@@ -137,7 +140,6 @@ assert.deepEqual(
   [`${recentPositionKey}a`, `${recentPositionKey}b`],
   'recentPositionKey 淘汰候选不应被重复删除',
 )
-assert.equal(store.has(`${recentPositionKey}current`), true, '逆序写入应优先保留末尾的 current 条目')
 
 globalThis.localStorage.removeItem = origRemove
 globalThis.localStorage.setItem = () => {

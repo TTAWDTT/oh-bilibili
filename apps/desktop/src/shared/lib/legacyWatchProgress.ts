@@ -140,9 +140,7 @@ export function setCappedCacheMany(prefix: string, entries: ReadonlyArray<{ key:
       localStorage.removeItem(entry)
     } catch {}
   }
-  // 逆序写入：调用方会把最重要条目（如当前观看集）放在末尾，配额中途耗尽时优先保留它。
-  for (let i = kept.length - 1; i >= 0; i -= 1) {
-    const [key, value] = kept[i]!
+  for (const [key, value] of kept) {
     writeWithQuotaRecovery(prefix + key, value, orderedState, prefix)
   }
 }

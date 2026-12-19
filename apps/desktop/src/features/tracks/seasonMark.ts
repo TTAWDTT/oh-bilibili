@@ -1,5 +1,5 @@
 import type { SeasonView } from '../../shared/lib/contract'
-import { setCappedCacheMany } from '../../shared/lib/legacyWatchProgress.ts'
+import { setCappedCache, setCappedCacheMany } from '../../shared/lib/legacyWatchProgress.ts'
 
 /**
  * 合集标记：某一稿属于哪个合集、这个合集一共几稿。
@@ -34,7 +34,12 @@ export function rememberSeason(season: SeasonView | null | undefined, currentKey
   try {
     setCappedCacheMany(PREFIX, kept.map((key) => ({ key, value: encoded })))
   } catch {
-    // 隐私模式写不进去：只是少了书脊，不影响观看
+    // 批量写入中途触发配额上限时，退回单独保留当前观看集标记；隐私模式仍静默跳过
+    if (currentKey) {
+      try {
+        setCappedCache(PREFIX, currentKey, encoded)
+      } catch {}
+    }
   }
 }
 
