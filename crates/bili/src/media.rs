@@ -67,7 +67,7 @@ impl MediaPrefix {
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return None;
         }
-        if let Some(encoding) = response.headers().get(reqwest::header::CONTENT_ENCODING) {
+        for encoding in response.headers().get_all(reqwest::header::CONTENT_ENCODING) {
             let value = encoding.to_str().ok()?.trim();
             if !value.is_empty() && !value.eq_ignore_ascii_case("identity") {
                 return None;

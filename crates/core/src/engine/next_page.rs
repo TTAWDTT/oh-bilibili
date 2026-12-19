@@ -138,12 +138,16 @@ impl Engine {
             PlayMode::Listen => true,
         };
         if self.token.load(std::sync::atomic::Ordering::SeqCst) == token
-            && self.auth_epoch.load(std::sync::atomic::Ordering::Acquire) == auth_epoch
             && *lock(&self.mode) == mode
             && same_watch
             && self.active_page(key).is_some_and(|p| p.no == current)
         {
-            *lock(&self.preloaded_page) = Some(page);
+            let mut slot = lock(&self.preloaded_page);
+            if self.token.load(std::sync::atomic::Ordering::SeqCst) == token
+                && self.auth_epoch.load(std::sync::atomic::Ordering::Acquire) == auth_epoch
+            {
+                *slot = Some(page);
+            }
         }
         Ok(())
     }

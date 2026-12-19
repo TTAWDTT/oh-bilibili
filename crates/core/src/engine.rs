@@ -3549,8 +3549,11 @@ impl Engine {
     }
 
     pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
-        self.auth_epoch.fetch_add(1, Ordering::AcqRel);
-        *lock(&self.preloaded_page) = None;
+        {
+            let mut slot = lock(&self.preloaded_page);
+            self.auth_epoch.fetch_add(1, Ordering::AcqRel);
+            *slot = None;
+        }
         let engine = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
             let _guard = lock(&engine.cookie_file_gate);
@@ -3558,8 +3561,11 @@ impl Engine {
             let _ = std::fs::remove_file(&engine.cookie_file);
         })
         .await;
-        self.auth_epoch.fetch_add(1, Ordering::AcqRel);
-        *lock(&self.preloaded_page) = None;
+        {
+            let mut slot = lock(&self.preloaded_page);
+            self.auth_epoch.fetch_add(1, Ordering::AcqRel);
+            *slot = None;
+        }
         let auth = self.auth();
         self.emit(AppEvent::AuthChanged { auth: auth.clone() });
         auth

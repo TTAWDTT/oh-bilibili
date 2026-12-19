@@ -178,7 +178,16 @@ const MAX_LRCLIB_BYTES: usize = 2 * 1024 * 1024;
 #[cfg(unix)]
 fn open_lrc_nonblock(path: &std::path::Path) -> Option<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+            target_arch = "alpha",
+        ))
+    ))]
     const O_NONBLOCK: i32 = 0x0800;
     #[cfg(any(
         target_os = "macos",
@@ -190,8 +199,16 @@ fn open_lrc_nonblock(path: &std::path::Path) -> Option<std::fs::File> {
     ))]
     const O_NONBLOCK: i32 = 0x0004;
     #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+                target_arch = "alpha",
+            ))
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd",

@@ -252,8 +252,28 @@ impl Engine {
             }
         };
         let text = new.to_string_lossy().into_owned();
-        let cas_result = self.library.update_download_path_if(key, &old_text, &text);
-        match cas_result {
+        let outcome = {
+            let mut items = lock(&self.downloads);
+            let still_matches = items
+                .iter()
+                .any(|item| item.key == key && item.state == "done" && item.path.as_deref() == Some(&old_text));
+            if !still_matches {
+                Ok(false)
+            } else {
+                let res = self.library.update_download_path_if(key, &old_text, &text);
+                if matches!(res, Ok(true)) {
+                    if let Some(item) = items.iter_mut().find(|item| {
+                        item.key == key
+                            && item.state == "done"
+                            && item.path.as_deref() == Some(&old_text)
+                    }) {
+                        item.path = Some(text);
+                    }
+                }
+                res
+            }
+        };
+        match outcome {
             Ok(true) => {}
             Ok(false) => {
                 let rollback = if used_hard_link {
@@ -279,15 +299,6 @@ impl Engine {
                 return Err(err.into());
             }
         }
-        {
-            let mut items = lock(&self.downloads);
-            if let Some(item) = items
-                .iter_mut()
-                .find(|item| item.key == key && item.state == "done" && item.path.as_deref() == Some(&old_text))
-            {
-                item.path = Some(text);
-            }
-        }
         if used_hard_link {
             if let Err(error) = std::fs::remove_file(&old) {
                 if error.kind() != std::io::ErrorKind::NotFound {
@@ -301,10 +312,40 @@ impl Engine {
 }
 
 fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
-    matches!(
+    if matches!(
         err.kind(),
         std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-    ) || matches!(err.raw_os_error(), Some(1 | 22 | 45 | 95))
+    ) {
+        return true;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        return matches!(err.raw_os_error(), Some(1 | 22 | 95));
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        return matches!(err.raw_os_error(), Some(1 | 22 | 45));
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )))]
+    {
+        false
+    }
 }
 
 pub(super) fn accept_download(
