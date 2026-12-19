@@ -294,6 +294,25 @@ async fn 观看音轨冷开和命中预热且失败时保留原播放() {
 }
 
 #[tokio::test]
+async fn 切回听模式不会因观看门重入死锁() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+        .unwrap();
+    let _ = engine.set_mode(crate::wire::PlayMode::Watch, None, None).await.unwrap();
+    let _ = engine.watch_gate.begin("BV1DEADLOCK", false, Some("s1".into()));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        engine.set_mode(crate::wire::PlayMode::Listen, None, None),
+    )
+    .await
+    .expect("set_mode(Listen) 不应死锁");
+    assert!(matches!(result, Err(WireError::Input { field: Some(ref f), .. }) if f == "queue"));
+    assert_eq!(engine.snapshot().mode, crate::wire::PlayMode::Listen);
+    assert!(lock(&engine.watch_gate.state).pending.is_none());
+    assert!(lock(&engine.watch_gate.state).active.is_none());
+}
+
+#[tokio::test]
 #[ignore = "需要声卡输出"]
 async fn 较新的观看打开在旧音轨仍准备时接管() {
     let media = serve_audio().await;

@@ -1141,16 +1141,17 @@ impl Engine {
                 None
             } else {
                 lock(&self.player).pause();
-                Some(self.snapshot())
+                Some((gate.generation, self.snapshot()))
             }
         };
-        let Some(snapshot) = paused_snapshot else {
+        let Some((closed_generation, snapshot)) = paused_snapshot else {
             return self.snapshot();
         };
         self.persist_history_snapshot(&snapshot);
         let stop_watch = {
             let gate = lock(&self.watch_gate.state);
-            if gate.active.is_some()
+            if gate.generation != closed_generation
+                || gate.active.is_some()
                 || gate.pending.is_some()
                 || *lock(&self.mode) != crate::wire::PlayMode::Watch
             {
@@ -1194,7 +1195,8 @@ impl Engine {
     ) -> Result<PlayerSnapshot, WireError> {
         if mode == crate::wire::PlayMode::Watch {
             {
-                let _gate = lock(&self.watch_gate.state);
+                let mut gate = lock(&self.watch_gate.state);
+                gate.generation = gate.generation.wrapping_add(1);
                 *lock(&self.mode) = mode;
             }
             let snapshot = self.snapshot();
@@ -1218,8 +1220,10 @@ impl Engine {
             }
         }
         {
-            let _gate = lock(&self.watch_gate.state);
-            self.watch_gate.cancel();
+            let mut gate = lock(&self.watch_gate.state);
+            gate.generation = gate.generation.wrapping_add(1);
+            gate.pending = None;
+            gate.active = None;
             *lock(&self.mode) = mode;
         }
 
