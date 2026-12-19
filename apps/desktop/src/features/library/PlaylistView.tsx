@@ -92,8 +92,11 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
 
   if (missing) return null
 
+  const actionBusyRef = useRef(false)
+
   const submitRename = async (): Promise<void> => {
-    if (actionBusy) return
+    if (actionBusyRef.current || actionBusy) return
+    actionBusyRef.current = true
     setActionBusy(true)
     try {
       const updated = await renamePlaylist(id, renameText)
@@ -101,12 +104,14 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
       setRenaming(false)
       replace({ kind: 'playlist', id, name: updated.name })
     } finally {
+      actionBusyRef.current = false
       if (mountedRef.current) setActionBusy(false)
     }
   }
 
   const confirmDelete = async (): Promise<void> => {
-    if (actionBusy) return
+    if (actionBusyRef.current || actionBusy) return
+    actionBusyRef.current = true
     setActionBusy(true)
     try {
       const ok = await deletePlaylist(id)
@@ -114,6 +119,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
       setDeleting(false)
       replace({ kind: 'library' })
     } finally {
+      actionBusyRef.current = false
       if (mountedRef.current) setActionBusy(false)
     }
   }

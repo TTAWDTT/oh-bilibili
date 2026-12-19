@@ -45,7 +45,7 @@ export function Avatar({
         />
       ) : alt && alt !== '未登录' ? (
         <span className="text-[var(--text-2)]" style={{ fontSize: Math.round(size * 0.46) }}>
-          {alt.slice(0, 1)}
+          {Array.from(alt)[0]}
         </span>
       ) : (
         <Icon name="user" size={Math.round(size * 0.55)} />

@@ -1,6 +1,6 @@
 import { isImeComposing } from '../../shared/lib/ime'
 import { useCardGrid } from '../../shared/ui/useCardGrid'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import type { Playlist, Track } from '../../shared/lib/contract'
@@ -30,25 +30,30 @@ export function LibraryView() {
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<Playlist | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
+  const actionBusyRef = useRef(false)
 
   const submitRename = async (): Promise<void> => {
-    if (!renaming || actionBusy) return
+    if (!renaming || actionBusyRef.current || actionBusy) return
+    actionBusyRef.current = true
     setActionBusy(true)
     try {
       const updated = await renamePlaylist(renaming.id, renameText)
       if (updated) setRenaming(null)
     } finally {
+      actionBusyRef.current = false
       setActionBusy(false)
     }
   }
 
   const confirmDelete = async (): Promise<void> => {
-    if (!deleting || actionBusy) return
+    if (!deleting || actionBusyRef.current || actionBusy) return
+    actionBusyRef.current = true
     setActionBusy(true)
     try {
       const ok = await deletePlaylist(deleting.id)
       if (ok) setDeleting(null)
     } finally {
+      actionBusyRef.current = false
       setActionBusy(false)
     }
   }

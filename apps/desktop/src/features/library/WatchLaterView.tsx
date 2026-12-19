@@ -108,7 +108,10 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   }, [account, bucket, group, memory, query, sort])
 
 
+  const removeBusyRef = useRef(false)
   const remove = async (keys: string[]): Promise<void> => {
+    if (removeBusyRef.current) return
+    removeBusyRef.current = true
     setBusy(true)
     setConfirm(null)
     const removed = new Set<string>()
@@ -134,10 +137,12 @@ function WatchLaterList({ account }: { account: number | undefined }) {
           saveLaterGroups(account, remaining)
         }
       }
+      removeBusyRef.current = false
       return
     }
     setTracks((prev) => (prev ?? []).filter((track) => !removed.has(track.key)))
     setSelected(failed)
+    removeBusyRef.current = false
     setBusy(false)
     if (failed.length) {
       setManaging(true)
@@ -407,7 +412,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
             </button>
           </>
         )}
-        <Select label="稍后再看排序" value={sort} onChange={setSort}
+        <Select label="稍后再看排序" value={sort} disabled={busy} onChange={setSort}
           options={[{ value: 'added', label: '添加顺序' }, { value: 'up', label: '按 UP 主' },
             { value: 'short', label: '时长从短到长' }, { value: 'long', label: '时长从长到短' }]} />
         <button type="button" aria-pressed={managing} disabled={busy} className={toolbarControl}

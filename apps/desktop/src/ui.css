@@ -67,8 +67,10 @@
 }
 
 /* 按下时给一点位移反馈，纯 transform，不参与布局。 */
-.press:active {
-  transform: scale(0.94);
+@media (prefers-reduced-motion: no-preference) {
+  .press:active {
+    transform: scale(0.94);
+  }
 }
 
 .num {
@@ -581,8 +583,10 @@
   transition: transform 180ms var(--spring), box-shadow 180ms var(--spring);
 }
 
-.bili-press:active {
-  transform: scale(0.94);
+@media (prefers-reduced-motion: no-preference) {
+  .bili-press:active {
+    transform: scale(0.94);
+  }
 }
 
 /*
@@ -753,8 +757,15 @@ button:disabled {
   .bili-icon-btn svg,
   .bili-channel-icon,
   .bili-focus-scale,
+  .bili-press,
   .bili-range::-webkit-slider-thumb {
     transition: none;
+  }
+  .t {
+    transition-property: color, background-color, border-color, box-shadow, opacity;
+  }
+  :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press, .navigation-row)) {
+    transition-property: color, background-color, border-color, opacity;
   }
   .bili-icon-hover:hover,
   .bili-icon-btn:not(.bili-tri-btn):hover svg,

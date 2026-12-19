@@ -324,6 +324,7 @@ export function FollowingView() {
           : '没有可显示的作者'
 
   const onRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>, at: number): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
     if (!keys.includes(event.key)) return
     event.preventDefault()

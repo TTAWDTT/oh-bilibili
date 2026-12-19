@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone } from '../../app/notice'
@@ -35,8 +35,11 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
   const keepValue = parseUint(draft.keep_recent)
   const policyValid = limitValue !== null && keepValue !== null
 
+  const submitRef = useRef(false)
   const submit = async () => {
+    if (submitRef.current) return
     if (dialog === 'policy' && !policyValid) return
+    submitRef.current = true
     setBusy(true)
     try {
       if (dialog === 'policy') {
@@ -57,6 +60,7 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
       reportActionError(dialog === 'policy' ? '保存下载设置' : '清理听过的文件', cause)
     } finally {
       await onRefresh()
+      submitRef.current = false
       setBusy(false)
     }
   }

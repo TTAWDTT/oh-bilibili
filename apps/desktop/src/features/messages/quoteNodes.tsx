@@ -40,7 +40,7 @@ export function quoteNodes(text: string, mentions: ipc.MessageMention[], emotes:
       }
     }
     if (text[index] === '@') {
-      const mention = users.find((user) => text.startsWith(user.name, index + 1))
+      const mention = users.find((user) => user.name.length > 0 && text.startsWith(user.name, index + 1))
       if (mention) {
         flush()
         nodes.push(

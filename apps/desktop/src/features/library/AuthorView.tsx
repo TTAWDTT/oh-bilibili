@@ -103,13 +103,22 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     scroll.scrollTop = top
     if (scroll.scrollTop === top) return
 
+    const cancel = (): void => {
+      observer.disconnect()
+      for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
+        scroll.removeEventListener(type, cancel)
+      }
+    }
     const observer = new ResizeObserver(() => {
       if (scroll.scrollHeight - scroll.clientHeight < top) return
       scroll.scrollTop = top
-      observer.disconnect()
+      cancel()
     })
     for (const child of scroll.children) observer.observe(child)
-    return () => observer.disconnect()
+    for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
+      scroll.addEventListener(type, cancel, { passive: true })
+    }
+    return cancel
   }, [scrollKey, session])
 
   // 粉丝数与签名走 card 接口，公开可见。
@@ -238,6 +247,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         void fetchNextPage(cached, epoch)
       }
     } else {
+      setUploads(null)
       void fetchUploads(name, mid, order).then((page) => {
         if (loadEpoch.current !== epoch) return
         if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
