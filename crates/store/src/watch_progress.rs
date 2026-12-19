@@ -87,9 +87,9 @@ impl Library {
             for part in &progress.parts {
                 let position = match history {
                     Some((_, None, at)) if last_page == Some(part.page) && part.position_ms == 0 && !part.finished => at,
-                    _ => part.position_ms as i64,
+                    _ => crate::ms_to_i64(part.position_ms),
                 };
-                insert.execute(params![key, part.page, position, part.duration_ms.map(|ms| ms as i64), part.finished, mark_last_page && progress.last_page == Some(part.page)])?;
+                insert.execute(params![key, part.page, position, part.duration_ms.map(crate::ms_to_i64), part.finished, mark_last_page && progress.last_page == Some(part.page)])?;
             }
             if let (Some((id, _, _)), Some(page)) = (history, last_page) {
                 tx.execute(

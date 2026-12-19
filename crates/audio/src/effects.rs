@@ -32,6 +32,10 @@ impl Ramp {
         self.gain
     }
 
+    pub(crate) fn current(&self) -> f32 {
+        self.gain
+    }
+
     pub(crate) fn remaining(&self) -> usize {
         self.remaining
     }
@@ -68,28 +72,47 @@ impl OutputEffects {
             return;
         }
         let channels = self.bands.len();
+        if channels == 0 {
+            return;
+        }
         self.voice.set(f32::from(mode & VOICE != 0));
         self.level.set(f32::from(mode & LEVEL != 0));
         let effects_active = mode != 0 || self.voice.remaining() > 0 || self.level.remaining() > 0;
         if !effects_active {
             for sample in samples {
-                *sample *= volume;
+                if sample.is_finite() {
+                    *sample *= volume;
+                } else {
+                    *sample = 0.0;
+                }
             }
             return;
         }
         let mut energy = 0.0;
-        for frame in samples.chunks_exact_mut(channels) {
+        let mut frames_iter = samples.chunks_exact_mut(channels);
+        for frame in &mut frames_iter {
             let voice = self.voice.next();
             for (sample, band) in frame.iter_mut().zip(&mut self.bands) {
-                if !sample.is_finite() {
-                    *sample = 0.0;
-                }
-                band[0] += self.cutoff[0] * (*sample - band[0]);
-                band[1] += self.cutoff[1] * (*sample - band[1]);
-                let filtered = 0.8 * *sample + 0.6 * (band[1] - band[0]);
-                *sample += (filtered - *sample) * voice;
+                let x = if sample.is_finite() {
+                    sample.clamp(-4.0, 4.0)
+                } else {
+                    0.0
+                };
+                *sample = x;
+                band[0] += self.cutoff[0] * (x - band[0]);
+                band[1] += self.cutoff[1] * (x - band[1]);
+                let filtered = 0.8 * x + 0.6 * (band[1] - band[0]);
+                let mixed = x + (filtered - x) * voice;
+                *sample = if mixed.is_finite() { mixed } else { 0.0 };
                 energy += *sample * *sample;
             }
+        }
+        for sample in frames_iter.into_remainder() {
+            *sample = if sample.is_finite() {
+                sample.clamp(-4.0, 4.0)
+            } else {
+                0.0
+            };
         }
 
         if mode & VOICE == 0 && self.voice.remaining() == 0 {
@@ -106,13 +129,29 @@ impl OutputEffects {
             previous
         };
         self.gain = Some(next);
-        let frames = (samples.len() / channels) as f32;
-        for (i, frame) in samples.chunks_exact_mut(channels).enumerate() {
+        let frames = (samples.len() / channels).max(1) as f32;
+        let mut last_gain = (1.0 + (previous - 1.0) * self.level.current()) * volume;
+        let mut output_frames = samples.chunks_exact_mut(channels);
+        for (i, frame) in (&mut output_frames).enumerate() {
             let normalized = previous + (next - previous) * (i + 1) as f32 / frames;
             let gain = (1.0 + (normalized - 1.0) * self.level.next()) * volume;
+            last_gain = gain;
             for sample in frame {
-                *sample = (*sample * gain).clamp(-1.0, 1.0);
+                let out = *sample * gain;
+                *sample = if out.is_finite() {
+                    out.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
             }
+        }
+        for sample in output_frames.into_remainder() {
+            let out = *sample * last_gain;
+            *sample = if out.is_finite() {
+                out.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
         }
     }
 }
@@ -208,5 +247,21 @@ mod tests {
         processor.process(&mut audio, LEVEL | VOICE, 1.0);
         assert!(audio.iter().all(|sample| sample.is_finite()));
         assert!(rms(&audio) > 0.05);
+
+        let mut extreme = [f32::MAX, -f32::MAX, f32::NAN, f32::INFINITY, 0.25, -0.25];
+        processor.reset();
+        processor.process(&mut extreme, LEVEL, 1.0);
+        assert!(
+            extreme.iter().all(|sample| sample.is_finite() && sample.abs() <= 1.0),
+            "{extreme:?}"
+        );
+        let mut follow = vec![0.1; 128];
+        processor.process(&mut follow, VOICE | LEVEL, 1.0);
+        assert!(follow.iter().all(|sample| sample.is_finite() && sample.abs() <= 1.0));
+
+        let mut bypass_processor = OutputEffects::new(48_000, 1);
+        let mut bypass = [f32::NAN, f32::INFINITY, 0.5];
+        bypass_processor.process(&mut bypass, 0, 0.5);
+        assert_eq!(bypass, [0.0, 0.0, 0.25]);
     }
 }

@@ -197,6 +197,7 @@ impl Lifecycle {
 }
 
 pub struct Player {
+    connecting: Mutex<()>,
     output: Mutex<Option<Sender<Cmd>>>,
     available: Arc<AtomicBool>,
     clock: SharedClock,
@@ -208,6 +209,7 @@ pub struct Player {
 impl Default for Player {
     fn default() -> Self {
         Self {
+            connecting: Mutex::default(),
             output: Mutex::default(),
             available: Arc::default(),
             clock: Arc::default(),
@@ -254,22 +256,23 @@ impl Player {
     }
 
     fn connect(&self, device: fn() -> Option<cpal::Device>) -> Result<Sender<Cmd>, AudioError> {
-        let mut output = self.lock_output();
-        if let Some(tx) = output.as_ref() {
+        let _connecting = self.connecting.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = self.lock_output().clone();
+        if let Some(tx) = existing {
             if tx.send(Cmd::Ping).is_err() {
-                *output = None;
+                *self.lock_output() = None;
                 self.available.store(false, Ordering::Release);
             } else if !self.available.load(Ordering::Acquire) {
-                match request_output(tx, false, device).recv() {
-                    Ok(Ok(())) => return Ok(tx.clone()),
+                match request_output(&tx, false, device).recv() {
+                    Ok(Ok(())) => return Ok(tx),
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
-                        *output = None;
+                        *self.lock_output() = None;
                         self.available.store(false, Ordering::Release);
                     }
                 }
             } else {
-                return Ok(tx.clone());
+                return Ok(tx);
             }
         }
         let (tx, rx) = channel();
@@ -288,7 +291,9 @@ impl Player {
         ready_rx
             .recv()
             .map_err(|e| AudioError::Device(e.to_string()))??;
+        let mut output = self.lock_output();
         *output = Some(tx.clone());
+        let _ = tx.send(Cmd::SetSpeed(self.clock.speed()));
         Ok(tx)
     }
 
@@ -423,14 +428,13 @@ impl Player {
     pub fn set_speed(&self, speed: f64) {
         let speed = PlaybackSpeed::new(speed);
         let mut output = self.lock_output();
-        if let Some(tx) = output.as_ref() {
-            if tx.send(Cmd::SetSpeed(speed)).is_ok() {
-                return;
-            }
-            *output = None;
-            self.available.store(false, Ordering::Release);
-        }
         self.clock.set_playback_speed(speed);
+        if let Some(tx) = output.as_ref() {
+            if tx.send(Cmd::SetSpeed(speed)).is_err() {
+                *output = None;
+                self.available.store(false, Ordering::Release);
+            }
+        }
     }
 
     pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
@@ -630,9 +634,10 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
         .ok_or(AudioError::NoTrack)?;
     let track_id = track.id;
     let params = &track.codec_params;
-    let sample_rate = params.sample_rate.unwrap_or(48_000);
+    let sample_rate = params.sample_rate.filter(|&r| r > 0).unwrap_or(48_000);
     let time_base = params
         .time_base
+        .filter(|tb| tb.numer > 0 && tb.denom > 0)
         .unwrap_or_else(|| TimeBase::new(1, sample_rate));
     let mut frames = params.n_frames.unwrap_or(0);
     let decoder = symphonia::default::get_codecs()
@@ -643,15 +648,14 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
     if scan_packets {
         while let Ok(packet) = format.next_packet() {
             if packet.track_id() == track_id {
-                frames = frames.max(packet.ts() + packet.dur());
+                frames = frames.max(packet.ts().saturating_add(packet.dur()));
             }
         }
     }
-    let time = time_base.calc_time(frames);
     let duration_ms = index
         .as_ref()
         .map(|index| index.duration_ms())
-        .unwrap_or_else(|| time.seconds * 1000 + (time.frac * 1000.0).round() as u64);
+        .unwrap_or_else(|| duration_ms_from_frames(frames, time_base));
 
     // 没有前置 moov 的媒体会读到文件尾来初始化。回卷后才能取首包。
     let rewind = format.seek(
@@ -1028,7 +1032,7 @@ impl Track {
         }
     }
 
-    fn fill(&mut self, output: &mut Output) -> Fill {
+    fn fill(&mut self, output: &mut Output, speed: PlaybackSpeed) -> Fill {
         let Some(playback) = self
             .playback
             .as_mut()
@@ -1036,7 +1040,7 @@ impl Track {
         else {
             return Fill::Waiting;
         };
-        let fill = playback.fill(output);
+        let fill = playback.fill(output, speed);
         if matches!(fill, Fill::Waiting) && !self.reading {
             self.reading = self.commands.send(DecodeCommand::Read).is_ok();
         }
@@ -1204,8 +1208,10 @@ fn run_engine(
                             speed,
                         );
                     }
-                    if !lifecycle.is_paused() && !lifecycle.is_ended() {
+                    if output.is_some() && !lifecycle.is_paused() && !lifecycle.is_ended() {
                         clock.set_playing(true);
+                    } else {
+                        clock.set_playing(false);
                     }
                 }
                 Cmd::Seek(ms, done) => {
@@ -1242,15 +1248,18 @@ fn run_engine(
             }
         }
 
-        if output.as_ref().is_some_and(Output::failed) {
-            let _ = rebuild_output(
+        if output.as_ref().is_some_and(Output::failed)
+            && rebuild_output(
                 &mut output,
                 &controls,
                 &available,
                 default_output,
                 track.as_mut().and_then(|track| track.playback.as_mut()),
                 speed,
-            );
+            )
+            .is_err()
+        {
+            clock.set_playing(false);
         }
 
         if let Some(current) = &mut track {
@@ -1277,7 +1286,7 @@ fn run_engine(
             continue;
         };
 
-        match current.fill(output) {
+        match current.fill(output, speed) {
             Fill::Progress => {}
             Fill::Full => thread::sleep(Duration::from_millis(4)),
             Fill::Waiting => thread::park_timeout(Duration::from_millis(8)),
@@ -1303,11 +1312,9 @@ fn rebuild_output(
     available.store(false, Ordering::Release);
     controls.clock.set_level(0.0);
     let playback = playback.filter(|_| !controls.lifecycle.is_ended());
-    if playback.is_some() {
-        controls.lifecycle.clear_eof();
-    }
     let mut replacement = Output::open(device(), controls)?;
     if let Some(playback) = playback {
+        controls.lifecycle.clear_eof();
         playback.rewind(controls.clock.position_ns(), speed);
         replacement
             .resampler
@@ -1325,6 +1332,38 @@ enum Fill {
     End,
 }
 
+fn duration_ms_from_frames(frames: u64, time_base: TimeBase) -> u64 {
+    if time_base.denom == 0 || time_base.numer == 0 {
+        return 0;
+    }
+    let num = u128::from(frames)
+        .saturating_mul(u128::from(time_base.numer))
+        .saturating_mul(1000);
+    let den = u128::from(time_base.denom);
+    (num.saturating_add(den / 2) / den).min(u128::from(u64::MAX)) as u64
+}
+
+struct FormatSegment {
+    sample_rate: u32,
+    channels: usize,
+    samples: Vec<f32>,
+    first_frame: usize,
+    origin_ns: u64,
+}
+
+impl FormatSegment {
+    fn end_ns(&self) -> u64 {
+        let frames = if self.channels > 0 {
+            self.first_frame + self.samples.len() / self.channels
+        } else {
+            self.first_frame
+        };
+        let duration_ns = ((frames as u128 * 1_000_000_000) / u128::from(self.sample_rate.max(1)))
+            .min(u128::from(u64::MAX)) as u64;
+        self.origin_ns.saturating_add(duration_ns)
+    }
+}
+
 struct Playback {
     sample_rate: u32,
     samples: Vec<f32>,
@@ -1333,6 +1372,7 @@ struct Playback {
     origin_ns: u64,
     eof: bool,
     stretch: TimeStretch,
+    queued: VecDeque<FormatSegment>,
 }
 
 impl Playback {
@@ -1345,11 +1385,13 @@ impl Playback {
             origin_ns: 0,
             eof: false,
             stretch: TimeStretch::new(0, speed.ratio(), sample_rate),
+            queued: VecDeque::new(),
         }
     }
 
     fn reset(&mut self, origin_ns: u64, speed: PlaybackSpeed) {
         self.samples.clear();
+        self.queued.clear();
         self.first_frame = 0;
         self.origin_ns = origin_ns;
         self.eof = false;
@@ -1366,21 +1408,46 @@ impl Playback {
         self.stretch = TimeStretch::new(start, speed.ratio(), self.sample_rate);
     }
 
-    fn fill(&mut self, output: &mut Output) -> Fill {
-        let resampler = &mut output.resampler;
-        if !resampler.flush_pending(&mut output.producer)
-            || output.producer.vacant_len() < output.channels * 512
-        {
+    fn fill(&mut self, output: &mut Output, speed: PlaybackSpeed) -> Fill {
+        self.fill_into(
+            &mut output.resampler,
+            &mut output.producer,
+            output.channels,
+            speed,
+        )
+    }
+
+    fn fill_into(
+        &mut self,
+        resampler: &mut LinearResampler,
+        producer: &mut ringbuf::HeapProd<f32>,
+        output_channels: usize,
+        speed: PlaybackSpeed,
+    ) -> Fill {
+        if !resampler.flush_pending(producer) || producer.vacant_len() < output_channels * 512 {
             return Fill::Full;
         }
-        if self.channels > 0 {
-            if let Some(samples) =
-                self.stretch
-                    .next(&self.samples, self.first_frame, self.channels, self.eof)
-            {
-                resampler.push(samples, self.channels, &mut output.producer);
-                return Fill::Progress;
+        loop {
+            if self.channels > 0 {
+                let drain = self.eof || !self.queued.is_empty();
+                if let Some(samples) =
+                    self.stretch
+                        .next(&self.samples, self.first_frame, self.channels, drain)
+                {
+                    resampler.push(samples, self.channels, producer);
+                    return Fill::Progress;
+                }
             }
+            let Some(next) = self.queued.pop_front() else {
+                break;
+            };
+            self.sample_rate = next.sample_rate;
+            self.channels = next.channels;
+            self.samples = next.samples;
+            self.first_frame = next.first_frame;
+            self.origin_ns = next.origin_ns;
+            self.stretch = TimeStretch::new(next.first_frame, speed.ratio(), next.sample_rate);
+            resampler.set_source_rate(self.sample_rate as f64);
         }
         if self.eof {
             Fill::End
@@ -1389,26 +1456,65 @@ impl Playback {
         }
     }
 
+    fn decoded_end_ns(&self) -> u64 {
+        if let Some(tail) = self.queued.back() {
+            return tail.end_ns();
+        }
+        let frames = if self.channels > 0 {
+            self.first_frame + self.samples.len() / self.channels
+        } else {
+            self.first_frame
+        };
+        let duration_ns = ((frames as u128 * 1_000_000_000) / u128::from(self.sample_rate.max(1)))
+            .min(u128::from(u64::MAX)) as u64;
+        self.origin_ns.saturating_add(duration_ns)
+    }
+
     fn append(&mut self, chunk: PcmChunk, position_ns: u64, speed: PlaybackSpeed) -> bool {
         if chunk.channels == 0 {
             return false;
         }
-        let rate_changed = chunk.sample_rate > 0 && chunk.sample_rate != self.sample_rate;
+        let target_rate = if chunk.sample_rate > 0 {
+            chunk.sample_rate
+        } else {
+            self.queued
+                .back()
+                .map_or(self.sample_rate, |segment| segment.sample_rate)
+        };
+        if !self.queued.is_empty() {
+            if let Some(tail) = self.queued.back_mut() {
+                if tail.sample_rate == target_rate && tail.channels == chunk.channels {
+                    tail.samples.extend_from_slice(chunk.samples.samples());
+                    return false;
+                }
+            }
+            let origin_ns = self.decoded_end_ns();
+            self.queued.push_back(FormatSegment {
+                sample_rate: target_rate,
+                channels: chunk.channels,
+                samples: chunk.samples.samples().to_vec(),
+                first_frame: 0,
+                origin_ns,
+            });
+            return false;
+        }
+        let rate_changed = target_rate != self.sample_rate;
         let channels_changed = self.channels > 0 && chunk.channels != self.channels;
         if rate_changed || channels_changed {
-            let buffered_frames = if self.channels > 0 {
-                self.first_frame + self.samples.len() / self.channels
-            } else {
-                self.first_frame
-            };
-            let decoded_ns = self.origin_ns.saturating_add(
-                ((buffered_frames as u128 * 1_000_000_000) / u128::from(self.sample_rate.max(1)))
-                    .min(u128::from(u64::MAX)) as u64,
-            );
-            if rate_changed {
-                self.sample_rate = chunk.sample_rate;
+            let decoded_ns = self.decoded_end_ns();
+            if !self.samples.is_empty() {
+                self.queued.push_back(FormatSegment {
+                    sample_rate: target_rate,
+                    channels: chunk.channels,
+                    samples: chunk.samples.samples().to_vec(),
+                    first_frame: 0,
+                    origin_ns: decoded_ns,
+                });
+                return false;
             }
-            self.samples.clear();
+            if rate_changed {
+                self.sample_rate = target_rate;
+            }
             self.first_frame = 0;
             self.origin_ns = decoded_ns;
             self.stretch = TimeStretch::new(0, speed.ratio(), self.sample_rate);
@@ -2186,7 +2292,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn 声道数中途切换时会清空旧样本并推进起点时间() {
+    fn 声道数中途切换时会保留旧样本并排队新片段() {
         use symphonia::core::audio::{AudioBuffer, Channels, SignalSpec};
         let mut playback = Playback::new(48_000, PlaybackSpeed::new(1.0));
         let mono_spec = SignalSpec::new(48_000, Channels::FRONT_LEFT);
@@ -2223,10 +2329,104 @@ mod lifecycle_tests {
             0,
             PlaybackSpeed::new(1.0),
         ));
+        assert_eq!(playback.channels, 1);
+        assert_eq!(playback.samples.len(), 480);
+        assert_eq!(playback.queued.len(), 1);
+        let queued = playback.queued.front().unwrap();
+        assert_eq!(queued.channels, 2);
+        assert_eq!(queued.samples.len(), 128);
+        assert_eq!(queued.origin_ns, 10_000_000);
+
+        // Drain the buffered mono segment and confirm transition into the queued stereo segment.
+        let rb = super::HeapRb::<f32>::new(8192);
+        let (mut producer, _consumer) = super::Split::split(rb);
+        let mut resampler = super::LinearResampler::new(48_000.0, 2);
+        assert!(matches!(
+            playback.fill_into(&mut resampler, &mut producer, 2, PlaybackSpeed::new(1.0)),
+            super::Fill::Progress
+        ));
+        assert_eq!(playback.channels, 1);
+        assert!(matches!(
+            playback.fill_into(&mut resampler, &mut producer, 2, PlaybackSpeed::new(1.0)),
+            super::Fill::Progress
+        ));
         assert_eq!(playback.channels, 2);
         assert_eq!(playback.samples.len(), 128);
-        assert_eq!(playback.samples.len() % playback.channels, 0);
         assert_eq!(playback.origin_ns, 10_000_000);
+        assert!(playback.queued.is_empty());
+    }
+
+    #[test]
+    fn 异常时间基准与超大帧数不会溢出或panic() {
+        use super::TimeBase;
+        assert_eq!(
+            super::duration_ms_from_frames(48_000, TimeBase { numer: 1, denom: 0 }),
+            0
+        );
+        assert_eq!(
+            super::duration_ms_from_frames(48_000, TimeBase { numer: 0, denom: 48_000 }),
+            0
+        );
+        assert_eq!(
+            super::duration_ms_from_frames(u64::MAX, TimeBase::new(u32::MAX, 1)),
+            u64::MAX
+        );
+        assert_eq!(
+            super::duration_ms_from_frames(48_000, TimeBase::new(1, 48_000)),
+            1000
+        );
+    }
+
+    #[test]
+    fn 采样率切换时在缓冲非空情况下保持原采样率直到排空() {
+        use symphonia::core::audio::{AudioBuffer, Channels, SignalSpec};
+        let mut playback = Playback::new(48_000, PlaybackSpeed::new(1.0));
+        let spec48 = SignalSpec::new(48_000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut audio48 = AudioBuffer::<f32>::new(240, spec48);
+        audio48.render_silence(Some(240));
+        let mut samples48 = SampleBuffer::<f32>::new(240, spec48);
+        samples48.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
+            std::borrow::Cow::Owned(audio48),
+        ));
+        assert!(!playback.append(
+            PcmChunk {
+                samples: samples48,
+                channels: 2,
+                sample_rate: 48_000,
+            },
+            0,
+            PlaybackSpeed::new(1.0),
+        ));
+
+        let spec44 = SignalSpec::new(44_100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut audio44 = AudioBuffer::<f32>::new(128, spec44);
+        audio44.render_silence(Some(128));
+        let mut samples44 = SampleBuffer::<f32>::new(128, spec44);
+        samples44.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
+            std::borrow::Cow::Owned(audio44),
+        ));
+        assert!(!playback.append(
+            PcmChunk {
+                samples: samples44,
+                channels: 2,
+                sample_rate: 44_100,
+            },
+            0,
+            PlaybackSpeed::new(1.0),
+        ));
+        assert_eq!(playback.sample_rate, 48_000);
+        assert_eq!(playback.queued.len(), 1);
+        assert_eq!(playback.queued[0].sample_rate, 44_100);
+        assert_eq!(playback.queued[0].origin_ns, 5_000_000);
+
+        let rb = super::HeapRb::<f32>::new(8192);
+        let (mut producer, _consumer) = super::Split::split(rb);
+        let mut resampler = super::LinearResampler::new(48_000.0, 2);
+        let _ = playback.fill_into(&mut resampler, &mut producer, 2, PlaybackSpeed::new(1.0));
+        let _ = playback.fill_into(&mut resampler, &mut producer, 2, PlaybackSpeed::new(1.0));
+        assert_eq!(playback.sample_rate, 44_100);
+        assert_eq!(playback.origin_ns, 5_000_000);
+        assert!(playback.queued.is_empty());
     }
 
     #[test]
