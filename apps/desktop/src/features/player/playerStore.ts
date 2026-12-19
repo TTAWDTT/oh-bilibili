@@ -334,18 +334,17 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           }
           const prevKeys = prevQueue ? new Set(prevQueue.items.map((item) => item.key)) : null
           const next = await ipc.queueAppend(tracks)
-          if (currentQueueTicket !== queueTicket) {
+          if (currentQueueTicket === queueTicket) {
+            set({ queue: next })
+          } else {
             void refreshQueue()
-            return
           }
           if (next.items.length > 0) {
             if (clearUndoTimer !== null) {
               window.clearTimeout(clearUndoTimer)
               clearUndoTimer = null
             }
-            set({ queue: next, clearUndo: null })
-          } else {
-            set({ queue: next })
+            set({ clearUndo: null })
           }
           const added = prevKeys
             ? next.items.filter((item) => !prevKeys.has(item.key)).length
@@ -414,12 +413,14 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         const currentQueueTicket = ++queueTicket
         try {
           const next = await ipc.queueClear()
-          if (currentQueueTicket !== queueTicket) {
+          const stale = currentQueueTicket !== queueTicket
+          if (stale) {
             void refreshQueue()
-            return
+          } else {
+            set({ queue: next })
           }
-          set({ queue: next })
           if (count === 0 || next.items.length !== 0) return
+          if (stale && (get().queue?.items.length ?? 0) !== 0) return
           if (clearUndoTimer !== null) window.clearTimeout(clearUndoTimer)
           set({ clearUndo: { count, expiresAt: Date.now() + CLEAR_UNDO_MS } })
           clearUndoTimer = window.setTimeout(() => {
@@ -437,11 +438,11 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         const currentQueueTicket = ++queueTicket
         try {
           const next = await ipc.queueUndoClear()
-          if (currentQueueTicket !== queueTicket) {
+          if (currentQueueTicket === queueTicket) {
+            set({ queue: next })
+          } else {
             void refreshQueue()
-            return
           }
-          set({ queue: next })
           if (clearUndoTimer !== null) {
             window.clearTimeout(clearUndoTimer)
             clearUndoTimer = null
