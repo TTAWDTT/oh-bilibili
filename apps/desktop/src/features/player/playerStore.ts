@@ -17,6 +17,7 @@ const configTickets: Record<ConfigLane, number> = {
 let initPromise: Promise<void> | null = null
 /** 队列写操作串行化，防止并发追加/移除/清空相互覆盖或算错新增条数。 */
 let queueChain: Promise<void> = Promise.resolve()
+let queueTicket = 0
 
 function serializeQueue<T>(work: () => Promise<T>): Promise<T> {
   const next = queueChain.then(work, work)
@@ -187,8 +188,11 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
   }
 
   const refreshQueue = async (): Promise<void> => {
+    const currentQueueTicket = ++queueTicket
     try {
-      set({ queue: await ipc.queueState() })
+      const queue = await ipc.queueState()
+      if (currentQueueTicket !== queueTicket) return
+      set({ queue })
     } catch {
       // 队列只是播放状态的投影，读失败不该影响用户按下一次播放。
     }
@@ -204,14 +208,16 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       if (initPromise) return initPromise
       initPromise = (async () => {
         try {
+          const initQueueTicket = queueTicket
           const [snapshot, queue] = await Promise.all([ipc.playerState(), ipc.queueState()])
           if (ticket === 0) apply(snapshot)
-          set({ queue })
+          if (initQueueTicket === queueTicket) set({ queue })
           try {
             const legacySpeed = localStorage.getItem(SPEED_KEY)
-            if (legacySpeed !== null && Number.isFinite(Number(legacySpeed))) {
-              if (configTickets.speed === 0) {
-                const migrated = await ipc.playerSetSpeed(Number(legacySpeed), true)
+            const parsedSpeed = legacySpeed !== null && legacySpeed.trim().length > 0 ? Number(legacySpeed) : Number.NaN
+            if (legacySpeed !== null) {
+              if (Number.isFinite(parsedSpeed) && parsedSpeed > 0 && configTickets.speed === 0) {
+                const migrated = await ipc.playerSetSpeed(parsedSpeed, true)
                 if (configTickets.speed === 0) {
                   const current = get().snapshot
                   if (current) {
@@ -222,7 +228,9 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
                   }
                 }
               }
-              localStorage.removeItem(SPEED_KEY)
+              if (Number.isFinite(parsedSpeed) && parsedSpeed > 0) {
+                localStorage.removeItem(SPEED_KEY)
+              }
             }
           } catch {
             // 旧设置暂时不可读时，仍要恢复音量并启动播放器。
@@ -318,6 +326,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     appendToQueue: async (tracks) => {
       if (tracks.length === 0) return
       await serializeQueue(async () => {
+        const currentQueueTicket = ++queueTicket
         try {
           let prevQueue = get().queue
           if (prevQueue === null) {
@@ -325,14 +334,17 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           }
           const prevKeys = prevQueue ? new Set(prevQueue.items.map((item) => item.key)) : null
           const next = await ipc.queueAppend(tracks)
+          if (currentQueueTicket === queueTicket) {
+            set({ queue: next })
+          } else {
+            void refreshQueue()
+          }
           if (next.items.length > 0) {
             if (clearUndoTimer !== null) {
               window.clearTimeout(clearUndoTimer)
               clearUndoTimer = null
             }
-            set({ queue: next, clearUndo: null })
-          } else {
-            set({ queue: next })
+            set({ clearUndo: null })
           }
           const added = prevKeys
             ? next.items.filter((item) => !prevKeys.has(item.key)).length
@@ -360,19 +372,36 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         const before = to === null ? items.length : items.findIndex(t => t.key === to)
         if (before < 0 || before === fromIdx) return
         items.splice(before, 0, moved)
-        const index = current.index === null ? null : items.indexOf(current.items[current.index]!)
+        const currentItem =
+          current.index !== null && current.index >= 0 && current.index < current.items.length
+            ? current.items[current.index]
+            : undefined
+        const foundIndex = currentItem ? items.indexOf(currentItem) : -1
+        const index = foundIndex >= 0 ? foundIndex : null
+        const currentQueueTicket = ++queueTicket
         set({ queue: { items, index } })
         try {
-          set({ queue: await ipc.queueMove(from, to) })
+          const next = await ipc.queueMove(from, to)
+          if (currentQueueTicket !== queueTicket) {
+            void refreshQueue()
+            return
+          }
+          set({ queue: next })
         } catch {
-          set({ queue: current })
+          if (currentQueueTicket === queueTicket) set({ queue: current })
         }
       })
     },
     removeFromQueue: async (key) => {
       await serializeQueue(async () => {
+        const currentQueueTicket = ++queueTicket
         try {
-          set({ queue: await ipc.queueRemove(key) })
+          const next = await ipc.queueRemove(key)
+          if (currentQueueTicket !== queueTicket) {
+            void refreshQueue()
+            return
+          }
+          set({ queue: next })
         } catch {
           // 移除失败就保持原样，界面不动比乱动好
         }
@@ -381,10 +410,17 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     clearQueue: async () => {
       await serializeQueue(async () => {
         const count = get().queue?.items.length ?? 0
+        const currentQueueTicket = ++queueTicket
         try {
           const next = await ipc.queueClear()
-          set({ queue: next })
+          const stale = currentQueueTicket !== queueTicket
+          if (stale) {
+            void refreshQueue()
+          } else {
+            set({ queue: next })
+          }
           if (count === 0 || next.items.length !== 0) return
+          if (stale && (get().queue?.items.length ?? 0) !== 0) return
           if (clearUndoTimer !== null) window.clearTimeout(clearUndoTimer)
           set({ clearUndo: { count, expiresAt: Date.now() + CLEAR_UNDO_MS } })
           clearUndoTimer = window.setTimeout(() => {
@@ -399,8 +435,14 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     undoClearQueue: async () => {
       await serializeQueue(async () => {
         if (!get().clearUndo) return
+        const currentQueueTicket = ++queueTicket
         try {
-          set({ queue: await ipc.queueUndoClear() })
+          const next = await ipc.queueUndoClear()
+          if (currentQueueTicket === queueTicket) {
+            set({ queue: next })
+          } else {
+            void refreshQueue()
+          }
           if (clearUndoTimer !== null) {
             window.clearTimeout(clearUndoTimer)
             clearUndoTimer = null

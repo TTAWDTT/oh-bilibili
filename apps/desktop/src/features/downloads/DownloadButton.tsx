@@ -12,7 +12,9 @@ type DownloadButtonProps = {
 }
 
 export function DownloadButton({ trackKey, size = 16, variant = 'icon', onInvoke }: DownloadButtonProps) {
-  const item = useDownloadsStore((state) => (state.items ?? []).find((entry) => entry.key === trackKey) ?? null)
+  const item = useDownloadsStore((state) =>
+    Object.prototype.hasOwnProperty.call(state.itemsByKey, trackKey) ? state.itemsByKey[trackKey]! : null,
+  )
   const enqueue = useDownloadsStore((state) => state.enqueue)
   const busy = item?.state === 'queued' || item?.state === 'running'
   const done = item?.state === 'done'

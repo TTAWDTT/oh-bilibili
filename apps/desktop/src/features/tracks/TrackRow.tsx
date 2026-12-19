@@ -179,7 +179,7 @@ export function TrackRow({
         ) : null}
       </div>
 
-      <AddToPlaylistModal track={track} open={adding} onClose={() => setAdding(false)} />
+      {adding ? <AddToPlaylistModal track={track} open onClose={() => setAdding(false)} /> : null}
     </div>
   )
 }

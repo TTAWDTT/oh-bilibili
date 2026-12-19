@@ -42,14 +42,14 @@ export function AddToPlaylistModal({ track, open, onClose }: AddToPlaylistModalP
     if (open) {
       setName('')
     } else {
-      setContained(new Set())
+      setContained((prev) => (prev.size === 0 ? prev : new Set()))
       setChecking(false)
     }
   }, [open])
 
   useEffect(() => {
     if (!open || !track || !playlists?.length) {
-      setContained(new Set())
+      setContained((prev) => (prev.size === 0 ? prev : new Set()))
       setChecking(false)
       return
     }
