@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { clamp } from '../lib/format'
+import { isImeComposing } from '../lib/ime'
 
 type SliderProps = {
   value: number
@@ -136,7 +137,7 @@ export function Slider({
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (disabled) return
+    if (disabled || event.metaKey || event.ctrlKey || event.altKey || isImeComposing(event)) return
     const delta = event.shiftKey ? step * 5 : step
     if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
       event.preventDefault()

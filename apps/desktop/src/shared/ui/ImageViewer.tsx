@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { toastDone, toastFailure } from '../../app/notice'
 import { saveOriginalImage } from '../lib/ipc'
+import { isImeComposing } from '../lib/ime'
 import { isTopOverlay } from './dialogStack'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
@@ -157,6 +158,7 @@ export function ImageViewer() {
   useEffect(() => {
     if (!photo) return
     const keyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return
       if (event.key !== 'Escape' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       if (!isTopOverlay(viewerRef.current?.closest<HTMLElement>('[role="dialog"]') ?? null)) return
       if (event.key === 'Escape') {
@@ -165,6 +167,7 @@ export function ImageViewer() {
         closePhoto()
         return
       }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       if (photo.pictures.length <= 1) return
       event.preventDefault()
       event.stopImmediatePropagation()

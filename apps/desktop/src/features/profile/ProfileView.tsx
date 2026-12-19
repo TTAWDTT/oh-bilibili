@@ -160,7 +160,7 @@ export function ProfileView() {
                         disabled={syncing}
                         className="t press flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] border border-[var(--line)] px-1.5 text-[12px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-40 md:gap-2 md:px-4 md:text-[14px]"
                       >
-                        <Icon name="sync" size={13} className={`shrink-0 ${syncing ? 'animate-spin' : ''}`} />
+                        <Icon name="sync" size={13} className={`shrink-0 ${syncing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                         {syncing ? '同步中…' : '立即同步'}
                       </button>
                       <button
@@ -195,7 +195,7 @@ export function ProfileView() {
                     disabled={refreshing}
                     className="t press flex h-8 items-center gap-1 rounded-[6px] border border-[var(--line)] px-4 text-[14px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-default disabled:opacity-40"
                   >
-                    <Icon name="refresh" size={13} className={refreshing ? 'animate-spin' : ''} />
+                    <Icon name="refresh" size={13} className={refreshing ? 'animate-spin motion-reduce:animate-none' : ''} />
                     {refreshing ? '刷新中…' : '刷新状态'}
                   </button>
                 </div>

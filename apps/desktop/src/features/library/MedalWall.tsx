@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toWireError } from '../../shared/lib/errors'
 import { spaceMedalWall, type SpaceMedalWall } from '../../shared/lib/ipc'
@@ -7,10 +7,16 @@ export function MedalWall({ mid }: { mid: number }) {
   const [open, setOpen] = useState(false)
   const [medals, setMedals] = useState<SpaceMedalWall>()
   const [error, setError] = useState<ReturnType<typeof toWireError>>()
+  const loadSeq = useRef(0)
   async function load() {
+    const seq = ++loadSeq.current
     setError(undefined)
-    try { setMedals(await spaceMedalWall(mid)) }
-    catch (cause) { setError(toWireError(cause)) }
+    try {
+      const result = await spaceMedalWall(mid)
+      if (loadSeq.current === seq) setMedals(result)
+    } catch (cause) {
+      if (loadSeq.current === seq) setError(toWireError(cause))
+    }
   }
   return <div>
     <button type="button" aria-expanded={open} className="text-[var(--accent)] hover:underline"

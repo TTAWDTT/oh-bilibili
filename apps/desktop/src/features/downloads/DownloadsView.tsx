@@ -1,6 +1,6 @@
 import { isImeComposing } from '../../shared/lib/ime'
 import { PageError } from '../../shared/ui/PageError'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import type { DownloadState, DownloadView } from '../../shared/lib/contract'
 import { copyText } from '../../shared/lib/clipboard'
@@ -101,17 +101,21 @@ export function DownloadsView() {
     }
   }
   const [renameBusy, setRenameBusy] = useState(false)
+  const renameBusyRef = useRef(false)
   const rename = async (): Promise<void> => {
-    if (!renaming || renameBusy) return
+    if (!renaming || renameBusyRef.current || renameBusy) return
+    renameBusyRef.current = true
     setRenameBusy(true)
     try {
       await ipc.downloadRename(renaming.key, filename)
       setRenaming(null)
-      setRenameBusy(false)
       await useDownloadsStore.getState().load()
       toastDone('文件已改名')
     } catch (cause) { reportActionError('文件改名', cause) }
-    finally { setRenameBusy(false) }
+    finally {
+      renameBusyRef.current = false
+      setRenameBusy(false)
+    }
   }
 
   useEffect(() => {

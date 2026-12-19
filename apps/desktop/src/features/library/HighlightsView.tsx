@@ -3,7 +3,7 @@ import { toWireError } from '../../shared/lib/errors'
 import type { WireError } from '../../shared/lib/contract'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { PageTitle } from '../../shared/ui/PageTitle'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { formatTime } from '../../shared/lib/format'
@@ -48,24 +48,34 @@ function HighlightsView() {
     return () => { alive = false }
   }, [attempt])
 
+  const exportingRef = useRef(false)
+  const removingRef = useRef(false)
+
   async function exportImage(card: Highlight) {
+    if (exportingRef.current) return
+    exportingRef.current = true
     try {
       const png = await readHighlightPicture(card.id)
       const bytes = Array.from(new Uint8Array(await png.arrayBuffer()))
       const path = await saveScreenshot(bytes, `${card.id}-${card.title}`)
       toastDone('图片已导出', path)
     } catch (e) { toastFailure('导出名场面', e) }
+    finally { exportingRef.current = false }
   }
 
   async function remove(card: Highlight) {
-    if (removingBusy) return
+    if (removingRef.current || removingBusy) return
+    removingRef.current = true
     setRemovingBusy(true)
     try {
       await removeHighlight(card.id)
       setItems((before) => before?.filter((item) => item.id !== card.id) ?? [])
       setRemoving(null)
     } catch (e) { toastFailure('移除名场面', e) }
-    finally { setRemovingBusy(false) }
+    finally {
+      removingRef.current = false
+      setRemovingBusy(false)
+    }
   }
 
   if (error) return <PageError error={error} title="读取名场面失败" retry={() => setAttempt(n => n + 1)} />
