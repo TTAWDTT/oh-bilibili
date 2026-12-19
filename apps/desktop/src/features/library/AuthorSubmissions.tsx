@@ -73,7 +73,8 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
       {gallery.length > 0 && (
         <div
           aria-busy={switchingOrder || undefined}
-          className={switchingOrder ? 'pointer-events-none opacity-60 transition-opacity' : 'transition-opacity'}
+          inert={switchingOrder}
+          className={`transition-opacity motion-reduce:transition-none ${switchingOrder ? 'pointer-events-none opacity-60' : ''}`}
         >
           <ContentGrid key={listVersion} tracks={gallery} pinnedKey={pinned?.key}
             activeKey={activeKey} playing={playing} onNeedMore={onNeedMore} />
