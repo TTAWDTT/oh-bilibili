@@ -34,8 +34,13 @@ pub struct DynamicDecoration {
 }
 
 pub(super) fn dynamic_decoration(card: &Value) -> Option<DynamicDecoration> {
-    let large = dynamic_web_url(&card["big_card_url"]);
-    let image = dynamic_web_url(&card["card_url"]).or_else(|| large.clone())?;
+    let large = card["big_card_url"]
+        .as_str()
+        .and_then(crate::clean_https_url);
+    let image = card["card_url"]
+        .as_str()
+        .and_then(crate::clean_https_url)
+        .or_else(|| large.clone())?;
     let fan = &card["fan"];
     let number = if dynamic_mid(&fan["is_fan"]) == Some(1) {
         fan["num_desc"]
@@ -66,28 +71,39 @@ pub(super) fn dynamic_decoration(card: &Value) -> Option<DynamicDecoration> {
 }
 
 fn dynamic_web_url(value: &Value) -> Option<String> {
-    let raw = value.as_str()?;
-    let absolute = if raw.starts_with("//") {
-        format!("https:{raw}")
+    let raw = value.as_str()?.trim();
+    if raw.is_empty() || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let absolute = if let Some(rest) = raw.strip_prefix("//") {
+        if rest.starts_with('/') {
+            return None;
+        }
+        format!("https://{rest}")
     } else {
         raw.to_owned()
     };
-    let url = reqwest::Url::parse(&absolute).ok()?;
+    let mut url = reqwest::Url::parse(&absolute).ok()?;
     if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return None;
     }
-    Some(
-        if url.scheme() == "http"
-            && matches!(url.domain(), Some(domain) if domain == "bilibili.com" || domain.ends_with(".bilibili.com") || domain.ends_with(".hdslb.com") || domain.ends_with(".biliimg.com"))
-        {
-            absolute.replacen("http:", "https:", 1)
-        } else {
-            absolute
-        },
-    )
+    let is_bili_host = url.domain().is_some_and(|domain| {
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        domain == "bilibili.com"
+            || domain.ends_with(".bilibili.com")
+            || domain == "hdslb.com"
+            || domain.ends_with(".hdslb.com")
+            || domain == "biliimg.com"
+            || domain.ends_with(".biliimg.com")
+    });
+    if url.scheme() == "http" && is_bili_host {
+        url.set_scheme("https").ok()?;
+    }
+    Some(url.into())
 }
 
 pub(super) fn dynamic_nodes(value: &Value, discussion: &str) -> Vec<DynamicNode> {
@@ -101,7 +117,10 @@ pub(super) fn dynamic_nodes(value: &Value, discussion: &str) -> Vec<DynamicNode>
             let kind = node["type"].as_str().unwrap_or_default();
             match kind {
                 "RICH_TEXT_NODE_TYPE_EMOJI" => {
-                    if let Some(image) = dynamic_web_url(&node["emoji"]["icon_url"]) {
+                    if let Some(image) = node["emoji"]["icon_url"]
+                        .as_str()
+                        .and_then(crate::clean_https_url)
+                    {
                         return Some(DynamicNode::Emoji { text, image });
                     }
                 }
@@ -111,7 +130,10 @@ pub(super) fn dynamic_nodes(value: &Value, discussion: &str) -> Vec<DynamicNode>
                     }
                 }
                 "RICH_TEXT_NODE_TYPE_BV" => {
-                    if let Some(bvid) = node["rid"].as_str().filter(|s| s.starts_with("BV")) {
+                    if let Some(bvid) = node["rid"]
+                        .as_str()
+                        .filter(|s| crate::is_valid_video_id(s))
+                    {
                         return Some(DynamicNode::Video {
                             text,
                             bvid: bvid.into(),
@@ -183,7 +205,7 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()
                         .join(" · "),
-                    cover: dynamic_web_url(&item["cover"]),
+                    cover: item["cover"].as_str().and_then(crate::clean_https_url),
                     url: dynamic_web_url(&item["jump_url"]).unwrap_or_else(|| discussion.into()),
                     ends_at: None,
                 });
@@ -203,7 +225,7 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
                 detail: titles.join("、"),
                 cover: items
                     .first()
-                    .and_then(|item| dynamic_web_url(&item["cover"])),
+                    .and_then(|item| item["cover"].as_str().and_then(crate::clean_https_url)),
                 url: discussion.into(),
                 ends_at: None,
             });
@@ -246,7 +268,7 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" · "),
-        cover: dynamic_web_url(&card["cover"]),
+        cover: card["cover"].as_str().and_then(crate::clean_https_url),
         url: dynamic_web_url(&card["jump_url"])
             .or_else(|| dynamic_web_url(&card["button"]["jump_url"]))
             .unwrap_or_else(|| discussion.to_owned()),
@@ -396,5 +418,29 @@ mod tests {
         let other = dynamic_attachment(&json!({"type":"ADDITIONAL_TYPE_MATCH"}), original).unwrap();
         assert_eq!(other.url, original);
         assert!(dynamic_web_url(&json!("file:///local-file")).is_none());
+        assert_eq!(
+            dynamic_web_url(&json!("HTTP://www.bilibili.com/video/BV1AeLBzBE9s")).as_deref(),
+            Some("https://www.bilibili.com/video/BV1AeLBzBE9s")
+        );
+        assert_eq!(
+            dynamic_web_url(&json!("http://hdslb.com/a.png")).as_deref(),
+            Some("https://hdslb.com/a.png")
+        );
+        assert!(dynamic_web_url(&json!("https://user:pass@www.bilibili.com/")).is_none());
+        assert!(dynamic_web_url(&json!("https://www.bilibili.com/ a")).is_none());
+        assert!(dynamic_web_url(&json!("https://www.bilibili.com\\evil")).is_none());
+        let bad_bv = dynamic_nodes(
+            &json!([{"type":"RICH_TEXT_NODE_TYPE_BV","text":"bad","rid":"BVshort"}]),
+            original,
+        );
+        assert!(matches!(&bad_bv[0], DynamicNode::Text { text } if text == "bad"));
+        assert_eq!(
+            crate::clean_https_url("HTTP://i0.hdslb.com:80/bfs/test.png").as_deref(),
+            Some("https://i0.hdslb.com/bfs/test.png")
+        );
+        assert_eq!(
+            dynamic_web_url(&json!("http://www.bilibili.com./video/BV1AeLBzBE9s")).as_deref(),
+            Some("https://www.bilibili.com./video/BV1AeLBzBE9s")
+        );
     }
 }

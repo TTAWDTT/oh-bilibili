@@ -331,6 +331,7 @@ impl Client {
         rid: u32,
         page: u32,
     ) -> Result<Vec<bilimusic_model::Track>, BiliError> {
+        let page = page.max(1);
         let v = self
             .get_json(
                 &format!("{API}/x/web-interface/newlist?rid={rid}&type=0&pn={page}&ps=20"),
@@ -355,6 +356,7 @@ impl Client {
         rid: u32,
         page: u32,
     ) -> Result<Vec<bilimusic_model::Track>, BiliError> {
+        let page = page.max(1);
         let result = self
             .get_json(
                 &format!("{API}/x/web-interface/region/feed/rcmd?from_region={rid}&display_id={page}&request_cnt=15&device=web&plat=30"),
@@ -377,6 +379,7 @@ impl Client {
         &self,
         page: u32,
     ) -> Result<(Vec<bilimusic_model::Track>, bool, HashMap<String, String>), BiliError> {
+        let page = page.max(1);
         let v = self
             .get_json(
                 &format!("{API}/x/web-interface/popular?pn={page}&ps=50"),
@@ -522,7 +525,7 @@ pub(crate) fn track_from_item(m: &serde_json::Value) -> Option<bilimusic_model::
         key: TrackKey::from_provider(bvid),
         title: m["title"].as_str().unwrap_or_default().to_string(),
         artist: author["name"].as_str().unwrap_or_default().to_string(),
-        duration: duration.map(|d| Millis(d * 1000)),
+        duration: duration.map(|d| Millis(d.saturating_mul(1000))),
         cover: m
             .get("pic")
             .unwrap_or(&m["cover"])

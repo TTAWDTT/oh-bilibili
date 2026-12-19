@@ -111,6 +111,9 @@ impl Client {
         mode: u64,
         color: u32,
     ) -> Result<(), BiliError> {
+        if !crate::is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let csrf = self
             .csrf()
             .ok_or_else(|| BiliError::NeedsLogin("发弹幕需要登录".into()))?;
@@ -251,6 +254,9 @@ impl Client {
     /// 两者都在 `/x/player/wbi/v2` 的同一个响应里，所以合成一次请求：
     /// 为字幕再发一次同样的请求是白花一次往返。
     pub async fn video_meta(&self, bvid: &str, cid: u64) -> Result<VideoMeta, BiliError> {
+        if !crate::is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let v = self
             .signed_get(
                 &format!("{API}/x/player/wbi/v2"),
@@ -294,6 +300,9 @@ impl Client {
         cid: u64,
         up_mid: u64,
     ) -> Result<Option<VideoSummary>, BiliError> {
+        if !crate::is_valid_video_id(bvid) {
+            return Err(BiliError::Parse("无效的视频标识".into()));
+        }
         let v = self
             .signed_get(
                 &format!("{API}/x/web-interface/view/conclusion/get"),
@@ -358,7 +367,7 @@ fn summary_of(value: &serde_json::Value) -> Option<VideoSummary> {
             list.iter()
                 .map(|section| SummarySection {
                     title: section["title"].as_str().unwrap_or("").to_string(),
-                    at_ms: section["timestamp"].as_u64().unwrap_or(0) * 1000,
+                    at_ms: section["timestamp"].as_u64().unwrap_or(0).saturating_mul(1000),
                     points: section["part_outline"]
                         .as_array()
                         .map(|points| {
@@ -366,7 +375,7 @@ fn summary_of(value: &serde_json::Value) -> Option<VideoSummary> {
                                 .iter()
                                 .filter_map(|point| {
                                     Some(SummaryPoint {
-                                        at_ms: point["timestamp"].as_u64().unwrap_or(0) * 1000,
+                                        at_ms: point["timestamp"].as_u64().unwrap_or(0).saturating_mul(1000),
                                         content: point["content"].as_str()?.to_string(),
                                     })
                                 })

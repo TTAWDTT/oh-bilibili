@@ -488,7 +488,7 @@ struct Session {
 impl Session {
     fn next_packet(&mut self) -> symphonia::core::errors::Result<Packet> {
         let mut packet = self.format.next_packet()?;
-        packet.ts += self.timestamp_offset;
+        packet.ts = packet.ts.saturating_add(self.timestamp_offset);
         Ok(packet)
     }
 

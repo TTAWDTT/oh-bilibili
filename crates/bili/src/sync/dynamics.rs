@@ -159,6 +159,7 @@ pub(super) fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
     let author = &item["modules"]["module_author"];
     let id = item["id_str"]
         .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .map(str::to_string)
         .or_else(|| item["id"].as_u64().map(|id| id.to_string()))?;
     let discussion = format!("https://t.bilibili.com/{id}");
@@ -212,7 +213,10 @@ pub(super) fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            dynamic.bvid = archive["bvid"].as_str()?.to_string();
+            dynamic.bvid = archive["bvid"]
+                .as_str()
+                .filter(|s| crate::is_valid_video_id(s))?
+                .to_string();
             dynamic.title = archive["title"].as_str().unwrap_or_default().to_string();
             dynamic.cover = archive["cover"]
                 .as_str()
