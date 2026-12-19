@@ -356,15 +356,15 @@ export function WatchView({
   const favToStore = useReactionStore((st) => st.favTo)
 
   // 标题行要用到「N 人在看」，所以这一条请求放在页面级：它和标题一起在播放器上方。
+  const currentCid = data?.pages.find((p) => p.no === data.current_page)?.cid ?? null
   useEffect(() => {
-    const cid = data?.pages.find((p) => p.no === data.current_page)?.cid
-    if (!cid) return
+    if (!currentCid) return
     let cancelled = false
     setOnline(null)
     setSubTracks([])
     setMetaChapters([])
     void ipc
-      .watchMeta(track.key, cid)
+      .watchMeta(track.key, currentCid)
       .then((meta) => {
         if (cancelled) return
         setOnline(meta.online)
@@ -375,7 +375,7 @@ export function WatchView({
     return () => {
       cancelled = true
     }
-  }, [track.key, data])
+  }, [track.key, currentCid])
 
   useEffect(() => {
     setLikeBeforeChange(null)
@@ -716,7 +716,7 @@ export function WatchView({
     }).then((stop) => {
       if (cancelled) stop()
       else unsubscribe = stop
-    })
+    }).catch(() => {})
     return () => {
       cancelled = true
       unsubscribe?.()

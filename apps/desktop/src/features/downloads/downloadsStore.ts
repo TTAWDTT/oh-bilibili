@@ -6,6 +6,7 @@ import { toastDone, toastFailure, toastWarn } from '../../app/notice'
 
 type DownloadsStore = {
   items: DownloadView[] | null
+  itemsByKey: Record<string, DownloadView>
   error: WireError | null
   pending: ReadonlySet<string>
   load: () => Promise<void>
@@ -16,6 +17,13 @@ type DownloadsStore = {
   upsert: (view: DownloadView) => void
 }
 
+function indexByKey(items: DownloadView[] | null): Record<string, DownloadView> {
+  const map: Record<string, DownloadView> = Object.create(null) as Record<string, DownloadView>
+  if (!items) return map
+  for (const item of items) map[item.key] = item
+  return map
+}
+
 function merge(items: DownloadView[] | null, view: DownloadView): DownloadView[] {
   const list = items ?? []
   const index = list.findIndex((item) => item.key === view.key)
@@ -23,9 +31,57 @@ function merge(items: DownloadView[] | null, view: DownloadView): DownloadView[]
   return list.map((item, at) => (at === index ? view : item))
 }
 
+function mergeIntoMap(map: Record<string, DownloadView>, view: DownloadView): Record<string, DownloadView> {
+  return { ...map, [view.key]: view }
+}
+
 export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
   let loadSeq = 0
   let structuralRev = 0
+  let trailingTimer: number | null = null
+
+  const clearTrailingTimer = (): void => {
+    if (trailingTimer !== null) {
+      window.clearTimeout(trailingTimer)
+      trailingTimer = null
+    }
+  }
+
+  const runLoad = async (isTrailing: boolean): Promise<void> => {
+    if (!isTrailing) clearTrailingTimer()
+    const ticket = ++loadSeq
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const revBefore = structuralRev
+      try {
+        const items = await ipc.downloadsList()
+        if (ticket !== loadSeq) return
+        if (revBefore !== structuralRev) continue
+        set({ items, itemsByKey: indexByKey(items), error: null })
+        return
+      } catch (cause) {
+        if (ticket !== loadSeq) return
+        set({ error: toWireError(cause) })
+        return
+      }
+    }
+    const revBefore = structuralRev
+    try {
+      const items = await ipc.downloadsList()
+      if (ticket !== loadSeq) return
+      if (revBefore !== structuralRev && !isTrailing) {
+        clearTrailingTimer()
+        trailingTimer = window.setTimeout(() => {
+          trailingTimer = null
+          if (ticket === loadSeq) void runLoad(true)
+        }, 120)
+        return
+      }
+      set({ items, itemsByKey: indexByKey(items), error: null })
+    } catch (cause) {
+      if (ticket !== loadSeq) return
+      set({ error: toWireError(cause) })
+    }
+  }
 
   const start = async (key: string, done: string): Promise<void> => {
     if (get().pending.has(key)) return
@@ -33,7 +89,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     try {
       const view = await ipc.downloadEnqueue(key)
       structuralRev += 1
-      set((state) => ({ items: merge(state.items, view) }))
+      set((state) => ({ items: merge(state.items, view), itemsByKey: mergeIntoMap(state.itemsByKey, view) }))
       toastDone(done, view.title)
     } catch (cause) {
       toastFailure('下载', cause)
@@ -48,40 +104,10 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
 
   return {
     items: null,
+    itemsByKey: indexByKey(null),
     error: null,
     pending: new Set(),
-    load: async () => {
-      const ticket = ++loadSeq
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        const revBefore = structuralRev
-        try {
-          const items = await ipc.downloadsList()
-          if (ticket !== loadSeq) return
-          if (revBefore !== structuralRev) continue
-          set({ items, error: null })
-          return
-        } catch (cause) {
-          if (ticket !== loadSeq) return
-          set({ error: toWireError(cause) })
-          return
-        }
-      }
-      const revBefore = structuralRev
-      try {
-        const items = await ipc.downloadsList()
-        if (ticket !== loadSeq) return
-        if (revBefore !== structuralRev) {
-          window.setTimeout(() => {
-            if (ticket === loadSeq) void get().load()
-          }, 120)
-          return
-        }
-        set({ items, error: null })
-      } catch (cause) {
-        if (ticket !== loadSeq) return
-        set({ error: toWireError(cause) })
-      }
-    },
+    load: () => runLoad(false),
     enqueue: (key) => start(key, '已加入下载队列'),
     retry: (key) => start(key, '已重新加入下载队列'),
     retryMany: async (keys) => {
@@ -101,7 +127,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
           try {
             const view = await ipc.downloadEnqueue(key)
             structuralRev += 1
-            set((state) => ({ items: merge(state.items, view) }))
+            set((state) => ({ items: merge(state.items, view), itemsByKey: mergeIntoMap(state.itemsByKey, view) }))
             succeeded += 1
             lastTitle = view.title
           } catch (cause) {
@@ -131,7 +157,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       try {
         const items = await ipc.downloadCancel(key)
         structuralRev += 1
-        set({ items, error: null })
+        set({ items, itemsByKey: indexByKey(items), error: null })
         const stillActive = items.some((item) => item.key === key && (item.state === 'queued' || item.state === 'running'))
         if (hadActive && !stillActive) toastDone('已取消下载')
       } catch (cause) {
@@ -145,11 +171,12 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       }
     },
     upsert: (view) => {
-      const prev = get().items?.find((item) => item.key === view.key)
+      const prevMap = get().itemsByKey
+      const prev = Object.prototype.hasOwnProperty.call(prevMap, view.key) ? prevMap[view.key] : undefined
       if (!prev || prev.state !== view.state || prev.path !== view.path) {
         structuralRev += 1
       }
-      set((state) => ({ items: merge(state.items, view) }))
+      set((state) => ({ items: merge(state.items, view), itemsByKey: mergeIntoMap(state.itemsByKey, view) }))
     },
   }
 })

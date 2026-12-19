@@ -17,9 +17,15 @@ const configTickets: Record<ConfigLane, number> = {
 let initPromise: Promise<void> | null = null
 /** 队列写操作串行化，防止并发追加/移除/清空相互覆盖或算错新增条数。 */
 let queueChain: Promise<void> = Promise.resolve()
+let queueTicket = 0
 
 function serializeQueue<T>(work: () => Promise<T>): Promise<T> {
-  const next = queueChain.then(work, work)
+  queueTicket += 1
+  const runWork = async (): Promise<T> => {
+    queueTicket += 1
+    return work()
+  }
+  const next = queueChain.then(runWork, runWork)
   queueChain = next.then(
     () => undefined,
     () => undefined,
@@ -187,8 +193,11 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
   }
 
   const refreshQueue = async (): Promise<void> => {
+    const currentQueueTicket = ++queueTicket
     try {
-      set({ queue: await ipc.queueState() })
+      const queue = await ipc.queueState()
+      if (currentQueueTicket !== queueTicket) return
+      set({ queue })
     } catch {
       // 队列只是播放状态的投影，读失败不该影响用户按下一次播放。
     }
@@ -204,14 +213,16 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       if (initPromise) return initPromise
       initPromise = (async () => {
         try {
+          const initQueueTicket = queueTicket
           const [snapshot, queue] = await Promise.all([ipc.playerState(), ipc.queueState()])
           if (ticket === 0) apply(snapshot)
-          set({ queue })
+          if (initQueueTicket === queueTicket) set({ queue })
           try {
             const legacySpeed = localStorage.getItem(SPEED_KEY)
-            if (legacySpeed !== null && Number.isFinite(Number(legacySpeed))) {
-              if (configTickets.speed === 0) {
-                const migrated = await ipc.playerSetSpeed(Number(legacySpeed), true)
+            const parsedSpeed = legacySpeed !== null && legacySpeed.trim().length > 0 ? Number(legacySpeed) : Number.NaN
+            if (legacySpeed !== null) {
+              if (Number.isFinite(parsedSpeed) && parsedSpeed > 0 && configTickets.speed === 0) {
+                const migrated = await ipc.playerSetSpeed(parsedSpeed, true)
                 if (configTickets.speed === 0) {
                   const current = get().snapshot
                   if (current) {
@@ -222,7 +233,9 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
                   }
                 }
               }
-              localStorage.removeItem(SPEED_KEY)
+              if (Number.isFinite(parsedSpeed) && parsedSpeed > 0) {
+                localStorage.removeItem(SPEED_KEY)
+              }
             }
           } catch {
             // 旧设置暂时不可读时，仍要恢复音量并启动播放器。
@@ -254,32 +267,27 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     },
     refreshQueue,
     play: async (key) => {
-      await run('播放', () => ipc.playerPlay(key))
-      await refreshQueue()
+      if (await run('播放', () => ipc.playerPlay(key))) await refreshQueue()
     },
     playContext: async (keys, index, resume) => {
-      await run('开始播放', () => ipc.playerPlayContext(keys, index, resume))
-      await refreshQueue()
+      if (await run('开始播放', () => ipc.playerPlayContext(keys, index, resume))) await refreshQueue()
     },
     playLocalContext: async (keys, index) => {
       const ok = await run('开始播放', () => ipc.playerPlayLocalContext(keys, index))
-      await refreshQueue()
+      if (ok) await refreshQueue()
       return ok
     },
     playQueueIndex: async (index) => {
-      await run('开始播放', () => ipc.playerPlayQueueIndex(index))
-      await refreshQueue()
+      if (await run('开始播放', () => ipc.playerPlayQueueIndex(index))) await refreshQueue()
     },
     toggle: async () => {
       await run('播放控制', () => ipc.playerToggle())
     },
     next: async () => {
-      await run('下一首', () => ipc.playerNext())
-      await refreshQueue()
+      if (await run('下一首', () => ipc.playerNext())) await refreshQueue()
     },
     prev: async () => {
-      await run('上一首', () => ipc.playerPrev())
-      await refreshQueue()
+      if (await run('上一首', () => ipc.playerPrev())) await refreshQueue()
     },
     seek: (positionMs) => run('调整进度', () => ipc.playerSeek(positionMs)),
     replay: () => run('重新播放', ipc.playerReplay),
@@ -360,7 +368,12 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         const before = to === null ? items.length : items.findIndex(t => t.key === to)
         if (before < 0 || before === fromIdx) return
         items.splice(before, 0, moved)
-        const index = current.index === null ? null : items.indexOf(current.items[current.index]!)
+        const currentItem =
+          current.index !== null && current.index >= 0 && current.index < current.items.length
+            ? current.items[current.index]
+            : undefined
+        const foundIndex = currentItem ? items.indexOf(currentItem) : -1
+        const index = foundIndex >= 0 ? foundIndex : null
         set({ queue: { items, index } })
         try {
           set({ queue: await ipc.queueMove(from, to) })
