@@ -33,6 +33,10 @@ export function StageLyrics({
   const [following, setFollowing] = useState(true)
 
   useEffect(() => {
+    rows.current.length = lines.length
+  }, [lines.length])
+
+  useEffect(() => {
     setFollowing(true)
     if (scroller.current) scroller.current.scrollTop = 0
   }, [trackKey])

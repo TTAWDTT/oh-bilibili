@@ -26,10 +26,12 @@ export function HeroBanner({
   onOpen: (track: Track, start?: { page: number; atMs: number }) => void
 }) {
   const slides = tracks.slice(0, 5)
+  const maxIndex = Math.max(0, slides.length - 1)
   const [index, setIndex] = useState(() => {
     const remembered = carouselMemory.first === slides[0]?.key ? carouselMemory.index : 0
-    return Math.min(remembered, Math.max(0, slides.length - 1))
+    return Math.min(remembered, maxIndex)
   })
+  const safeIndex = Math.min(index, maxIndex)
   const [paused, setPaused] = useState(false)
 
   // 换一批之后条目全变，从第一张重新开始；只是从别的页面回来则保留原来那张。
@@ -42,9 +44,13 @@ export function HeroBanner({
   }, [first])
 
   useEffect(() => {
+    if (index > maxIndex) setIndex(maxIndex)
+  }, [index, maxIndex])
+
+  useEffect(() => {
     carouselMemory.first = slides[0]?.key ?? null
-    carouselMemory.index = index
-  }, [index, slides])
+    carouselMemory.index = safeIndex
+  }, [safeIndex, slides])
 
   useEffect(() => {
     if (paused || slides.length < 2) return
@@ -52,13 +58,13 @@ export function HeroBanner({
       setIndex((current) => (current + 1) % slides.length)
     }, SLIDE_MS)
     return () => window.clearInterval(timer)
-  }, [paused, slides.length, index, first])
+  }, [paused, slides.length, safeIndex, first])
 
-  const activeKey = slides[Math.min(index, Math.max(0, slides.length - 1))]?.key
+  const activeKey = slides[safeIndex]?.key
   const quote = useHeroQuote(activeKey)
 
   if (slides.length === 0) return null
-  const current = slides[Math.min(index, slides.length - 1)]!
+  const current = slides[safeIndex]!
 
   return (
     <section
@@ -84,7 +90,7 @@ export function HeroBanner({
               <img
                 key={track.key}
                 data-track-title={track.title}
-                aria-hidden={i !== index}
+                aria-hidden={i !== safeIndex}
                 src={thumbWide(track.cover, 1200) ?? FALLBACK_COVER}
                 onError={(event) => {
                   if (event.currentTarget.getAttribute('src') !== FALLBACK_COVER) event.currentTarget.src = FALLBACK_COVER
@@ -92,7 +98,7 @@ export function HeroBanner({
                 alt=""
                 referrerPolicy="no-referrer"
                 className="absolute inset-0 h-full w-full object-contain transition-opacity duration-300 motion-reduce:transition-none"
-                style={{ opacity: i === index ? 1 : 0 }}
+                style={{ opacity: i === safeIndex ? 1 : 0 }}
               />
             ))}
             <span className="num absolute inset-x-0 bottom-0 flex items-center gap-2.5 bg-gradient-to-t from-black/65 to-transparent px-2 pb-1 pt-3 text-[12px] font-normal leading-4 text-white">
@@ -126,10 +132,10 @@ export function HeroBanner({
               <Icon name="chevronLeft" size={14} />
             </button>
             {slides.map((track, i) => (
-              <button type="button" key={track.key} aria-label={`第 ${i + 1} 张推荐`} aria-current={i === index}
+              <button type="button" key={track.key} aria-label={`第 ${i + 1} 张推荐`} aria-current={i === safeIndex}
                 onClick={() => setIndex(i)}
                 className="grid h-7 w-4 place-items-center rounded">
-                <span className={i === index ? 'h-1.5 w-3 rounded-full bg-[var(--accent)]' : 'h-1.5 w-1.5 rounded-full bg-[var(--ga3)]'} />
+                <span className={i === safeIndex ? 'h-1.5 w-3 rounded-full bg-[var(--accent)]' : 'h-1.5 w-1.5 rounded-full bg-[var(--ga3)]'} />
               </button>
             ))}
             <button type="button" aria-label="下一张推荐"

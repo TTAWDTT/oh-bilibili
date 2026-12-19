@@ -10,21 +10,33 @@ type AuthStore = {
   logout: () => Promise<void>
 }
 
-export const useAuthStore = create<AuthStore>()((set) => ({
+let authEpoch = 0
+
+export const useAuthStore = create<AuthStore>()((set, get) => ({
   auth: null,
   load: async () => {
+    const epoch = ++authEpoch
     try {
-      set({ auth: await ipc.authStatus() })
+      const next = await ipc.authStatus()
+      if (epoch !== authEpoch) return
+      set({ auth: next })
     } catch (cause) {
+      if (epoch !== authEpoch) return
       toastFailure('读取登录状态', cause)
     }
   },
-  apply: (auth) => set({ auth }),
+  apply: (auth) => {
+    authEpoch += 1
+    set({ auth })
+  },
   logout: async () => {
+    const epoch = ++authEpoch
     try {
-      set({ auth: await ipc.authLogout() })
-      toastDone('已退出登录')
+      const next = await ipc.authLogout()
+      if (epoch === authEpoch) set({ auth: next })
+      if (!get().auth?.logged_in) toastDone('已退出登录')
     } catch (cause) {
+      if (epoch !== authEpoch) return
       toastFailure('退出登录', cause)
     }
   },

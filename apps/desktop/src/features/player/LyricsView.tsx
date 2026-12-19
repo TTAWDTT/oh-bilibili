@@ -71,6 +71,10 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
   const cid = usePlayerStore((state) => state.snapshot?.page?.cid)
 
   useEffect(() => {
+    lineRefs.current.length = doc?.lines.length ?? 0
+  }, [doc])
+
+  useEffect(() => {
     if (!visible) return
     if (!key) {
       loadedTarget.current = null

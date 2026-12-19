@@ -39,6 +39,7 @@ export function ShortcutTable() {
   useEffect(() => {
     if (!listening) return
     const onKey = (event: KeyboardEvent): void => {
+      if (isImeComposing(event)) return
       // 捕获阶段先停掉传播，按下的键不会顺手触发它原来的全局动作。
       event.preventDefault()
       event.stopPropagation()
@@ -52,7 +53,7 @@ export function ShortcutTable() {
         setListening(null)
         return
       }
-      if (isModifierOnly(event.code) || isImeComposing(event) || !event.code) return
+      if (isModifierOnly(event.code) || !event.code) return
       if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
         toastInfo('Tab 用于切换焦点，请选其他键')
         return

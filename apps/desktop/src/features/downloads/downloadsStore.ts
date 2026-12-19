@@ -66,9 +66,16 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
           return
         }
       }
+      const revBefore = structuralRev
       try {
         const items = await ipc.downloadsList()
         if (ticket !== loadSeq) return
+        if (revBefore !== structuralRev) {
+          window.setTimeout(() => {
+            if (ticket === loadSeq) void get().load()
+          }, 120)
+          return
+        }
         set({ items, error: null })
       } catch (cause) {
         if (ticket !== loadSeq) return
@@ -78,7 +85,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     enqueue: (key) => start(key, '已加入下载队列'),
     retry: (key) => start(key, '已重新加入下载队列'),
     retryMany: async (keys) => {
-      const targets = keys.filter((key) => !get().pending.has(key))
+      const targets = [...new Set(keys)].filter((key) => !get().pending.has(key))
       if (targets.length === 0) return
       set((state) => {
         const next = new Set(state.pending)
