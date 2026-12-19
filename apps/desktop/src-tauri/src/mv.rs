@@ -425,6 +425,7 @@ impl UpstreamClients {
             .connect_timeout(Duration::from_secs(5))
             .read_timeout(read_timeout)
             .pool_max_idle_per_host(16)
+            .no_gzip()
             .redirect(bilimusic_core::safe_media_redirect_policy())
             .build()
             .map_err(io::Error::other)?;
@@ -433,6 +434,7 @@ impl UpstreamClients {
             // 阻塞客户端给等待响应头和每次读取分别计时。
             .timeout(read_timeout)
             .pool_max_idle_per_host(16)
+            .no_gzip()
             .redirect(bilimusic_core::safe_media_redirect_policy())
             .build()
             .map_err(io::Error::other)?;

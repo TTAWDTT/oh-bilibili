@@ -540,7 +540,7 @@ fn media_url(value: &Value) -> Option<String> {
 fn image_url(value: &Value) -> Option<String> {
     let normalized = media_url(value)?;
     let url = reqwest::Url::parse(&normalized).ok()?;
-    if !matches!(url.port(), None | Some(443)) {
+    if url.port().is_some() {
         return None;
     }
     let host = url.domain()?;

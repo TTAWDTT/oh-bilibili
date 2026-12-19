@@ -106,6 +106,7 @@ impl Engine {
             return Ok(());
         }
         let token = self.token.load(std::sync::atomic::Ordering::SeqCst);
+        let auth_epoch = self.auth_epoch.load(std::sync::atomic::Ordering::Acquire);
         let detail = self.source.detail(key).await?;
         let Some(next) = detail
             .pages
@@ -141,7 +142,12 @@ impl Engine {
             && same_watch
             && self.active_page(key).is_some_and(|p| p.no == current)
         {
-            *lock(&self.preloaded_page) = Some(page);
+            let mut slot = lock(&self.preloaded_page);
+            if self.token.load(std::sync::atomic::Ordering::SeqCst) == token
+                && self.auth_epoch.load(std::sync::atomic::Ordering::Acquire) == auth_epoch
+            {
+                *slot = Some(page);
+            }
         }
         Ok(())
     }

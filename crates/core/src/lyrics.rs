@@ -173,15 +173,86 @@ pub fn lyric_queries(raw: &str) -> Vec<String> {
 }
 
 const MAX_LRC_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_LRCLIB_BYTES: usize = 2 * 1024 * 1024;
+
+#[cfg(unix)]
+fn open_lrc_nonblock(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "loongarch64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "x86",
+            target_arch = "x86_64",
+        )
+    ))]
+    const O_NONBLOCK: i32 = 0x0800;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(any(
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "loongarch64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "x86",
+                target_arch = "x86_64",
+            )
+        ),
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )))]
+    const O_NONBLOCK: i32 = 0;
+
+    if O_NONBLOCK == 0 {
+        let pre_meta = std::fs::metadata(path).ok()?;
+        if !pre_meta.is_file() || pre_meta.len() > MAX_LRC_BYTES {
+            return None;
+        }
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .ok()
+}
 
 fn read_lrc_file(path: &std::path::Path) -> Option<LyricDoc> {
     use std::io::Read;
-    // 先 stat 再 open，避免 FIFO 伴随文件把 blocking 线程永久挂起。
-    let pre_meta = std::fs::metadata(path).ok()?;
-    if !pre_meta.is_file() || pre_meta.len() > MAX_LRC_BYTES {
-        return None;
-    }
-    let file = std::fs::File::open(path).ok()?;
+    #[cfg(unix)]
+    let file = open_lrc_nonblock(path)?;
+    #[cfg(not(unix))]
+    let file = {
+        let pre_meta = std::fs::metadata(path).ok()?;
+        if !pre_meta.is_file() || pre_meta.len() > MAX_LRC_BYTES {
+            return None;
+        }
+        std::fs::File::open(path).ok()?
+    };
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_LRC_BYTES {
         return None;
@@ -281,13 +352,30 @@ async fn query_lrclib(
     http: &reqwest::Client,
     url: &str,
     duration: Option<Millis>,
-) -> Result<Option<LyricDoc>, reqwest::Error> {
-    let hits = http.get(url)
+) -> Result<Option<LyricDoc>, LyricFetchFailed> {
+    let mut response = http
+        .get(url)
         .header("User-Agent", "oh-bilibili/0.1 (https://github.com/bilimusic)")
         .timeout(std::time::Duration::from_secs(2))
-        .send().await?
-        .error_for_status()?
-        .json().await?;
+        .send()
+        .await
+        .map_err(|_| LyricFetchFailed)?
+        .error_for_status()
+        .map_err(|_| LyricFetchFailed)?;
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_LRCLIB_BYTES as u64)
+    {
+        return Err(LyricFetchFailed);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| LyricFetchFailed)? {
+        if body.len().saturating_add(chunk.len()) > MAX_LRCLIB_BYTES {
+            return Err(LyricFetchFailed);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let hits: Vec<LrclibHit> = serde_json::from_slice(&body).map_err(|_| LyricFetchFailed)?;
     Ok(recording_lyrics(hits, duration))
 }
 
@@ -560,5 +648,41 @@ mod real_lrc_tests {
         let content = format!("[00:01.00] {}", "a".repeat(super::MAX_LRC_BYTES as usize + 10));
         std::fs::write(&oversized, content).unwrap();
         assert!(super::read_lrc_file(&oversized).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 命名管道本地歌词文件立即返回none不阻塞() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe.lrc");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+        assert!(super::read_lrc_file(&fifo).is_none());
+    }
+
+    #[tokio::test]
+    async fn 超过上限的lrclib响应被拒绝() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let payload_len = super::MAX_LRCLIB_BYTES + 128;
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = s.read(&mut req);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {payload_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(header.as_bytes());
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{port}/api/search?q=test");
+        let res = super::query_lrclib(&client, &url, None).await;
+        handle.join().unwrap();
+        assert!(res.is_err());
     }
 }

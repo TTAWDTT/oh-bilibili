@@ -52,7 +52,10 @@ impl MediaPrefix {
         if limit == 0 {
             return None;
         }
-        let mut request = client.get(url).timeout(Duration::from_secs(6));
+        let mut request = client
+            .get(url)
+            .timeout(Duration::from_secs(6))
+            .header("Accept-Encoding", "identity");
         for (key, value) in headers {
             request = request.header(key, value);
         }
@@ -63,6 +66,12 @@ impl MediaPrefix {
             .ok()?;
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return None;
+        }
+        for encoding in response.headers().get_all(reqwest::header::CONTENT_ENCODING) {
+            let value = encoding.to_str().ok()?.trim();
+            if !value.is_empty() && !value.eq_ignore_ascii_case("identity") {
+                return None;
+            }
         }
         let (start, end, total) = content_range(response.headers())?;
         if start != 0 || end > limit as u64 {
@@ -768,5 +777,36 @@ mod reconnect_tests {
     async fn media_prefix_零上限直接返回_none() {
         let client = reqwest::Client::new();
         assert!(MediaPrefix::fetch(&client, "http://127.0.0.1:1/a", &[], 0).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn media_prefix_发送_identity_编码请求头() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let _ = s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd");
+            req
+        });
+        let client = reqwest::Client::new();
+        let prefix = MediaPrefix::fetch(&client, &format!("http://127.0.0.1:{port}/a"), &[], 4).await;
+        let req = handle.join().unwrap();
+        assert!(prefix.is_some());
+        assert!(req.contains("accept-encoding: identity"), "{req}");
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let handle2 = std::thread::spawn(move || {
+            let (mut s, _) = listener2.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Encoding: gzip\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd");
+        });
+        let gzipped = MediaPrefix::fetch(&client, &format!("http://127.0.0.1:{port2}/a"), &[], 4).await;
+        handle2.join().unwrap();
+        assert!(gzipped.is_none());
     }
 }

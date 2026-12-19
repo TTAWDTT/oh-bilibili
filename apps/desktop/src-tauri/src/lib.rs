@@ -72,8 +72,16 @@ fn double_click_interval_ms() -> u32 {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn listen_awake(engine: tauri::State<'_, Arc<Engine>>, power: tauri::State<'_, Arc<listening_devices::ListenPower>>, enabled: Option<bool>) -> Result<bool, WireError> {
-    power.preference(&engine, enabled)
+async fn listen_awake(
+    engine: tauri::State<'_, Arc<Engine>>,
+    power: tauri::State<'_, Arc<listening_devices::ListenPower>>,
+    enabled: Option<bool>,
+) -> Result<bool, WireError> {
+    let engine = Arc::clone(engine.inner());
+    let power = Arc::clone(power.inner());
+    tauri::async_runtime::spawn_blocking(move || power.preference(&engine, enabled))
+        .await
+        .map_err(|e| WireError::internal(format!("更新常亮设置失败：{e}")))?
 }
 
 fn theme_background(theme: Theme) -> Color {

@@ -290,7 +290,7 @@ pub fn acknowledge(
 }
 
 pub fn refresh(follow: &mut StoredSeasonFollow, season: &SeasonView, now_ms: i64) -> bool {
-    if season.episodes.is_empty() {
+    if season.id != follow.id || season.episodes.is_empty() {
         return false;
     }
     follow.title = season.title.clone();
@@ -620,6 +620,29 @@ mod tests {
         assert_eq!(reloaded.len(), 1);
         assert_eq!(new_count(&reloaded[0]), 0);
         assert!(reloaded[0].seen_keys.contains(&"BV1C".to_string()));
+    }
+
+    #[test]
+    fn 刷新时合集id不匹配则拒绝覆盖() {
+        let mut follows = Vec::new();
+        upsert(
+            &mut follows,
+            &season(7, &[("BV1ORIG", 60_000)]),
+            "UP",
+            None,
+            "BV1ORIG",
+            1_000,
+        )
+        .unwrap();
+        let mut follow = follows.into_iter().next().unwrap();
+        let expected_title = follow.title.clone();
+        let wrong = season(99, &[("BV1WRONG", 10_000)]);
+        assert!(!refresh(&mut follow, &wrong, 2_000));
+        assert_eq!(follow.id, 7);
+        assert_eq!(follow.title, expected_title);
+        assert_eq!(follow.episodes.len(), 1);
+        assert_eq!(follow.episodes[0].key, "BV1ORIG");
+        assert_eq!(follow.checked_at, 1_000);
     }
 
     #[test]

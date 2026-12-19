@@ -865,6 +865,25 @@ impl Library {
         })
     }
 
+    /// 仅当记录仍为已完成且路径未变时更新路径，避免并发改名或状态变更互相覆盖。
+    pub fn update_download_path_if(
+        &self,
+        key: &str,
+        expected_path: &str,
+        new_path: &str,
+    ) -> Result<bool> {
+        self.with(|conn| {
+            let changed = conn.execute(
+                "UPDATE downloads SET path = ?3
+                 WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)
+                   AND state = 'done'
+                   AND path = ?2",
+                params![key, expected_path, new_path],
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
     /// 从磁盘重建时只知道文件名。曲目不在库里就补一条最小记录，
     /// 免得用户删掉的条目下次启动又被扫回来。
     pub fn adopt_download(&self, key: &TrackKey, title: &str, path: &str) -> Result<()> {

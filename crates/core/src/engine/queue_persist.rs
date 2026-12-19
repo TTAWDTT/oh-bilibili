@@ -113,7 +113,9 @@ impl Engine {
             "offline": offline,
         });
         if let Ok(json) = serde_json::to_string(&snapshot) {
-            let _ = self.library.save_queue(&json);
+            if let Err(error) = self.library.save_queue(&json) {
+                eprintln!("保存播放队列失败：{error}");
+            }
         }
     }
 
@@ -319,7 +321,9 @@ impl Engine {
     /// 清空队列。
     pub fn queue_clear(&self) -> Result<QueueView, WireError> {
         let saved = lock(&self.queue).take_clear_snapshot();
-        *lock(&self.cleared_queue) = saved;
+        if saved.is_some() {
+            *lock(&self.cleared_queue) = saved;
+        }
         self.persist_queue();
         self.emit_state();
         Ok(QueueView {
@@ -1037,5 +1041,21 @@ mod queue_restore_tests {
             0
         ));
         assert_eq!(queue.items().len(), 1);
+    }
+
+    #[test]
+    fn 连续两次清空队列时保留首次撤销快照() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().to_path_buf())
+            .expect("offline engine");
+        {
+            let mut q = super::lock(&engine.queue);
+            q.replace_from_tracks(&[track("BV1"), track("BV2")], 0);
+        }
+        assert!(engine.queue_clear().unwrap().items.is_empty());
+        assert!(engine.queue_clear().unwrap().items.is_empty());
+        let restored = engine.queue_undo_clear().unwrap();
+        assert_eq!(restored.items.len(), 2);
+        assert_eq!(restored.items[0].key.as_opaque(), "BV1");
     }
 }

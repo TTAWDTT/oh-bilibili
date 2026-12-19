@@ -198,16 +198,19 @@ impl Engine {
         {
             return Err(WireError::input("name", "请输入不含路径或特殊符号的文件名"));
         }
-        let mut items = lock(&self.downloads);
-        let item = items
-            .iter_mut()
-            .find(|item| item.key == key && item.state == "done")
-            .ok_or_else(|| WireError::input("key", "没有这条已完成的下载"))?;
-        let old = PathBuf::from(
-            item.path
+        let _rename_guard = lock(&self.rename_gate);
+        let (old, old_text) = {
+            let items = lock(&self.downloads);
+            let item = items
+                .iter()
+                .find(|item| item.key == key && item.state == "done")
+                .ok_or_else(|| WireError::input("key", "没有这条已完成的下载"))?;
+            let path = item
+                .path
                 .as_deref()
-                .ok_or_else(|| WireError::input("key", "没有音频文件"))?,
-        );
+                .ok_or_else(|| WireError::input("key", "没有音频文件"))?;
+            (PathBuf::from(path), path.to_owned())
+        };
         let mut filename = std::ffi::OsString::from(name);
         if let Some(ext) = old.extension() {
             filename.push(".");
@@ -217,22 +220,131 @@ impl Engine {
         if new == old {
             return Ok(());
         }
-        if let Ok(meta) = std::fs::symlink_metadata(&new) {
-            if meta.file_type().is_symlink() || !super::downloads::same_existing_path(&old, &new) {
-                return Err(WireError::input("name", "同名文件已经存在"));
+        let case_only = match std::fs::symlink_metadata(&new) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !super::downloads::same_existing_path(&old, &new)
+                {
+                    return Err(WireError::input("name", "同名文件已经存在"));
+                }
+                true
+            }
+            Err(_) => false,
+        };
+        let used_hard_link = if case_only {
+            std::fs::rename(&old, &new)
+                .map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
+            false
+        } else {
+            match std::fs::hard_link(&old, &new) {
+                Ok(()) => true,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(WireError::input("name", "同名文件已经存在"));
+                }
+                Err(err) if is_hard_link_unsupported(&err) => {
+                    if std::fs::symlink_metadata(&new).is_ok() {
+                        return Err(WireError::input("name", "同名文件已经存在"));
+                    }
+                    std::fs::rename(&old, &new)
+                        .map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
+                    false
+                }
+                Err(err) => return Err(WireError::internal(format!("无法改名：{err}"))),
+            }
+        };
+        let text = new.to_string_lossy().into_owned();
+        let outcome = {
+            let mut items = lock(&self.downloads);
+            let still_matches = items
+                .iter()
+                .any(|item| item.key == key && item.state == "done" && item.path.as_deref() == Some(&old_text));
+            if !still_matches {
+                Ok(false)
+            } else {
+                let res = self.library.update_download_path_if(key, &old_text, &text);
+                if matches!(res, Ok(true)) {
+                    if let Some(item) = items.iter_mut().find(|item| {
+                        item.key == key
+                            && item.state == "done"
+                            && item.path.as_deref() == Some(&old_text)
+                    }) {
+                        item.path = Some(text);
+                    }
+                }
+                res
+            }
+        };
+        match outcome {
+            Ok(true) => {}
+            Ok(false) => {
+                let rollback = if used_hard_link {
+                    std::fs::remove_file(&new)
+                } else {
+                    std::fs::rename(&new, &old)
+                };
+                if let Err(error) = rollback {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("改名期间记录已变更，回滚文件失败（{}）：{error}", new.display());
+                    }
+                }
+                return Err(WireError::input("key", "下载状态已变更，请重试"));
+            }
+            Err(err) => {
+                let rollback = if used_hard_link {
+                    std::fs::remove_file(&new)
+                } else {
+                    std::fs::rename(&new, &old)
+                };
+                rollback
+                    .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
+                return Err(err.into());
             }
         }
-        std::fs::rename(&old, &new).map_err(|e| WireError::internal(format!("无法改名：{e}")))?;
-        let text = new.to_string_lossy().into_owned();
-        if let Err(err) = self.library.update_download(key, Some(&text), "done", None) {
-            std::fs::rename(&new, &old)
-                .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
-            return Err(err.into());
+        if used_hard_link {
+            if let Err(error) = std::fs::remove_file(&old) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("清理改名前的旧文件失败（{}）：{error}", old.display());
+                }
+            }
         }
-        item.path = Some(text);
-        drop(items);
         self.emit(AppEvent::DownloadsChanged);
         Ok(())
+    }
+}
+
+fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+    ) {
+        return true;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        return matches!(err.raw_os_error(), Some(1 | 22 | 95));
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        return matches!(err.raw_os_error(), Some(1 | 22 | 45));
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )))]
+    {
+        false
     }
 }
 
@@ -246,14 +358,36 @@ pub(super) fn accept_download(
     let same_key_file = super::downloads::download_key_of(&target)
         .is_some_and(|(key, _)| key == view_key);
     let can_overwrite = retry_path == Some(target.as_path()) || same_key_file;
-    if target.exists() && !can_overwrite {
+    if std::fs::symlink_metadata(&target).is_ok() && !can_overwrite {
         return Err(std::io::Error::other("下载目录已有同名文件"));
     }
     let bytes = path.metadata()?.len();
     if available.is_some_and(|limit| bytes > limit) {
         return Err(std::io::Error::other("下载空间不足，请清理文件或调高上限"));
     }
-    std::fs::rename(path, &target)?;
+    if can_overwrite {
+        std::fs::rename(path, &target)?;
+    } else {
+        match std::fs::hard_link(path, &target) {
+            Ok(()) => {
+                if let Err(error) = std::fs::remove_file(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("清理临时下载文件失败（{}）：{error}", path.display());
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(std::io::Error::other("下载目录已有同名文件"));
+            }
+            Err(error) if is_hard_link_unsupported(&error) => {
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    return Err(std::io::Error::other("下载目录已有同名文件"));
+                }
+                std::fs::rename(path, &target)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
     if let Some(old) = retry_path.filter(|old| *old != target) {
         match std::fs::remove_file(old) {
             Ok(()) => {}
@@ -392,5 +526,22 @@ mod tests {
             .unwrap();
         assert_eq!(found.path.as_deref(), expected.to_str());
         assert!(matches!(rx.try_recv(), Ok(AppEvent::DownloadsChanged)));
+
+        // 目标已存在普通文件或悬空软链接时必须拒绝覆盖。
+        let occupied = dl_dir.join("taken.m4a");
+        std::fs::write(&occupied, b"other").unwrap();
+        assert!(engine.rename_download("BV1CASE00001", "taken").is_err());
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"other");
+
+        #[cfg(unix)]
+        {
+            let dangling = dl_dir.join("dangling.m4a");
+            std::os::unix::fs::symlink(dl_dir.join("missing-target.m4a"), &dangling).unwrap();
+            assert!(engine.rename_download("BV1CASE00001", "dangling").is_err());
+            let staged = dl_dir.join("staged.m4a");
+            std::fs::write(&staged, b"new").unwrap();
+            assert!(accept_download(&staged, dangling.clone(), "BV1OTHER0001", None, None).is_err());
+            assert!(std::fs::symlink_metadata(&dangling).is_ok());
+        }
     }
 }
