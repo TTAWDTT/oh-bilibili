@@ -81,7 +81,16 @@ impl Output {
                 device
                     .build_output_stream(
                         stream_config,
-                        move |out: &mut [f32], _| runner.fill_f32(out),
+                        move |out: &mut [f32], _| {
+                            runner.fill_f32(out);
+                            for sample in out {
+                                *sample = if sample.is_finite() {
+                                    sample.clamp(-1.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                            }
+                        },
                         move |error| {
                             if !cb_failed.swap(true, Ordering::AcqRel) {
                                 eprintln!("音频输出错误: {error}");

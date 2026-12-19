@@ -291,7 +291,9 @@ impl Player {
         ready_rx
             .recv()
             .map_err(|e| AudioError::Device(e.to_string()))??;
-        *self.lock_output() = Some(tx.clone());
+        let mut output = self.lock_output();
+        *output = Some(tx.clone());
+        let _ = tx.send(Cmd::SetSpeed(self.clock.speed()));
         Ok(tx)
     }
 
@@ -426,14 +428,13 @@ impl Player {
     pub fn set_speed(&self, speed: f64) {
         let speed = PlaybackSpeed::new(speed);
         let mut output = self.lock_output();
-        if let Some(tx) = output.as_ref() {
-            if tx.send(Cmd::SetSpeed(speed)).is_ok() {
-                return;
-            }
-            *output = None;
-            self.available.store(false, Ordering::Release);
-        }
         self.clock.set_playback_speed(speed);
+        if let Some(tx) = output.as_ref() {
+            if tx.send(Cmd::SetSpeed(speed)).is_err() {
+                *output = None;
+                self.available.store(false, Ordering::Release);
+            }
+        }
     }
 
     pub fn set_audio_effects(&self, normalize: bool, voice: bool) {
@@ -1197,19 +1198,15 @@ fn run_engine(
                 }
                 Cmd::SetSpeed(_) => {}
                 Cmd::Play => {
-                    if output.is_none()
-                        && rebuild_output(
+                    if output.is_none() {
+                        let _ = rebuild_output(
                             &mut output,
                             &controls,
                             &available,
                             default_output,
                             track.as_mut().and_then(|track| track.playback.as_mut()),
                             speed,
-                        )
-                        .is_err()
-                        && !lifecycle.is_started()
-                    {
-                        lifecycle.mark_failed();
+                        );
                     }
                     if output.is_some() && !lifecycle.is_paused() && !lifecycle.is_ended() {
                         clock.set_playing(true);
@@ -1263,9 +1260,6 @@ fn run_engine(
             .is_err()
         {
             clock.set_playing(false);
-            if !lifecycle.is_started() {
-                lifecycle.mark_failed();
-            }
         }
 
         if let Some(current) = &mut track {

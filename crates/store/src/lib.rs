@@ -879,43 +879,60 @@ impl Library {
         &self,
         scan: impl FnOnce() -> std::io::Result<Vec<(TrackKey, String, String)>>,
     ) -> Result<()> {
-        let (migrated, indexed) = self.with(|conn| {
-            let migrated: bool = conn.query_row(
+        let mut scan = Some(scan);
+        let mut scanned: Option<Vec<(TrackKey, String, String)>> = None;
+        loop {
+            let (migrated, indexed) = self.with(|conn| {
+                let migrated: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let indexed: bool =
+                    conn.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+                Ok((migrated, indexed))
+            })?;
+            if migrated {
+                return Ok(());
+            }
+            if !indexed && scanned.is_none() {
+                if let Some(scan_fn) = scan.take() {
+                    scanned = Some(scan_fn()?);
+                }
+            }
+            let mut conn = self.connection()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let migrated: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
                 [],
                 |row| row.get(0),
             )?;
-            let indexed: bool =
-                conn.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
-            Ok((migrated, indexed))
-        })?;
-        if migrated {
-            return Ok(());
-        }
-        let entries = if indexed { Vec::new() } else { scan()? };
-        let mut conn = self.connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let migrated: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
-            [],
-            |row| row.get(0),
-        )?;
-        if migrated {
-            return Ok(());
-        }
-        let indexed: bool =
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
-        if !indexed {
-            for (key, title, path) in entries {
-                adopt_download(&tx, &key, &title, &path)?;
+            if migrated {
+                return Ok(());
             }
+            let indexed: bool =
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+            if !indexed {
+                let Some(entries) = scanned.as_ref() else {
+                    drop(tx);
+                    drop(conn);
+                    let Some(scan_fn) = scan.take() else {
+                        return Err(StoreError::Invalid("旧下载目录扫描重试失败".into()));
+                    };
+                    scanned = Some(scan_fn()?);
+                    continue;
+                };
+                for (key, title, path) in entries {
+                    adopt_download(&tx, key, title, path)?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES ('legacy_downloads_migrated', '1')",
+                [],
+            )?;
+            tx.commit()?;
+            return Ok(());
         }
-        tx.execute(
-            "INSERT INTO settings (key, value) VALUES ('legacy_downloads_migrated', '1')",
-            [],
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     pub fn downloads(&self) -> Result<Vec<StoredDownload>> {
@@ -1025,15 +1042,20 @@ fn migrate_watch_parts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()>
         [to],
         |row| row.get(0),
     )?;
-    if target_has_last_page {
-        tx.execute(
-            "UPDATE watch_parts SET last_page = 0 WHERE provider_key = ?1",
-            [from],
-        )?;
-    }
     tx.execute(
-        "UPDATE OR IGNORE watch_parts SET provider_key = ?2 WHERE provider_key = ?1",
-        params![from, to],
+        "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page)
+         SELECT ?2, page, position_ms, duration_ms, finished, CASE WHEN ?3 THEN 0 ELSE last_page END
+         FROM watch_parts WHERE provider_key = ?1
+         ON CONFLICT(provider_key, page) DO UPDATE SET
+           position_ms = CASE
+             WHEN watch_parts.finished = 1 THEN watch_parts.position_ms
+             WHEN excluded.finished = 1 THEN excluded.position_ms
+             ELSE max(watch_parts.position_ms, excluded.position_ms)
+           END,
+           duration_ms = coalesce(watch_parts.duration_ms, excluded.duration_ms),
+           finished = max(watch_parts.finished, excluded.finished),
+           last_page = max(watch_parts.last_page, excluded.last_page)",
+        params![from, to, target_has_last_page],
     )?;
     tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [from])?;
     Ok(())
@@ -2316,6 +2338,38 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining_old, 0);
+
+        // 同页冲突时应合并较新的进度、finished 和 last_page。
+        let mut t_to = track("RKCONFLICT");
+        t_to.key = TrackKey::from_provider("BVRKCONFLICT");
+        let mut t_from = track("RKCONFLICT_p1");
+        t_from.key = TrackKey::from_provider("BVRKCONFLICT_p1");
+        lib.upsert_track(&t_to).unwrap();
+        lib.upsert_track(&t_from).unwrap();
+        lib.save_download(&t_from, None, "done", None).unwrap();
+        lib.with(|conn| {
+            conn.execute(
+                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page) VALUES ('BVRKCONFLICT', 1, 0, NULL, 0, 0)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page) VALUES ('BVRKCONFLICT_p1', 1, 50000, 60000, 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        lib.rekey_download("BVRKCONFLICT_p1", "BVRKCONFLICT").unwrap();
+        let merged: (i64, Option<i64>, bool, bool) = lib
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT position_ms, duration_ms, finished, last_page FROM watch_parts WHERE provider_key = 'BVRKCONFLICT' AND page = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(merged, (50_000, Some(60_000), true, true));
     }
 
     #[test]
