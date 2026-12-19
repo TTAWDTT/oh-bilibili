@@ -38,8 +38,10 @@ type AccountFavVisit = {
 
 const visitsByAccount = new Map<number | 'guest', AccountFavVisit>()
 
-useAuthStore.subscribe((next) => {
-  if (next.auth?.logged_in === false) visitsByAccount.clear()
+useAuthStore.subscribe((next, previous) => {
+  const prevMid = previous.auth?.logged_in ? (previous.auth.user?.mid ?? null) : null
+  const nextMid = next.auth?.logged_in ? (next.auth.user?.mid ?? null) : null
+  if (next.auth?.logged_in === false || prevMid !== nextMid) visitsByAccount.clear()
 })
 
 /**
@@ -212,7 +214,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const saveVisit = useRef(() => {})
   saveVisit.current = () => {
     const auth = useAuthStore.getState().auth
-    if (auth?.logged_in === false || (auth?.user?.mid ?? 'guest') !== accountKey) return
+    if (!auth?.logged_in || auth.user?.mid !== accountKey) return
     if (pickedId !== null) memory.current.set(pickedId, snapshotOf())
     visitsByAccount.set(accountKey, {
       pickedId,

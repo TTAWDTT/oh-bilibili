@@ -59,6 +59,7 @@ type ReactionStore = {
   /** 点赞/取消点赞。返回服务端确认后的新状态；失败返回 null。 */
   toggleLike: (track: Track) => Promise<boolean | null>
   hasConfirmedLike: (key: string) => boolean
+  hasConfirmedFav: (key: string) => boolean
   setLike: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
   toggleFav: (track: Track, mode?: ReactionMode) => Promise<boolean | null>
   addCoin: (track: Track, count: number, alsoLike?: boolean, mode?: ReactionMode) => Promise<boolean>
@@ -109,6 +110,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
   },
   toggleLike: ({ key }) => get().setLike(key, !get().liked[key], 'single'),
   hasConfirmedLike: (key) => !likeRequests.has(key) && get().liked[key] === true,
+  hasConfirmedFav: (key) => !favRequests.has(key) && get().faved[key] === true,
   setLike: (key, next, mode) => {
     const epoch = reactionEpoch
     const previous = get().liked[key] ?? false
@@ -184,19 +186,37 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     requests.pending = pending
     return pending
   },
-  favTo: async (track, folderId) => {
+  favTo: (track, folderId) => {
     const epoch = reactionEpoch
-    const finishWrite = beginRelationWrite(track.key, 'faved')
-    try {
-      await ipc.favSet(track.key, true, folderId)
-      if (epoch !== reactionEpoch) return
-      set((state) => ({ faved: { ...state.faved, [track.key]: true } }))
-    } catch (cause) {
-      if (epoch === reactionEpoch) reportActionError('收藏', cause)
-      throw cause
-    } finally {
-      finishWrite()
-    }
+    const { key } = track
+    const previous = get().faved[key] ?? false
+    const requests = favRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
+    const sequence = ++requests.latest
+    favRequests.set(key, requests)
+    const finishWrite = beginRelationWrite(key, 'faved')
+    const pending = requests.pending.then(async () => {
+      if (epoch !== reactionEpoch) {
+        finishWrite()
+        return
+      }
+      try {
+        await ipc.favSet(key, true, folderId)
+        if (epoch !== reactionEpoch) return
+        requests.confirmed = true
+        set((state) => ({ faved: { ...state.faved, [key]: true } }))
+      } catch (cause) {
+        if (epoch === reactionEpoch && requests.latest === sequence) {
+          set((state) => ({ faved: { ...state.faved, [key]: requests.confirmed } }))
+          reportActionError('收藏', cause)
+        }
+        throw cause
+      } finally {
+        if (epoch === reactionEpoch && requests.latest === sequence) favRequests.delete(key)
+        finishWrite()
+      }
+    })
+    requests.pending = pending.catch(() => {})
+    return pending
   },
   toggleFav: (track, mode = 'single') => {
     const epoch = reactionEpoch

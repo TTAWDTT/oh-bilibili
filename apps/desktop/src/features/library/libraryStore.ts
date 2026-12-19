@@ -52,10 +52,17 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
     }
     try {
       const playlist = await ipc.libraryCreate(trimmed)
-      loadSeq += 1
-      set((state) => ({
-        playlists: state.playlists === null ? [playlist] : [...state.playlists, playlist],
-      }))
+      if (get().playlists !== null) {
+        loadSeq += 1
+        set((state) => {
+          if (state.playlists === null) return state
+          return {
+            playlists: state.playlists.some((item) => item.id === playlist.id)
+              ? state.playlists.map((item) => (item.id === playlist.id ? playlist : item))
+              : [...state.playlists, playlist],
+          }
+        })
+      }
       toastDone('歌单已创建', `《${playlist.name}》`)
       return playlist
     } catch (cause) {
@@ -71,10 +78,12 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
     }
     try {
       const updated = await ipc.libraryRename(id, trimmed)
-      loadSeq += 1
-      set((state) => ({
-        playlists: state.playlists?.map((item) => (item.id === id ? updated : item)) ?? null,
-      }))
+      if (get().playlists !== null) {
+        loadSeq += 1
+        set((state) => ({
+          playlists: state.playlists?.map((item) => (item.id === id ? updated : item)) ?? null,
+        }))
+      }
       toastDone('歌单已重命名', `《${updated.name}》`)
       return updated
     } catch (cause) {
@@ -85,10 +94,12 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   remove: async (id) => {
     try {
       await ipc.libraryDelete(id)
-      loadSeq += 1
-      set((state) => ({
-        playlists: state.playlists?.filter((item) => item.id !== id) ?? null,
-      }))
+      if (get().playlists !== null) {
+        loadSeq += 1
+        set((state) => ({
+          playlists: state.playlists?.filter((item) => item.id !== id) ?? null,
+        }))
+      }
       toastDone('歌单已删除')
       return true
     } catch (cause) {
