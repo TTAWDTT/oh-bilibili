@@ -9,17 +9,19 @@ use super::Engine;
 use crate::wire::{SyncOutcome, WireError};
 
 impl Engine {
+    fn account_mid(&self) -> Option<u64> {
+        self.source
+            .local_account_mid()
+            .or_else(|| self.source.nav().mid)
+    }
+
     fn record_pending_reaction(
         &self,
         key: &TrackKey,
         kind: ReactionKind,
         want: bool,
     ) -> Result<Option<Reaction>, WireError> {
-        let Some(mid) = self
-            .source
-            .local_account_mid()
-            .or_else(|| self.source.nav().mid)
-        else {
+        let Some(mid) = self.account_mid() else {
             return Ok(None);
         };
         let Some(track) = self.find_track(key)? else {
@@ -188,12 +190,8 @@ impl Engine {
 
     /// 把待推的意图推到 B 站（点赞与默认收藏夹）。
     pub async fn sync_now(self: &Arc<Self>) -> Result<SyncOutcome, WireError> {
-        let Some(mid) = self
-            .source
-            .nav()
-            .mid
-            .or_else(|| self.source.local_account_mid())
-        else {
+        let _guard = self.sync_gate.lock().await;
+        let Some(mid) = self.account_mid() else {
             return Err(WireError::needs_login("同步需要登录"));
         };
         let source = &self.source;

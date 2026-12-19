@@ -201,6 +201,7 @@ pub struct Engine {
     downloads: Mutex<Vec<DownloadView>>,
     download_jobs: crate::download::DownloadJobs,
     season_follow_gate: tokio::sync::Mutex<()>,
+    sync_gate: tokio::sync::Mutex<()>,
     season_downloads: Mutex<HashSet<u64>>,
     /// 会话当前的渲染目标。看与听共用位置，只有画面这一项不同。
     mode: Mutex<crate::wire::PlayMode>,
@@ -349,6 +350,7 @@ impl Engine {
             downloads: Mutex::new(Vec::new()),
             download_jobs: crate::download::DownloadJobs::default(),
             season_follow_gate: tokio::sync::Mutex::new(()),
+            sync_gate: tokio::sync::Mutex::new(()),
             season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
             cleared_queue: Mutex::new(None),
@@ -3542,6 +3544,7 @@ impl Engine {
     }
 
     pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
+        *lock(&self.preloaded_page) = None;
         let engine = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
             let _guard = lock(&engine.cookie_file_gate);

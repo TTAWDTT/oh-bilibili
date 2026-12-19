@@ -305,7 +305,15 @@ impl Engine {
                     break;
                 }
                 let expected = track.key.as_opaque().to_string();
-                let view = match engine.enqueue_download_in(&track.key, helper.clone(), dir.clone())
+                let enqueue_engine = engine.clone();
+                let enqueue_key = track.key.clone();
+                let enqueue_helper = helper.clone();
+                let enqueue_dir = dir.clone();
+                let view = match tokio::task::spawn_blocking(move || {
+                    enqueue_engine.enqueue_download_in(&enqueue_key, enqueue_helper, enqueue_dir)
+                })
+                .await
+                .unwrap_or_else(|error| Err(WireError::internal(format!("启动合集下载失败：{error}"))))
                 {
                     Ok(view) => view,
                     Err(error) => {
@@ -338,16 +346,22 @@ impl Engine {
                         }
                         Ok(Ok(_)) => {}
                         Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) | Err(_) => {
-                            let finished = lock(&engine.downloads)
-                                .iter()
-                                .find(|download| download.key == expected)
-                                .map(|download| {
-                                    matches!(
-                                        download.state.as_str(),
-                                        "done" | "failed" | "missing"
-                                    )
-                                })
-                                .unwrap_or(true);
+                            let check_engine = engine.clone();
+                            let check_key = expected.clone();
+                            let finished = tokio::task::spawn_blocking(move || {
+                                lock(&check_engine.downloads)
+                                    .iter()
+                                    .find(|download| download.key == check_key)
+                                    .map(|download| {
+                                        matches!(
+                                            download.state.as_str(),
+                                            "done" | "failed" | "missing"
+                                        )
+                                    })
+                                    .unwrap_or(true)
+                            })
+                            .await
+                            .unwrap_or(true);
                             if finished {
                                 break;
                             }

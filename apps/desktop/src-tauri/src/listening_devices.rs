@@ -135,7 +135,10 @@ pub fn watch_output(engine: Arc<Engine>) {
 }
 
 #[derive(Default)]
-pub struct ListenPower(Mutex<PowerState>);
+pub struct ListenPower {
+    pref_lock: Mutex<()>,
+    state: Mutex<PowerState>,
+}
 
 #[derive(Default)]
 struct PowerState {
@@ -147,27 +150,34 @@ struct PowerState {
 impl ListenPower {
     pub fn new(engine: &Engine) -> Self {
         let enabled = engine.listen_awake_preference(None).unwrap_or(false);
-        Self(Mutex::new(PowerState {
-            enabled,
-            ..PowerState::default()
-        }))
+        Self {
+            pref_lock: Mutex::default(),
+            state: Mutex::new(PowerState {
+                enabled,
+                ..PowerState::default()
+            }),
+        }
     }
 
     pub fn preference(&self, engine: &Engine, enabled: Option<bool>) -> Result<bool, WireError> {
-        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(enabled) = enabled {
-            state.enabled = engine.listen_awake_preference(Some(enabled))?;
-            state.apply(&engine.snapshot());
-        }
+        let Some(enabled) = enabled else {
+            return Ok(self.state.lock().unwrap_or_else(|error| error.into_inner()).enabled);
+        };
+        let _pref_guard = self.pref_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let saved = engine.listen_awake_preference(Some(enabled))?;
+        let snapshot = engine.snapshot();
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.enabled = saved;
+        state.apply(&snapshot);
         Ok(state.enabled)
     }
 
     pub fn update(&self, snapshot: &PlayerSnapshot) {
-        self.0.lock().unwrap_or_else(|error| error.into_inner()).apply(snapshot);
+        self.state.lock().unwrap_or_else(|error| error.into_inner()).apply(snapshot);
     }
 
     pub fn shutdown(&self) {
-        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.closing = true;
         state.set_active(false);
     }
