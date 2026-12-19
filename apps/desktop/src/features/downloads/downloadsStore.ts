@@ -47,8 +47,10 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     }
   }
 
-  const runLoad = async (isTrailing: boolean): Promise<void> => {
-    if (!isTrailing) clearTrailingTimer()
+  const MAX_TRAILING_RELOADS = 3
+
+  const runLoad = async (trailingAttempt: number): Promise<void> => {
+    if (trailingAttempt === 0) clearTrailingTimer()
     const ticket = ++loadSeq
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const revBefore = structuralRev
@@ -68,12 +70,15 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     try {
       const items = await ipc.downloadsList()
       if (ticket !== loadSeq) return
-      if (revBefore !== structuralRev && !isTrailing) {
-        clearTrailingTimer()
-        trailingTimer = window.setTimeout(() => {
-          trailingTimer = null
-          if (ticket === loadSeq) void runLoad(true)
-        }, 120)
+      if (revBefore !== structuralRev) {
+        // 绝不把变更期间取得的脏快照覆盖到更新的本地 upsert 上；有限次退避等待变更稳定。
+        if (trailingAttempt < MAX_TRAILING_RELOADS) {
+          clearTrailingTimer()
+          trailingTimer = window.setTimeout(() => {
+            trailingTimer = null
+            if (ticket === loadSeq) void runLoad(trailingAttempt + 1)
+          }, 120)
+        }
         return
       }
       set({ items, itemsByKey: indexByKey(items), error: null })
@@ -107,7 +112,7 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
     itemsByKey: indexByKey(null),
     error: null,
     pending: new Set(),
-    load: () => runLoad(false),
+    load: () => runLoad(0),
     enqueue: (key) => start(key, '已加入下载队列'),
     retry: (key) => start(key, '已重新加入下载队列'),
     retryMany: async (keys) => {
