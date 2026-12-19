@@ -20,13 +20,14 @@ type Props = {
   order: Order
   onOrder: (order: Order) => void
   isFallback: boolean
+  canSort?: boolean
   loadingMore: boolean
   loadMoreError?: boolean
   onNeedMore: () => void
   onRetry?: () => void
 }
 
-export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, loadingMore, loadMoreError = false, onNeedMore, onRetry }: Props) {
+export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, canSort = Boolean(tracks?.length), loadingMore, loadMoreError = false, onNeedMore, onRetry }: Props) {
   const activeKey = usePlayerStore(state => state.snapshot?.track?.key ?? null)
   const playing = usePlayerStore(state => state.snapshot?.phase === 'playing')
   const focusSearch = useAppStore(state => state.focusSearch)
@@ -40,7 +41,7 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
   return <section aria-label="作者投稿" className="min-w-0">
     {mid && (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        {!videoQuery && !isFallback && !!tracks?.length && (
+        {!videoQuery && !isFallback && canSort && (
           <div role="group" aria-label="投稿排序" className="flex max-w-full flex-wrap items-center gap-0.5">
             {orders.map(([value, label]) => (
               <button key={value} type="button" aria-pressed={order === value} onClick={() => onOrder(value)}

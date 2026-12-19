@@ -409,6 +409,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
             ) : <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
           ) : (
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
+              canSort={Boolean(tracks?.length || [...session.uploads.values()].some((entry) => entry.tracks.length > 0))}
               isFallback={isFallback} loadingMore={loadingMore} loadMoreError={loadMoreError} onNeedMore={loadMore}
               onRetry={() => {
                 session.uploads.delete(order)

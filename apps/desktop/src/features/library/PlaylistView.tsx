@@ -45,6 +45,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
 
   const loadedId = useRef<number | null>(null)
   const mountedRef = useRef(true)
+  const actionBusyRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -91,8 +92,6 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
   }, [id, revision, nonce, missing])
 
   if (missing) return null
-
-  const actionBusyRef = useRef(false)
 
   const submitRename = async (): Promise<void> => {
     if (actionBusyRef.current || actionBusy) return

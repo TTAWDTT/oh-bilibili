@@ -59,9 +59,12 @@ export function DownloadSpaceTools({ space, sort, onSort, onRefresh }: {
     } catch (cause) {
       reportActionError(dialog === 'policy' ? '保存下载设置' : '清理听过的文件', cause)
     } finally {
-      await onRefresh()
-      submitRef.current = false
-      setBusy(false)
+      try {
+        await onRefresh()
+      } finally {
+        submitRef.current = false
+        setBusy(false)
+      }
     }
   }
 
