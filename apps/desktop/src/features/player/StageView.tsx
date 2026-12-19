@@ -71,15 +71,27 @@ export function StageView() {
     setDoc(null)
     setLyricsLoading(true)
     setLyricsFailed(null)
-    void ipc
-      .lyricsGet(trackKey)
-      .then((d) => {
-        if (!cancelled) {
-          setDoc(d)
-          setLyricsLoading(false)
+    let timeoutId = 0
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timeoutId = window.setTimeout(() => resolve('timeout'), 12000)
+    })
+    void Promise.race([
+      ipc.lyricsGet(trackKey).then((d) => ['ok', d] as const),
+      timeout.then(() => ['timeout', null] as const),
+    ])
+      .then(([state, d]) => {
+        window.clearTimeout(timeoutId)
+        if (cancelled) return
+        setLyricsLoading(false)
+        if (state === 'timeout') {
+          setDoc(null)
+          setLyricsFailed('歌词加载超时')
+          return
         }
+        setDoc(d)
       })
       .catch(() => {
+        window.clearTimeout(timeoutId)
         if (!cancelled) {
           setDoc(null)
           setLyricsLoading(false)
@@ -88,6 +100,7 @@ export function StageView() {
       })
     return () => {
       cancelled = true
+      window.clearTimeout(timeoutId)
     }
   }, [open, trackKey, cid, lyricsAttempt])
 
@@ -146,8 +159,8 @@ export function StageView() {
   }, [open, requestClose])
 
   useEffect(() => {
-    if (!open) setRelatedOpen(false)
-  }, [open])
+    if (!open || !trackKey || local || related.length === 0) setRelatedOpen(false)
+  }, [open, trackKey, local, related.length])
 
   // 必须在提前 return 之前调用：放在之后会让两次渲染的 hook 数量不一致，
   // React 会直接抛「Rendered more hooks than during the previous render」。

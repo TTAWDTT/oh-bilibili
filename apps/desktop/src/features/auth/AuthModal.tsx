@@ -6,7 +6,7 @@ import { formatTime } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { isTauri } from '../../shared/lib/runtime'
 import { useAppStore } from '../../app/appStore'
-import { toastDone } from '../../app/notice'
+import { toastDone, toastFailure } from '../../app/notice'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -92,21 +92,36 @@ export function AuthModal() {
       void ipc
         .authPoll(challengeKey)
         .then(async (result) => {
-          if (cancelled) return
-          setPhase(result.state)
+          if (cancelled || terminalRef.current) return
           if (result.state === 'expired') {
             window.clearInterval(timer)
+            setPhase('expired')
             return
           }
           if (result.state === 'confirmed') {
             window.clearInterval(timer)
+            setPhase('confirmed')
+            let confirmedAuth = result.auth ?? null
             try {
               const latest = await ipc.authStatus()
               if (cancelled) return
+              confirmedAuth = latest
               useAuthStore.getState().apply(latest)
-            } catch {
+            } catch (cause) {
               if (cancelled) return
-              if (result.auth) useAuthStore.getState().apply(result.auth)
+              if (result.auth) {
+                useAuthStore.getState().apply(result.auth)
+              } else {
+                setError(toWireError(cause))
+                setPhase('error')
+                toastFailure('确认登录状态', cause)
+                return
+              }
+            }
+            if (!confirmedAuth?.logged_in) {
+              setPhase('error')
+              setError({ class: 'internal', message: '登录状态尚未同步，请重试或重新扫码' })
+              return
             }
             toastDone('已登录', '点赞与收藏现在会同步到 B 站。')
             if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
@@ -114,7 +129,9 @@ export function AuthModal() {
               closeTimer.current = null
               useAppStore.getState().setAuthOpen(false)
             }, 1200)
+            return
           }
+          setPhase((prev) => (prev === 'expired' || prev === 'confirmed' || prev === 'error' ? prev : result.state))
         })
         .catch((cause: unknown) => {
           if (cancelled) return

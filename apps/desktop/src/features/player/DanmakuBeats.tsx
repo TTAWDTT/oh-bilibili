@@ -53,11 +53,11 @@ export function DanmakuBeats({
       samples: [],
     }))
     for (const item of items) {
-      if (item.at < startMs || item.at > startMs + durationMs) continue
+      if (!Number.isFinite(item.at) || item.at < startMs || item.at > startMs + durationMs) continue
       const index = Math.min(BUCKETS - 1, Math.floor((item.at - startMs) / bucketMs))
       const bucket = list[index]!
       bucket.count += 1
-      if (bucket.samples.length < SAMPLES) bucket.samples.push(item)
+      bucket.samples.push(item)
     }
     for (const bucket of list) {
       if (bucket.samples.length === 0) continue

@@ -5,6 +5,7 @@ import { PageTitle } from '../../shared/ui/PageTitle'
 import { Cover } from '../../shared/ui/Cover'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useAppStore } from '../../app/appStore'
+import { toastFailure } from '../../app/notice'
 import { useAuthStore } from '../auth/authStore'
 import * as ipc from '../../shared/lib/ipc'
 import { toWireError } from '../../shared/lib/errors'
@@ -169,7 +170,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
               <PageTitle flush>番剧</PageTitle>
               <button
                 type="button"
-                onClick={() => void ipc.openExternal(activeTab.url).catch(() => {})}
+                onClick={() => void ipc.openExternal(activeTab.url).catch((cause: unknown) => toastFailure('打开浏览器', cause))}
                 className="t press flex shrink-0 items-center gap-1 text-[12px] text-[var(--text-3)] hover:text-[var(--accent)]"
               >
                 <Icon name="info" size={12} />
@@ -231,7 +232,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
               <button
                 key={item.season_id}
                 type="button"
-                onClick={() => void ipc.openExternal(item.url).catch(() => {})}
+                onClick={() => void ipc.openExternal(item.url).catch((cause: unknown) => toastFailure('打开浏览器', cause))}
                 title={item.title}
                 className="group min-w-0 text-left"
               >

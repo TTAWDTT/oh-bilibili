@@ -473,6 +473,12 @@ export function useStageCoverMorph({
       flightRef.current = flight
     }
 
+    if (flight.targetImage && flight.targetImage !== targetImage) {
+      flight.targetImage.style.visibility = ''
+    }
+    if (flight.originImage && flight.originImage !== originImage) {
+      flight.originImage.style.visibility = ''
+    }
     flight.targetImage = targetImage
     flight.originImage = originImage
     flight.box = from
