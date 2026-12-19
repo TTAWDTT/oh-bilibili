@@ -1129,33 +1129,51 @@ impl Engine {
 
     /// 有页面标识时，同一个 BV 的旧页面只会关闭自己的打开请求或播放。
     pub fn close_watch_session(&self, key: Option<&TrackKey>, session: Option<&str>) -> PlayerSnapshot {
-        let mut gate = lock(&self.watch_gate.state);
-        let matches = |open: &mut WatchSession| {
-            key.is_none_or(|key| open.key == key.as_opaque())
-                && session.is_none_or(|session| open.session.as_deref() == Some(session))
+        let paused_snapshot = {
+            let mut gate = lock(&self.watch_gate.state);
+            let matches = |open: &mut WatchSession| {
+                key.is_none_or(|key| open.key == key.as_opaque())
+                    && session.is_none_or(|session| open.session.as_deref() == Some(session))
+            };
+            gate.pending.take_if(matches);
+            let closed = gate.active.take_if(matches).is_some();
+            if !closed || *lock(&self.mode) != crate::wire::PlayMode::Watch {
+                None
+            } else {
+                lock(&self.player).pause();
+                Some((gate.generation, self.snapshot()))
+            }
         };
-        gate.pending.take_if(matches);
-        let closed = gate.active.take_if(matches).is_some();
-        if !closed || *lock(&self.mode) != crate::wire::PlayMode::Watch {
+        let Some((closed_generation, snapshot)) = paused_snapshot else {
             return self.snapshot();
-        }
-        lock(&self.player).pause();
-        let snapshot = self.snapshot();
-        self.persist_history_progress();
-        let restore = self.restore_queue_bookmark();
-        let mut state = lock(&self.state);
-        *lock(&self.pending_prepared) = None;
-        lock(&self.player).stop();
-        *state = if restore {
-            *lock(&self.mode) = crate::wire::PlayMode::Listen;
-            *lock(&self.stopped_resume) = None;
-            PlayerState::Idle
-        } else {
-            self.stopped_state(&mut state, &snapshot)
         };
-        drop(state);
-        drop(gate);
-        self.emit_state();
+        self.persist_history_snapshot(&snapshot);
+        let stop_watch = {
+            let gate = lock(&self.watch_gate.state);
+            if gate.generation != closed_generation
+                || gate.active.is_some()
+                || gate.pending.is_some()
+                || *lock(&self.mode) != crate::wire::PlayMode::Watch
+            {
+                false
+            } else {
+                let restore = self.restore_queue_bookmark();
+                let mut state = lock(&self.state);
+                *lock(&self.pending_prepared) = None;
+                lock(&self.player).stop();
+                *state = if restore {
+                    *lock(&self.mode) = crate::wire::PlayMode::Listen;
+                    *lock(&self.stopped_resume) = None;
+                    PlayerState::Idle
+                } else {
+                    self.stopped_state(&mut state, &snapshot)
+                };
+                true
+            }
+        };
+        if stop_watch {
+            self.emit_state();
+        }
         self.snapshot()
     }
 
@@ -1176,7 +1194,11 @@ impl Engine {
         continuation: Option<crate::wire::WatchContinuation>,
     ) -> Result<PlayerSnapshot, WireError> {
         if mode == crate::wire::PlayMode::Watch {
-            *lock(&self.mode) = mode;
+            {
+                let mut gate = lock(&self.watch_gate.state);
+                gate.generation = gate.generation.wrapping_add(1);
+                *lock(&self.mode) = mode;
+            }
             let snapshot = self.snapshot();
             // 模式本身也是快照的一部分。同一条已经加载好时不会走 play_key，
             // 没有这条事件，界面就会一直以为还在看。
@@ -1197,8 +1219,13 @@ impl Engine {
                 self.persist_queue();
             }
         }
-        self.watch_gate.cancel();
-        *lock(&self.mode) = mode;
+        {
+            let mut gate = lock(&self.watch_gate.state);
+            gate.generation = gate.generation.wrapping_add(1);
+            gate.pending = None;
+            gate.active = None;
+            *lock(&self.mode) = mode;
+        }
 
         // 要听哪一条：调用方给了就用它，否则用队列当前项。
         // 只看「有没有在放」不够——正在放 A 却要看 B 的时候，
@@ -2594,12 +2621,18 @@ impl Engine {
 
     fn persist_history_progress(&self) {
         let snapshot = self.snapshot();
+        self.persist_history_snapshot(&snapshot);
+    }
+
+    fn persist_history_snapshot(&self, snapshot: &PlayerSnapshot) {
         if !matches!(snapshot.phase.as_str(), "playing" | "paused") {
             return;
         }
-        if let Some(track) = snapshot.track {
-            let page = snapshot.page.map(|p| (p.no, p.duration_ms));
-            let _ = self.library.set_history_position(track.key.as_opaque(), snapshot.position_ms, page);
+        if let Some(track) = &snapshot.track {
+            let page = snapshot.page.as_ref().map(|p| (p.no, p.duration_ms));
+            let _ = self
+                .library
+                .set_history_position(track.key.as_opaque(), snapshot.position_ms, page);
         }
     }
 
@@ -2861,6 +2894,10 @@ impl Engine {
 
     pub fn import_watch_progress(&self, legacy: HashMap<String, WatchProgress>) -> Result<(), WireError> {
         Ok(self.library.import_watch_progress(&legacy)?)
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 
     pub fn shutdown(&self) {
@@ -3504,12 +3541,14 @@ impl Engine {
         Ok((label.to_string(), auth))
     }
 
-    pub async fn auth_logout(&self) -> AuthSnapshot {
-        {
-            let _guard = lock(&self.cookie_file_gate);
-            self.source.clear_cookies_sync();
-            let _ = std::fs::remove_file(&self.cookie_file);
-        }
+    pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
+        let engine = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = lock(&engine.cookie_file_gate);
+            engine.source.clear_cookies_sync();
+            let _ = std::fs::remove_file(&engine.cookie_file);
+        })
+        .await;
         let auth = self.auth();
         self.emit(AppEvent::AuthChanged { auth: auth.clone() });
         auth

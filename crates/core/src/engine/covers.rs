@@ -12,16 +12,27 @@ const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ORIGINAL_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) fn is_allowed_image_url(url: &reqwest::Url, allow_loopback: bool) -> bool {
-    if !matches!(url.scheme(), "http" | "https") {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return false;
-    }
-    if let Some(host) = url.domain() {
-        if host.ends_with(".hdslb.com") || host.ends_with(".biliimg.com") {
-            return true;
-        }
     }
     if allow_loopback && url.host_str() == Some("127.0.0.1") {
         return true;
+    }
+    if url.port().is_some() {
+        return false;
+    }
+    if let Some(host) = url.domain() {
+        let host = host.strip_suffix('.').unwrap_or(host);
+        if host == "hdslb.com"
+            || host.ends_with(".hdslb.com")
+            || host == "biliimg.com"
+            || host.ends_with(".biliimg.com")
+        {
+            return true;
+        }
     }
     false
 }
@@ -62,15 +73,25 @@ impl Engine {
             return None;
         }
         let stem = format!("{:016x}", fnv1a_64(url.as_str().as_bytes()));
-        for ext in IMAGE_EXTS {
-            let candidate = dir.join(format!("{stem}{ext}"));
-            let mut prefix = [0; 12];
-            if let Ok(mut file) = File::open(&candidate) {
-                use std::io::Read;
-                if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix) == Some(ext) {
-                    return Some(candidate);
+        let probe_dir = dir.to_path_buf();
+        let probe_stem = stem.clone();
+        if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || {
+            for ext in IMAGE_EXTS {
+                let candidate = probe_dir.join(format!("{probe_stem}{ext}"));
+                let mut prefix = [0; 12];
+                if let Ok(mut file) = File::open(&candidate) {
+                    use std::io::Read;
+                    if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix) == Some(ext)
+                    {
+                        return Some(candidate);
+                    }
                 }
             }
+            None
+        })
+        .await
+        {
+            return Some(hit);
         }
         let response = self
             .image_http
@@ -84,16 +105,21 @@ impl Engine {
         }
         let bytes = read_bounded(response, MAX_COVER_BYTES).await.ok()?;
         let ext = image_extension(&bytes)?;
-        let path = dir.join(format!("{stem}{ext}"));
-        std::fs::create_dir_all(dir).ok()?;
-        let mut temp = tempfile::Builder::new()
-            .prefix(".cover-")
-            .tempfile_in(dir)
-            .ok()?;
-        std::io::Write::write_all(&mut temp, &bytes).ok()?;
-        temp.persist(&path).ok()?;
-        prune_covers(dir, &path);
-        Some(path)
+        let write_dir = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let path = write_dir.join(format!("{stem}{ext}"));
+            std::fs::create_dir_all(&write_dir).ok()?;
+            let mut temp = tempfile::Builder::new()
+                .prefix(".cover-")
+                .tempfile_in(&write_dir)
+                .ok()?;
+            std::io::Write::write_all(&mut temp, &bytes).ok()?;
+            temp.persist(&path).ok()?;
+            prune_covers(&write_dir, &path);
+            Some(path)
+        })
+        .await
+        .ok()?
     }
 
     pub async fn save_original_image(&self, url: &str, dir: &Path) -> Result<PathBuf, WireError> {
@@ -112,7 +138,10 @@ impl Engine {
         let bytes = read_bounded(response, MAX_ORIGINAL_IMAGE_BYTES)
             .await
             .map_err(WireError::internal)?;
-        save_image_bytes(&bytes, dir)
+        let save_dir = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || save_image_bytes(&bytes, &save_dir))
+            .await
+            .map_err(|e| WireError::internal(format!("保存原图任务中断：{e}")))?
     }
 }
 
@@ -322,5 +351,26 @@ mod media_cover_tests {
             );
         });
         assert!(engine.cache_cover(&huge_url, &covers).await.is_none());
+
+        assert!(!is_allowed_image_url(
+            &reqwest::Url::parse("https://u:p@i0.hdslb.com/a.png").unwrap(),
+            false
+        ));
+        assert!(!is_allowed_image_url(
+            &reqwest::Url::parse("https://i0.hdslb.com:8443/a.png").unwrap(),
+            false
+        ));
+        assert!(!is_allowed_image_url(
+            &reqwest::Url::parse("https://i0.hdslb.com../a.png").unwrap(),
+            false
+        ));
+        assert!(is_allowed_image_url(
+            &reqwest::Url::parse("https://hdslb.com/a.png").unwrap(),
+            false
+        ));
+        assert!(is_allowed_image_url(
+            &reqwest::Url::parse("https://biliimg.com/a.png").unwrap(),
+            false
+        ));
     }
 }

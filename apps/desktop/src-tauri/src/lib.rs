@@ -97,17 +97,50 @@ fn apply_window_theme(window: &WebviewWindow, preference: &str) -> tauri::Result
     window.set_background_color(Some(theme_background(resolved)))
 }
 
+#[derive(Default)]
+struct ThemeSync {
+    write_lock: std::sync::Mutex<()>,
+    seq: std::sync::atomic::AtomicU64,
+}
+
 #[tauri::command]
-fn theme_preference(
+async fn theme_preference(
     engine: tauri::State<'_, Arc<Engine>>,
+    theme_sync: tauri::State<'_, Arc<ThemeSync>>,
     window: WebviewWindow,
     mode: Option<String>,
 ) -> Result<String, WireError> {
-    let preference = engine.theme_preference(mode.as_deref())?;
-    if mode.is_some() {
-        if let Err(error) = apply_window_theme(&window, &preference) {
-            eprintln!("切换窗口主题失败：{error}");
+    let engine = Arc::clone(engine.inner());
+    let sync = Arc::clone(theme_sync.inner());
+    let has_mode = mode.is_some();
+    let (preference, applied_seq) = tauri::async_runtime::spawn_blocking(move || {
+        if has_mode {
+            let _guard = sync
+                .write_lock
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let preference = engine.theme_preference(mode.as_deref())?;
+            let seq = sync.seq.fetch_add(1, Ordering::AcqRel) + 1;
+            Ok::<_, WireError>((preference, seq))
+        } else {
+            let preference = engine.theme_preference(None)?;
+            Ok::<_, WireError>((preference, sync.seq.load(Ordering::Acquire)))
         }
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("读写主题偏好中断：{error}")))??;
+    if has_mode {
+        let applied = preference.clone();
+        let target = window.clone();
+        let sync = Arc::clone(theme_sync.inner());
+        let _ = window.run_on_main_thread(move || {
+            if sync.seq.load(Ordering::Acquire) != applied_seq {
+                return;
+            }
+            if let Err(error) = apply_window_theme(&target, &applied) {
+                eprintln!("切换窗口主题失败：{error}");
+            }
+        });
     }
     Ok(preference)
 }
@@ -301,13 +334,18 @@ async fn set_mode(
 
 /// 离开观看页。看模式下必须停掉声音，否则退出后视频还在后台放。
 #[tauri::command(rename_all = "snake_case")]
-fn close_watch(
+async fn close_watch(
     engine: tauri::State<'_, Arc<Engine>>,
     key: Option<String>,
     session: Option<String>,
-) -> PlayerSnapshot {
+) -> Result<PlayerSnapshot, WireError> {
+    let engine = Arc::clone(engine.inner());
     let key = key.map(TrackKey::from_provider);
-    engine.close_watch_session(key.as_ref(), session.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.close_watch_session(key.as_ref(), session.as_deref())
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("关闭观看页中断：{error}")))
 }
 
 /// UP 主投稿。
@@ -840,13 +878,19 @@ fn queue_remove(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn queue_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<QueueView, WireError> {
-    engine.queue_clear()
+async fn queue_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<QueueView, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.queue_clear())
+        .await
+        .map_err(|error| WireError::internal(format!("清空队列中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn queue_undo_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<QueueView, WireError> {
-    engine.queue_undo_clear()
+async fn queue_undo_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<QueueView, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.queue_undo_clear())
+        .await
+        .map_err(|error| WireError::internal(format!("撤销清空队列中断：{error}")))?
 }
 
 /// 队列恢复进度 (已补, 总数)。没有在恢复时返回 null。
@@ -856,25 +900,34 @@ fn queue_restore_progress(engine: tauri::State<'_, Arc<Engine>>) -> Option<(usiz
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn queue_move(
+async fn queue_move(
     engine: tauri::State<'_, Arc<Engine>>,
     from: String,
     to: Option<String>,
 ) -> Result<QueueView, WireError> {
-    engine.queue_move(&from, to.as_deref())
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.queue_move(&from, to.as_deref()))
+        .await
+        .map_err(|error| WireError::internal(format!("调整队列中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn history_delete(
+async fn history_delete(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<(), WireError> {
-    engine.history_delete(&key)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.history_delete(&key))
+        .await
+        .map_err(|error| WireError::internal(format!("删除历史中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn history_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<(), WireError> {
-    engine.history_clear()
+async fn history_clear(engine: tauri::State<'_, Arc<Engine>>) -> Result<(), WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.history_clear())
+        .await
+        .map_err(|error| WireError::internal(format!("清空历史中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -889,115 +942,174 @@ async fn local_search_catalog(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn save_local_search_cloud(engine: tauri::State<'_, Arc<Engine>>, mid: u64, groups: Vec<bilimusic_core::wire::SearchGroup>) -> Result<(), WireError> {
-    engine.save_local_search_cloud(mid, groups)
+async fn save_local_search_cloud(
+    engine: tauri::State<'_, Arc<Engine>>,
+    mid: u64,
+    groups: Vec<bilimusic_core::wire::SearchGroup>,
+) -> Result<(), WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.save_local_search_cloud(mid, groups))
+        .await
+        .map_err(|error| WireError::internal(format!("保存搜索云端缓存中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_history_timed(
+async fn library_history_timed(
     engine: tauri::State<'_, Arc<Engine>>,
     limit: u32,
     before_played_at: Option<i64>,
     before_id: Option<i64>,
 ) -> Result<Vec<HistoryEntry>, WireError> {
-    engine.history_with_time(limit, before_played_at.zip(before_id))
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.history_with_time(limit, before_played_at.zip(before_id))
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("读取历史中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn history_positions(
+async fn history_positions(
     engine: tauri::State<'_, Arc<Engine>>,
     keys: Vec<String>,
 ) -> Result<Vec<(String, u64)>, WireError> {
-    engine.history_positions(&keys)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.history_positions(&keys))
+        .await
+        .map_err(|error| WireError::internal(format!("读取历史进度中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn watch_progress(
+async fn watch_progress(
     engine: tauri::State<'_, Arc<Engine>>,
     keys: Vec<String>,
 ) -> Result<std::collections::HashMap<String, bilimusic_core::wire::WatchProgress>, WireError> {
-    engine.watch_progress(&keys)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.watch_progress(&keys))
+        .await
+        .map_err(|error| WireError::internal(format!("读取观看进度中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn import_watch_progress(
+async fn import_watch_progress(
     engine: tauri::State<'_, Arc<Engine>>,
     legacy: std::collections::HashMap<String, bilimusic_core::wire::WatchProgress>,
 ) -> Result<(), WireError> {
-    engine.import_watch_progress(legacy)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.import_watch_progress(legacy))
+        .await
+        .map_err(|error| WireError::internal(format!("导入观看进度中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_playlists(engine: tauri::State<'_, Arc<Engine>>) -> Result<Vec<PlaylistView>, WireError> {
-    Ok(engine
-        .playlists()?
-        .into_iter()
-        .map(|p| PlaylistView { id: p.id, name: p.name })
-        .collect())
+async fn library_playlists(
+    engine: tauri::State<'_, Arc<Engine>>,
+) -> Result<Vec<PlaylistView>, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(engine
+            .playlists()?
+            .into_iter()
+            .map(|p| PlaylistView { id: p.id, name: p.name })
+            .collect())
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("读取歌单中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_create(
+async fn library_create(
     engine: tauri::State<'_, Arc<Engine>>,
     name: String,
 ) -> Result<PlaylistView, WireError> {
-    let p = engine.create_playlist(&name)?;
-    Ok(PlaylistView { id: p.id, name: p.name })
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = engine.create_playlist(&name)?;
+        Ok(PlaylistView { id: p.id, name: p.name })
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("创建歌单中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_add(
+async fn library_add(
     engine: tauri::State<'_, Arc<Engine>>,
     playlist_id: i64,
     key: String,
 ) -> Result<(), WireError> {
-    engine.add_to_playlist(playlist_id, &TrackKey::from_provider(key))
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.add_to_playlist(playlist_id, &TrackKey::from_provider(key))
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("加入歌单中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_tracks(
+async fn library_tracks(
     engine: tauri::State<'_, Arc<Engine>>,
     playlist_id: i64,
 ) -> Result<Vec<Track>, WireError> {
-    engine.playlist_tracks(playlist_id)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.playlist_tracks(playlist_id))
+        .await
+        .map_err(|error| WireError::internal(format!("读取歌单曲目中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_rename(
+async fn library_rename(
     engine: tauri::State<'_, Arc<Engine>>,
     playlist_id: i64,
     name: String,
 ) -> Result<PlaylistView, WireError> {
-    let p = engine.rename_playlist(playlist_id, &name)?;
-    Ok(PlaylistView { id: p.id, name: p.name })
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = engine.rename_playlist(playlist_id, &name)?;
+        Ok(PlaylistView { id: p.id, name: p.name })
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("重命名歌单中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_delete(
+async fn library_delete(
     engine: tauri::State<'_, Arc<Engine>>,
     playlist_id: i64,
 ) -> Result<(), WireError> {
-    engine.delete_playlist(playlist_id)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.delete_playlist(playlist_id))
+        .await
+        .map_err(|error| WireError::internal(format!("删除歌单中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_remove_track(
+async fn library_remove_track(
     engine: tauri::State<'_, Arc<Engine>>,
     playlist_id: i64,
     key: String,
 ) -> Result<(), WireError> {
-    engine.remove_from_playlist(playlist_id, &TrackKey::from_provider(key))
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.remove_from_playlist(playlist_id, &TrackKey::from_provider(key))
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("移除歌单曲目中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn library_reorder(
+async fn library_reorder(
     engine: tauri::State<'_, Arc<Engine>>,
     playlist_id: i64,
     key: String,
     before_key: Option<String>,
 ) -> Result<Vec<Track>, WireError> {
-    let before = before_key.map(TrackKey::from_provider);
-    engine.reorder_playlist(playlist_id, &TrackKey::from_provider(key), before.as_ref())
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let before = before_key.map(TrackKey::from_provider);
+        engine.reorder_playlist(playlist_id, &TrackKey::from_provider(key), before.as_ref())
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("重排歌单中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1536,8 +1648,13 @@ async fn download_open_dir() -> Result<(), WireError> {
 async fn open_external(url: String) -> Result<(), WireError> {
     let url = reqwest::Url::parse(&url)
         .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
-        .ok_or_else(|| WireError::input("url", "只允许 http/https 链接"))?;
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or_else(|| WireError::input("url", "只允许不含凭据的 http/https 链接"))?;
     run_system_action(move || {
         system::open(url.as_str().as_ref())
             .map_err(|e| WireError::internal(format!("打不开浏览器：{e}")))
@@ -1662,6 +1779,45 @@ async fn save_original_image(app: tauri::AppHandle, engine: tauri::State<'_, Arc
 }
 
 const MAX_SCREENSHOT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_NOTE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_SUBTITLE_BYTES: usize = 16 * 1024 * 1024;
+
+/// 创建新文件并拒绝覆盖或跟随符号链接：使用 `create_new` 原子占位，写入失败时清理残留文件。
+fn write_new_atomic_file(
+    dir: &std::path::Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+    label: &str,
+) -> Result<std::path::PathBuf, WireError> {
+    use std::io::Write;
+    for attempt in 1..=1000u32 {
+        let filename = if attempt == 1 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem}-{attempt}.{extension}")
+        };
+        let target = dir.join(filename);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(WireError::internal(format!("写不了{label}：{err}")));
+            }
+        };
+        if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&target);
+            return Err(WireError::internal(format!("写不了{label}：{err}")));
+        }
+        return Ok(target);
+    }
+    Err(WireError::internal(format!("同名{label}过多，请先清理目录")))
+}
 
 #[tauri::command(rename_all = "snake_case")]
 async fn save_screenshot(
@@ -1683,9 +1839,7 @@ async fn save_screenshot(
             .join("oh-bilibili");
         std::fs::create_dir_all(&dir)
             .map_err(|e| WireError::internal(format!("建不了截图目录：{e}")))?;
-        let path = dir.join(format!("{}.png", screenshot_stem(&name)));
-        std::fs::write(&path, bytes)
-            .map_err(|e| WireError::internal(format!("写不了截图：{e}")))?;
+        let path = write_new_atomic_file(&dir, &screenshot_stem(&name), "png", &bytes, "截图")?;
         Ok(path.to_string_lossy().into_owned())
     })
     .await
@@ -1711,11 +1865,18 @@ async fn save_note_markdown(
     if content.trim().is_empty() {
         return Err(WireError::input("content", "笔记是空的"));
     }
+    if content.len() > MAX_NOTE_BYTES {
+        return Err(WireError::input("content", "笔记体积超过上限"));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let dir = documents_dir(&app)?;
-        let path = dir.join(format!("{}.md", screenshot_stem(&name)));
-        std::fs::write(&path, content)
-            .map_err(|e| WireError::internal(format!("写不了笔记：{e}")))?;
+        let path = write_new_atomic_file(
+            &dir,
+            &screenshot_stem(&name),
+            "md",
+            content.as_bytes(),
+            "笔记",
+        )?;
         Ok(path.to_string_lossy().into_owned())
     })
     .await
@@ -1736,10 +1897,18 @@ async fn save_subtitle_text(
     if content.trim().is_empty() {
         return Err(WireError::input("content", "没有可导出的字幕"));
     }
+    if content.len() > MAX_SUBTITLE_BYTES {
+        return Err(WireError::input("content", "字幕体积超过上限"));
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let path = documents_dir(&app)?.join(format!("{}.{}", screenshot_stem(&name), extension));
-        std::fs::write(&path, content)
-            .map_err(|e| WireError::internal(format!("写不了字幕：{e}")))?;
+        let dir = documents_dir(&app)?;
+        let path = write_new_atomic_file(
+            &dir,
+            &screenshot_stem(&name),
+            &extension,
+            content.as_bytes(),
+            "字幕",
+        )?;
         Ok(path.to_string_lossy().into_owned())
     })
     .await
@@ -1833,18 +2002,35 @@ pub fn run() {
             if let Err(error) = apply_window_theme(&window, &preference) {
                 eprintln!("设置启动主题失败：{error}");
             }
+            let theme_sync = Arc::new(ThemeSync::default());
+            app.manage(theme_sync.clone());
             let themed_window = window.clone();
             let theme_engine = engine.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::ThemeChanged(theme) = event {
-                    let pref = theme_engine
-                        .theme_preference(None)
-                        .unwrap_or_else(|_| "system".into());
-                    if pref == "system" {
-                        if let Err(error) = themed_window.set_background_color(Some(theme_background(*theme))) {
-                            eprintln!("切换窗口背景失败：{error}");
+                    let theme = *theme;
+                    let expected_seq = theme_sync.seq.load(Ordering::Acquire);
+                    let sync = theme_sync.clone();
+                    let engine = theme_engine.clone();
+                    let window = themed_window.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let pref = engine
+                            .theme_preference(None)
+                            .unwrap_or_else(|_| "system".into());
+                        if pref == "system" {
+                            let target = window.clone();
+                            let _ = window.run_on_main_thread(move || {
+                                if sync.seq.load(Ordering::Acquire) != expected_seq {
+                                    return;
+                                }
+                                if let Err(error) =
+                                    target.set_background_color(Some(theme_background(theme)))
+                                {
+                                    eprintln!("切换窗口背景失败：{error}");
+                                }
+                            });
                         }
-                    }
+                    });
                 }
             });
             engine.clean_download_staging();
@@ -1918,11 +2104,17 @@ pub fn run() {
                 tauri::async_runtime::spawn(media.run(engine.subscribe()));
             }
 
-            // 进度心跳。只有真的在播才发，避免空转。
-            let ticker = engine.clone();
+            // 进度心跳。只有真的在播才发，退出后自动停止。
+            let ticker = Arc::downgrade(&engine);
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                ticker.heartbeat();
+                let Some(engine) = ticker.upgrade() else {
+                    break;
+                };
+                if engine.is_stopped() {
+                    break;
+                }
+                engine.heartbeat();
             });
 
             let shown = Arc::new(AtomicBool::new(false));
@@ -2233,5 +2425,32 @@ mod tests {
         assert_eq!(screenshot_stem("NUL"), "_NUL");
         assert_eq!(screenshot_stem("lpt².截图"), "_lpt².截图");
         assert_eq!(screenshot_stem("COM10"), "COM10");
+    }
+
+    #[test]
+    fn 原子写入拒绝覆盖已有文件与符号链接() {
+        let dir = TempProfileDir::new("atomic-write").unwrap();
+        let first = super::write_new_atomic_file(&dir.0, "note", "md", b"first", "笔记").unwrap();
+        assert_eq!(first.file_name().and_then(|s| s.to_str()), Some("note.md"));
+        let second = super::write_new_atomic_file(&dir.0, "note", "md", b"second", "笔记").unwrap();
+        assert_eq!(second.file_name().and_then(|s| s.to_str()), Some("note-2.md"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+
+        #[cfg(unix)]
+        {
+            let target = dir.0.join("outside.md");
+            std::fs::write(&target, b"keep").unwrap();
+            let link = dir.0.join("linked.md");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let third =
+                super::write_new_atomic_file(&dir.0, "linked", "md", b"new", "笔记").unwrap();
+            assert_eq!(
+                third.file_name().and_then(|s| s.to_str()),
+                Some("linked-2.md")
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+            assert_eq!(std::fs::read(&third).unwrap(), b"new");
+        }
     }
 }
