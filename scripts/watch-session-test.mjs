@@ -42,6 +42,15 @@ check('只剩两条时跳过 A 直接到 B', skipWatchSession('A')?.key === 'B')
 check('B 成为当前条目', currentWatchSession('B') !== null)
 check('最后一条没有下一条', peekWatchSessionNext('B') === null)
 
+// 重复曲目引用或重复 key 应沿 session.index 线性推进，不能循环回第一项
+startWatchSession([a, b, a, c], 0)
+check('重复片单第一项预告 B', peekWatchSessionNext('A')?.key === 'B')
+check('推进到下标 1 的 B', advanceWatchSession('A')?.key === 'B')
+check('推进到下标 2 的重复 A', advanceWatchSession('B')?.key === 'A')
+check('下标 2 的重复 A 预告 C 而不是回环到 B', peekWatchSessionNext('A')?.key === 'C')
+check('下标 2 的重复 A 推进到 C', advanceWatchSession('A')?.key === 'C')
+check('到达末尾 C 后无下一条', advanceWatchSession('C') === null)
+
 endWatchSession()
 if (failed > 0) process.exit(1)
 console.log('watch session ok')

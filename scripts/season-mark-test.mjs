@@ -66,5 +66,40 @@ const cappedCount = [...store.keys()].filter((k) => k.startsWith('oh-bilibili:se
 check('合集标记数量受缓存上限约束', cappedCount <= 200)
 check('超长合集截断后仍保留当前观看集标记', readSeasonMark('BVcap0')?.id === 9)
 
+// 再看一个无关稿件时，应淘汰最先写入的其它集而不是 current
+rememberSeason(
+  {
+    id: 10,
+    work_count: 1,
+    title: '单集',
+    episodes: [{ key: 'BVother2', title: '单集', cover: null, duration_ms: 1000, views: null, current: true }],
+  },
+  'BVother2',
+)
+check('后续新增合集标记不应优先淘汰 current', readSeasonMark('BVcap0')?.id === 9)
+
+// 批量写入中途触发配额上限时，兜底仍保留当前观看集标记
+store.clear()
+const origSetItem = globalThis.localStorage.setItem
+globalThis.localStorage.setItem = (key, value) => {
+  if (store.size >= 2) {
+    const err = new Error('QuotaExceededError')
+    err.name = 'QuotaExceededError'
+    throw err
+  }
+  store.set(key, value)
+}
+rememberSeason(
+  {
+    id: 11,
+    work_count: 4,
+    title: '配额受限合集',
+    episodes: ['BVq1', 'BVq2', 'BVq3'].map((key) => ({ key, title: key, cover: null, duration_ms: 1000, views: null, current: false })),
+  },
+  'BVqcur',
+)
+globalThis.localStorage.setItem = origSetItem
+check('配额中途耗尽时仍兜底保留当前观看集标记', readSeasonMark('BVqcur')?.id === 11)
+
 if (failed > 0) process.exit(1)
 console.log('season mark ok')

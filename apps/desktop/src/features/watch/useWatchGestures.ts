@@ -19,7 +19,7 @@ export function useWatchGestures(
     if (!video) return
     let clickTimer: number | undefined
     let clickInterval = 500
-    void doubleClickIntervalMs().then(interval => { clickInterval = interval })
+    void doubleClickIntervalMs().then(interval => { clickInterval = interval }).catch(() => {})
     let holdTimer: number | undefined
     let source: 'pointer' | 'key' | null = null
     let held = false
