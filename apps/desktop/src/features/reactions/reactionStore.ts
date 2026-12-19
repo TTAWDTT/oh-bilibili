@@ -62,6 +62,7 @@ type ReactionStore = {
   hasConfirmedFav: (key: string) => boolean
   setLike: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
   toggleFav: (track: Track, mode?: ReactionMode) => Promise<boolean | null>
+  setFav: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
   addCoin: (track: Track, count: number, alsoLike?: boolean, mode?: ReactionMode) => Promise<boolean>
   /** 收进指定收藏夹后把本地状态点亮点。 */
   favTo: (track: Track, folderId: number | null) => Promise<void>
@@ -205,8 +206,10 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
         requests.confirmed = true
         set((state) => ({ faved: { ...state.faved, [key]: true } }))
       } catch (cause) {
-        if (epoch === reactionEpoch && requests.latest === sequence) {
-          set((state) => ({ faved: { ...state.faved, [key]: requests.confirmed } }))
+        if (epoch === reactionEpoch) {
+          if (requests.latest === sequence) {
+            set((state) => ({ faved: { ...state.faved, [key]: requests.confirmed } }))
+          }
           reportActionError('收藏', cause)
         }
         throw cause
@@ -218,11 +221,10 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     requests.pending = pending.catch(() => {})
     return pending
   },
-  toggleFav: (track, mode = 'single') => {
+  toggleFav: ({ key }, mode = 'single') => get().setFav(key, !get().faved[key], mode),
+  setFav: (key, next, mode) => {
     const epoch = reactionEpoch
-    const { key } = track
     const previous = get().faved[key] ?? false
-    const next = !previous
     const requests = favRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
     const sequence = ++requests.latest
     favRequests.set(key, requests)

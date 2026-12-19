@@ -494,7 +494,7 @@ export function WatchView({
       },
       {
         label: '收藏',
-        result: needFav ? st.toggleFav(track, 'triple').then((ok) => {
+        result: needFav ? st.setFav(track.key, true, 'triple').then((ok) => {
           if (ok !== true) setFavDelta((n) => n - 1)
           return ok
         }) : true,
