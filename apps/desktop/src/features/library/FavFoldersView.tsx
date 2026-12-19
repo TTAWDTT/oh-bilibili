@@ -1,3 +1,4 @@
+import { isImeComposing } from '../../shared/lib/ime'
 import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toastDone, toastWarn } from '../../app/notice'
@@ -37,8 +38,10 @@ type AccountFavVisit = {
 
 const visitsByAccount = new Map<number | 'guest', AccountFavVisit>()
 
-useAuthStore.subscribe((next) => {
-  if (next.auth?.logged_in === false) visitsByAccount.clear()
+useAuthStore.subscribe((next, previous) => {
+  const prevMid = previous.auth?.logged_in ? (previous.auth.user?.mid ?? null) : null
+  const nextMid = next.auth?.logged_in ? (next.auth.user?.mid ?? null) : null
+  if (next.auth?.logged_in === false || prevMid !== nextMid) visitsByAccount.clear()
 })
 
 /**
@@ -210,6 +213,8 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
 
   const saveVisit = useRef(() => {})
   saveVisit.current = () => {
+    const auth = useAuthStore.getState().auth
+    if (!auth?.logged_in || auth.user?.mid !== accountKey) return
     if (pickedId !== null) memory.current.set(pickedId, snapshotOf())
     visitsByAccount.set(accountKey, {
       pickedId,
@@ -462,7 +467,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Escape' && query) {
+                if (event.key === 'Escape' && query && !isImeComposing(event)) {
                   event.preventDefault()
                   event.stopPropagation()
                   setQuery('')

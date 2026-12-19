@@ -1,3 +1,4 @@
+import { isImeComposing } from '../../shared/lib/ime'
 import { useCardGrid } from '../../shared/ui/useCardGrid'
 import { useEffect, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
@@ -124,6 +125,7 @@ export function LibraryView() {
               disabled={actionBusy}
               value={renameText}
               onChange={(event) => setRenameText(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault() }}
               className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
             />
             <button

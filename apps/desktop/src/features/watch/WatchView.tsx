@@ -471,7 +471,7 @@ export function WatchView({
     if (tripleBusy.current) return
     const st = useReactionStore.getState()
     const needLike = !st.hasConfirmedLike(track.key)
-    const needFav = !st.faved[track.key]
+    const needFav = !st.hasConfirmedFav(track.key)
     const coinCount = 2 - (st.coins[track.key] ?? 0)
     if (!needLike && !needFav && coinCount === 0) {
       toastDone('已经三连过了')
@@ -494,7 +494,7 @@ export function WatchView({
       },
       {
         label: '收藏',
-        result: needFav ? st.toggleFav(track, 'triple').then((ok) => {
+        result: needFav ? st.setFav(track.key, true, 'triple').then((ok) => {
           if (ok !== true) setFavDelta((n) => n - 1)
           return ok
         }) : true,

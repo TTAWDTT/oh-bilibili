@@ -1,3 +1,4 @@
+import { isImeComposing } from '../../shared/lib/ime'
 import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useMemo, useState } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -453,6 +454,7 @@ export function DownloadsView() {
       <Modal open={renaming !== null} title="文件改名" description={null} onClose={() => { if (!renameBusy) setRenaming(null) }} width="max-w-sm">
         <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void rename() }}>
           <input aria-label="文件名（保留扩展名）" autoFocus required disabled={renameBusy} value={filename} onChange={e => setFilename(e.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault() }}
             className="min-w-0 flex-1 rounded border border-[var(--line)] bg-[var(--panel)] px-2 py-1 disabled:opacity-50" />
           <button type="submit" disabled={!filename.trim() || renameBusy} className="rounded border border-[var(--line)] px-3 text-[13px] disabled:opacity-50">{renameBusy ? '保存中…' : '保存'}</button>
         </form>

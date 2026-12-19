@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
+import { isImeComposing } from '../../shared/lib/ime'
 import { formatSpan } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { useAppStore } from '../../app/appStore'
@@ -319,6 +320,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
             disabled={actionBusy}
             value={renameText}
             onChange={(event) => setRenameText(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault() }}
             className="min-w-0 flex-1 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-2.5 py-1.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--accent)]"
           />
           <button

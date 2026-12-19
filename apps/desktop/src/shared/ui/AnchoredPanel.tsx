@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { isImeComposing } from '../lib/ime'
 import { isTopOverlay } from './dialogStack'
 import { shouldDismissOnScroll } from './popoverDismiss'
 
@@ -46,7 +47,7 @@ export function AnchoredPanel({
     let closedByPointerOutside = false
     const close = (): void => onCloseRef.current()
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return
       if (!isTopOverlay(panelRef.current)) return
       event.preventDefault()
       event.stopPropagation()

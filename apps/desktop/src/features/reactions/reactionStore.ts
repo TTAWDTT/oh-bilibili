@@ -6,7 +6,7 @@ import { useAuthStore } from '../auth/authStore'
 
 type ReactionMode = 'single' | 'triple'
 
-type LikeRequests = {
+type ToggleRequests = {
   latest: number
   confirmed: boolean
   pending: Promise<boolean | null | void>
@@ -15,7 +15,9 @@ type LikeRequests = {
 const relationFields = ['liked', 'faved', 'coins'] as const
 type RelationField = (typeof relationFields)[number]
 
-const likeRequests = new Map<string, LikeRequests>()
+const likeRequests = new Map<string, ToggleRequests>()
+const favRequests = new Map<string, ToggleRequests>()
+const coinRequests = new Map<string, { latest: number; pending: Promise<boolean | void> }>()
 const pendingRelationReads = new Set<Map<string, Set<RelationField>>>()
 const pendingRelationWrites = new Map<string, Record<RelationField, number>>()
 /** 账号切换时递增，作废切换前已发出的异步读/写，防止旧账号状态污染新账号。 */
@@ -57,8 +59,10 @@ type ReactionStore = {
   /** 点赞/取消点赞。返回服务端确认后的新状态；失败返回 null。 */
   toggleLike: (track: Track) => Promise<boolean | null>
   hasConfirmedLike: (key: string) => boolean
+  hasConfirmedFav: (key: string) => boolean
   setLike: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
   toggleFav: (track: Track, mode?: ReactionMode) => Promise<boolean | null>
+  setFav: (key: string, next: boolean, mode: ReactionMode) => Promise<boolean | null>
   addCoin: (track: Track, count: number, alsoLike?: boolean, mode?: ReactionMode) => Promise<boolean>
   /** 收进指定收藏夹后把本地状态点亮点。 */
   favTo: (track: Track, folderId: number | null) => Promise<void>
@@ -107,6 +111,7 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
   },
   toggleLike: ({ key }) => get().setLike(key, !get().liked[key], 'single'),
   hasConfirmedLike: (key) => !likeRequests.has(key) && get().liked[key] === true,
+  hasConfirmedFav: (key) => !favRequests.has(key) && get().faved[key] === true,
   setLike: (key, next, mode) => {
     const epoch = reactionEpoch
     const previous = get().liked[key] ?? false
@@ -138,82 +143,115 @@ export const useReactionStore = create<ReactionStore>()((set, get) => ({
     requests.pending = pending
     return pending
   },
-  addCoin: async (track, count, alsoLike = true, mode = 'single') => {
+  addCoin: (track, count, alsoLike = true, mode = 'single') => {
     const epoch = reactionEpoch
     const { key } = track
-    const previous = get().coins[key] ?? 0
-    const next = Math.min(2, previous + count)
+    const requests = coinRequests.get(key) ?? { latest: 0, pending: Promise.resolve() }
+    const sequence = ++requests.latest
+    coinRequests.set(key, requests)
     const finishWrite = alsoLike
       ? beginRelationWrite(key, 'coins', 'liked')
       : beginRelationWrite(key, 'coins')
-    if (mode === 'triple') {
-      set((state) => ({ coins: { ...state.coins, [key]: next } }))
-    }
-    try {
-      await ipc.coinAdd(key, count, alsoLike)
-      if (epoch !== reactionEpoch) return false
-      if (mode === 'single') {
+    const pending = requests.pending.then(async () => {
+      if (epoch !== reactionEpoch) {
+        finishWrite()
+        return false
+      }
+      const previous = get().coins[key] ?? 0
+      const optimistic = Math.min(2, previous + count)
+      if (mode === 'triple') {
+        set((state) => ({ coins: { ...state.coins, [key]: optimistic } }))
+      }
+      try {
+        await ipc.coinAdd(key, count, alsoLike)
+        if (epoch !== reactionEpoch) return false
         set((state) => ({
-          coins: { ...state.coins, [key]: next },
+          coins: { ...state.coins, [key]: mode === 'single' ? Math.min(2, (state.coins[key] ?? 0) + count) : state.coins[key] ?? optimistic },
           liked: alsoLike ? { ...state.liked, [key]: true } : state.liked,
         }))
-      }
-      return true
-    } catch (cause) {
-      if (epoch === reactionEpoch) {
-        if (mode === 'triple') {
-          set((state) => ({ coins: { ...state.coins, [key]: previous } }))
-        } else {
-          reportActionError('投币', cause)
+        return true
+      } catch (cause) {
+        if (epoch === reactionEpoch) {
+          if (mode === 'triple') {
+            set((state) => ({ coins: { ...state.coins, [key]: previous } }))
+          } else {
+            reportActionError('投币', cause)
+          }
         }
+        return false
+      } finally {
+        if (epoch === reactionEpoch && requests.latest === sequence) coinRequests.delete(key)
+        finishWrite()
       }
-      return false
-    } finally {
-      finishWrite()
-    }
+    })
+    requests.pending = pending
+    return pending
   },
-  favTo: async (track, folderId) => {
-    const epoch = reactionEpoch
-    const finishWrite = beginRelationWrite(track.key, 'faved')
-    try {
-      await ipc.favSet(track.key, true, folderId)
-      if (epoch !== reactionEpoch) return
-      set((state) => ({ faved: { ...state.faved, [track.key]: true } }))
-    } catch (cause) {
-      if (epoch === reactionEpoch) reportActionError('收藏', cause)
-      throw cause
-    } finally {
-      finishWrite()
-    }
-  },
-  toggleFav: async (track, mode = 'single') => {
+  favTo: (track, folderId) => {
     const epoch = reactionEpoch
     const { key } = track
     const previous = get().faved[key] ?? false
-    const next = !previous
+    const requests = favRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
+    const sequence = ++requests.latest
+    favRequests.set(key, requests)
     const finishWrite = beginRelationWrite(key, 'faved')
-    if (mode === 'triple') {
-      set((state) => ({ faved: { ...state.faved, [key]: next } }))
-    }
-    try {
-      await ipc.favSet(key, next)
-    } catch (cause) {
-      if (epoch === reactionEpoch) {
-        if (mode === 'triple') {
-          set((state) => ({ faved: { ...state.faved, [key]: previous } }))
-        } else {
-          reportActionError(next ? '收藏' : '取消收藏', cause)
-        }
+    const pending = requests.pending.then(async () => {
+      if (epoch !== reactionEpoch) {
+        finishWrite()
+        return
       }
-      return null
-    } finally {
-      finishWrite()
-    }
-    if (epoch !== reactionEpoch) return null
-    if (mode === 'single') {
-      set((state) => ({ faved: { ...state.faved, [key]: next } }))
-    }
-    return next
+      try {
+        await ipc.favSet(key, true, folderId)
+        if (epoch !== reactionEpoch) return
+        requests.confirmed = true
+        set((state) => ({ faved: { ...state.faved, [key]: true } }))
+      } catch (cause) {
+        if (epoch === reactionEpoch) {
+          if (requests.latest === sequence) {
+            set((state) => ({ faved: { ...state.faved, [key]: requests.confirmed } }))
+          }
+          reportActionError('收藏', cause)
+        }
+        throw cause
+      } finally {
+        if (epoch === reactionEpoch && requests.latest === sequence) favRequests.delete(key)
+        finishWrite()
+      }
+    })
+    requests.pending = pending.catch(() => {})
+    return pending
+  },
+  toggleFav: ({ key }, mode = 'single') => get().setFav(key, !get().faved[key], mode),
+  setFav: (key, next, mode) => {
+    const epoch = reactionEpoch
+    const previous = get().faved[key] ?? false
+    const requests = favRequests.get(key) ?? { latest: 0, confirmed: previous, pending: Promise.resolve() }
+    const sequence = ++requests.latest
+    favRequests.set(key, requests)
+    const finishWrite = beginRelationWrite(key, 'faved')
+    set((state) => ({ faved: { ...state.faved, [key]: next } }))
+
+    const pending = requests.pending.then(async () => {
+      try {
+        if (epoch !== reactionEpoch) return null
+        if (mode === 'triple' && requests.confirmed === next) return next
+        await ipc.favSet(key, next)
+        if (epoch !== reactionEpoch) return null
+        requests.confirmed = next
+        return next
+      } catch (cause) {
+        if (epoch === reactionEpoch && requests.latest === sequence) {
+          set((state) => ({ faved: { ...state.faved, [key]: requests.confirmed } }))
+          if (mode === 'single') reportActionError(next ? '收藏' : '取消收藏', cause)
+        }
+        return null
+      } finally {
+        if (epoch === reactionEpoch && requests.latest === sequence) favRequests.delete(key)
+        finishWrite()
+      }
+    })
+    requests.pending = pending
+    return pending
   },
 }))
 
@@ -225,6 +263,8 @@ useAuthStore.subscribe((state) => {
   if (lastReactionMid !== undefined && lastReactionMid !== nextMid) {
     reactionEpoch += 1
     likeRequests.clear()
+    favRequests.clear()
+    coinRequests.clear()
     pendingRelationReads.clear()
     pendingRelationWrites.clear()
     useReactionStore.setState({ liked: {}, faved: {}, coins: {}, known: {} })

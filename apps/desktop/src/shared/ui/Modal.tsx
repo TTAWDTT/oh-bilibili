@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { isImeComposing } from '../lib/ime'
 import { Icon } from './Icon'
 import { isTopOverlay } from './dialogStack'
 
@@ -40,7 +41,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     }
 
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      if (event.defaultPrevented || isImeComposing(event) || (event.key !== 'Escape' && event.key !== 'Tab')) return
       if (!isTopOverlay(panelRef.current)) return
       if (event.key === 'Escape') {
         event.preventDefault()
