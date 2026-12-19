@@ -198,6 +198,7 @@ impl Engine {
         {
             return Err(WireError::input("name", "请输入不含路径或特殊符号的文件名"));
         }
+        let _rename_guard = lock(&self.rename_gate);
         let (old, old_text) = {
             let items = lock(&self.downloads);
             let item = items
@@ -239,7 +240,7 @@ impl Engine {
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     return Err(WireError::input("name", "同名文件已经存在"));
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+                Err(err) if is_hard_link_unsupported(&err) => {
                     if std::fs::symlink_metadata(&new).is_ok() {
                         return Err(WireError::input("name", "同名文件已经存在"));
                     }
@@ -251,46 +252,59 @@ impl Engine {
             }
         };
         let text = new.to_string_lossy().into_owned();
-        if let Err(err) = self.library.update_download(key, Some(&text), "done", None) {
-            let rollback = if used_hard_link {
-                std::fs::remove_file(&new)
-            } else {
-                std::fs::rename(&new, &old)
-            };
-            rollback
-                .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
-            return Err(err.into());
+        let cas_result = self.library.update_download_path_if(key, &old_text, &text);
+        match cas_result {
+            Ok(true) => {}
+            Ok(false) => {
+                let rollback = if used_hard_link {
+                    std::fs::remove_file(&new)
+                } else {
+                    std::fs::rename(&new, &old)
+                };
+                if let Err(error) = rollback {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("改名期间记录已变更，回滚文件失败（{}）：{error}", new.display());
+                    }
+                }
+                return Err(WireError::input("key", "下载状态已变更，请重试"));
+            }
+            Err(err) => {
+                let rollback = if used_hard_link {
+                    std::fs::remove_file(&new)
+                } else {
+                    std::fs::rename(&new, &old)
+                };
+                rollback
+                    .map_err(|e| WireError::internal(format!("文件已改名，但记录更新失败：{e}")))?;
+                return Err(err.into());
+            }
         }
-        let updated = {
+        {
             let mut items = lock(&self.downloads);
             if let Some(item) = items
                 .iter_mut()
                 .find(|item| item.key == key && item.state == "done" && item.path.as_deref() == Some(&old_text))
             {
                 item.path = Some(text);
-                true
-            } else {
-                false
             }
-        };
+        }
         if used_hard_link {
-            if updated {
-                if let Err(error) = std::fs::remove_file(&old) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!("清理改名前的旧文件失败（{}）：{error}", old.display());
-                    }
-                }
-            } else if let Err(error) = std::fs::remove_file(&new) {
+            if let Err(error) = std::fs::remove_file(&old) {
                 if error.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("改名期间记录已变更，清理新链接失败（{}）：{error}", new.display());
+                    eprintln!("清理改名前的旧文件失败（{}）：{error}", old.display());
                 }
             }
         }
-        if updated {
-            self.emit(AppEvent::DownloadsChanged);
-        }
+        self.emit(AppEvent::DownloadsChanged);
         Ok(())
     }
+}
+
+fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+    ) || matches!(err.raw_os_error(), Some(1 | 22 | 45 | 95))
 }
 
 pub(super) fn accept_download(
@@ -324,7 +338,7 @@ pub(super) fn accept_download(
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(std::io::Error::other("下载目录已有同名文件"));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+            Err(error) if is_hard_link_unsupported(&error) => {
                 if std::fs::symlink_metadata(&target).is_ok() {
                     return Err(std::io::Error::other("下载目录已有同名文件"));
                 }

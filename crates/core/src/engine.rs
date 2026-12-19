@@ -202,6 +202,8 @@ pub struct Engine {
     download_jobs: crate::download::DownloadJobs,
     season_follow_gate: tokio::sync::Mutex<()>,
     sync_gate: tokio::sync::Mutex<()>,
+    rename_gate: Mutex<()>,
+    auth_epoch: AtomicU64,
     season_downloads: Mutex<HashSet<u64>>,
     /// 会话当前的渲染目标。看与听共用位置，只有画面这一项不同。
     mode: Mutex<crate::wire::PlayMode>,
@@ -341,6 +343,7 @@ impl Engine {
             http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(5))
                 .timeout(std::time::Duration::from_secs(12))
+                .no_gzip()
                 .redirect(crate::safe_media_redirect_policy())
                 .build()
                 .map_err(|error| WireError::internal(error.to_string()))?,
@@ -351,6 +354,8 @@ impl Engine {
             download_jobs: crate::download::DownloadJobs::default(),
             season_follow_gate: tokio::sync::Mutex::new(()),
             sync_gate: tokio::sync::Mutex::new(()),
+            rename_gate: Mutex::new(()),
+            auth_epoch: AtomicU64::new(0),
             season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
             cleared_queue: Mutex::new(None),
@@ -3544,6 +3549,7 @@ impl Engine {
     }
 
     pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
+        self.auth_epoch.fetch_add(1, Ordering::AcqRel);
         *lock(&self.preloaded_page) = None;
         let engine = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
@@ -3552,6 +3558,8 @@ impl Engine {
             let _ = std::fs::remove_file(&engine.cookie_file);
         })
         .await;
+        self.auth_epoch.fetch_add(1, Ordering::AcqRel);
+        *lock(&self.preloaded_page) = None;
         let auth = self.auth();
         self.emit(AppEvent::AuthChanged { auth: auth.clone() });
         auth

@@ -67,6 +67,12 @@ impl MediaPrefix {
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return None;
         }
+        if let Some(encoding) = response.headers().get(reqwest::header::CONTENT_ENCODING) {
+            let value = encoding.to_str().ok()?.trim();
+            if !value.is_empty() && !value.eq_ignore_ascii_case("identity") {
+                return None;
+            }
+        }
         let (start, end, total) = content_range(response.headers())?;
         if start != 0 || end > limit as u64 {
             return None;
@@ -790,5 +796,17 @@ mod reconnect_tests {
         let req = handle.join().unwrap();
         assert!(prefix.is_some());
         assert!(req.contains("accept-encoding: identity"), "{req}");
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let handle2 = std::thread::spawn(move || {
+            let (mut s, _) = listener2.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Encoding: gzip\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd");
+        });
+        let gzipped = MediaPrefix::fetch(&client, &format!("http://127.0.0.1:{port2}/a"), &[], 4).await;
+        handle2.join().unwrap();
+        assert!(gzipped.is_none());
     }
 }

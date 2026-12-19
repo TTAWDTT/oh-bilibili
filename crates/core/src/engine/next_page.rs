@@ -106,6 +106,7 @@ impl Engine {
             return Ok(());
         }
         let token = self.token.load(std::sync::atomic::Ordering::SeqCst);
+        let auth_epoch = self.auth_epoch.load(std::sync::atomic::Ordering::Acquire);
         let detail = self.source.detail(key).await?;
         let Some(next) = detail
             .pages
@@ -137,6 +138,7 @@ impl Engine {
             PlayMode::Listen => true,
         };
         if self.token.load(std::sync::atomic::Ordering::SeqCst) == token
+            && self.auth_epoch.load(std::sync::atomic::Ordering::Acquire) == auth_epoch
             && *lock(&self.mode) == mode
             && same_watch
             && self.active_page(key).is_some_and(|p| p.no == current)

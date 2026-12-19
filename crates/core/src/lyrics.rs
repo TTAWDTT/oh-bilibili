@@ -201,6 +201,12 @@ fn open_lrc_nonblock(path: &std::path::Path) -> Option<std::fs::File> {
     )))]
     const O_NONBLOCK: i32 = 0;
 
+    if O_NONBLOCK == 0 {
+        let pre_meta = std::fs::metadata(path).ok()?;
+        if !pre_meta.is_file() || pre_meta.len() > MAX_LRC_BYTES {
+            return None;
+        }
+    }
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK)
