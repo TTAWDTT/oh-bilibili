@@ -1129,21 +1129,25 @@ impl Engine {
 
     /// 有页面标识时，同一个 BV 的旧页面只会关闭自己的打开请求或播放。
     pub fn close_watch_session(&self, key: Option<&TrackKey>, session: Option<&str>) -> PlayerSnapshot {
-        let closed = {
+        let paused_snapshot = {
             let mut gate = lock(&self.watch_gate.state);
             let matches = |open: &mut WatchSession| {
                 key.is_none_or(|key| open.key == key.as_opaque())
                     && session.is_none_or(|session| open.session.as_deref() == Some(session))
             };
             gate.pending.take_if(matches);
-            gate.active.take_if(matches).is_some()
+            let closed = gate.active.take_if(matches).is_some();
+            if !closed || *lock(&self.mode) != crate::wire::PlayMode::Watch {
+                None
+            } else {
+                lock(&self.player).pause();
+                Some(self.snapshot())
+            }
         };
-        if !closed || *lock(&self.mode) != crate::wire::PlayMode::Watch {
+        let Some(snapshot) = paused_snapshot else {
             return self.snapshot();
-        }
-        lock(&self.player).pause();
-        let snapshot = self.snapshot();
-        self.persist_history_progress();
+        };
+        self.persist_history_snapshot(&snapshot);
         let stop_watch = {
             let gate = lock(&self.watch_gate.state);
             if gate.active.is_some()
@@ -1189,7 +1193,10 @@ impl Engine {
         continuation: Option<crate::wire::WatchContinuation>,
     ) -> Result<PlayerSnapshot, WireError> {
         if mode == crate::wire::PlayMode::Watch {
-            *lock(&self.mode) = mode;
+            {
+                let _gate = lock(&self.watch_gate.state);
+                *lock(&self.mode) = mode;
+            }
             let snapshot = self.snapshot();
             // 模式本身也是快照的一部分。同一条已经加载好时不会走 play_key，
             // 没有这条事件，界面就会一直以为还在看。
@@ -1210,8 +1217,11 @@ impl Engine {
                 self.persist_queue();
             }
         }
-        self.watch_gate.cancel();
-        *lock(&self.mode) = mode;
+        {
+            let _gate = lock(&self.watch_gate.state);
+            self.watch_gate.cancel();
+            *lock(&self.mode) = mode;
+        }
 
         // 要听哪一条：调用方给了就用它，否则用队列当前项。
         // 只看「有没有在放」不够——正在放 A 却要看 B 的时候，
@@ -2607,12 +2617,18 @@ impl Engine {
 
     fn persist_history_progress(&self) {
         let snapshot = self.snapshot();
+        self.persist_history_snapshot(&snapshot);
+    }
+
+    fn persist_history_snapshot(&self, snapshot: &PlayerSnapshot) {
         if !matches!(snapshot.phase.as_str(), "playing" | "paused") {
             return;
         }
-        if let Some(track) = snapshot.track {
-            let page = snapshot.page.map(|p| (p.no, p.duration_ms));
-            let _ = self.library.set_history_position(track.key.as_opaque(), snapshot.position_ms, page);
+        if let Some(track) = &snapshot.track {
+            let page = snapshot.page.as_ref().map(|p| (p.no, p.duration_ms));
+            let _ = self
+                .library
+                .set_history_position(track.key.as_opaque(), snapshot.position_ms, page);
         }
     }
 

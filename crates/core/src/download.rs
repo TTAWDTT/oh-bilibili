@@ -148,14 +148,18 @@ impl DownloadJobs {
             }
             children
         };
-        for (_, mut child) in drained {
+        let mut killed_ids = Vec::with_capacity(drained.len());
+        for (job_id, mut child) in drained {
             let _ = child.kill();
             if let Err(error) = child.wait() {
                 eprintln!("等待下载进程退出失败：{error}");
             }
+            killed_ids.push(job_id);
         }
         let mut state = super::engine::lock(&self.state);
-        state.killing.clear();
+        for job_id in killed_ids {
+            state.killing.remove(&job_id);
+        }
         self.finished.notify_all();
         while state.active > 0 {
             state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
@@ -297,8 +301,16 @@ fn is_executable_helper(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        extern "C" {
+            fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const X_OK: std::ffi::c_int = 1;
+        // SAFETY: `c_path` is NUL-terminated and remains valid for the duration of `access`.
+        unsafe { access(c_path.as_ptr(), X_OK) == 0 }
     }
     #[cfg(not(unix))]
     {
@@ -310,6 +322,24 @@ fn find_in(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     dirs.into_iter()
         .map(|dir| dir.join(HELPER_NAME))
         .find(|path| is_executable_helper(path))
+}
+
+fn read_stdout_tail(stdout: &mut File, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let len = stdout.metadata()?.len();
+    let mut output = Vec::new();
+    if len > max_bytes {
+        stdout.seek(SeekFrom::Start(len - max_bytes))?;
+        stdout.take(max_bytes).read_to_end(&mut output)?;
+        if let Some(pos) = output.iter().position(|&b| b == b'\n') {
+            output.drain(..=pos);
+        } else {
+            output.clear();
+        }
+    } else {
+        stdout.seek(SeekFrom::Start(0))?;
+        stdout.take(max_bytes).read_to_end(&mut output)?;
+    }
+    Ok(output)
 }
 
 pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &str, available: Option<u64>) -> io::Result<PathBuf> {
@@ -344,9 +374,7 @@ pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &
         )));
     }
 
-    stdout.seek(SeekFrom::Start(0))?;
-    let mut output = Vec::new();
-    stdout.take(MAX_HELPER_STDOUT_BYTES).read_to_end(&mut output)?;
+    let output = read_stdout_tail(&mut stdout, MAX_HELPER_STDOUT_BYTES)?;
     let canonical_dir = std::fs::canonicalize(dir)?;
     let output_path = output
         .split(|&byte| byte == b'\n')
@@ -525,5 +553,25 @@ mod helper_tests {
             super::find_in([first.path().to_path_buf(), second.path().to_path_buf()]),
             Some(good)
         );
+    }
+
+    #[test]
+    fn 超长_stdout_只保留尾部完整文件路径行() {
+        let dir = temp_dir("stdout-tail");
+        let helper = fake_helper(
+            "dd if=/dev/zero bs=1024 count=1100 2>/dev/null | tr '\\0' 'x'\nprintf '\\n'\nprintf 'audio' > 'tail.m4a'\nprintf '\"%s/tail.m4a\"\\n' \"$(pwd -P)\"",
+        );
+        let jobs = DownloadJobs::default();
+        let (job_id, _) = jobs.begin("BV1TAIL0001").unwrap();
+        let path = audio(
+            &jobs,
+            job_id,
+            &helper.path,
+            dir.path(),
+            "https://example.com/BV1TAIL0001",
+            None,
+        )
+        .expect("超过 1 MiB 前缀输出后仍应解析末尾 JSON 路径");
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("tail.m4a"));
     }
 }

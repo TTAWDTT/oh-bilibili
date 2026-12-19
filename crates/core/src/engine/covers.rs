@@ -21,7 +21,7 @@ pub(super) fn is_allowed_image_url(url: &reqwest::Url, allow_loopback: bool) -> 
     if allow_loopback && url.host_str() == Some("127.0.0.1") {
         return true;
     }
-    if !matches!(url.port(), None | Some(443)) {
+    if url.port().is_some() {
         return false;
     }
     if let Some(host) = url.domain() {

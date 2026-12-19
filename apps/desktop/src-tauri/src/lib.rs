@@ -97,23 +97,46 @@ fn apply_window_theme(window: &WebviewWindow, preference: &str) -> tauri::Result
     window.set_background_color(Some(theme_background(resolved)))
 }
 
+#[derive(Default)]
+struct ThemeSync {
+    write_lock: std::sync::Mutex<()>,
+    seq: std::sync::atomic::AtomicU64,
+}
+
 #[tauri::command]
 async fn theme_preference(
     engine: tauri::State<'_, Arc<Engine>>,
+    theme_sync: tauri::State<'_, Arc<ThemeSync>>,
     window: WebviewWindow,
     mode: Option<String>,
 ) -> Result<String, WireError> {
     let engine = Arc::clone(engine.inner());
+    let sync = Arc::clone(theme_sync.inner());
     let has_mode = mode.is_some();
-    let preference = tauri::async_runtime::spawn_blocking(move || {
-        engine.theme_preference(mode.as_deref())
+    let (preference, applied_seq) = tauri::async_runtime::spawn_blocking(move || {
+        if has_mode {
+            let _guard = sync
+                .write_lock
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let preference = engine.theme_preference(mode.as_deref())?;
+            let seq = sync.seq.fetch_add(1, Ordering::AcqRel) + 1;
+            Ok::<_, WireError>((preference, seq))
+        } else {
+            let preference = engine.theme_preference(None)?;
+            Ok::<_, WireError>((preference, sync.seq.load(Ordering::Acquire)))
+        }
     })
     .await
     .map_err(|error| WireError::internal(format!("读写主题偏好中断：{error}")))??;
     if has_mode {
         let applied = preference.clone();
         let target = window.clone();
+        let sync = Arc::clone(theme_sync.inner());
         let _ = window.run_on_main_thread(move || {
+            if sync.seq.load(Ordering::Acquire) != applied_seq {
+                return;
+            }
             if let Err(error) = apply_window_theme(&target, &applied) {
                 eprintln!("切换窗口主题失败：{error}");
             }
@@ -1979,11 +2002,15 @@ pub fn run() {
             if let Err(error) = apply_window_theme(&window, &preference) {
                 eprintln!("设置启动主题失败：{error}");
             }
+            let theme_sync = Arc::new(ThemeSync::default());
+            app.manage(theme_sync.clone());
             let themed_window = window.clone();
             let theme_engine = engine.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::ThemeChanged(theme) = event {
                     let theme = *theme;
+                    let expected_seq = theme_sync.seq.load(Ordering::Acquire);
+                    let sync = theme_sync.clone();
                     let engine = theme_engine.clone();
                     let window = themed_window.clone();
                     tauri::async_runtime::spawn_blocking(move || {
@@ -1993,6 +2020,9 @@ pub fn run() {
                         if pref == "system" {
                             let target = window.clone();
                             let _ = window.run_on_main_thread(move || {
+                                if sync.seq.load(Ordering::Acquire) != expected_seq {
+                                    return;
+                                }
                                 if let Err(error) =
                                     target.set_background_color(Some(theme_background(theme)))
                                 {
