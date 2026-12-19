@@ -142,6 +142,9 @@ impl Library {
         loop {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if version < 0 {
+                return Err(StoreError::Invalid(format!("数据库版本异常: {version}")));
+            }
             if version >= SCHEMA_VERSION {
                 return Ok(());
             }
@@ -435,10 +438,12 @@ impl Library {
             let next_key = rest.get(insert_at).map(|(_, k)| *k);
             match (prev_key, next_key) {
                 (None, None) => Some(1024),
-                (None, Some(n)) => Some(n - 1024),
-                (Some(p), None) => Some(p + 1024),
-                (Some(p), Some(n)) if n - p > 1 => Some(p + (n - p) / 2),
-                (Some(_), Some(_)) => None,
+                (None, Some(n)) => n.checked_sub(1024),
+                (Some(p), None) => p.checked_add(1024),
+                (Some(p), Some(n)) => match n.checked_sub(p) {
+                    Some(gap) if gap > 1 => Some(p + gap / 2),
+                    _ => None,
+                },
             }
         };
 
@@ -503,7 +508,7 @@ impl Library {
                      THEN excluded.position_ms
                      ELSE history.position_ms
                    END",
-                params![track_id.0, now_ms(), position_ms as i64, page_no, duration.map(|ms| ms as i64)],
+                params![track_id.0, now_ms(), ms_to_i64(position_ms), page_no, duration.map(ms_to_i64)],
         )?;
         if let Some((page, duration)) = page {
             tx.execute(
@@ -513,7 +518,7 @@ impl Library {
                    position_ms = CASE WHEN excluded.position_ms > 0 THEN excluded.position_ms ELSE watch_parts.position_ms END,
                    duration_ms = excluded.duration_ms,
                    finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END",
-                params![track_id.0, page, position_ms as i64, duration as i64],
+                params![track_id.0, page, ms_to_i64(position_ms), ms_to_i64(duration)],
             )?;
         }
         tx.commit()?;
@@ -533,7 +538,7 @@ impl Library {
                 "UPDATE history SET position_ms = ?2,
                    page_no = coalesce(?3, page_no), page_duration_ms = coalesce(?4, page_duration_ms)
                  WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)",
-                params![provider_key, position_ms as i64, page_no, duration.map(|ms| ms as i64)],
+                params![provider_key, ms_to_i64(position_ms), page_no, duration.map(ms_to_i64)],
         )?;
         if let Some((page, duration)) = page.filter(|_| updated > 0) {
             tx.execute(
@@ -542,7 +547,7 @@ impl Library {
                    position_ms = excluded.position_ms,
                    duration_ms = excluded.duration_ms,
                    finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END",
-                params![provider_key, page, position_ms as i64, duration as i64],
+                params![provider_key, page, ms_to_i64(position_ms), ms_to_i64(duration)],
             )?;
         }
         tx.commit()?;
@@ -874,6 +879,20 @@ impl Library {
         &self,
         scan: impl FnOnce() -> std::io::Result<Vec<(TrackKey, String, String)>>,
     ) -> Result<()> {
+        let (migrated, indexed) = self.with(|conn| {
+            let migrated: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
+                [],
+                |row| row.get(0),
+            )?;
+            let indexed: bool =
+                conn.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+            Ok((migrated, indexed))
+        })?;
+        if migrated {
+            return Ok(());
+        }
+        let entries = if indexed { Vec::new() } else { scan()? };
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let migrated: bool = tx.query_row(
@@ -884,13 +903,17 @@ impl Library {
         if migrated {
             return Ok(());
         }
-        let indexed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+        let indexed: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
         if !indexed {
-            for (key, title, path) in scan()? {
+            for (key, title, path) in entries {
                 adopt_download(&tx, &key, &title, &path)?;
             }
         }
-        tx.execute("INSERT INTO settings (key, value) VALUES ('legacy_downloads_migrated', '1')", [])?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('legacy_downloads_migrated', '1')",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -976,23 +999,8 @@ impl Library {
                     "UPDATE tracks SET provider_key = ?2 WHERE id = ?1",
                     params![source, to],
                 )?;
-                let target_has_last_page: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
-                    [to],
-                    |row| row.get(0),
-                )?;
-                if target_has_last_page {
-                    tx.execute(
-                        "UPDATE watch_parts SET last_page = 0 WHERE provider_key = ?1",
-                        [from],
-                    )?;
-                }
-                tx.execute(
-                    "UPDATE OR IGNORE watch_parts SET provider_key = ?2 WHERE provider_key = ?1",
-                    params![from, to],
-                )?;
-                tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [from])?;
             }
+            migrate_watch_parts(&tx, from, to)?;
             tx.commit()?;
             return Ok(());
         }
@@ -1009,6 +1017,30 @@ impl Library {
             Ok(())
         })
     }
+}
+
+fn migrate_watch_parts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    let target_has_last_page: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
+        [to],
+        |row| row.get(0),
+    )?;
+    if target_has_last_page {
+        tx.execute(
+            "UPDATE watch_parts SET last_page = 0 WHERE provider_key = ?1",
+            [from],
+        )?;
+    }
+    tx.execute(
+        "UPDATE OR IGNORE watch_parts SET provider_key = ?2 WHERE provider_key = ?1",
+        params![from, to],
+    )?;
+    tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [from])?;
+    Ok(())
+}
+
+pub(crate) fn ms_to_i64(ms: u64) -> i64 {
+    ms.min(i64::MAX as u64) as i64
 }
 
 fn adopt_download(conn: &Connection, key: &TrackKey, title: &str, path: &str) -> Result<()> {
@@ -1046,7 +1078,7 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         key: TrackKey::from_provider(provider_key),
         title: row.get(1)?,
         artist: row.get(2)?,
-        duration: duration_ms.map(|d| Millis(d as u64)),
+        duration: duration_ms.map(|d| Millis(d.max(0) as u64)),
         cover: row.get(3)?,
         accent: None,
         views: None,
@@ -2264,5 +2296,92 @@ mod tests {
             })
             .unwrap();
         assert_eq!(flagged, vec![2]);
+        let migrated_pages: Vec<(u32, i64, bool)> = lib
+            .with(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT page, position_ms, last_page FROM watch_parts WHERE provider_key = 'BVRK2' ORDER BY page",
+                )?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                rows.collect()
+            })
+            .unwrap();
+        assert_eq!(migrated_pages, vec![(1, 2000, false), (2, 5000, true)]);
+        let remaining_old: i64 = lib
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM watch_parts WHERE provider_key = 'BVRK2_p1'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(remaining_old, 0);
+    }
+
+    #[test]
+    fn 负版本号数据库在迁移时明确报错而不是越界() {
+        let dir = temp_dir("neg-version");
+        let path = dir.join("library.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", -1i64).unwrap();
+        drop(conn);
+        let err = match Library::open(&path) {
+            Ok(_) => panic!("负版本号数据库不应成功打开"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, StoreError::Invalid(ref msg) if msg.contains("版本异常")), "{err:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 迁移旧下载扫描期间不持有连接锁() {
+        let dir = temp_dir("migrate-unlocked");
+        let path = dir.join("library.db");
+        let lib = Library::open(&path).unwrap();
+        lib.migrate_legacy_downloads(|| {
+            // 如果 migrate_legacy_downloads 在扫描时持有 self.conn，此处 lock 会立即失败。
+            let _guard = lib.conn.try_lock().expect("scan 回调期间不应持有数据库连接锁");
+            Ok(vec![(
+                TrackKey::from_provider("BVLEGACY1"),
+                "旧下载".into(),
+                "/tmp/legacy.m4a".into(),
+            )])
+        })
+        .unwrap();
+        let downloads = lib.downloads().unwrap();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].key.as_opaque(), "BVLEGACY1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 重排歌单遇到极端sort_key差值时自动重算而不溢出() {
+        let dir = temp_dir("reorder-overflow");
+        let lib = Library::open(&dir.join("library.db")).unwrap();
+        let playlist = lib.create_playlist("极端排序").unwrap();
+        let t1 = track("RO1");
+        let t2 = track("RO2");
+        let id1 = lib.upsert_track(&t1).unwrap();
+        let id2 = lib.upsert_track(&t2).unwrap();
+        lib.add_to_playlist(playlist.id, id1).unwrap();
+        lib.add_to_playlist(playlist.id, id2).unwrap();
+        lib.with(|conn| {
+            conn.execute(
+                "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+                params![i64::MIN, playlist.id, id1.0],
+            )?;
+            conn.execute(
+                "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+                params![i64::MAX, playlist.id, id2.0],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        lib.reorder_playlist(playlist.id, id2, Some(id1)).unwrap();
+        let ordered = lib.playlist_tracks(playlist.id).unwrap();
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].key.as_opaque(), "BVRO2");
+        assert_eq!(ordered[1].key.as_opaque(), "BVRO1");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

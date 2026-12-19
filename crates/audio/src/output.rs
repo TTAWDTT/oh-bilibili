@@ -176,7 +176,17 @@ impl StreamRunner {
         let rms = if written == 0 {
             0.0
         } else {
-            (out[..written].iter().map(|s| s * s).sum::<f32>() / written as f32).sqrt()
+            let sum_sq: f32 = out[..written]
+                .iter()
+                .filter(|s| s.is_finite())
+                .map(|s| s * s)
+                .sum();
+            let value = (sum_sq / written as f32).sqrt();
+            if value.is_finite() {
+                value
+            } else {
+                0.0
+            }
         };
         self.clock.set_level(rms);
         if flush == Flush::Fading as u8 && self.mixer.transport.remaining() == 0 {
@@ -197,18 +207,24 @@ fn build_converted_stream<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let mut scratch = vec![0.0; initial_capacity];
+    let channels = runner.channels.max(1);
+    let scratch_len = (initial_capacity / channels * channels).max(channels);
+    let mut scratch = vec![0.0; scratch_len];
     device
         .build_output_stream(
             config,
             move |out: &mut [T], _| {
-                if scratch.len() < out.len() {
-                    scratch.resize(out.len(), 0.0);
-                }
-                let slice = &mut scratch[..out.len()];
-                runner.fill_f32(slice);
-                for (dst, &src) in out.iter_mut().zip(slice.iter()) {
-                    *dst = T::from_sample(src.clamp(-1.0, 1.0));
+                for out_chunk in out.chunks_mut(scratch.len()) {
+                    let slice = &mut scratch[..out_chunk.len()];
+                    runner.fill_f32(slice);
+                    for (dst, &src) in out_chunk.iter_mut().zip(slice.iter()) {
+                        let sample = if src.is_finite() {
+                            src.clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        *dst = T::from_sample(sample);
+                    }
                 }
             },
             move |error| {
@@ -248,22 +264,32 @@ impl OutputMixer {
     ) -> usize {
         self.transport.set(f32::from(playing));
         self.volume.set(volume);
-        let limit = if playing {
+        let channels = self.channels.max(1);
+        let raw_limit = if playing {
             output.len()
         } else {
-            output.len().min(self.transport.remaining() * self.channels)
+            output
+                .len()
+                .min(self.transport.remaining().saturating_mul(channels))
         };
+        let limit = raw_limit - raw_limit % channels;
         let written = consumer.pop_slice(&mut output[..limit]);
         self.effects.process(&mut output[..written], effects, 1.0);
-        for frame in output[..written].chunks_exact_mut(self.channels) {
+        let mut last_gain = self.transport.current() * self.volume.current();
+        let mut frames = output[..written].chunks_exact_mut(channels);
+        for frame in &mut frames {
             let gain = self.transport.next() * self.volume.next();
+            last_gain = gain;
             for sample in frame {
                 *sample *= gain;
             }
         }
+        for sample in frames.into_remainder() {
+            *sample *= last_gain;
+        }
         output[written..].fill(0.0);
         if !playing {
-            for _ in (written..limit).step_by(self.channels) {
+            for _ in (written..limit).step_by(channels) {
                 self.transport.next();
             }
         }
