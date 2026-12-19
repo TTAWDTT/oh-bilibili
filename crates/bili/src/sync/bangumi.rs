@@ -65,6 +65,8 @@ impl Client {
     /// 走 `room/v1/room/get_user_recommend`：`xlive` 那套 second/getList
     /// 未带登录态时直接返回 -352，这一条不需要登录。
     pub async fn live_rooms(&self, count: u32, page: u32) -> Result<Vec<LiveRoom>, BiliError> {
+        let count = count.max(1);
+        let page = page.max(1);
         let v = self
             .get_json(
                 &format!(

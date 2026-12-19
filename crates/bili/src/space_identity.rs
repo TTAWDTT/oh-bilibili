@@ -133,7 +133,16 @@ fn profile(data: &Value, privacy: &Value) -> SpaceProfile {
     let elec = &data["elec"]["show_info"];
     let charging = || {
         let url = reqwest::Url::parse(elec["jump_url_web"].as_str()?).ok()?;
-        if url.scheme() != "https" || !url.host_str()?.ends_with(".bilibili.com") {
+        let allowed_domain = matches!(
+            url.domain(),
+            Some(domain) if domain == "bilibili.com" || domain.ends_with(".bilibili.com")
+        );
+        if url.scheme() != "https"
+            || !allowed_domain
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port_or_known_default() != Some(443)
+        {
             return None;
         }
         Some(Charging {

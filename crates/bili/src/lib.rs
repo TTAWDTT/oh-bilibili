@@ -35,10 +35,18 @@ pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
     }
     let (rest, normalized) = if let Some(rest) = trimmed.strip_prefix("//") {
         (rest, format!("https://{rest}"))
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        let rest = &trimmed[7..];
         (rest, format!("https://{rest}"))
-    } else if let Some(rest) = trimmed.strip_prefix("https://") {
-        (rest, trimmed.to_string())
+    } else if trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        let rest = &trimmed[8..];
+        (rest, format!("https://{rest}"))
     } else {
         return None;
     };
