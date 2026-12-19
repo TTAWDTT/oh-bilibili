@@ -247,7 +247,6 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         void fetchNextPage(cached, epoch)
       }
     } else {
-      setUploads(null)
       void fetchUploads(name, mid, order).then((page) => {
         if (loadEpoch.current !== epoch) return
         if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
@@ -410,6 +409,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
           ) : (
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
               canSort={Boolean(tracks?.length || [...session.uploads.values()].some((entry) => entry.tracks.length > 0))}
+              switchingOrder={uploads !== null && uploads.order !== order}
               isFallback={isFallback} loadingMore={loadingMore} loadMoreError={loadMoreError} onNeedMore={loadMore}
               onRetry={() => {
                 session.uploads.delete(order)

@@ -21,13 +21,14 @@ type Props = {
   onOrder: (order: Order) => void
   isFallback: boolean
   canSort?: boolean
+  switchingOrder?: boolean
   loadingMore: boolean
   loadMoreError?: boolean
   onNeedMore: () => void
   onRetry?: () => void
 }
 
-export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, canSort = Boolean(tracks?.length), loadingMore, loadMoreError = false, onNeedMore, onRetry }: Props) {
+export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, canSort = Boolean(tracks?.length), switchingOrder = false, loadingMore, loadMoreError = false, onNeedMore, onRetry }: Props) {
   const activeKey = usePlayerStore(state => state.snapshot?.track?.key ?? null)
   const playing = usePlayerStore(state => state.snapshot?.phase === 'playing')
   const focusSearch = useAppStore(state => state.focusSearch)
@@ -51,6 +52,9 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
                 {label}
               </button>
             ))}
+            {switchingOrder && (
+              <span role="status" className="ml-2 text-[12px] text-[var(--text-3)]">正在切换…</span>
+            )}
           </div>
         )}
         <AuthorVideoForm key={videoQuery ?? ''} view={view} />
@@ -66,8 +70,16 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
         </p>
       )}
       {/* 新排序的第一页也可能刚好是 50 条；替换列表时要重新启动网格预取。 */}
-      {gallery.length > 0 && <ContentGrid key={listVersion} tracks={gallery} pinnedKey={pinned?.key}
-        activeKey={activeKey} playing={playing} onNeedMore={onNeedMore} />}
+      {gallery.length > 0 && (
+        <div
+          aria-busy={switchingOrder || undefined}
+          inert={switchingOrder}
+          className={`transition-opacity motion-reduce:transition-none ${switchingOrder ? 'pointer-events-none opacity-60' : ''}`}
+        >
+          <ContentGrid key={listVersion} tracks={gallery} pinnedKey={pinned?.key}
+            activeKey={activeKey} playing={playing} onNeedMore={onNeedMore} />
+        </div>
+      )}
       {tracks === null ? <BiliLoader label="正在取投稿…" /> : gallery.length === 0 ? (
         <EmptyState icon="biliTv" compact
           title={!mid ? '没找到这个 UP 主' : isFallback ? '空间投稿暂时没取到' : '这个 UP 主还没有公开投稿'}
