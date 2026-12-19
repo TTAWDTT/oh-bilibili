@@ -57,20 +57,17 @@ export function DanmakuBeats({
       const index = Math.min(BUCKETS - 1, Math.floor((item.at - startMs) / bucketMs))
       const bucket = list[index]!
       bucket.count += 1
-      bucket.samples.push(item)
-    }
-    for (const bucket of list) {
-      if (bucket.samples.length === 0) continue
-      const seen = new Set<string>()
-      bucket.samples = bucket.samples
-        .slice()
-        .sort((a, b) => a.at - b.at)
-        .filter((item) => {
-          if (seen.has(item.text)) return false
-          seen.add(item.text)
-          return true
-        })
-        .slice(0, SAMPLES)
+      const samples = bucket.samples
+      const last = samples[samples.length - 1]
+      if (samples.length === SAMPLES && last && item.at >= last.at) continue
+      const dupIndex = samples.findIndex((existing) => existing.text === item.text)
+      if (dupIndex >= 0) {
+        if (item.at >= samples[dupIndex]!.at) continue
+        samples.splice(dupIndex, 1)
+      }
+      samples.push(item)
+      samples.sort((a, b) => a.at - b.at)
+      if (samples.length > SAMPLES) samples.length = SAMPLES
     }
     const max = list.reduce((peak, bucket) => Math.max(peak, bucket.count), 0)
     if (max === 0) return null

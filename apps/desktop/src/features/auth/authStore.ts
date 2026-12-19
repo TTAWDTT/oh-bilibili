@@ -12,7 +12,7 @@ type AuthStore = {
 
 let authEpoch = 0
 
-export const useAuthStore = create<AuthStore>()((set) => ({
+export const useAuthStore = create<AuthStore>()((set, get) => ({
   auth: null,
   load: async () => {
     const epoch = ++authEpoch
@@ -33,9 +33,8 @@ export const useAuthStore = create<AuthStore>()((set) => ({
     const epoch = ++authEpoch
     try {
       const next = await ipc.authLogout()
-      if (epoch !== authEpoch) return
-      set({ auth: next })
-      toastDone('已退出登录')
+      if (epoch === authEpoch) set({ auth: next })
+      if (!get().auth?.logged_in) toastDone('已退出登录')
     } catch (cause) {
       if (epoch !== authEpoch) return
       toastFailure('退出登录', cause)

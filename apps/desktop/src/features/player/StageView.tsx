@@ -108,9 +108,12 @@ export function StageView() {
   useEffect(() => {
     if (!open || !trackKey || local) {
       setRelated([])
+      setRelatedOpen(false)
       return
     }
     let cancelled = false
+    setRelated([])
+    setRelatedOpen(false)
     void ipc
       .related(trackKey)
       .then((list) => {

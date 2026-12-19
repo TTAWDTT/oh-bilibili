@@ -209,7 +209,7 @@ export function AuthModal() {
       ) : phase === 'error' && error ? (
         <EmptyState
           icon="alert"
-          title="登录链接没有取到"
+          title={challenge ? '登录状态确认失败' : '登录链接没有取到'}
           detail={error.message}
           action={{ label: '重试', onClick: () => void start() }}
           compact

@@ -69,7 +69,13 @@ export const useDownloadsStore = create<DownloadsStore>()((set, get) => {
       const revBefore = structuralRev
       try {
         const items = await ipc.downloadsList()
-        if (ticket !== loadSeq || revBefore !== structuralRev) return
+        if (ticket !== loadSeq) return
+        if (revBefore !== structuralRev) {
+          window.setTimeout(() => {
+            if (ticket === loadSeq) void get().load()
+          }, 120)
+          return
+        }
         set({ items, error: null })
       } catch (cause) {
         if (ticket !== loadSeq) return
