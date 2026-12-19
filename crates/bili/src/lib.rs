@@ -39,14 +39,12 @@ pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
     {
-        let rest = &trimmed[7..];
-        (rest, format!("https://{rest}"))
+        (&trimmed[7..], trimmed.to_string())
     } else if trimmed
         .get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
     {
-        let rest = &trimmed[8..];
-        (rest, format!("https://{rest}"))
+        (&trimmed[8..], trimmed.to_string())
     } else {
         return None;
     };
@@ -57,13 +55,16 @@ pub(crate) fn clean_https_url(raw: &str) -> Option<String> {
     if authority.is_empty() || authority.contains('\\') {
         return None;
     }
-    let url = reqwest::Url::parse(&normalized).ok()?;
-    if url.scheme() != "https"
+    let mut url = reqwest::Url::parse(&normalized).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return None;
+    }
+    if url.scheme() == "http" {
+        url.set_scheme("https").ok()?;
     }
     Some(url.into())
 }

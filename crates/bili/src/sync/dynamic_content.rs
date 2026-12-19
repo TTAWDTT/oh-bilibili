@@ -91,16 +91,15 @@ fn dynamic_web_url(value: &Value) -> Option<String> {
     {
         return None;
     }
-    let is_bili_host = matches!(
-        url.domain(),
-        Some(domain)
-            if domain == "bilibili.com"
-                || domain.ends_with(".bilibili.com")
-                || domain == "hdslb.com"
-                || domain.ends_with(".hdslb.com")
-                || domain == "biliimg.com"
-                || domain.ends_with(".biliimg.com")
-    );
+    let is_bili_host = url.domain().is_some_and(|domain| {
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        domain == "bilibili.com"
+            || domain.ends_with(".bilibili.com")
+            || domain == "hdslb.com"
+            || domain.ends_with(".hdslb.com")
+            || domain == "biliimg.com"
+            || domain.ends_with(".biliimg.com")
+    });
     if url.scheme() == "http" && is_bili_host {
         url.set_scheme("https").ok()?;
     }
@@ -436,8 +435,12 @@ mod tests {
         );
         assert!(matches!(&bad_bv[0], DynamicNode::Text { text } if text == "bad"));
         assert_eq!(
-            crate::clean_https_url("HTTP://i0.hdslb.com/bfs/test.png").as_deref(),
+            crate::clean_https_url("HTTP://i0.hdslb.com:80/bfs/test.png").as_deref(),
             Some("https://i0.hdslb.com/bfs/test.png")
+        );
+        assert_eq!(
+            dynamic_web_url(&json!("http://www.bilibili.com./video/BV1AeLBzBE9s")).as_deref(),
+            Some("https://www.bilibili.com./video/BV1AeLBzBE9s")
         );
     }
 }
