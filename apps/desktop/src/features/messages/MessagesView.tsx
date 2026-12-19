@@ -138,7 +138,7 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
   const [cursor, setCursor] = useState<string | null>(initialCached?.cursor ?? null)
   const [hasMore, setHasMore] = useState(initialCached?.hasMore ?? false)
   const [loading, setLoading] = useState(!initialCached)
-  const [error, setError] = useState<WireError | null>(null)
+  const [failed, setFailed] = useState<{ error: WireError; cursor: string | null; page: number } | null>(null)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const restoredScroll = useRef(false)
   const pending = useRef(false)
@@ -149,7 +149,7 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
     pending.current = true
     const sequence = ++request.current
     setLoading(true)
-    setError(null)
+    setFailed(null)
     try {
       const result = await ipc.messages(kind, nextCursor, next)
       if (sequence !== request.current) return
@@ -170,8 +170,7 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
       }
     } catch (cause) {
       if (sequence !== request.current) return
-      const failure = toWireError(cause)
-      setError(failure)
+      setFailed({ error: toWireError(cause), cursor: nextCursor, page: next })
     } finally {
       if (sequence === request.current) {
         pending.current = false
@@ -217,7 +216,7 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
         const box = event.currentTarget
         const current = messageListMemory.get(cacheKey)
         if (current) current.top = box.scrollTop
-        if (hasMore && !loading && !error && box.scrollHeight - box.scrollTop - box.clientHeight < 600) {
+        if (hasMore && !loading && !failed && box.scrollHeight - box.scrollTop - box.clientHeight < 600) {
           void load(cursor, page + 1)
         }
       }}
@@ -238,22 +237,25 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
           </div>
         ) : null}
         {page === 0 && loading ? <BiliLoader label="正在取消息…" /> : null}
-        {error && items.length === 0 ? (
-          <PageError error={error} title="消息没取到" retry={() => void load(null, 1)} />
+        {failed && items.length === 0 ? (
+          <PageError error={failed.error} title="消息没取到" retry={() => void load(failed.cursor, failed.page)} />
         ) : null}
-        {page > 0 && !loading && !error && items.length === 0 ? (
+        {failed && items.length > 0 && failed.page === 1 ? (
+          <PageError inline error={failed.error} title="消息刷新失败" retry={() => void load(failed.cursor, failed.page)} />
+        ) : null}
+        {page > 0 && !loading && !failed && items.length === 0 ? (
           <EmptyState icon="message" mascot="peek" title="还没有消息" action={{ label: '刷新', onClick: () => void load(null, 1) }} />
         ) : null}
         {items.map((item) => <MessageCard key={item.id} item={item} emotes={emotes} />)}
-        {items.length > 0 && (hasMore || error) ? (
+        {items.length > 0 && (hasMore || (failed !== null && failed.page > 1)) ? (
           <div className="flex justify-center py-4">
             <button
               type="button"
               disabled={loading}
-              onClick={() => void load(cursor, page + 1)}
+              onClick={() => void (failed && failed.page > 1 ? load(failed.cursor, failed.page) : load(cursor, page + 1))}
               className="t press h-8 rounded-[4px] border border-[var(--line)] bg-[var(--panel)] px-4 text-[13px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
             >
-              {loading ? '加载中' : error ? '没取到，重试' : '加载更多'}
+              {loading ? '加载中' : failed && failed.page > 1 ? '没取到，重试' : '加载更多'}
             </button>
           </div>
         ) : null}

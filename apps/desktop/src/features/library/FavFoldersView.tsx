@@ -1,3 +1,4 @@
+import { isImeComposing } from '../../shared/lib/ime'
 import { PageError } from '../../shared/ui/PageError'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toastDone, toastWarn } from '../../app/notice'
@@ -210,6 +211,8 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
 
   const saveVisit = useRef(() => {})
   saveVisit.current = () => {
+    const auth = useAuthStore.getState().auth
+    if (auth?.logged_in === false || (auth?.user?.mid ?? 'guest') !== accountKey) return
     if (pickedId !== null) memory.current.set(pickedId, snapshotOf())
     visitsByAccount.set(accountKey, {
       pickedId,
@@ -462,7 +465,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Escape' && query) {
+                if (event.key === 'Escape' && query && !isImeComposing(event)) {
                   event.preventDefault()
                   event.stopPropagation()
                   setQuery('')

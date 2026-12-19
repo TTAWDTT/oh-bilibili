@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useAppStore } from './appStore'
 import { NowPlayingRail } from '../features/player/NowPlayingRail'
 import { Icon } from '../shared/ui/Icon'
+import { isImeComposing } from '../shared/lib/ime'
 import { isTopOverlay } from '../shared/ui/dialogStack'
 
 /**
@@ -20,7 +21,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     panel.current?.querySelector<HTMLButtonElement>('button[aria-label="关闭详情"]')?.focus()
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      if (event.defaultPrevented || isImeComposing(event) || (event.key !== 'Escape' && event.key !== 'Tab')) return
       if (!isTopOverlay(dialogRef.current)) return
       if (event.key === 'Escape') {
         event.preventDefault()

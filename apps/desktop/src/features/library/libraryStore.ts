@@ -19,15 +19,20 @@ type LibraryStore = {
 }
 
 let refreshTimer: number | null = null
+let loadSeq = 0
 
 export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   playlists: null,
   error: null,
   revision: 0,
   load: async () => {
+    const ticket = ++loadSeq
     try {
-      set({ playlists: await ipc.libraryPlaylists(), error: null })
+      const playlists = await ipc.libraryPlaylists()
+      if (ticket !== loadSeq) return
+      set({ playlists, error: null })
     } catch (cause) {
+      if (ticket !== loadSeq) return
       set({ error: toWireError(cause) })
     }
   },
@@ -47,6 +52,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
     }
     try {
       const playlist = await ipc.libraryCreate(trimmed)
+      loadSeq += 1
       set((state) => ({
         playlists: state.playlists === null ? [playlist] : [...state.playlists, playlist],
       }))
@@ -65,6 +71,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
     }
     try {
       const updated = await ipc.libraryRename(id, trimmed)
+      loadSeq += 1
       set((state) => ({
         playlists: state.playlists?.map((item) => (item.id === id ? updated : item)) ?? null,
       }))
@@ -78,6 +85,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => ({
   remove: async (id) => {
     try {
       await ipc.libraryDelete(id)
+      loadSeq += 1
       set((state) => ({
         playlists: state.playlists?.filter((item) => item.id !== id) ?? null,
       }))
