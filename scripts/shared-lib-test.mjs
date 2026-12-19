@@ -34,7 +34,8 @@ assert.equal(formatCount(Number.NaN), '0')
 assert.equal(formatCount(-42), '0')
 assert.equal(formatCount(12_345), '1.2万')
 assert.equal(formatCount(99_994_999), '9999.5万')
-assert.equal(formatCount(99_995_000), '1.0亿', '四舍五入达 10000.0万 应进位到 1.0亿')
+assert.equal(formatCount(99_999_499), '9999.9万')
+assert.equal(formatCount(99_999_500), '1.0亿', '四舍五入达 10000.0万 应进位到 1.0亿')
 assert.equal(formatCount(99_999_950), '1.0亿')
 assert.equal(formatCount(234_567_890), '2.3亿')
 
@@ -104,6 +105,52 @@ setCappedCacheMany(pageCountKey, Array.from({ length: 210 }, (_, i) => ({ key: `
 assert.equal(store.size, 200, '批量写入应保持 200 条上限')
 assert.equal(store.has(`${pageCountKey}m0`), false, '批量写入应淘汰最早条目')
 assert.equal(store.has(`${pageCountKey}m209`), true, '批量写入应保留最新条目')
+
+// 配额在批量写入中途耗尽时应优先保留末尾条目，且淘汰候选不能重复删除或吞掉错误
+store.clear()
+store.set(`${recentPositionKey}a`, JSON.stringify([{ page: 1, at: 1, leftAt: 1 }]))
+store.set(`${recentPositionKey}b`, JSON.stringify([{ page: 1, at: 1, leftAt: 2 }]))
+const removedBatch = []
+globalThis.localStorage.removeItem = (key) => {
+  removedBatch.push(key)
+  origRemove(key)
+}
+globalThis.localStorage.setItem = (key, value) => {
+  if (store.size >= 2) {
+    const err = new Error('QuotaExceededError')
+    err.name = 'QuotaExceededError'
+    throw err
+  }
+  store.set(key, value)
+}
+assert.throws(
+  () => setCappedCacheMany(recentPositionKey, [
+    { key: 'ep1', value: 'v1' },
+    { key: 'ep2', value: 'v2' },
+    { key: 'current', value: 'vc' },
+  ]),
+  (err) => err?.name === 'QuotaExceededError',
+  '配额耗尽后仍写不进时必须重新抛出 QuotaExceededError',
+)
+assert.deepEqual(
+  removedBatch,
+  [`${recentPositionKey}a`, `${recentPositionKey}b`],
+  'recentPositionKey 淘汰候选不应被重复删除',
+)
+assert.equal(store.has(`${recentPositionKey}current`), true, '逆序写入应优先保留末尾的 current 条目')
+
+globalThis.localStorage.removeItem = origRemove
+globalThis.localStorage.setItem = () => {
+  const err = new Error('SecurityError')
+  err.name = 'SecurityError'
+  throw err
+}
+assert.throws(
+  () => setCappedCache(pageCountKey, 'sec', '1'),
+  (err) => err?.name === 'SecurityError',
+  '非配额错误必须重新抛出，不能被静默吞掉',
+)
+globalThis.localStorage.setItem = (key, value) => { store.set(key, value) }
 
 store.clear()
 for (let i = 0; i < 200; i += 1) store.set(`${pageCountKey}p${i}`, String(i + 1))

@@ -86,24 +86,36 @@ function orderEvictionCandidates(prefix: string, keys: string[]): string[] {
     .map(({ entry }) => entry)
 }
 
-function writeWithQuotaRecovery(prefix: string, name: string, value: string, candidates: string[]): void {
+function writeWithQuotaRecovery(
+  name: string,
+  value: string,
+  orderedState: { list: string[]; sorted: boolean },
+  prefix: string,
+): void {
+  let lastError: unknown
   try {
     localStorage.setItem(name, value)
     return
   } catch (error) {
-    if (!isQuotaError(error)) return
+    if (!isQuotaError(error)) throw error
+    lastError = error
   }
-  const removable = orderEvictionCandidates(prefix, candidates)
-  while (removable.length > 0) {
-    const oldest = removable.shift()!
+  if (!orderedState.sorted) {
+    orderedState.list = orderEvictionCandidates(prefix, orderedState.list)
+    orderedState.sorted = true
+  }
+  while (orderedState.list.length > 0) {
+    const oldest = orderedState.list.shift()!
     try {
       localStorage.removeItem(oldest)
       localStorage.setItem(name, value)
       return
     } catch (error) {
-      if (!isQuotaError(error)) return
+      if (!isQuotaError(error)) throw error
+      lastError = error
     }
   }
+  throw lastError
 }
 
 export function setCappedCacheMany(prefix: string, entries: ReadonlyArray<{ key: string; value: string }>): void {
@@ -119,15 +131,19 @@ export function setCappedCacheMany(prefix: string, entries: ReadonlyArray<{ key:
   const keepNames = new Set(kept.map(([key]) => prefix + key))
   const others = storageKeys().filter((entry) => entry.startsWith(prefix) && !keepNames.has(entry))
   const removeCount = Math.max(0, others.length + kept.length - CACHE_LIMIT)
-  const ordered = removeCount > 0 ? orderEvictionCandidates(prefix, others) : others
-  for (const entry of ordered.splice(0, removeCount)) {
+  const orderedState = {
+    list: removeCount > 0 ? orderEvictionCandidates(prefix, others) : others,
+    sorted: removeCount > 0,
+  }
+  for (const entry of orderedState.list.splice(0, removeCount)) {
     try {
       localStorage.removeItem(entry)
     } catch {}
   }
-  for (const [key, value] of kept) {
-    const name = prefix + key
-    writeWithQuotaRecovery(prefix, name, value, ordered)
+  // 逆序写入：调用方会把最重要条目（如当前观看集）放在末尾，配额中途耗尽时优先保留它。
+  for (let i = kept.length - 1; i >= 0; i -= 1) {
+    const [key, value] = kept[i]!
+    writeWithQuotaRecovery(prefix + key, value, orderedState, prefix)
   }
 }
 

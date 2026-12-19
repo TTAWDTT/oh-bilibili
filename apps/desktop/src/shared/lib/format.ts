@@ -62,7 +62,7 @@ export function initials(title: string): string {
  */
 export function formatCount(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '0'
-  if (n >= 99_995_000) return `${(n / 100_000_000).toFixed(1)}亿`
+  if (n >= 99_999_500) return `${(n / 100_000_000).toFixed(1)}亿`
   if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
   return String(n)
 }
