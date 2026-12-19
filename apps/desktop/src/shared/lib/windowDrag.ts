@@ -8,17 +8,17 @@ export function dragTitleBar(event: MouseEvent<HTMLElement>): void {
   event.preventDefault()
   const appWindow = getCurrentWindow()
   if (event.detail === 2) {
-    void appWindow.toggleMaximize()
+    void appWindow.toggleMaximize().catch(() => {})
     return
   }
   if (isMacOS) watchMacDrag(event.screenX, event.screenY)
-  void appWindow.startDragging()
+  void appWindow.startDragging().catch(() => {})
 }
 
 // WebKit 异步发出拖窗命令时，AppKit 的按下事件可能已经结束。此时 startDragging 成功返回，窗口却留在原地。
 function watchMacDrag(startX: number, startY: number) {
   const appWindow = getCurrentWindow()
-  const origin = Promise.all([appWindow.outerPosition(), appWindow.scaleFactor(), appWindow.isMaximized()])
+  const origin = Promise.all([appWindow.outerPosition(), appWindow.scaleFactor(), appWindow.isMaximized()]).catch(() => null)
   const listeners = new AbortController()
   let active = true
   let cancelled = false
@@ -32,14 +32,14 @@ function watchMacDrag(startX: number, startY: number) {
     const dx = event.screenX - startX
     const dy = event.screenY - startY
     if (!fallback && Math.max(Math.abs(dx), Math.abs(dy)) < 2) return
-    fallback ??= origin.then(async ([p, , maximized]) => {
-      if (maximized || cancelled) return false
+    fallback ??= origin.then(async (initial) => {
+      if (!initial || initial[2] || cancelled) return false
       const current = await appWindow.outerPosition()
-      return p.x === current.x && p.y === current.y
+      return initial[0].x === current.x && initial[0].y === current.y
     }).catch(() => false)
-    void Promise.all([fallback, origin]).then(([manual, [p, scale]]) => {
-      if (manual && !cancelled && (active || isFinal)) return appWindow.setPosition(new PhysicalPosition(
-        Math.round(p.x + dx * scale), Math.round(p.y + dy * scale),
+    void Promise.all([fallback, origin]).then(([manual, initial]) => {
+      if (manual && initial && !cancelled && (active || isFinal)) return appWindow.setPosition(new PhysicalPosition(
+        Math.round(initial[0].x + dx * initial[1]), Math.round(initial[0].y + dy * initial[1]),
       ))
     }).catch(() => {})
   }

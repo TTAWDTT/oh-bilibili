@@ -29,9 +29,13 @@ assert.equal(formatTime(3_661_000), '1:01:01')
 assert.equal(formatSpan(Number.NaN), '0 秒')
 assert.equal(formatSpan(-1000), '0 秒')
 assert.equal(formatSpan(3_720_000), '1 小时 2 分')
+assert.equal(formatSpan(7_190_000), '2 小时', '59.8 分应进位为 2 小时')
 assert.equal(formatCount(Number.NaN), '0')
 assert.equal(formatCount(-42), '0')
 assert.equal(formatCount(12_345), '1.2万')
+assert.equal(formatCount(99_994_999), '9999.5万')
+assert.equal(formatCount(99_995_000), '1.0亿', '四舍五入达 10000.0万 应进位到 1.0亿')
+assert.equal(formatCount(99_999_950), '1.0亿')
 assert.equal(formatCount(234_567_890), '2.3亿')
 
 // 3. legacyWatchProgress.ts：按时间戳淘汰缓存，且 pageCountKey 不做多余 JSON 解析
@@ -52,17 +56,54 @@ globalThis.localStorage = {
   setItem(key, value) { store.set(key, value) },
   removeItem(key) { store.delete(key) },
 }
-const { pageCountKey, readLegacyWatchProgress, recentPositionKey, setCappedCache } =
+const { pageCountKey, readLegacyWatchProgress, recentPositionKey, setCappedCache, setCappedCacheMany } =
   await import('../apps/desktop/src/shared/lib/legacyWatchProgress.ts')
 
 for (let i = 0; i < 200; i += 1) {
   const ts = i === 150 ? 10 : 1000 + i
   store.set(`${recentPositionKey}k${i}`, JSON.stringify([{ page: 1, at: 5000, leftAt: ts }]))
 }
+const writeOrder = []
+globalThis.localStorage.setItem = (key, value) => {
+  writeOrder.push({ action: 'set', key, size: store.size })
+  store.set(key, value)
+}
+const origRemove = globalThis.localStorage.removeItem
+globalThis.localStorage.removeItem = (key) => {
+  writeOrder.push({ action: 'remove', key, size: store.size })
+  origRemove(key)
+}
 setCappedCache(recentPositionKey, 'new', JSON.stringify([{ page: 1, at: 5000, leftAt: 9999 }]))
+assert.equal(writeOrder[0]?.action, 'remove', '应先淘汰旧条目再写入新条目')
 assert.equal(store.has(`${recentPositionKey}k150`), false, '应优先淘汰 leftAt 最早的条目')
 assert.equal(store.has(`${recentPositionKey}k0`), true, '较新的条目应保留')
 assert.equal(store.has(`${recentPositionKey}new`), true, '新写入条目应保留')
+globalThis.localStorage.removeItem = origRemove
+
+// 配额已满时应逐条淘汰同前缀旧记录并重试写入成功
+store.clear()
+store.set(`${recentPositionKey}old1`, JSON.stringify([{ page: 1, at: 1, leftAt: 1 }]))
+store.set(`${recentPositionKey}old2`, JSON.stringify([{ page: 1, at: 1, leftAt: 5 }]))
+let quotaBlocked = true
+globalThis.localStorage.setItem = (key, value) => {
+  if (quotaBlocked && store.size >= 2) {
+    const err = new Error('QuotaExceededError')
+    err.name = 'QuotaExceededError'
+    throw err
+  }
+  store.set(key, value)
+}
+setCappedCache(recentPositionKey, 'fresh', JSON.stringify([{ page: 1, at: 2, leftAt: 10 }]))
+assert.equal(store.has(`${recentPositionKey}old1`), false, 'QuotaExceededError 时应先淘汰最旧记录')
+assert.equal(store.has(`${recentPositionKey}fresh`), true, 'QuotaExceededError 淘汰后应重试写入成功')
+quotaBlocked = false
+globalThis.localStorage.setItem = (key, value) => { store.set(key, value) }
+
+store.clear()
+setCappedCacheMany(pageCountKey, Array.from({ length: 210 }, (_, i) => ({ key: `m${i}`, value: String(i) })))
+assert.equal(store.size, 200, '批量写入应保持 200 条上限')
+assert.equal(store.has(`${pageCountKey}m0`), false, '批量写入应淘汰最早条目')
+assert.equal(store.has(`${pageCountKey}m209`), true, '批量写入应保留最新条目')
 
 store.clear()
 for (let i = 0; i < 200; i += 1) store.set(`${pageCountKey}p${i}`, String(i + 1))

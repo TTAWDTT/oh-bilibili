@@ -3,9 +3,17 @@ export function watchUrl(key: string, page: number): string {
   return `https://www.bilibili.com/video/${key}${page > 1 ? `?p=${page}` : ''}`
 }
 
+export function parseUrl(raw: string): URL | null {
+  try {
+    return new URL(raw)
+  } catch {
+    return null
+  }
+}
+
 export function parseWatchUrl(link: string): { bvid: string; page?: number; atMs?: number } | null {
-  if (!URL.canParse(link)) return null
-  const url = new URL(link)
+  const url = parseUrl(link)
+  if (!url) return null
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
   if (!['www.bilibili.com', 'm.bilibili.com', 'bilibili.com'].includes(url.hostname)) return null
   const bvid = url.pathname.match(/^\/video\/(BV[0-9A-Za-z]{10})\/?$/)?.[1]

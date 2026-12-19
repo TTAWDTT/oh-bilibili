@@ -29,12 +29,17 @@ export function currentWatchSession(key: string): WatchSession | null {
   return session && session.items[session.index]?.key === key ? session : null
 }
 
+function currentIndex(key: string): number {
+  if (!session) return -1
+  if (session.items[session.index]?.key === key) return session.index
+  return session.items.findIndex((item) => item.key === key)
+}
+
 /** 下一条没被跳过的条目；不改变会话状态，只用于界面预告。 */
 export function peekWatchSessionNext(key: string): Track | null {
-  if (!session) return null
-  const from = session.items.findIndex((item) => item.key === key)
+  const from = currentIndex(key)
   if (from < 0) return null
-  return nextAfter(from)
+  return nextEntryAfter(from)?.track ?? null
 }
 
 export function followingWatchTracks(key: string, episodes: SeasonEpisodeView[], owner: string): Track[] | null {
@@ -51,12 +56,12 @@ export function followingWatchTracks(key: string, episodes: SeasonEpisodeView[],
 /** 走到下一条并把它记为当前条目。 */
 export function advanceWatchSession(key: string): Track | null {
   if (!session) return null
-  const from = session.items.findIndex((item) => item.key === key)
+  const from = currentIndex(key)
   if (from < 0) return null
-  const next = nextAfter(from)
+  const next = nextEntryAfter(from)
   if (!next) return null
-  session.index = session.items.indexOf(next)
-  return next
+  session.index = next.index
+  return next.track
 }
 
 /** 跳过当前条目；返回下一条，没有就结束这次会话。 */
@@ -70,12 +75,12 @@ export function endWatchSession(): void {
   session = null
 }
 
-function nextAfter(from: number): Track | null {
+function nextEntryAfter(from: number): { index: number; track: Track } | null {
   if (!session) return null
   for (let i = from + 1; i < session.items.length; i += 1) {
     const item = session.items[i]
     if (!item || session.skipped.has(item.key)) continue
-    return item
+    return { index: i, track: item }
   }
   return null
 }

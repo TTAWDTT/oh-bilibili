@@ -31,8 +31,12 @@ export function formatSpan(ms: number): string {
     const seconds = total % 60
     return seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`
   }
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.round((total % 3600) / 60)
+  let hours = Math.floor(total / 3600)
+  let minutes = Math.round((total % 3600) / 60)
+  if (minutes === 60) {
+    hours += 1
+    minutes = 0
+  }
   return minutes === 0 ? `${hours} 小时` : `${hours} 小时 ${minutes} 分`
 }
 
@@ -58,7 +62,7 @@ export function initials(title: string): string {
  */
 export function formatCount(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '0'
-  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`
+  if (n >= 99_995_000) return `${(n / 100_000_000).toFixed(1)}亿`
   if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
   return String(n)
 }

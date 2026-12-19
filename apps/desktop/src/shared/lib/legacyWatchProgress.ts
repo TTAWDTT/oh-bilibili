@@ -72,19 +72,65 @@ function entryTimestamp(raw: string | null): number {
   }
 }
 
-export function setCappedCache(prefix: string, key: string, value: string): void {
-  const name = prefix + key
-  localStorage.setItem(name, value)
-  const keys = storageKeys().filter((entry) => entry.startsWith(prefix) && entry !== name)
-  if (keys.length < CACHE_LIMIT) return
-  const removeCount = keys.length - CACHE_LIMIT + 1
-  const ordered = prefix === recentPositionKey
-    ? keys
-        .map((entry) => ({ entry, at: entryTimestamp(localStorage.getItem(entry)) }))
-        .sort((left, right) => left.at - right.at)
-        .map(({ entry }) => entry)
-    : keys
-  for (const entry of ordered.slice(0, removeCount)) {
-    localStorage.removeItem(entry)
+function isQuotaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const err = error as { name?: unknown; code?: unknown }
+  return err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED' || err.code === 22
+}
+
+function orderEvictionCandidates(prefix: string, keys: string[]): string[] {
+  if (prefix !== recentPositionKey) return keys
+  return keys
+    .map((entry) => ({ entry, at: entryTimestamp(localStorage.getItem(entry)) }))
+    .sort((left, right) => left.at - right.at)
+    .map(({ entry }) => entry)
+}
+
+function writeWithQuotaRecovery(prefix: string, name: string, value: string, candidates: string[]): void {
+  try {
+    localStorage.setItem(name, value)
+    return
+  } catch (error) {
+    if (!isQuotaError(error)) return
   }
+  const removable = orderEvictionCandidates(prefix, candidates)
+  while (removable.length > 0) {
+    const oldest = removable.shift()!
+    try {
+      localStorage.removeItem(oldest)
+      localStorage.setItem(name, value)
+      return
+    } catch (error) {
+      if (!isQuotaError(error)) return
+    }
+  }
+}
+
+export function setCappedCacheMany(prefix: string, entries: ReadonlyArray<{ key: string; value: string }>): void {
+  if (entries.length === 0) return
+  const deduped = new Map<string, string>()
+  for (const entry of entries) {
+    if (!entry.key) continue
+    deduped.delete(entry.key)
+    deduped.set(entry.key, entry.value)
+  }
+  const kept = [...deduped.entries()].slice(-CACHE_LIMIT)
+  if (kept.length === 0) return
+  const keepNames = new Set(kept.map(([key]) => prefix + key))
+  const others = storageKeys().filter((entry) => entry.startsWith(prefix) && !keepNames.has(entry))
+  const removeCount = Math.max(0, others.length + kept.length - CACHE_LIMIT)
+  const ordered = removeCount > 0 ? orderEvictionCandidates(prefix, others) : others
+  for (const entry of ordered.splice(0, removeCount)) {
+    try {
+      localStorage.removeItem(entry)
+    } catch {}
+  }
+  for (const [key, value] of kept) {
+    const name = prefix + key
+    writeWithQuotaRecovery(prefix, name, value, ordered)
+  }
+}
+
+export function setCappedCache(prefix: string, key: string, value: string): void {
+  setCappedCacheMany(prefix, [{ key, value }])
 }

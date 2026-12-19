@@ -1,4 +1,5 @@
 import { formatTime } from '../../shared/lib/format.ts'
+import { parseUrl } from './watchUrl.ts'
 
 /** 评论里的一个可定位时间点。 */
 export type CommentAnchor = {
@@ -67,7 +68,7 @@ export function findCommentTimes(text: string, pages: readonly NotePage[], track
 }
 
 function linkedTime(raw: string, trackKey?: string): { page: number; ms: number } | null {
-  const url = URL.canParse(raw) ? new URL(raw) : null
+  const url = parseUrl(raw)
   if (!url || !['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(url.hostname)) return null
   const video = url.pathname.match(/^\/video\/(BV[0-9A-Za-z]+)\/?$/)?.[1]
   const time = url.searchParams.get('t')
