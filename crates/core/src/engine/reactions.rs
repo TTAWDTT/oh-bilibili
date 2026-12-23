@@ -8,6 +8,16 @@ use bilimusic_store::{Library, Reaction, ReactionKind, ReactionState};
 use super::Engine;
 use crate::wire::{SyncOutcome, WireError};
 
+const MAX_RELATION_STATE_BATCH: usize = 50;
+
+fn prepare_relation_batch(keys: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    keys.into_iter()
+        .filter(|k| seen.insert(k.clone()))
+        .take(MAX_RELATION_STATE_BATCH)
+        .collect()
+}
+
 impl Engine {
     fn account_mid(&self) -> Option<u64> {
         self.source
@@ -72,7 +82,7 @@ impl Engine {
         keys: Vec<String>,
     ) -> Result<Vec<(String, bool, bool, u32)>, WireError> {
         let mut out = Vec::new();
-        for key in keys {
+        for key in prepare_relation_batch(keys) {
             let track_key = TrackKey::from_provider(key.clone());
             match self.source.relation_state(&track_key).await {
                 Ok((liked, faved, coin)) => out.push((key, liked, faved, coin)),
@@ -80,8 +90,10 @@ impl Engine {
                 Err(bilimusic_bili::error::BiliError::NeedsLogin(m)) => {
                     return Err(WireError::needs_login(m))
                 }
-                // 单条失败跳过，不拖垮整批
-                Err(_) => {}
+                // 单条失败跳过，不拖垮整批，但记录日志便于排查
+                Err(err) => {
+                    eprintln!("读取互动状态失败（{key}）：{err}");
+                }
             }
         }
         Ok(out)
@@ -391,5 +403,21 @@ mod sync_state_tests {
             Engine::reaction_failure_state(&WireError::internal("业务拒绝")),
             ReactionState::Rejected
         );
+    }
+
+    #[test]
+    fn relation_states_去重并限制单批上限() {
+        let mut keys = Vec::new();
+        keys.push("BV0".to_string());
+        keys.push("BV0".to_string());
+        for i in 1..60 {
+            keys.push(format!("BV{i}"));
+        }
+        let batch = super::prepare_relation_batch(keys);
+        assert_eq!(batch.len(), super::MAX_RELATION_STATE_BATCH);
+        assert_eq!(batch.first().map(String::as_str), Some("BV0"));
+        assert_eq!(batch.last().map(String::as_str), Some("BV49"));
+        let unique: std::collections::HashSet<_> = batch.iter().collect();
+        assert_eq!(unique.len(), super::MAX_RELATION_STATE_BATCH);
     }
 }

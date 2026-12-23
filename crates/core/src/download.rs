@@ -5,10 +5,76 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 const STAGING_DIR: &str = ".oh-bilibili-downloads";
 const JOB_PREFIX: &str = "job-";
+const DEFAULT_WALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn kill_and_wait_bounded(mut child: GroupChild, budget: Duration) -> io::Result<()> {
+    let _ = child.kill();
+    let deadline = Instant::now() + budget;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "等待下载进程退出超时",
+                    ));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(15)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn format_timeout(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs >= 60 && secs % 60 == 0 {
+        format!("{} 分钟", secs / 60)
+    } else if secs >= 1 {
+        format!("{secs} 秒")
+    } else {
+        format!("{} 毫秒", duration.as_millis().max(1))
+    }
+}
+
+type ProgressSignature = (u64, u64, Option<SystemTime>, u64, u64);
+
+fn probe_progress(dir: Option<&Path>, outputs: Option<(&File, &File)>) -> ProgressSignature {
+    let (mut files, mut bytes, mut latest) = (0u64, 0u64, None::<SystemTime>);
+    if let Some(dir) = dir {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        files = files.saturating_add(1);
+                        bytes = bytes.saturating_add(meta.len());
+                        if let Ok(modified) = meta.modified() {
+                            latest = Some(latest.map_or(modified, |prev| prev.max(modified)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (stdout_len, stderr_len) = outputs
+        .map(|(out, err)| {
+            (
+                out.metadata().map(|m| m.len()).unwrap_or(0),
+                err.metadata().map(|m| m.len()).unwrap_or(0),
+            )
+        })
+        .unwrap_or((0, 0));
+    (files, bytes, latest, stdout_len, stderr_len)
+}
 
 #[derive(Default)]
 pub struct DownloadJobs {
@@ -37,9 +103,10 @@ pub struct CancelledChild<'a> {
 
 impl Drop for CancelledChild<'_> {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = self.child.take() {
+            if let Err(error) = kill_and_wait_bounded(child, KILL_WAIT_TIMEOUT) {
+                eprintln!("终止已取消下载进程时等待失败：{error}");
+            }
         }
         let mut state = super::engine::lock(&self.jobs.state);
         state.killing.remove(&self.job_id);
@@ -138,7 +205,12 @@ impl DownloadJobs {
     }
 
     pub fn shutdown(&self) {
-        let drained: Vec<_> = {
+        self.shutdown_with_timeout(SHUTDOWN_TIMEOUT);
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut drained: Vec<_> = {
             let mut state = super::engine::lock(&self.state);
             state.closing = true;
             state.active_by_key.clear();
@@ -148,13 +220,32 @@ impl DownloadJobs {
             }
             children
         };
-        let mut killed_ids = Vec::with_capacity(drained.len());
-        for (job_id, mut child) in drained {
+        let killed_ids: Vec<u64> = drained.iter().map(|(job_id, _)| *job_id).collect();
+        for (_, child) in &mut drained {
             let _ = child.kill();
-            if let Err(error) = child.wait() {
-                eprintln!("等待下载进程退出失败：{error}");
+        }
+        while !drained.is_empty() {
+            let mut still_running = Vec::new();
+            for (job_id, mut child) in drained {
+                match child.try_wait() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => still_running.push((job_id, child)),
+                    Err(error) => eprintln!("等待下载进程退出失败：{error}"),
+                }
             }
-            killed_ids.push(job_id);
+            drained = still_running;
+            if drained.is_empty() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                eprintln!(
+                    "退出时仍有 {} 个下载子进程未及时结束，放弃继续等待",
+                    drained.len()
+                );
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(15)));
         }
         let mut state = super::engine::lock(&self.state);
         for job_id in killed_ids {
@@ -162,11 +253,86 @@ impl DownloadJobs {
         }
         self.finished.notify_all();
         while state.active > 0 {
-            state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                eprintln!(
+                    "退出时仍有 {} 个下载任务未结束，放弃继续等待",
+                    state.active
+                );
+                break;
+            }
+            let timed_out;
+            (state, timed_out) = self
+                .finished
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|error| error.into_inner());
+            if timed_out.timed_out() && state.active > 0 {
+                eprintln!(
+                    "退出时仍有 {} 个下载任务未结束，放弃继续等待",
+                    state.active
+                );
+                break;
+            }
         }
     }
 
-    fn wait_for(&self, job_id: u64, mut command: Command) -> io::Result<std::process::ExitStatus> {
+    fn wait_killing_bounded<'a>(
+        &self,
+        mut state: std::sync::MutexGuard<'a, Jobs>,
+        job_id: u64,
+        budget: Duration,
+    ) -> std::sync::MutexGuard<'a, Jobs> {
+        let deadline = Instant::now() + budget;
+        while state.killing.contains(&job_id) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                eprintln!("等待已取消的下载进程 {job_id} 回收超时");
+                break;
+            }
+            let wait_result;
+            (state, wait_result) = self
+                .finished
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|error| error.into_inner());
+            if wait_result.timed_out() && state.killing.contains(&job_id) {
+                eprintln!("等待已取消的下载进程 {job_id} 回收超时");
+                break;
+            }
+        }
+        state
+    }
+
+    fn abort_timed_out_child(
+        &self,
+        mut state: std::sync::MutexGuard<'_, Jobs>,
+        job_id: u64,
+        message: String,
+    ) -> io::Error {
+        if let Some(child) = state.children.remove(&job_id) {
+            drop(state);
+            if let Err(error) = kill_and_wait_bounded(child, KILL_WAIT_TIMEOUT) {
+                eprintln!("超时终止下载进程失败：{error}");
+            }
+            return io::Error::new(io::ErrorKind::TimedOut, message);
+        }
+        let state = self.wait_killing_bounded(state, job_id, KILL_WAIT_TIMEOUT);
+        if state.closing || state.cancelled.contains(&job_id) {
+            let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
+            io::Error::new(io::ErrorKind::Interrupted, reason)
+        } else {
+            io::Error::new(io::ErrorKind::TimedOut, message)
+        }
+    }
+
+    fn wait_for_with_limits(
+        &self,
+        job_id: u64,
+        mut command: Command,
+        wall_timeout: Duration,
+        idle_timeout: Duration,
+        progress_dir: Option<&Path>,
+        outputs: Option<(&File, &File)>,
+    ) -> io::Result<std::process::ExitStatus> {
         {
             let state = super::engine::lock(&self.state);
             if state.closing {
@@ -182,13 +348,18 @@ impl DownloadJobs {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             group.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = group.spawn()?;
+        let child = group.spawn()?;
+        let started = Instant::now();
+        let mut last_progress_at = started;
+        let mut last_sample = started;
+        let sample_every = (idle_timeout / 4).clamp(Duration::from_millis(25), Duration::from_secs(1));
+        let mut last_sig = probe_progress(progress_dir, outputs);
+
         let mut state = super::engine::lock(&self.state);
         if state.closing || state.cancelled.contains(&job_id) {
             let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
             drop(state);
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = kill_and_wait_bounded(child, KILL_WAIT_TIMEOUT);
             return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
         }
         state.children.insert(job_id, child);
@@ -197,40 +368,80 @@ impl DownloadJobs {
             if state.closing || state.cancelled.contains(&job_id) {
                 let owned = state.children.remove(&job_id);
                 let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
-                if let Some(mut child) = owned {
+                if let Some(child) = owned {
                     drop(state);
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = kill_and_wait_bounded(child, KILL_WAIT_TIMEOUT);
                 } else {
                     // 子进程已交给 CancelledChild 在锁外终止：等它真正退出后再返回，
                     // 避免外层 worker 提前删除暂存目录或让 shutdown 提前放行。
-                    while state.killing.contains(&job_id) {
-                        state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
-                    }
+                    let _state = self.wait_killing_bounded(state, job_id, KILL_WAIT_TIMEOUT);
                 }
                 return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
             }
-            let Some(child) = state.children.get_mut(&job_id) else {
-                while state.killing.contains(&job_id) {
-                    state = self.finished.wait(state).unwrap_or_else(|error| error.into_inner());
+            if started.elapsed() >= wall_timeout {
+                return Err(self.abort_timed_out_child(
+                    state,
+                    job_id,
+                    format!("下载超时（超过 {}），已终止下载进程", format_timeout(wall_timeout)),
+                ));
+            }
+            if last_progress_at.elapsed() >= idle_timeout {
+                // 判定无进展超时前再采样一次，避免漏掉最后一个采样窗口内的写入。
+                drop(state);
+                let now = Instant::now();
+                let sig = probe_progress(progress_dir, outputs);
+                last_sample = now;
+                state = super::engine::lock(&self.state);
+                if sig != last_sig {
+                    last_sig = sig;
+                    last_progress_at = now;
+                    continue;
                 }
+                return Err(self.abort_timed_out_child(
+                    state,
+                    job_id,
+                    format!(
+                        "下载长时间无进展（超过 {}），已终止下载进程",
+                        format_timeout(idle_timeout)
+                    ),
+                ));
+            }
+            let Some(child) = state.children.get_mut(&job_id) else {
+                let state = self.wait_killing_bounded(state, job_id, KILL_WAIT_TIMEOUT);
                 let reason = if state.closing { "应用正在退出" } else { "下载已取消" };
                 return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
             };
             match child.try_wait() {
                 Ok(None) => {
-                    (state, _) = self.finished.wait_timeout(state, Duration::from_millis(25))
+                    let wait_for = Duration::from_millis(25)
+                        .min(wall_timeout.saturating_sub(started.elapsed()))
+                        .min(idle_timeout.saturating_sub(last_progress_at.elapsed()));
+                    (state, _) = self
+                        .finished
+                        .wait_timeout(state, wait_for)
                         .unwrap_or_else(|error| error.into_inner());
+                    if last_sample.elapsed() >= sample_every {
+                        drop(state);
+                        let now = Instant::now();
+                        let sig = probe_progress(progress_dir, outputs);
+                        if sig != last_sig {
+                            last_sig = sig;
+                            last_progress_at = now;
+                        }
+                        last_sample = now;
+                        state = super::engine::lock(&self.state);
+                    }
                 }
                 Ok(Some(status)) => {
                     state.children.remove(&job_id);
                     return Ok(status);
                 }
                 Err(error) => {
-                    let mut child = state.children.remove(&job_id).unwrap();
+                    let Some(child) = state.children.remove(&job_id) else {
+                        return Err(error);
+                    };
                     drop(state);
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = kill_and_wait_bounded(child, KILL_WAIT_TIMEOUT);
                     return Err(error);
                 }
             }
@@ -343,6 +554,29 @@ fn read_stdout_tail(stdout: &mut File, max_bytes: u64) -> io::Result<Vec<u8>> {
 }
 
 pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &str, available: Option<u64>) -> io::Result<PathBuf> {
+    audio_with_limits(
+        jobs,
+        job_id,
+        helper,
+        dir,
+        url,
+        available,
+        DEFAULT_WALL_TIMEOUT,
+        DEFAULT_IDLE_TIMEOUT,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audio_with_limits(
+    jobs: &DownloadJobs,
+    job_id: u64,
+    helper: &Path,
+    dir: &Path,
+    url: &str,
+    available: Option<u64>,
+    wall_timeout: Duration,
+    idle_timeout: Duration,
+) -> io::Result<PathBuf> {
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
     let mut command = Command::new(helper);
@@ -358,7 +592,14 @@ pub fn audio(jobs: &DownloadJobs, job_id: u64, helper: &Path, dir: &Path, url: &
         .stdin(Stdio::null())
         .stdout(File::try_clone(&stdout)?)
         .stderr(File::try_clone(&stderr)?);
-    let status = jobs.wait_for(job_id, command)?;
+    let status = jobs.wait_for_with_limits(
+        job_id,
+        command,
+        wall_timeout,
+        idle_timeout,
+        Some(dir),
+        Some((&stdout, &stderr)),
+    )?;
     if !status.success() {
         stderr.seek(SeekFrom::Start(0))?;
         let mut error = Vec::new();
@@ -573,5 +814,139 @@ mod helper_tests {
         )
         .expect("超过 1 MiB 前缀输出后仍应解析末尾 JSON 路径");
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("tail.m4a"));
+    }
+
+    #[test]
+    fn 超过总时限时终止子进程并返回超时错误() {
+        let dir = temp_dir("wall-timeout");
+        let helper = fake_helper("sleep 30");
+        let jobs = DownloadJobs::default();
+        let (job_id, _) = jobs.begin("BV1WALLTIME").unwrap();
+        let start = std::time::Instant::now();
+        let err = super::audio_with_limits(
+            &jobs,
+            job_id,
+            &helper.path,
+            dir.path(),
+            "https://example.com/BV1WALLTIME",
+            None,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_secs(10),
+        )
+        .expect_err("超过总时限应报错");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("超时"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn 无进展超时会终止挂起进程而持续写入的进程不受影响() {
+        let silent_dir = temp_dir("idle-silent");
+        let silent = fake_helper("sleep 30");
+        let jobs = DownloadJobs::default();
+        let (job_id, _) = jobs.begin("BV1IDLESTOP").unwrap();
+        let start = std::time::Instant::now();
+        let err = super::audio_with_limits(
+            &jobs,
+            job_id,
+            &silent.path,
+            silent_dir.path(),
+            "https://example.com/BV1IDLESTOP",
+            None,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(250),
+        )
+        .expect_err("无进展挂起应触发空闲超时");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("无进展"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+
+        let active_dir = temp_dir("idle-active");
+        let mut active_cmd = std::process::Command::new("/bin/sh");
+        active_cmd
+            .current_dir(active_dir.path())
+            .args([
+                "-c",
+                "printf 'start' > 'song.part'; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do sleep 0.06; printf 'chunk' >> 'song.part'; done; mv 'song.part' 'active.m4a'",
+            ]);
+        let (job_id2, _) = jobs.begin("BV1IDLELIVE").unwrap();
+        let active_start = std::time::Instant::now();
+        let status = jobs
+            .wait_for_with_limits(
+                job_id2,
+                active_cmd,
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_millis(800),
+                Some(active_dir.path()),
+                None,
+            )
+            .expect("持续写入的进程不应被空闲超时误杀");
+        assert!(status.success(), "持续写入进程应正常退出：{status}");
+        assert!(
+            active_start.elapsed() >= std::time::Duration::from_millis(800),
+            "持续写入样例应跨越空闲超时窗口以证明超时被重置，实际 {:?}",
+            active_start.elapsed()
+        );
+        assert!(active_dir.path().join("active.m4a").is_file());
+    }
+
+    #[test]
+    fn shutdown_有超时上限且不会因卡住的任务死锁() {
+        let jobs = std::sync::Arc::new(DownloadJobs::default());
+        let (job_id, _) = jobs.begin("BV1STUCKJOB").unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let jobs_bg = jobs.clone();
+        let handle = std::thread::spawn(move || {
+            jobs_bg.run_job("BV1STUCKJOB".into(), job_id, || {
+                started_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+        });
+        started_rx.recv().unwrap();
+        let start = std::time::Instant::now();
+        jobs.shutdown_with_timeout(std::time::Duration::from_millis(120));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "shutdown 应在超时上限内返回，实际 {:?}",
+            start.elapsed()
+        );
+        let _ = release_tx.send(());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_会终止进行中的子进程并及时返回() {
+        let dir = temp_dir("shutdown-child");
+        let helper = fake_helper("printf 'on' > started.part\nsleep 30");
+        let jobs = std::sync::Arc::new(DownloadJobs::default());
+        let (job_id, _) = jobs.begin("BV1SHUTDOWN").unwrap();
+        let jobs_bg = jobs.clone();
+        let dir_bg = dir.path().to_owned();
+        let helper_bg = helper.path.clone();
+        let handle = std::thread::spawn(move || {
+            let mut outcome = None;
+            jobs_bg.run_job("BV1SHUTDOWN".into(), job_id, || {
+                outcome = Some(audio(
+                    &jobs_bg,
+                    job_id,
+                    &helper_bg,
+                    &dir_bg,
+                    "https://example.com/BV1SHUTDOWN",
+                    None,
+                ));
+            });
+            outcome.unwrap()
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dir.path().join("started.part").is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(dir.path().join("started.part").is_file());
+        let start = std::time::Instant::now();
+        jobs.shutdown_with_timeout(std::time::Duration::from_secs(2));
+        let err = handle.join().unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

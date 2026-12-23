@@ -11,8 +11,18 @@ use serde_json::Value;
 use crate::error::BiliError;
 use crate::wbi::WbiKeys;
 
+#[cfg(target_os = "macos")]
 pub const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(target_os = "windows")]
+pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// 常规接口与文本响应体积上限（16 MiB），防止异常响应耗尽内存。
+pub(crate) const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 pub const API: &str = "https://api.bilibili.com";
 /// 直播走独立域名，房间数据不在主 API 下。
@@ -199,11 +209,11 @@ impl Client {
     }
 
     pub fn is_logged_in(&self) -> bool {
-        self.nav.read().map(|n| n.is_login).unwrap_or(false)
+        self.nav.read().unwrap_or_else(|e| e.into_inner()).is_login
     }
 
     pub fn nav_snapshot(&self) -> NavState {
-        self.nav.read().map(|n| n.clone()).unwrap_or_default()
+        self.nav.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn cookie_header(&self) -> String {
@@ -254,7 +264,12 @@ impl Client {
     }
 
     pub fn cookie_value(&self, name: &str) -> Option<String> {
-        self.jar.read().ok()?.entries.get(name).cloned()
+        self.jar
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .get(name)
+            .cloned()
     }
 
     /// 导出 cookie，交给上层落盘。
@@ -287,7 +302,11 @@ impl Client {
     }
 
     pub(crate) fn refresh_token(&self) -> Option<String> {
-        self.jar.read().ok()?.refresh_token.clone()
+        self.jar
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_token
+            .clone()
     }
 
     pub(crate) fn set_refresh_token(&self, token: Option<String>) {
@@ -300,16 +319,16 @@ impl Client {
 
     /// 导入上次落盘的 cookie。登录态靠这个跨重启保留。
     pub fn import_cookies(&self, pairs: &[(String, String)]) {
-        if let Ok(mut jar) = self.jar.write() {
-            for (k, v) in pairs {
-                jar.entries.insert(k.clone(), v.clone());
-            }
-            jar.version = jar.version.wrapping_add(1);
+        let mut jar = self.jar.write().unwrap_or_else(|e| e.into_inner());
+        for (k, v) in pairs {
+            jar.entries.insert(k.clone(), v.clone());
         }
+        jar.version = jar.version.wrapping_add(1);
     }
 
     pub fn clear_cookies(&self) {
-        if let Ok(mut jar) = self.jar.write() {
+        {
+            let mut jar = self.jar.write().unwrap_or_else(|e| e.into_inner());
             // 只清登录态。buvid3/buvid4/b_nut 是设备指纹，属于这台机器而不是账号，
             // 退出登录后保留它们——否则本会话内所有需要指纹的接口都会变成 -412。
             let keep = ["buvid3", "buvid4", "b_nut", "buvid_fp"];
@@ -320,9 +339,7 @@ impl Client {
                 jar.mark_dirty();
             }
         }
-        if let Ok(mut nav) = self.nav.write() {
-            *nav = NavState::default();
-        }
+        *self.nav.write().unwrap_or_else(|e| e.into_inner()) = NavState::default();
     }
 
     /// 拿设备指纹。每个业务请求前都会自动走这里，没有指纹时才会真的发请求。
@@ -381,14 +398,12 @@ impl Client {
             level: data["level_info"]["current_level"].as_u64().unwrap_or(0) as u8,
             coins: data["money"].as_f64().unwrap_or(0.0),
         };
-        if let Ok(mut guard) = self.nav.write() {
-            *guard = nav.clone();
-        }
+        *self.nav.write().unwrap_or_else(|e| e.into_inner()) = nav.clone();
         if let Some(keys) = WbiKeys::from_image_urls(
             data["wbi_img"]["img_url"].as_str().unwrap_or_default(),
             data["wbi_img"]["sub_url"].as_str().unwrap_or_default(),
         ) {
-            *self.keys.write().expect("WBI 密钥缓存") = Some((keys, Instant::now()));
+            *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Some((keys, Instant::now()));
         }
         Ok(nav)
     }
@@ -396,7 +411,7 @@ impl Client {
     fn cached_wbi_keys(&self) -> Option<WbiKeys> {
         self.keys
             .read()
-            .ok()?
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .filter(|(_, at)| at.elapsed() < KEY_TTL)
             .map(|(keys, _)| keys.clone())
@@ -551,10 +566,7 @@ impl Client {
         if self.accepts_cookies(resp.url()) {
             self.absorb_cookies(resp.headers());
         }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| BiliError::Network(e.to_string()))?;
+        let body = Self::read_text_bounded(resp, MAX_RESPONSE_BYTES).await?;
 
         self.classify(status.as_u16(), retry_after, &body, allow_guest).await
     }
@@ -615,9 +627,19 @@ impl Client {
             )),
             -352 | -412 => {
                 self.record_risk_code(code).await;
+                let code_tag = if code == -352 { "-352" } else { "-412" };
+                let raw = value["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("风控");
+                let message = if raw.contains(code_tag) {
+                    raw.to_string()
+                } else {
+                    format!("风控（{code_tag}）：{raw}")
+                };
                 Err(BiliError::RateLimited {
                     retry_after: RISK_COOLDOWN,
-                    message: value["message"].as_str().unwrap_or("风控").into(),
+                    message,
                 })
             }
             other => Err(BiliError::Api {
@@ -681,7 +703,7 @@ impl Client {
     pub(crate) async fn record_risk_code(&self, code: i64) {
         if matches!(code, -352 | -412) {
             if code == -352 {
-                *self.keys.write().expect("WBI 密钥缓存") = None;
+                *self.keys.write().unwrap_or_else(|e| e.into_inner()) = None;
             }
             self.set_cooldown(RISK_COOLDOWN).await;
         }
@@ -700,16 +722,14 @@ impl Client {
 
     /// 取原始字节。弹幕接口给的是压缩流，需要调用方自己解。
     pub async fn get_bytes(&self, url: &str, min_interval: Duration) -> Result<Vec<u8>, BiliError> {
-        let resp = self.get_raw(url, min_interval).await?;
-        Ok(resp.bytes().await.map_err(|e| BiliError::Network(e.to_string()))?.to_vec())
+        self.get_bytes_bounded(url, min_interval, MAX_RESPONSE_BYTES)
+            .await
     }
 
     /// 取原始文本。弹幕接口返回的是 XML，不是 JSON。
     pub async fn get_text(&self, url: &str, min_interval: Duration) -> Result<String, BiliError> {
         let resp = self.get_raw(url, min_interval).await?;
-        resp.text()
-            .await
-            .map_err(|e| BiliError::Network(e.to_string()))
+        Self::read_text_bounded(resp, MAX_RESPONSE_BYTES).await
     }
 
     pub(crate) async fn get_raw(
@@ -752,10 +772,7 @@ impl Client {
     /// 把响应里的 Set-Cookie 收进罐里。登录靠的就是这一步。
     fn absorb_cookies(&self, headers: &reqwest::header::HeaderMap) {
         let mut changed = false;
-        let mut jar = match self.jar.write() {
-            Ok(j) => j,
-            Err(_) => return,
-        };
+        let mut jar = self.jar.write().unwrap_or_else(|e| e.into_inner());
         for (name, value, expired) in Self::response_cookie_updates(headers) {
             if expired || value.is_empty() {
                 if jar.entries.remove(name).is_some() {
@@ -923,10 +940,7 @@ impl Client {
         if self.accepts_cookies(resp.url()) {
             self.absorb_cookies(resp.headers());
         }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| BiliError::Network(e.to_string()))?;
+        let body = Self::read_text_bounded(resp, MAX_RESPONSE_BYTES).await?;
         self.classify(status.as_u16(), retry_after, &body, false).await
     }
 
@@ -1358,6 +1372,77 @@ mod cookie_scope_tests {
         assert!(!super::http_date_is_expired("Mon, 30 Feb 2026 00:00:00 GMT", 1_800_000_000));
         assert!(!super::http_date_is_expired("Fri, 31 Apr 2026 00:00:00 GMT", 1_800_000_000));
         assert!(super::http_date_is_expired("Thu, 29 Feb 2024 00:00:00 GMT", 1_800_000_000));
+    }
+
+    #[tokio::test]
+    async fn classify_保留_352_与_412_错误码且_keys_锁中毒可恢复() {
+        use crate::wbi::WbiKeys;
+
+        let client = Client::new().unwrap();
+        let keys = WbiKeys::from_image_urls(
+            &format!("https://img.invalid/{}.png", "a".repeat(32)),
+            &format!("https://img.invalid/{}.png", "b".repeat(32)),
+        )
+        .unwrap();
+        *client.keys.write().unwrap() = Some((keys.clone(), std::time::Instant::now()));
+
+        let err_412 = client
+            .classify(200, None, r#"{"code":-412,"message":"request was banned"}"#, false)
+            .await
+            .unwrap_err();
+        match err_412 {
+            crate::BiliError::RateLimited { message, .. } => {
+                assert!(message.contains("-412"), "{message}");
+                assert!(!message.contains("-352"), "{message}");
+                assert!(message.contains("request was banned"), "{message}");
+            }
+            other => panic!("期望 RateLimited(-412)，实际 {other:?}"),
+        }
+        assert!(client.cached_wbi_keys().is_some(), "-412 不应清空 WBI 密钥");
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = client.keys.write().unwrap();
+            panic!("poison wbi keys");
+        }));
+        assert!(client.keys.is_poisoned());
+        let err_352 = client
+            .classify(200, None, r#"{"code":-352,"message":""}"#, false)
+            .await
+            .unwrap_err();
+        match err_352 {
+            crate::BiliError::RateLimited { message, .. } => {
+                assert!(message.contains("-352"), "{message}");
+                assert!(!message.contains("-412"), "{message}");
+            }
+            other => panic!("期望 RateLimited(-352)，实际 {other:?}"),
+        }
+        assert!(client.cached_wbi_keys().is_none(), "-352 应清空 WBI 密钥并从中毒锁恢复");
+    }
+
+    #[test]
+    fn ua_匹配当前操作系统平台() {
+        #[cfg(target_os = "macos")]
+        assert!(super::UA.contains("Macintosh"));
+        #[cfg(target_os = "windows")]
+        assert!(super::UA.contains("Windows NT"));
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert!(super::UA.contains("Linux"));
+    }
+
+    #[tokio::test]
+    async fn read_text_bounded_拦截超过上限的响应体() {
+        let client = super::http_tests::local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/huge" => (200, vec![], "x".repeat(128)),
+            other => panic!("意外请求：{other}"),
+        })
+        .await;
+        let resp = client
+            .get_raw(&client.endpoint(super::API, "/huge"), std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        let err = Client::read_text_bounded(resp, 64).await.unwrap_err();
+        assert!(matches!(err, crate::BiliError::Parse(ref m) if m.contains("体积限制")));
     }
 }
 

@@ -292,12 +292,61 @@ pub struct Source {
     /// 视频详情缓存（cid/aid 不会变）。
     ///
     /// 换歌时 detail 要花 150ms 外加一次限速等待，而同一首歌重复播很常见。
-    /// 只存最近若干条，避免长时间使用后无限增长。
-    detail_cache: std::sync::Mutex<std::collections::HashMap<String, TrackDetail>>,
+    /// 使用确定性 LRU 淘汰，避免长时间使用后无限增长。
+    detail_cache: std::sync::Mutex<DetailCache>,
 }
 
 /// 详情缓存最多留这么多条。
 const DETAIL_CACHE_MAX: usize = 128;
+
+struct DetailCache {
+    entries: std::collections::HashMap<String, TrackDetail>,
+    order: std::collections::VecDeque<String>,
+    max: usize,
+}
+
+impl Default for DetailCache {
+    fn default() -> Self {
+        Self::new(DETAIL_CACHE_MAX)
+    }
+}
+
+impl DetailCache {
+    fn new(max: usize) -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            max: max.max(1),
+        }
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.to_owned());
+    }
+
+    fn get(&mut self, key: &str) -> Option<TrackDetail> {
+        let value = self.entries.get(key).cloned()?;
+        self.touch(key);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: TrackDetail) {
+        if self.entries.contains_key(&key) {
+            self.entries.insert(key.clone(), value);
+            self.touch(&key);
+            return;
+        }
+        while self.entries.len() >= self.max {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
 const SEARCH_PAGE_SIZE: usize = 50;
 
 /// 弹幕正文是 XML 文本，`<` `>` `&` 都以实体出现。
@@ -610,10 +659,13 @@ impl Source {
     /// 用 TrackKey 换回 cid 与 aid。TrackKey 只在这个 crate 里被解释。
     pub async fn detail(&self, key: &TrackKey) -> Result<TrackDetail, BiliError> {
         let bvid = key.as_opaque();
-        if let Ok(cache) = self.detail_cache.lock() {
-            if let Some(hit) = cache.get(bvid) {
-                return Ok(hit.clone());
-            }
+        if let Some(hit) = self
+            .detail_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(bvid)
+        {
+            return Ok(hit);
         }
         self.refresh_detail(key).await
     }
@@ -629,16 +681,10 @@ impl Source {
             )
             .await?;
         let detail = wire::track_detail(&value, key)?;
-        if let Ok(mut cache) = self.detail_cache.lock() {
-            if cache.len() >= DETAIL_CACHE_MAX {
-                // 简单清一半，够用且不用引入 LRU 依赖
-                let keep: Vec<String> = cache.keys().take(DETAIL_CACHE_MAX / 2).cloned().collect();
-                for k in keep {
-                    cache.remove(&k);
-                }
-            }
-            cache.insert(bvid, detail.clone());
-        }
+        self.detail_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(bvid, detail.clone());
         Ok(detail)
     }
 
@@ -2296,5 +2342,47 @@ mod offline_guard_tests {
         assert_eq!(streams.len(), 2);
         assert_eq!(streams[0].url, "https://cdn/high");
         assert_eq!(streams[1].url, "https://cdn/low");
+    }
+
+    #[test]
+    fn detail_cache_按确定性_lru_淘汰() {
+        let make = |id: &str| TrackDetail {
+            track: Track {
+                key: TrackKey::from_provider(id),
+                title: id.into(),
+                artist: String::new(),
+                duration: None,
+                cover: None,
+                accent: None,
+                views: None,
+                danmaku: None,
+                up_avatar: None,
+                up_mid: None,
+                tname: None,
+                typeid: None,
+                pages: None,
+            },
+            cid: 1,
+            aid: 1,
+            meta: VideoMeta::default(),
+            pages: Vec::new(),
+            season: None,
+            staff: Vec::new(),
+        };
+        let mut cache = DetailCache::new(3);
+        cache.insert("BV1".into(), make("BV1"));
+        cache.insert("BV2".into(), make("BV2"));
+        cache.insert("BV3".into(), make("BV3"));
+        // 命中 BV1 使其变成最近使用，BV2 变成最久未使用。
+        assert!(cache.get("BV1").is_some());
+        cache.insert("BV4".into(), make("BV4"));
+        assert!(cache.get("BV2").is_none(), "最久未使用的 BV2 应被淘汰");
+        assert!(cache.get("BV1").is_some());
+        assert!(cache.get("BV3").is_some());
+        assert!(cache.get("BV4").is_some());
+        // 重复插入已存在 key 不应导致超容量或错误淘汰。
+        cache.insert("BV1".into(), make("BV1"));
+        assert_eq!(cache.entries.len(), 3);
+        assert_eq!(cache.order.len(), 3);
     }
 }
