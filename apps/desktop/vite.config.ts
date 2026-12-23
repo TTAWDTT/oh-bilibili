@@ -12,8 +12,8 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
-    // macOS 的 WKWebView 跟随系统 Safari，锁定一个足够新的基线即可。
-    target: 'safari18',
+    // 覆盖较新的 Safari / WKWebView 与 Chromium 内核基线。
+    target: ['safari16', 'chrome110'],
     sourcemap: false,
     rolldownOptions: {
       output: {
@@ -38,11 +38,6 @@ export default defineConfig({
               name: 'core',
               test: /src\/(shared|app\/(?!App\.tsx))/,
               priority: 25,
-            },
-            {
-              name: 'watch',
-              test: /src\/features\/watch\//,
-              priority: 15,
             },
           ],
         },

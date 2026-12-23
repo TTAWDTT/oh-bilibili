@@ -1,4 +1,47 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { copyText } from '../shared/lib/clipboard'
+
+const MAX_REDACTED_LENGTH = 2000
+
+const SENSITIVE_QUERY_RE =
+  /([?&](?:SESSDATA|bili_jct|DedeUserID(?:__ckMd5)?|buvid\d?|refresh_token|access_(?:key|token)|csrf(?:_token)?|w_rid|wts|sign|signature|auth_key|upsig|token|cookie|session(?:id)?)=)[^&#\s"'<>]+/gi
+const BEARER_RE = /\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9\-._~+/]+=*/gi
+const SENSITIVE_PAIR_RE =
+  /(\b(?:set-cookie|cookie|authorization|x-csrf-token|sessdata|bili_jct|refresh_token|access_key|access_token|csrf_token|csrf|token)\b["']?\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic)\s+\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s;,}\]&]+)/gi
+
+/** 脱敏错误信息中的 Cookie、Token 与签名查询参数，并限制单条长度。 */
+export function redactErrorText(input: string): string {
+  const cleaned = input
+    .replace(BEARER_RE, '$1 [REDACTED]')
+    .replace(SENSITIVE_QUERY_RE, '$1[REDACTED]')
+    .replace(SENSITIVE_PAIR_RE, '$1[REDACTED]')
+  return cleaned.length > MAX_REDACTED_LENGTH
+    ? `${cleaned.slice(0, MAX_REDACTED_LENGTH)}…`
+    : cleaned
+}
+
+function formatErrorSummary(error: Error, componentStack: string): string {
+  const head = [error.name, error.message, String(error), error.stack ?? '']
+    .filter(Boolean)
+    .join('\n')
+  const sections = [redactErrorText(head)]
+  const stack = componentStack.trim()
+  if (stack) sections.push(`组件栈:\n${redactErrorText(stack)}`)
+  if (typeof window !== 'undefined' && Array.isArray(window.__ohbErrors) && window.__ohbErrors.length > 0) {
+    const recent = window.__ohbErrors.slice(-5).map((entry) => {
+      const detail = entry.source ? ` (${entry.source})` : ''
+      return `[${entry.at}] ${entry.kind}: ${redactErrorText(entry.message)}${detail}`
+    })
+    sections.push(`最近运行时错误:\n${recent.join('\n')}`)
+  }
+  return sections.join('\n\n')
+}
+
+type CrashState = {
+  error: Error | null
+  componentStack: string
+  copyState: 'idle' | 'copied' | 'failed'
+}
 
 /**
  * 渲染出错时把错误显示出来。
@@ -8,17 +51,19 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
  */
 export class CrashNote extends Component<
   { children: ReactNode; resetKey?: string },
-  { error: Error | null; componentStack: string }
+  CrashState
 > {
-  state: { error: Error | null; componentStack: string } = { error: null, componentStack: '' }
+  state: CrashState = { error: null, componentStack: '', copyState: 'idle' }
+  private copyTimer: number | null = null
 
-  static getDerivedStateFromError(error: Error): { error: Error } {
-    return { error }
+  static getDerivedStateFromError(error: Error): Pick<CrashState, 'error' | 'copyState'> {
+    return { error, copyState: 'idle' }
   }
 
   componentDidUpdate(prevProps: { children: ReactNode; resetKey?: string }): void {
     if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ error: null, componentStack: '' })
+      this.clearCopyTimer()
+      this.setState({ error: null, componentStack: '', copyState: 'idle' })
     }
   }
 
@@ -27,9 +72,40 @@ export class CrashNote extends Component<
     this.setState({ componentStack: info.componentStack ?? '' })
   }
 
-  render(): ReactNode {
+  componentWillUnmount(): void {
+    this.clearCopyTimer()
+  }
+
+  private clearCopyTimer(): void {
+    if (this.copyTimer !== null) {
+      window.clearTimeout(this.copyTimer)
+      this.copyTimer = null
+    }
+  }
+
+  private handleCopy = (): void => {
     const { error, componentStack } = this.state
+    if (!error) return
+    const summary = formatErrorSummary(error, componentStack)
+    void copyText(summary).then((ok) => {
+      this.clearCopyTimer()
+      this.setState({ copyState: ok ? 'copied' : 'failed' })
+      this.copyTimer = window.setTimeout(() => {
+        this.copyTimer = null
+        this.setState({ copyState: 'idle' })
+      }, 2000)
+    })
+  }
+
+  private handleRetry = (): void => {
+    this.clearCopyTimer()
+    this.setState({ error: null, componentStack: '', copyState: 'idle' })
+  }
+
+  render(): ReactNode {
+    const { error, componentStack, copyState } = this.state
     if (!error) return this.props.children
+    const copyLabel = copyState === 'copied' ? '已复制错误摘要' : copyState === 'failed' ? '复制失败' : '复制错误摘要'
     return (
       <div className="flex h-full flex-col gap-2 p-6 text-[13px]">
         <h1 className="text-[15px] font-medium">这个页面渲染失败了</h1>
@@ -40,13 +116,22 @@ export class CrashNote extends Component<
         <pre className="max-h-[30%] overflow-auto whitespace-pre-wrap break-words rounded-[6px] border border-[var(--line)] bg-[var(--panel)] p-3 text-[12px] text-[var(--text-2)]">
           {componentStack}
         </pre>
-        <button
-          type="button"
-          className="t press self-start rounded-[6px] border border-[var(--line)] px-3 py-1.5"
-          onClick={() => this.setState({ error: null })}
-        >
-          重试
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="t press self-start rounded-[6px] border border-[var(--line)] px-3 py-1.5"
+            onClick={this.handleRetry}
+          >
+            重试
+          </button>
+          <button
+            type="button"
+            className="t press self-start rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-3 py-1.5 text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            onClick={this.handleCopy}
+          >
+            {copyLabel}
+          </button>
+        </div>
       </div>
     )
   }

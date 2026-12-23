@@ -10,7 +10,18 @@ import { FeedMoreButton } from './FeedMoreButton'
 import { discoveryTabKey } from './discoveryTabs'
 
 type RegionPage = { tracks: Track[]; page: number; hasMore: boolean; top: number; index: number }
+const MAX_REGION_CACHE = 64
 export const regionMemory = new Map<string, RegionPage>()
+
+function rememberRegion(key: string, page: RegionPage): void {
+  if (regionMemory.has(key)) regionMemory.delete(key)
+  regionMemory.set(key, page)
+  while (regionMemory.size > MAX_REGION_CACHE) {
+    const oldest = regionMemory.keys().next().value
+    if (oldest === undefined) break
+    regionMemory.delete(oldest)
+  }
+}
 
 const regionIcons: Partial<Record<string, IconName>> = {
   动画: 'bangumiClapper',
@@ -45,7 +56,7 @@ export function RegionFeed({ tab, activeKey, playing }: {
         tracks: [...merged.values()], page: requested, hasMore: merged.size > before,
         top: previous?.top ?? 0, index: previous?.index ?? 0,
       }
-      regionMemory.set(key, next)
+      rememberRegion(key, next)
       setResult(next)
       setRequested(0)
     }).catch((cause) => {
