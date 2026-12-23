@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
 use ringbuf::traits::{Consumer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 
@@ -77,7 +77,7 @@ impl Output {
         let scratch_len = (rate as usize).saturating_mul(channels).div_euclid(10).max(channels);
         let stream = match sample_format {
             SampleFormat::F32 => {
-                let cb_failed = failed.clone();
+                let error_cb = stream_error_callback(failed.clone());
                 device
                     .build_output_stream(
                         stream_config,
@@ -91,11 +91,7 @@ impl Output {
                                 };
                             }
                         },
-                        move |error| {
-                            if !cb_failed.swap(true, Ordering::AcqRel) {
-                                eprintln!("音频输出错误: {error}");
-                            }
-                        },
+                        error_cb,
                         None,
                     )
                     .map_err(|error| AudioError::Device(error.to_string()))?
@@ -206,6 +202,155 @@ impl StreamRunner {
     }
 }
 
+const NON_FATAL_LOG_INTERVAL_NS: u64 = 10_000_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorAction {
+    Fatal,
+    Underrun,
+    DeviceChanged,
+    RealtimeDenied,
+}
+
+fn classify_stream_error(kind: ErrorKind) -> ErrorAction {
+    match kind {
+        ErrorKind::Xrun => ErrorAction::Underrun,
+        ErrorKind::DeviceChanged => ErrorAction::DeviceChanged,
+        ErrorKind::RealtimeDenied => ErrorAction::RealtimeDenied,
+        _ => ErrorAction::Fatal,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogDecision {
+    Suppress,
+    Emit { suppressed_before: u64 },
+}
+
+/// Lock-free rate limiter safe to call from audio callbacks or property listeners.
+struct RateLimiter {
+    interval_ns: u64,
+    origin: Instant,
+    /// `elapsed_ns + 1` of the last emitted log (`0` means nothing emitted yet).
+    last_emit_ns_plus_one: AtomicU64,
+    suppressed: AtomicU64,
+}
+
+impl RateLimiter {
+    fn new(interval_ns: u64) -> Self {
+        Self {
+            interval_ns,
+            origin: Instant::now(),
+            last_emit_ns_plus_one: AtomicU64::new(0),
+            suppressed: AtomicU64::new(0),
+        }
+    }
+
+    fn try_emit(&self, elapsed_ns: u64) -> LogDecision {
+        let now_slot = elapsed_ns.saturating_add(1);
+        loop {
+            let prev = self.last_emit_ns_plus_one.load(Ordering::Acquire);
+            if prev != 0 {
+                let last_ns = prev - 1;
+                if elapsed_ns.saturating_sub(last_ns) < self.interval_ns {
+                    self.suppressed.fetch_add(1, Ordering::Relaxed);
+                    return LogDecision::Suppress;
+                }
+            }
+            if self
+                .last_emit_ns_plus_one
+                .compare_exchange_weak(prev, now_slot, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let suppressed_before = self.suppressed.swap(0, Ordering::AcqRel);
+                return LogDecision::Emit { suppressed_before };
+            }
+        }
+    }
+}
+
+fn underrun_limiter() -> &'static RateLimiter {
+    static LIMITER: OnceLock<RateLimiter> = OnceLock::new();
+    LIMITER.get_or_init(|| RateLimiter::new(NON_FATAL_LOG_INTERVAL_NS))
+}
+
+fn device_change_limiter() -> &'static RateLimiter {
+    static LIMITER: OnceLock<RateLimiter> = OnceLock::new();
+    LIMITER.get_or_init(|| RateLimiter::new(NON_FATAL_LOG_INTERVAL_NS))
+}
+
+fn handle_stream_error(
+    kind: ErrorKind,
+    failed: &AtomicBool,
+    realtime_warned: &AtomicBool,
+    underruns: &RateLimiter,
+    device_changes: &RateLimiter,
+    elapsed_ns: u64,
+) -> Option<(&'static str, u64)> {
+    match classify_stream_error(kind) {
+        ErrorAction::Fatal => {
+            if !failed.swap(true, Ordering::AcqRel) {
+                Some(("音频输出错误", 0))
+            } else {
+                None
+            }
+        }
+        ErrorAction::Underrun => match underruns.try_emit(elapsed_ns) {
+            LogDecision::Emit { suppressed_before } => {
+                Some(("音频输出缓冲波动（已保持播放）", suppressed_before))
+            }
+            LogDecision::Suppress => None,
+        },
+        ErrorAction::DeviceChanged => match device_changes.try_emit(elapsed_ns) {
+            LogDecision::Emit { suppressed_before } => {
+                Some(("音频输出设备已切换", suppressed_before))
+            }
+            LogDecision::Suppress => None,
+        },
+        ErrorAction::RealtimeDenied => {
+            if !realtime_warned.swap(true, Ordering::AcqRel) {
+                Some(("音频线程实时调度受限", 0))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn stream_error_callback(failed: Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    let realtime_warned = AtomicBool::new(false);
+    move |error: cpal::Error| {
+        let underruns = underrun_limiter();
+        let device_changes = device_change_limiter();
+        let elapsed_ns = match classify_stream_error(error.kind()) {
+            ErrorAction::DeviceChanged => device_changes
+                .origin
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64,
+            _ => underruns
+                .origin
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64,
+        };
+        if let Some((prefix, suppressed_before)) = handle_stream_error(
+            error.kind(),
+            &failed,
+            &realtime_warned,
+            underruns,
+            device_changes,
+            elapsed_ns,
+        ) {
+            if suppressed_before > 0 {
+                eprintln!("{prefix}（此前已合并 {suppressed_before} 次）: {error}");
+            } else {
+                eprintln!("{prefix}: {error}");
+            }
+        }
+    }
+}
+
 fn build_converted_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -219,6 +364,7 @@ where
     let channels = runner.channels.max(1);
     let scratch_len = (initial_capacity / channels * channels).max(channels);
     let mut scratch = vec![0.0; scratch_len];
+    let error_cb = stream_error_callback(failed);
     device
         .build_output_stream(
             config,
@@ -236,11 +382,7 @@ where
                     }
                 }
             },
-            move |error| {
-                if !failed.swap(true, Ordering::AcqRel) {
-                    eprintln!("音频输出错误: {error}");
-                }
-            },
+            error_cb,
             None,
         )
         .map_err(|error| AudioError::Device(error.to_string()))
@@ -367,5 +509,79 @@ mod tests {
             }
         }
         assert_eq!(last, 0.5);
+    }
+
+    #[test]
+    fn 缓冲欠载不标记流失败且合并重复日志() {
+        let failed = AtomicBool::new(false);
+        let realtime_warned = AtomicBool::new(false);
+        let underruns = RateLimiter::new(10_000_000_000);
+        let device_changes = RateLimiter::new(10_000_000_000);
+
+        // 首次 Xrun 输出日志但不标记失败，避免重建正常声卡流。
+        assert_eq!(
+            handle_stream_error(ErrorKind::Xrun, &failed, &realtime_warned, &underruns, &device_changes, 0),
+            Some(("音频输出缓冲波动（已保持播放）", 0))
+        );
+        assert!(!failed.load(Ordering::Acquire));
+
+        // 窗口内的连续 Xrun 被抑制并累计次数。
+        for t_ns in [1_000_000_000, 3_000_000_000, 9_999_999_999] {
+            assert_eq!(
+                handle_stream_error(ErrorKind::Xrun, &failed, &realtime_warned, &underruns, &device_changes, t_ns),
+                None
+            );
+        }
+        assert!(!failed.load(Ordering::Acquire));
+
+        // 超过间隔后重新输出，并带上被合并的次数。
+        assert_eq!(
+            handle_stream_error(ErrorKind::Xrun, &failed, &realtime_warned, &underruns, &device_changes, 10_000_000_000),
+            Some(("音频输出缓冲波动（已保持播放）", 3))
+        );
+        assert!(!failed.load(Ordering::Acquire));
+
+        // 自动切换设备与实时调度受限也不触发重建。
+        assert_eq!(
+            handle_stream_error(ErrorKind::DeviceChanged, &failed, &realtime_warned, &underruns, &device_changes, 0),
+            Some(("音频输出设备已切换", 0))
+        );
+        assert_eq!(
+            handle_stream_error(ErrorKind::RealtimeDenied, &failed, &realtime_warned, &underruns, &device_changes, 0),
+            Some(("音频线程实时调度受限", 0))
+        );
+        assert_eq!(
+            handle_stream_error(ErrorKind::RealtimeDenied, &failed, &realtime_warned, &underruns, &device_changes, 20_000_000_000),
+            None
+        );
+        assert!(!failed.load(Ordering::Acquire));
+
+        // 致命错误仍立即标记失败并只打印一次。
+        assert_eq!(
+            handle_stream_error(ErrorKind::DeviceNotAvailable, &failed, &realtime_warned, &underruns, &device_changes, 11_000_000_000),
+            Some(("音频输出错误", 0))
+        );
+        assert!(failed.load(Ordering::Acquire));
+        assert_eq!(
+            handle_stream_error(ErrorKind::StreamInvalidated, &failed, &realtime_warned, &underruns, &device_changes, 12_000_000_000),
+            None
+        );
+    }
+
+    #[test]
+    fn 致命流错误分类覆盖常见断流场景() {
+        assert_eq!(classify_stream_error(ErrorKind::Xrun), ErrorAction::Underrun);
+        assert_eq!(classify_stream_error(ErrorKind::DeviceChanged), ErrorAction::DeviceChanged);
+        assert_eq!(classify_stream_error(ErrorKind::RealtimeDenied), ErrorAction::RealtimeDenied);
+        for fatal in [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::HostUnavailable,
+            ErrorKind::DeviceBusy,
+            ErrorKind::PermissionDenied,
+            ErrorKind::BackendError,
+        ] {
+            assert_eq!(classify_stream_error(fatal), ErrorAction::Fatal);
+        }
     }
 }
