@@ -3,6 +3,7 @@ import type { View } from './appStore'
 import { useAppStore } from './appStore'
 import { useNavigationSource } from './navigationSource'
 import { PERSONAL_NAV } from './personalNavigation'
+import { useAuthStore } from '../features/auth/authStore'
 import { Icon } from '../shared/ui/Icon'
 import type { IconName } from '../shared/ui/Icon'
 import { useSeasonFollowStore } from '../features/seasons/seasonFollowStore'
@@ -94,7 +95,15 @@ export function Sidebar() {
       <button
         key={entry.label}
         type="button"
-        onClick={() => navigate(entry.view)}
+        onClick={() => {
+          navigate(entry.view)
+          if (
+            (entry.view.kind === 'dynamic' || entry.view.kind === 'messages') &&
+            useAuthStore.getState().auth?.logged_in === false
+          ) {
+            useAppStore.getState().setAuthOpen(true)
+          }
+        }}
         aria-current={active ? 'page' : undefined}
         aria-label={label}
         title={collapsed ? label : undefined}

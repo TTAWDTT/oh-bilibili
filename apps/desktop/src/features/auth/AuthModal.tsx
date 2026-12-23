@@ -1,4 +1,3 @@
-import { Mascot2233 } from '../../shared/ui/Mascot2233'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { QrChallenge, QrStatus, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
@@ -171,16 +170,11 @@ export function AuthModal() {
       description={
         loggedIn ? null : '用手机 B 站扫码，或把登录链接复制到手机上打开。凭据只存本机，不上传。'
       }
+      width={loggedIn ? 'max-w-md' : 'max-w-[620px]'}
       onClose={() => setOpen(false)}
     >
-      {!loggedIn ? (
-        <div className="flex justify-center pb-2">
-          <Mascot2233 height={168} />
-        </div>
-      ) : null}
-
       {loggedIn && auth?.user ? (
-        <div className="flex items-center gap-4 border-b border-hairline pb-5">
+        <div className="flex items-center gap-4 pb-1">
           {auth.user.avatar ? (
             <img
               src={thumbUrl(auth.user.avatar, 80, 80) ?? auth.user.avatar}
@@ -218,29 +212,17 @@ export function AuthModal() {
         <BiliLoader compact label="正在取二维码…" />
       ) : (
         <>
-          <QrPanel state={panelState} url={challenge.url} svg={challenge.svg} />
-
-          <div className="mt-4 flex items-center justify-between border-t border-hairline pt-4">
-            <button
-              type="button"
-              onClick={() => void start()}
-              className="t press flex h-8 items-center gap-1 rounded-[4px] border border-[var(--line)] px-4 text-[14px] text-[var(--text-2)] hover:text-[var(--text-1)]"
-            >
-              <Icon name="refresh" size={12} />
-              重新生成
-            </button>
-            <span className="font-mono text-[12px] text-[var(--text-2)]">有效期 {formatTime(remaining)}</span>
-          </div>
-
-          <ol className="mt-4 space-y-1.5 text-[14px] leading-relaxed text-[var(--text-2)]">
-            <li>1. 打开手机 B 站，进入「扫一扫」。</li>
-            <li>2. 扫码，或打开复制的链接，在手机上确认登录。</li>
-            <li>3. 确认后这个弹窗会自动关闭。</li>
-          </ol>
+          <QrPanel
+            state={panelState}
+            url={challenge.url}
+            svg={challenge.svg}
+            remainingLabel={formatTime(remaining)}
+            onRefresh={() => void start()}
+          />
 
           {isTauri ? null : (
-            <div className="mt-4 flex items-start gap-2 border-t border-hairline pt-4 text-[12px] leading-relaxed text-[var(--accent)]">
-              <Icon name="info" size={13} className="mt-[1px] shrink-0" />
+            <div className="mt-4 flex items-start gap-2 border-t border-hairline pt-3 text-[12px] leading-relaxed text-[var(--accent)]">
+              <Icon name="info" size={13} className="mt-[2px] shrink-0" />
               浏览器预览没有真实二维码：约 5 秒后自动确认登录，用来把状态机走完。
             </div>
           )}

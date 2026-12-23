@@ -108,12 +108,12 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
         aria-modal="true"
         aria-label={title}
         /* 窗口矮的时候整块要能压缩：内容在 body 里滚，标题与关闭键始终留在视口内。 */
-        className={`modal-panel relative flex max-h-[calc(100vh-3rem)] w-full flex-col ${width} rounded-[10px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)]`}
+        className={`modal-panel relative flex max-h-[calc(100vh-3rem)] w-full flex-col ${width} rounded-[10px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)] focus:outline-none focus-visible:outline-none`}
       >
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-hairline px-3 py-5">
-          <div>
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-hairline px-5 py-4">
+          <div className="min-w-0">
             <h2 className="text-[18px] font-semibold text-[var(--text-1)]">{title}</h2>
-            {description ? <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-[var(--text-3)]">{description}</p> : null}
+            {description ? <p className="mt-1 max-w-lg text-[13px] leading-relaxed text-[var(--text-3)]">{description}</p> : null}
           </div>
           <button
             type="button"
@@ -125,7 +125,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
             <Icon name="close" size={16} />
           </button>
         </div>
-        <div className="min-h-0 overflow-y-auto px-3 py-5">{children}</div>
+        <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
       </div>
     </div>,
     document.body,

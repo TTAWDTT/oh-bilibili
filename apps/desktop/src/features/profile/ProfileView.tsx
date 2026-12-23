@@ -205,7 +205,7 @@ export function ProfileView() {
 
           <section className="rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-5 py-4 shadow-[var(--shadow-panel)]">
             <h2 className="text-[14px] font-medium text-[var(--text-1)]">我的内容</h2>
-            <div className="mt-3 grid grid-cols-3 gap-1 md:grid-cols-6">
+            <div className="mt-3 grid grid-cols-2 gap-1.5 min-[360px]:grid-cols-4">
               {SERVICES.map((service) => (
                 <button
                   key={service.view.kind}

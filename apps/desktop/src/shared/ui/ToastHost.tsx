@@ -52,7 +52,7 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
   const tone = TONE[toast.tone]
   return (
     <div
-      className={`toast-in pointer-events-auto flex items-start gap-2 rounded-[8px] border ${tone.edge} bg-[var(--panel)] px-4 py-3 shadow-[var(--shadow-popover)]`}
+      className={`toast-in pointer-events-auto flex items-start gap-2 rounded-[8px] border ${tone.edge} bg-[var(--panel)] px-3 py-2.5 shadow-[var(--shadow-popover)]`}
       role={toast.tone === 'error' ? 'alert' : 'status'}
       onMouseEnter={() => { hoveredRef.current = true; pauseTimer() }}
       onMouseLeave={() => { hoveredRef.current = false; startTimer() }}
@@ -64,18 +64,18 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
         }
       }}
     >
-      <span className={`mt-[1px] shrink-0 ${tone.tint}`}>
-        <Icon name={tone.icon} size={16} />
+      <span className={`mt-[2px] shrink-0 ${tone.tint}`}>
+        <Icon name={tone.icon} size={15} />
       </span>
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium text-[var(--text-1)]">{toast.title}</div>
-        {toast.detail ? <div className="mt-0.5 break-words text-[14px] leading-relaxed text-[var(--text-2)]">{toast.detail}</div> : null}
+        <div className="text-[13px] font-medium leading-snug text-[var(--text-1)]">{toast.title}</div>
+        {toast.detail ? <div className="mt-0.5 break-words text-[12.5px] leading-snug text-[var(--text-2)]">{toast.detail}</div> : null}
       </div>
       <button
         type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label="关闭提示"
-        className="t press flex items-center justify-center rounded-[4px] h-6 w-6 text-[var(--text-2)] hover:text-[var(--text-1)]"
+        className="t press -mr-1 -mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-2)] hover:text-[var(--text-1)]"
       >
         <Icon name="close" size={13} />
       </button>
@@ -85,10 +85,15 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
 
 export function ToastHost() {
   const toasts = useAppStore((state) => state.toasts)
+  const osFullscreen = useAppStore((state) => state.osFullscreen)
   const dismiss = useAppStore((state) => state.dismissToast)
 
   return createPortal(
-    <div className="pointer-events-none fixed right-5 z-50 flex w-[min(360px,calc(100vw-40px))] flex-col gap-2 max-md:bottom-[140px] md:bottom-[104px]">
+    <div
+      className={`pointer-events-none fixed left-1/2 z-50 flex w-[min(320px,calc(100vw-32px))] -translate-x-1/2 flex-col gap-2 ${
+        osFullscreen ? 'top-4' : 'top-[56px]'
+      }`}
+    >
       {toasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={dismiss} />
       ))}
