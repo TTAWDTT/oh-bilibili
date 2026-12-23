@@ -21,26 +21,26 @@ import { useShortcuts } from './useShortcuts'
 import { useWatchCoverMotion } from './useWatchCoverMotion'
 import { useSleepTimerNotices } from '../features/player/sleepTimer'
 import { HomeView } from '../features/home/HomeView'
+import { WatchView } from '../features/watch/WatchView'
+import { DynamicView } from '../features/home/DynamicView'
+import { SettingsView } from '../features/settings/SettingsView'
+import { FavoritesPage } from '../features/library/HighlightsView'
+import { MessagesView } from '../features/messages/MessagesView'
 import { HOT_CHANNELS } from '../shared/lib/biliChannels'
 
 const DownloadsView = lazy(() => import('../features/downloads/DownloadsView').then((m) => ({ default: m.DownloadsView })))
 const AuthorView = lazy(() => import('../features/library/AuthorView').then((m) => ({ default: m.AuthorView })))
-const FavoritesPage = lazy(() => import('../features/library/HighlightsView').then((m) => ({ default: m.FavoritesPage })))
 const HistoryView = lazy(() => import('../features/library/HistoryView').then((m) => ({ default: m.HistoryView })))
 const LibraryView = lazy(() => import('../features/library/LibraryView').then((m) => ({ default: m.LibraryView })))
 const LikedView = lazy(() => import('../features/library/LikedView').then((m) => ({ default: m.LikedView })))
 const PlaylistView = lazy(() => import('../features/library/PlaylistView').then((m) => ({ default: m.PlaylistView })))
 const SearchPanel = lazy(() => import('../features/search/SearchPanel').then((m) => ({ default: m.SearchPanel })))
-const SettingsView = lazy(() => import('../features/settings/SettingsView').then((m) => ({ default: m.SettingsView })))
 const ProfileView = lazy(() => import('../features/profile/ProfileView').then((m) => ({ default: m.ProfileView })))
-const WatchView = lazy(() => import('../features/watch/WatchView').then((m) => ({ default: m.WatchView })))
 const HotHubView = lazy(() => import('../features/home/HotHubView').then((m) => ({ default: m.HotHubView })))
 const LiveView = lazy(() => import('../features/home/LiveView').then((m) => ({ default: m.LiveView })))
 const BangumiView = lazy(() => import('../features/home/BangumiView').then((m) => ({ default: m.BangumiView })))
 const WatchLaterView = lazy(() => import('../features/library/WatchLaterView').then((m) => ({ default: m.WatchLaterView })))
 const FollowingView = lazy(() => import('../features/library/FollowingView').then((m) => ({ default: m.FollowingView })))
-const DynamicView = lazy(() => import('../features/home/DynamicView').then((m) => ({ default: m.DynamicView })))
-const MessagesView = lazy(() => import('../features/messages/MessagesView').then((m) => ({ default: m.MessagesView })))
 const SeasonFollowsView = lazy(() => import('../features/seasons/SeasonFollowsView').then((m) => ({ default: m.SeasonFollowsView })))
 const SeasonFollowDetailView = lazy(() => import('../features/seasons/SeasonFollowDetailView').then((m) => ({ default: m.SeasonFollowDetailView })))
 
