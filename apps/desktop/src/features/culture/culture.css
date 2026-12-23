@@ -1,0 +1,69 @@
+:root {
+  --bili-pink: #b83b64;
+  --bili-pink-soft: color-mix(in srgb, var(--bili-pink) 10%, transparent);
+}
+
+:root[data-theme="dark"] {
+  --bili-pink: #f48fb1;
+  --bili-pink-soft: color-mix(in srgb, var(--bili-pink) 13%, transparent);
+}
+
+/* 首页轻盈问候：嵌在首屏上边距里，不挤占导航栏，也不把 Hero 往下顶。 */
+.home-bili-greeting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+}
+
+.home-bili-greeting-mark {
+  color: var(--bili-pink);
+  opacity: 0.88;
+}
+
+.discovery-recommend[data-culture-greeting="true"] {
+  padding-top: 8px;
+}
+
+/* 个人中心小电视听歌名片：角落极淡双色晕染，保持纸感克制。 */
+.bili-listening-card {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(280px 140px at 100% 0%, var(--bili-pink-soft), transparent 72%),
+    radial-gradient(240px 130px at 0% 100%, var(--accent-soft), transparent 74%),
+    var(--panel);
+}
+
+.bili-rank-pill {
+  border: 1px solid color-mix(in srgb, var(--bili-pink) 30%, var(--line));
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+}
+
+.bili-rank-progress {
+  background: linear-gradient(90deg, var(--bili-pink), var(--accent-fill));
+}
+
+/* 听歌舞台高能弹幕金句空降条。 */
+.stage-quote-chip {
+  border: 1px solid color-mix(in srgb, var(--bili-pink) 26%, var(--line));
+  background: color-mix(in srgb, var(--panel) 84%, var(--bili-pink-soft));
+  color: var(--text-1);
+}
+
+.stage-quote-badge {
+  color: var(--bili-pink);
+}
+
+.stage-quote-jump {
+  color: var(--accent-strong);
+}
+
+.stage-quote-chip:hover .stage-quote-jump {
+  color: var(--accent-strong-hover);
+}

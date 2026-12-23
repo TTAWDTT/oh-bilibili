@@ -10,6 +10,7 @@ import { PERSONAL_NAV } from '../../app/personalNavigation'
 import { LevelBadge } from '../../shared/ui/LevelBadge'
 import { Mascot2233 } from '../../shared/ui/Mascot2233'
 import { PageTitle } from '../../shared/ui/PageTitle'
+import { BiliListeningCard } from '../culture/BiliListeningCard'
 
 const SERVICES = [
   PERSONAL_NAV.history, PERSONAL_NAV.favs, PERSONAL_NAV.watchLater,
@@ -202,6 +203,8 @@ export function ProfileView() {
               </div>
             )}
           </section>
+
+          <BiliListeningCard />
 
           <section className="rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-5 py-4 shadow-[var(--shadow-panel)]">
             <h2 className="text-[14px] font-medium text-[var(--text-1)]">我的内容</h2>

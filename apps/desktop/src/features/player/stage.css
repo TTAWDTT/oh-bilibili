@@ -239,3 +239,7 @@
     min-height: 120px !important;
   }
 }
+
+.stage-quote-chip {
+  max-width: min(100%, 420px);
+}
