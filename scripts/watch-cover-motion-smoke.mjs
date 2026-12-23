@@ -118,7 +118,7 @@ async function clickSearchCover(page, wait, check, selector) {
   await page.mouseEvent({ type: 'mouseMoved', x: 2, y: 2 })
   await page.evaluate('document.activeElement.blur()')
   await wait(`getComputedStyle(${actions}).opacity === '0'`)
-  check('封面操作隐藏时不可误点', await page.evaluate(`getComputedStyle(${more}).pointerEvents === 'none'`))
+  check('封面操作隐藏时仍可供无障碍工具直接点击', await page.evaluate(`getComputedStyle(${more}).pointerEvents === 'auto' && getComputedStyle(${actions}).pointerEvents === 'none'`))
   await page.evaluate(`${cover}.focus()`)
   await press('Tab', 9)
   check('Tab 从封面进入听视频按钮', await page.evaluate(`document.activeElement === ${actions}.querySelector('button')`))
