@@ -12,7 +12,7 @@ assert.equal(
   '连不上 B 站，检查一下网络。',
   'WireError 消息应脱敏',
 )
-assert.equal(toWireError('Request was banned').message, '请求太频繁，等一会儿再试。', '限流文案应转换')
+assert.equal(toWireError('Request was banned').message, '触发 B 站风控拦截，请稍后再试或登录后重试。', '风控文案应转换')
 assert.deepEqual(
   describeWireError({ class: 'rate_limited', message: '请稍后', retry_after_ms: 2100 }),
   { title: '请求被限流', detail: '请稍后（3 秒后重试）' },
