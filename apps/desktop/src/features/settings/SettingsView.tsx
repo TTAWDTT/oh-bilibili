@@ -35,20 +35,23 @@ function SwitchRow({
   label,
   on,
   onChange,
+  describedBy,
 }: {
   label: string
   on: boolean
   onChange: (value: boolean) => void
+  describedBy?: string
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
+      aria-describedby={describedBy}
       onClick={() => onChange(!on)}
-      className="t flex w-full items-center justify-between py-2.5 text-left"
+      className="t -mx-2 flex w-[calc(100%+1rem)] items-center justify-between gap-3 rounded-[6px] px-2 py-2.5 text-left focus-visible:outline-offset-[-2px]"
     >
-      <span className="text-[13.5px] text-[var(--text-1)]">{label}</span>
+      <span className="min-w-0 text-[13.5px] text-[var(--text-1)]">{label}</span>
       <span
         className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
           on ? 'bg-[var(--accent-fill)]' : 'bg-[var(--ga6)]'
@@ -175,15 +178,24 @@ export function SettingsView() {
                   options={Object.entries(preloadOptions).map(([value, label]) => ({ value, label }))}
                   onChange={value => { if (isPreloadPolicy(value)) setPolicy(value) }} />
               </label>
-              {isMacOS && <div>
-                <SwitchRow label="听视频时保持 Mac 唤醒" on={awake} onChange={(value) => {
-                  const seq = ++awakeSeq.current
-                  void ipc.listenAwake(value)
-                    .then((saved) => { if (awakeSeq.current === seq) setAwake(saved) })
-                    .catch((cause) => { if (awakeSeq.current === seq) toastFailure('保存听视频设置', cause) })
-                }} />
-                <p className="pb-2 text-[12px] text-[var(--text-3)]">合盖听需接电源、外接显示器和键鼠。暂停后恢复正常休眠。</p>
-              </div>}
+              {isMacOS && (
+                <div>
+                  <SwitchRow
+                    label="听视频时保持 Mac 唤醒"
+                    on={awake}
+                    describedBy="listen-awake-hint"
+                    onChange={(value) => {
+                      const seq = ++awakeSeq.current
+                      void ipc.listenAwake(value)
+                        .then((saved) => { if (awakeSeq.current === seq) setAwake(saved) })
+                        .catch((cause) => { if (awakeSeq.current === seq) toastFailure('保存听视频设置', cause) })
+                    }}
+                  />
+                  <p id="listen-awake-hint" className="mt-1 pb-2.5 text-[12px] leading-relaxed text-[var(--text-3)]">
+                    合盖听需接电源、外接显示器和键鼠。暂停后恢复正常休眠。
+                  </p>
+                </div>
+              )}
               <SwitchRow label="弹幕" on={danmakuOn} onChange={setDanmakuEnabled} />
             </div>
           </Section>

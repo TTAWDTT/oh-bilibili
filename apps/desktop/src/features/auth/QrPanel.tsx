@@ -35,9 +35,11 @@ type QrPanelProps = {
   state: QrStatus['state']
   url: string
   svg: string
+  remainingLabel: string
+  onRefresh: () => void
 }
 
-export function QrPanel({ state, url, svg }: QrPanelProps) {
+export function QrPanel({ state, url, svg, remainingLabel, onRefresh }: QrPanelProps) {
   const status = STATUS[state]
 
   const copy = async (): Promise<void> => {
@@ -47,54 +49,78 @@ export function QrPanel({ state, url, svg }: QrPanelProps) {
   }
 
   return (
-    <div>
-      <div className="flex gap-4">
-        <div className="relative flex h-[124px] w-[124px] shrink-0 items-center justify-center overflow-hidden border border-[var(--line)]">
-          <span
-            className={`absolute inset-2 rounded-full border border-dashed border-[var(--line)] ${state === 'waiting' ? 'spin-slow' : ''}`}
-          />
-          <span className="absolute inset-7 rounded-full border border-[var(--line)]" />
-          <span
-            className="absolute inset-0 opacity-50"
-            style={{ background: 'radial-gradient(circle at 50% 50%, var(--accent-soft), transparent 70%)' }}
-          />
-          <span className={`relative ${status.tone}`}>
-            <Icon name={status.icon} size={30} />
-          </span>
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-start">
+      <div className="flex flex-col items-center">
+        {svg ? (
+          <div className="relative rounded-[8px] border border-[var(--line)] bg-white p-2.5 shadow-sm">
+            <img
+              src={`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`}
+              alt="B 站登录二维码"
+              width={176}
+              height={176}
+              className="block rounded-[2px]"
+            />
+            {state === 'expired' ? (
+              <div className="absolute inset-0 flex items-center justify-center rounded-[8px] bg-black/70 px-3 text-center text-[13px] font-medium text-white">
+                二维码已过期
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="selectable flex h-[196px] w-[196px] items-center justify-center break-all rounded-[8px] border border-[var(--line)] bg-[var(--ga1)] p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-2)]">
+            {url}
+          </div>
+        )}
+        <span className="num mt-2.5 text-center font-mono text-[12px] text-[var(--text-2)]">
+          有效期 {remainingLabel}
+        </span>
+      </div>
+
+      <div className="min-w-0">
+        <div className="flex items-start gap-3">
+          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--line)]">
+            <span
+              className={`absolute inset-0.5 rounded-full border border-dashed border-[var(--line)] ${state === 'waiting' ? 'spin-slow' : ''}`}
+            />
+            <span
+              className="absolute inset-0 opacity-50"
+              style={{ background: 'radial-gradient(circle at 50% 50%, var(--accent-soft), transparent 72%)' }}
+            />
+            <span className={`relative ${status.tone}`}>
+              <Icon name={status.icon} size={18} />
+            </span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className={`text-[14px] font-semibold ${status.tone}`}>{status.title}</div>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-[var(--text-2)]">{status.detail}</p>
+          </div>
         </div>
-        <div className="min-w-0 flex-1">
-          <div className={`text-[14px] font-medium ${status.tone}`}>{status.title}</div>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--text-2)]">{status.detail}</p>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void copy()}
-            className="t press mt-3 flex h-8 items-center justify-center gap-2 rounded-[4px] border border-[var(--line)] px-3 text-[12px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--text-1)]"
+            className="t press flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--line)] px-3 text-[12.5px] font-medium text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
           >
-            <Icon name="copy" size={12} />
+            <Icon name="copy" size={13} />
             复制登录链接
           </button>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="t press flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--line)] px-3 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--text-1)]"
+          >
+            <Icon name="refresh" size={13} />
+            重新生成
+          </button>
         </div>
+
+        <ol className="mt-4 space-y-1.5 border-t border-hairline pt-3.5 text-[13px] leading-relaxed text-[var(--text-2)]">
+          <li>1. 打开手机 B 站，进入「扫一扫」。</li>
+          <li>2. 扫码，或打开复制的链接，在手机上确认登录。</li>
+          <li>3. 确认后这个弹窗会自动关闭。</li>
+        </ol>
       </div>
-      {svg ? (
-        <div className="relative mt-4 flex justify-center">
-          <img
-            src={`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`}
-            alt="B 站登录二维码"
-            width={168}
-            height={168}
-            className="rounded-[4px] bg-white p-2"
-          />
-          {state === 'expired' ? (
-            <div className="absolute inset-0 flex items-center justify-center rounded-[4px] bg-black/70 text-[14px] text-white">
-              二维码已过期，点刷新重来
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <div className="selectable mt-4 break-all rounded-[4px] border border-[var(--line)] bg-[var(--ga1)] px-3 py-2 font-mono text-[12px] leading-relaxed text-[var(--text-2)]">
-          {url}
-        </div>
-      )}
     </div>
   )
 }

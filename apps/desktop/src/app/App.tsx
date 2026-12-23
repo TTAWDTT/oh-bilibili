@@ -383,7 +383,7 @@ export default function App() {
           <main
             id="main-content"
             tabIndex={-1}
-            className="block min-w-0 flex-1 overflow-hidden bg-[var(--color-ink)] outline-none"
+            className="relative isolate block min-w-0 flex-1 overflow-hidden bg-[var(--color-ink)] outline-none"
           >
             {/* 必须是 flex 列：多数视图根节点用 min-h-0 flex-1 overflow-y-auto，
                   父级不是 flex 时 flex-1 不生效、高度变成 auto，页面就滚不动了。 */}
@@ -393,6 +393,7 @@ export default function App() {
                 <CurrentView view={view} />
               </CrashNote>
             </div>
+            {musicView && listening ? <DanmakuStrip /> : null}
           </main>
         </div>
         <div
@@ -408,7 +409,6 @@ export default function App() {
         >
           {desktopTab ? <NowPlayingRail tab={desktopTab} active={desktopRail !== null} /> : null}
         </div>
-        {musicView && listening ? <DanmakuStrip /> : null}
       </div>
 
       {view.kind === 'watch' && (cinema || osFullscreen) ? null : <BackToTop targetId="scroll-main" />}

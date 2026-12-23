@@ -17,7 +17,11 @@ export function DanmakuStrip() {
   if (!trackKey || !enabled) return null
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-30 overflow-hidden" aria-hidden data-danmaku-fullscreen>
+    <div
+      className={`pointer-events-none absolute inset-0 z-30 overflow-hidden transition-opacity duration-200 ${playing ? 'opacity-100' : 'opacity-25'}`}
+      aria-hidden
+      data-danmaku-fullscreen
+    >
       <DanmakuField
         key={`${trackKey}:${page?.cid}`}
         items={items}

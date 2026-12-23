@@ -2,6 +2,7 @@ import type { View } from './appStore'
 import { useNavigationSource } from './navigationSource'
 import { useAppStore } from './appStore'
 import { PERSONAL_NAV } from './personalNavigation'
+import { useAuthStore } from '../features/auth/authStore'
 import { Icon } from '../shared/ui/Icon'
 import type { IconName } from '../shared/ui/Icon'
 
@@ -37,7 +38,12 @@ export function MobileTabBar() {
           <button
             key={tab.view.kind}
             type="button"
-            onClick={() => navigate(tab.view)}
+            onClick={() => {
+              navigate(tab.view)
+              if (tab.view.kind === 'dynamic' && useAuthStore.getState().auth?.logged_in === false) {
+                useAppStore.getState().setAuthOpen(true)
+              }
+            }}
             aria-current={active ? 'page' : undefined}
             className={[
               'flex min-w-0 flex-1 flex-col items-center gap-0.5 py-1.5 text-[11px]',
