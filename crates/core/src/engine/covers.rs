@@ -58,16 +58,35 @@ async fn read_bounded(mut response: reqwest::Response, max_bytes: usize) -> Resu
     Ok(bytes)
 }
 
+fn resolve_allowed_local_cover(url: &reqwest::Url, allowed_roots: &[PathBuf]) -> Option<PathBuf> {
+    if url.host().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if !canonical.is_file() {
+        return None;
+    }
+    let allowed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .ok()
+            .is_some_and(|canonical_root| canonical.starts_with(canonical_root))
+    });
+    allowed.then_some(canonical)
+}
+
 impl Engine {
     /// 把封面拉到本地，给系统媒体面板用。它只认文件路径，且不会带 B 站要求的 Referer。
     pub async fn cache_cover(&self, url: &str, dir: &Path) -> Option<PathBuf> {
         const IMAGE_EXTS: [&str; 6] = [".jpg", ".png", ".webp", ".gif", ".avif", ".heic"];
         let url = reqwest::Url::parse(url).ok()?;
         if url.scheme() == "file" {
-            if url.host().is_some() {
-                return None;
-            }
-            return url.to_file_path().ok();
+            let allowed_roots = [dir.to_path_buf(), self.downloads_dir.clone()];
+            return tokio::task::spawn_blocking(move || {
+                resolve_allowed_local_cover(&url, &allowed_roots)
+            })
+            .await
+            .ok()?;
         }
         if !is_allowed_image_url(&url, self.allow_loopback_images.load(Ordering::Relaxed)) {
             return None;
@@ -321,11 +340,38 @@ mod media_cover_tests {
         assert!(engine.cache_cover("https://evil.example/a.png", &covers).await.is_none());
         assert!(engine.cache_cover(r"\\evil.example\share\a.png", &covers).await.is_none());
         assert!(engine.cache_cover("file://evil.example/share/a.png", &covers).await.is_none());
-        #[cfg(unix)]
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir_all(&covers).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        let offline = Engine::open_offline(&dir.path().join("offline.sqlite"), downloads.clone()).unwrap();
+        let outside = dir.path().join("outside-cover.png");
+        let in_cache = covers.join("cached.png");
+        let in_downloads = downloads.join("album.png");
+        std::fs::write(&outside, PNG).unwrap();
+        std::fs::write(&in_cache, PNG).unwrap();
+        std::fs::write(&in_downloads, PNG).unwrap();
+        let file_url = |path: &Path| reqwest::Url::from_file_path(path).unwrap().to_string();
+        assert!(offline.cache_cover(&file_url(&outside), &covers).await.is_none());
+        assert!(offline.cache_cover(&file_url(&covers), &covers).await.is_none());
+        assert!(offline
+            .cache_cover(&format!("{}/../outside-cover.png", file_url(&covers)), &covers)
+            .await
+            .is_none());
         assert_eq!(
-            engine.cache_cover("file:///tmp/local-cover.png", &covers).await,
-            Some(PathBuf::from("/tmp/local-cover.png"))
+            offline.cache_cover(&file_url(&in_cache), &covers).await,
+            Some(std::fs::canonicalize(&in_cache).unwrap())
         );
+        assert_eq!(
+            offline.cache_cover(&file_url(&in_downloads), &covers).await,
+            Some(std::fs::canonicalize(&in_downloads).unwrap())
+        );
+        #[cfg(unix)]
+        {
+            assert!(offline.cache_cover("file:///tmp/local-cover.png", &covers).await.is_none());
+            let symlink = covers.join("escape.png");
+            std::os::unix::fs::symlink(&outside, &symlink).unwrap();
+            assert!(offline.cache_cover(&file_url(&symlink), &covers).await.is_none());
+        }
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let redir_url = format!("http://{}/redir.png", listener.local_addr().unwrap());

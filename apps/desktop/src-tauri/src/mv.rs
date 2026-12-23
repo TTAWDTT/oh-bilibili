@@ -11,6 +11,7 @@ use bilimusic_core::engine::Engine;
 use bilimusic_core::tickets::Payload;
 use reqwest::{header, StatusCode};
 use std::io::{self, Read};
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,9 +25,11 @@ use tokio::time::timeout;
 /// 降档重试只有在 CDN 真的拒了某一档时才触发，而这种拒绝是偶发的，
 /// 没法靠「等它自己出现」来验证。这个计数只在显式设置时非零，
 /// 平时恒为 0，不改变正常行为。
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 static FAIL_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// 让接下来 `count` 条分片请求返回 403，用于验证降档。
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub fn fail_next_streams(count: usize) {
     FAIL_NEXT.store(count, Ordering::SeqCst);
 }
@@ -35,6 +38,7 @@ pub fn fail_next_streams(count: usize) {
 ///
 /// 这是验证降档的唯一办法——CDN 拒分片是偶发的，不注入就永远等不到。
 /// 不设这个变量时行为完全不变。
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub fn apply_env_failures() {
     if let Ok(raw) = std::env::var("BILIMUSIC_FAIL_STREAMS") {
         if let Ok(n) = raw.trim().parse::<usize>() {
@@ -321,11 +325,14 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             }
             Payload::Url(url) => url,
         };
-        // try_update requires Rust 1.95.
-        #[allow(deprecated)]
-        let fail = FAIL_NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-        if fail.is_ok() {
-            return self.status(StatusCode::FORBIDDEN, cors_origin).await;
+        #[cfg(any(debug_assertions, feature = "fault-injection"))]
+        {
+            // try_update requires Rust 1.95.
+            #[allow(deprecated)]
+            let fail = FAIL_NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            if fail.is_ok() {
+                return self.status(StatusCode::FORBIDDEN, cors_origin).await;
+            }
         }
         if let Some(range) = request
             .range

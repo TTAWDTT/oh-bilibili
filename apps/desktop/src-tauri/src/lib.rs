@@ -11,7 +11,7 @@ mod system;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use bilimusic_core::engine::download_space::{DownloadPolicy, DownloadSpace};
+use bilimusic_core::engine::download_space::{windows_device_name, DownloadPolicy, DownloadSpace};
 
 use bilimusic_core::engine::Engine;
 use bilimusic_core::engine::DownloadView;
@@ -1721,6 +1721,10 @@ fn screenshot_stem(name: &str) -> String {
     } else {
         truncate_chars_and_bytes(cleaned, MAX_CHARS, MAX_BYTES)
     };
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.len() != cleaned.len() {
+        cleaned = trimmed.to_string();
+    }
     if cfg!(windows) && windows_device_name(&cleaned) {
         cleaned.insert(0, '_');
     }
@@ -1771,13 +1775,6 @@ fn preserve_suffix(s: &str) -> Option<(&str, &str)> {
     match_pos.map(|pos| (&s[..pos], &s[pos..]))
 }
 
-fn windows_device_name(name: &str) -> bool {
-    let name = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || name.strip_prefix("COM").or_else(|| name.strip_prefix("LPT"))
-            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
-}
-
 #[tauri::command(rename_all = "snake_case")]
 async fn save_original_image(app: tauri::AppHandle, engine: tauri::State<'_, Arc<Engine>>, url: String) -> Result<String, WireError> {
     let dir = app.path().picture_dir()
@@ -1787,8 +1784,22 @@ async fn save_original_image(app: tauri::AppHandle, engine: tauri::State<'_, Arc
 }
 
 const MAX_SCREENSHOT_BYTES: usize = 32 * 1024 * 1024;
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_NOTE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SUBTITLE_BYTES: usize = 16 * 1024 * 1024;
+
+fn validate_screenshot_bytes(bytes: &[u8]) -> Result<(), WireError> {
+    if bytes.is_empty() {
+        return Err(WireError::input("bytes", "截图是空的"));
+    }
+    if bytes.len() > MAX_SCREENSHOT_BYTES {
+        return Err(WireError::input("bytes", "截图体积超过上限"));
+    }
+    if !bytes.starts_with(PNG_MAGIC) {
+        return Err(WireError::input("bytes", "截图不是有效的 PNG 图片"));
+    }
+    Ok(())
+}
 
 /// 创建新文件并拒绝覆盖或跟随符号链接：使用 `create_new` 原子占位，写入失败时清理残留文件。
 fn write_new_atomic_file(
@@ -1833,12 +1844,7 @@ async fn save_screenshot(
     bytes: Vec<u8>,
     name: String,
 ) -> Result<String, WireError> {
-    if bytes.is_empty() {
-        return Err(WireError::input("bytes", "截图是空的"));
-    }
-    if bytes.len() > MAX_SCREENSHOT_BYTES {
-        return Err(WireError::input("bytes", "截图体积超过上限"));
-    }
+    validate_screenshot_bytes(&bytes)?;
     tauri::async_runtime::spawn_blocking(move || {
         let dir = app
             .path()
@@ -2042,6 +2048,7 @@ pub fn run() {
                 }
             });
             engine.clean_download_staging();
+            #[cfg(any(debug_assertions, feature = "fault-injection"))]
             mv::apply_env_failures();
             let mv_port = mv::spawn(engine.clone())
                 .map_err(|e| format!("MV 代理起不来：{e}"))?;
@@ -2427,10 +2434,34 @@ mod tests {
         assert!(emoji_stem.len() <= 200, "字节长度超限: {}", emoji_stem.len());
     }
 
+    #[test]
+    fn 截图文件名截断后去掉尾部点号与空白并拦截非法图片头() {
+        let trailing_dot = format!("{}.tail", "a".repeat(79));
+        assert_eq!(screenshot_stem(&trailing_dot), "a".repeat(79));
+
+        let trailing_space = format!("{}   tail", "a".repeat(79));
+        assert_eq!(screenshot_stem(&trailing_space), "a".repeat(79));
+
+        let empty_head = format!("... [{}]", "x".repeat(80));
+        assert!(!empty_head.is_empty());
+        let stemmed = screenshot_stem(&empty_head);
+        assert!(!stemmed.starts_with(['.', ' ']) && !stemmed.ends_with(['.', ' ']), "实际: {stemmed:?}");
+
+        assert!(super::validate_screenshot_bytes(b"").is_err());
+        assert!(super::validate_screenshot_bytes(b"<html>not a png</html>").is_err());
+        assert!(super::validate_screenshot_bytes(b"\x89PNG\r\n\x1a\x00").is_err());
+        assert!(super::validate_screenshot_bytes(b"\x89PNG\r\n\x1a\nIHDR").is_ok());
+        assert!(super::windows_device_name("COM0"));
+        assert!(super::windows_device_name("lpt0.png"));
+        assert!(!super::windows_device_name("COM10"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn 截图文件名避开设备名() {
         assert_eq!(screenshot_stem("NUL"), "_NUL");
+        assert_eq!(screenshot_stem("COM0"), "_COM0");
+        assert_eq!(screenshot_stem("lpt0.png"), "_lpt0.png");
         assert_eq!(screenshot_stem("lpt².截图"), "_lpt².截图");
         assert_eq!(screenshot_stem("COM10"), "COM10");
     }
