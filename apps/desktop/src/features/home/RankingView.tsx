@@ -13,6 +13,7 @@ import { PARTS } from '../../shared/lib/biliParts'
 import { useAppStore } from '../../app/appStore'
 import { HotPageHeader } from './HotPageHeader'
 import { PageSpine } from '../tracks/PageSpine'
+import '../tracks/cover-shimmer.css'
 
 /** 按分区记住读到哪：从视频返回同一分区时回到原位置，换分区从第一名开始。 */
 const rankMemory: { rid: number; top: number } = { rid: -1, top: 0 }
@@ -63,12 +64,13 @@ function RankRow({ track, rank, active, onOpen }: {
         className={`relative w-[7rem] shrink-0 ${first ? '@card/hot-feed:w-[13.5rem]' : '@card/hot-feed:w-[10.5rem]'}`}
         title={track.title}
       >
-        <span className="relative block aspect-video overflow-hidden rounded-[6px]">
+        <span className="cover-shimmer relative block aspect-video overflow-hidden rounded-[6px]">
           <Cover cover={track.cover} title={track.title} width={216} className="h-full w-full" />
           <PageSpine pages={track.pages} trackKey={track.key} />
+          <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-[linear-gradient(to_top,rgba(0,0,0,0.5)_0%,transparent_100%)]" />
           <span
             aria-hidden
-            className="num absolute bottom-1 right-1 rounded-[2px] bg-black/60 px-1 text-[11px] leading-[16px] text-white"
+            className="num absolute bottom-1 right-1 rounded-[2px] bg-black/75 px-1 text-[11px] leading-[16px] text-white [text-shadow:none]"
           >
             {formatDuration(track.duration_ms)}
           </span>
@@ -151,6 +153,7 @@ function RankSkeletonRow({ rank }: { rank: number }) {
         />
       </span>
       <span
+        data-skeleton-bar
         className={`block w-[7rem] shrink-0 aspect-video rounded-[6px] bg-[var(--ga1)] ${
           first ? '@card/hot-feed:w-[13.5rem]' : '@card/hot-feed:w-[10.5rem]'
         }`}
@@ -260,7 +263,7 @@ export function RankingView({ initialRid: rid = 0 }: { initialRid?: number }) {
       {error ? (
         <PageError error={error} title="榜单没取到" retry={() => setNonce((n) => n + 1)} />
       ) : tracks === null ? (
-        <div data-rank-skeleton aria-busy="true" className="flex flex-col gap-5 pb-6">
+        <div data-rank-skeleton aria-busy="true" className="cover-skeleton-shimmer flex flex-col gap-5 pb-6">
           <span className="sr-only">正在取榜单…</span>
           {[1, 2, 3, 4, 5, 6].map((rank) => (
             <RankSkeletonRow key={rank} rank={rank} />

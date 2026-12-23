@@ -12,6 +12,7 @@ import { Avatar } from '../../shared/ui/Avatar'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
+import '../tracks/cover-shimmer.css'
 
 function LiveFeature({ room, hero }: { room: ipc.LiveRoom; hero: boolean }) {
   return (
@@ -24,8 +25,8 @@ function LiveFeature({ room, hero }: { room: ipc.LiveRoom; hero: boolean }) {
       className="t group flex min-w-0 flex-col text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
     >
       <span
-        className="relative block w-full overflow-hidden rounded-[8px] bg-[var(--ga1)]"
-        style={{ aspectRatio: '16 / 9' }}
+        className="cover-shimmer relative block w-full overflow-hidden rounded-[8px]"
+        style={{ aspectRatio: hero ? '16 / 9' : '16 / 10' }}
       >
         <Cover cover={room.cover} title={room.title} className="h-full w-full" />
         <span className="absolute left-2 top-2 flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1.5 py-0.5 text-[11px] font-medium leading-[16px] text-[var(--accent-on-fill)]">
@@ -155,9 +156,9 @@ export function LiveView() {
           </button>
         </div>
       </nav>
-      {page === 0 && loading && <div role="status" aria-label="正在取直播间" className="grid gap-3 px-4 md:px-8 lg:grid-cols-[2fr_1fr]">
+      {page === 0 && loading && <div role="status" aria-label="正在取直播间" className="cover-skeleton-shimmer grid gap-3 px-4 md:px-8 lg:grid-cols-[2fr_1fr]">
         <CoverSkeleton aspect="video" />
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-1"><CoverSkeleton aspect="video" /><CoverSkeleton aspect="video" /></div>
+        <div className="cover-skeleton-shimmer grid grid-cols-2 gap-3 lg:grid-cols-1"><CoverSkeleton aspect="video" /><CoverSkeleton aspect="video" /></div>
       </div>}
       {page === 0 && error && <PageError error={error} title="直播列表没取到" retry={() => load(1)} />}
       {!lead && !loading && !error ? <EmptyState icon="biliTv" mascot="peek" title="暂时没有直播间" action={null} /> : null}
@@ -191,20 +192,20 @@ export function LiveView() {
             title={room.title}
             className="group min-w-0 text-left"
           >
-            <span className="relative block overflow-hidden rounded-[6px] bg-[var(--ga1)]" style={{ aspectRatio: '16 / 10' }}>
+            <span className="cover-shimmer relative block overflow-hidden rounded-[6px]" style={{ aspectRatio: '16 / 10' }}>
               <Cover cover={room.cover} title={room.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
-              <span className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-[linear-gradient(180deg,transparent,rgba(0,0,0,0.62))]" />
+              <span className="pointer-events-none absolute inset-x-0 bottom-0 h-[52%] bg-[linear-gradient(to_top,rgba(0,0,0,0.86)_0%,rgba(0,0,0,0.64)_48%,rgba(0,0,0,0.22)_76%,transparent_100%)]" />
               <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1 text-[10px] leading-[16px] text-[var(--accent-on-fill)]">
                 <span className="bili-live-dot" aria-hidden />
                 LIVE
               </span>
-              <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-1.5 text-[11.5px] leading-[15px] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.9)]">
+              <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-1.5 text-[11.5px] leading-[15px] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
                 <span className="num flex min-w-0 items-center gap-1">
                   <Icon name="flame" size={12} />
                   <span className="truncate">{formatCount(room.online)}</span>
                 </span>
                 {room.area ? (
-                  <span className="shrink-0 rounded-[2px] bg-black/45 px-1 [text-shadow:none]">{room.area}</span>
+                  <span className="shrink-0 rounded-[2px] bg-black/70 px-1 [text-shadow:none]">{room.area}</span>
                 ) : null}
               </span>
             </span>

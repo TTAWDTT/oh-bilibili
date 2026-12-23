@@ -1,0 +1,40 @@
+/* Subtle skeleton shimmer behind covers that are still loading over HTTP.
+   Works with Cover.tsx's [data-cover-loading] attribute (no extra DOM per card)
+   and stops animating as soon as the image loads, falls back, or reduced motion is preferred. */
+@keyframes cover-shimmer-sweep {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.cover-shimmer {
+  background-color: var(--ga1);
+}
+
+.cover-shimmer:has(> img[data-cover-loading]),
+.cover-skeleton-shimmer > [aria-hidden] > div,
+.cover-skeleton-shimmer [data-skeleton-bar] {
+  background-color: var(--ga1);
+  background-image: linear-gradient(
+    90deg,
+    var(--ga1) 0%,
+    var(--ga1) 28%,
+    color-mix(in oklab, var(--ga2) 55%, var(--ga3) 45%) 50%,
+    var(--ga1) 72%,
+    var(--ga1) 100%
+  );
+  background-size: 200% 100%;
+  animation: cover-shimmer-sweep 1.5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover-shimmer:has(> img[data-cover-loading]),
+  .cover-skeleton-shimmer > [aria-hidden] > div,
+  .cover-skeleton-shimmer [data-skeleton-bar] {
+    background-image: none;
+    animation: none;
+  }
+}

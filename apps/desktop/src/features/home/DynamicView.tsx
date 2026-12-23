@@ -291,7 +291,12 @@ function DynamicFeed({ account }: { account: number | null }) {
   if (!loaded && loading) return <BiliLoader label="正在取动态…" />
   if (error && items.length === 0) {
     return (
-      <PageError error={error} title="动态没取到" retry={() => void load(null, false)} />
+      <PageError
+        error={error}
+        title={error.class === 'needs_login' ? '登录后查看动态' : '动态没取到'}
+        loginDetail="关注的人的投稿、图文与转发需要登录后同步。"
+        retry={() => void load(null, false)}
+      />
     )
   }
 

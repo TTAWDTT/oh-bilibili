@@ -23,6 +23,7 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { Cover } from '../../shared/ui/Cover'
 import { formatCount, formatDuration } from '../../shared/lib/format'
+import '../tracks/cover-shimmer.css'
 /** 首页推荐等这么久还没回来就提示「加载较慢」，但请求继续等，不提前判死。 */
 const FEED_SLOW_MS = 8000
 
@@ -344,9 +345,9 @@ export function HomeView() {
                   data-focus-id={`herocard:${track.key}`}
                   className="bili-card group block w-full min-w-0 text-left"
                 >
-                  <span className="relative block aspect-video overflow-hidden rounded-[8px] bg-[var(--ga1)]">
+                  <span className="cover-shimmer relative block aspect-video overflow-hidden rounded-[8px]">
                     <Cover cover={track.cover} title={track.title} width={360} className="h-full w-full" />
-                    <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-1.5 pb-1 pt-3 text-[12px] leading-[15px] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
+                    <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-[linear-gradient(to_top,rgba(0,0,0,0.86)_0%,rgba(0,0,0,0.64)_48%,rgba(0,0,0,0.22)_76%,transparent_100%)] px-1.5 pb-1.5 pt-6 text-[12px] leading-[15px] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
                       <span className="num flex shrink-0 items-center gap-2 whitespace-nowrap">
                         {track.views ? (
                           <span className="flex items-center gap-1">
@@ -361,7 +362,7 @@ export function HomeView() {
                           </span>
                         ) : null}
                       </span>
-                      <span className="num ml-auto shrink-0 whitespace-nowrap rounded-[2px] bg-black/60 px-1 [text-shadow:none]">
+                      <span className="num ml-auto shrink-0 whitespace-nowrap rounded-[2px] bg-black/75 px-1 [text-shadow:none]">
                         {formatDuration(track.duration_ms)}
                       </span>
                     </span>

@@ -17,6 +17,7 @@ import { formatDuration } from '../../shared/lib/format'
 import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
 import { usePlayerStore } from '../player/playerStore'
+import './cover-shimmer.css'
 
 /** 从标题里认出分辨率与音质角标。B 站自己在封面右上角标这些。 */
 function coverFlags(title: string): string[] {
@@ -174,7 +175,7 @@ const TrackCard = memo(function TrackCard({
           aria-describedby={pinned ? `space-pin-${track.key}` : undefined}
           /* 封面本身就是卡片：不描边，靠图片与留白分隔，鼠标悬停时整块抬升。
              之前每张封面套 1px 灰边，一屏几十张全是框线，页面读起来像表格。 */
-          className="press-cover relative block size-full overflow-hidden rounded-[8px] bg-[var(--ga1)]"
+          className="press-cover cover-shimmer relative block size-full overflow-hidden rounded-[8px]"
         >
           <Cover cover={track.cover} title={track.title} width={260} className="bili-card-cover h-full w-full" />
           {ranked ? (
@@ -218,7 +219,7 @@ const TrackCard = memo(function TrackCard({
               />
             </span>
           ) : null}
-          <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 bg-gradient-to-t from-black/65 to-transparent px-1.5 pb-1 pt-3 text-[12px] leading-[15px] text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
+          <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 bg-[linear-gradient(to_top,rgba(0,0,0,0.86)_0%,rgba(0,0,0,0.64)_48%,rgba(0,0,0,0.22)_76%,transparent_100%)] px-1.5 pb-1.5 pt-6 text-[12px] leading-[15px] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
             <span className="num flex min-w-0 items-center gap-1">
               {track.views ? (
                 <>
@@ -233,7 +234,7 @@ const TrackCard = memo(function TrackCard({
                 </>
               ) : null}
             </span>
-            <span className="num shrink-0 rounded-[2px] bg-black/60 px-1 transition-opacity group-hover:opacity-0 [text-shadow:none]">
+            <span className="num shrink-0 rounded-[2px] bg-black/75 px-1 transition-opacity group-hover:opacity-0 [text-shadow:none]">
               {formatDuration(track.duration_ms)}
             </span>
           </span>

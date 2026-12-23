@@ -5,6 +5,7 @@ import * as ipc from '../../shared/lib/ipc'
 import { toWireError } from '../../shared/lib/errors'
 import { toastFailure } from '../../app/notice'
 import { Icon } from '../../shared/ui/Icon'
+import '../tracks/cover-shimmer.css'
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 /** 切到「我的追番」再回来时，星期选择不能丢。 */
@@ -111,7 +112,7 @@ export function BangumiTimeline() {
               title={ep.title}
               className="group flex min-w-0 items-center gap-2.5 text-left"
             >
-              <span className="h-[52px] w-[40px] shrink-0 overflow-hidden rounded-[4px] bg-[var(--ga1)]">
+              <span className="cover-shimmer h-[52px] w-[40px] shrink-0 overflow-hidden rounded-[4px]">
                 <Cover cover={ep.cover} title={ep.title} className="h-full w-full" />
               </span>
               <span className="min-w-0 flex-1">

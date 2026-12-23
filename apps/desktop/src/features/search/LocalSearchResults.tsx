@@ -10,6 +10,7 @@ import { collectFavTracks } from '../library/favPages'
 import { usePlayerStore } from '../player/playerStore'
 import { savedVideoNotes } from '../watch/videoNoteStore'
 import { searchLocal } from './localSearch'
+import '../tracks/cover-shimmer.css'
 
 async function syncAccount(mid: number): Promise<ipc.SearchGroup[]> {
   const [later, folders] = await Promise.all([ipc.watchLaterList(), ipc.favFolders(true)])
@@ -90,8 +91,8 @@ export function LocalSearchResults({ query }: { query: string }) {
         const open = (page?: number, atMs?: number) => navigate({ kind: 'watch', track: hit.track, ...(page ? { page } : {}), ...(atMs !== undefined ? { atMs } : {}) }, undefined, `local-search:${hit.track.key}`)
         return (
           <article key={hit.track.key} className="flex min-w-0 gap-3 border-b border-[var(--line)] py-3">
-            <button type="button" className="self-start" aria-label={`观看 ${hit.track.title}`} onClick={() => open(hit.page ?? undefined, hit.progress ?? undefined)}>
-              <Cover cover={hit.track.cover} title={hit.track.title} width={96} className="aspect-video w-24 rounded object-cover" />
+            <button type="button" className="cover-shimmer self-start overflow-hidden rounded" aria-label={`观看 ${hit.track.title}`} onClick={() => open(hit.page ?? undefined, hit.progress ?? undefined)}>
+              <Cover cover={hit.track.cover} title={hit.track.title} width={96} className="aspect-video w-24 object-cover" />
             </button>
             <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
               <button type="button" data-focus-id={`local-search:${hit.track.key}`} className="line-clamp-2 text-left text-[15px] font-medium hover:text-[var(--accent)]"
