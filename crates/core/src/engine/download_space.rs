@@ -65,7 +65,7 @@ pub(super) fn older_episodes(
     older
 }
 
-fn windows_device_name(name: &str) -> bool {
+pub fn windows_device_name(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -79,7 +79,7 @@ fn windows_device_name(name: &str) -> bool {
             .is_some_and(|n| {
                 matches!(
                     n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             })
 }
@@ -510,6 +510,8 @@ mod tests {
         engine.restore_downloads();
 
         assert!(engine.rename_download("BV1CASE00001", "CON").is_err());
+        assert!(engine.rename_download("BV1CASE00001", "COM0").is_err());
+        assert!(engine.rename_download("BV1CASE00001", "lpt0.m4a").is_err());
         assert!(engine.rename_download("BV1CASE00001", "bad/name").is_err());
 
         let mut rx = engine.subscribe();
