@@ -31,7 +31,26 @@ type MessageListMemory = {
   hasMore: boolean
   top: number
 }
+const MAX_MESSAGE_CACHE = 64
 const messageListMemory = new Map<string, MessageListMemory>()
+
+function getMessageMemory(key: string): MessageListMemory | undefined {
+  const entry = messageListMemory.get(key)
+  if (!entry) return undefined
+  messageListMemory.delete(key)
+  messageListMemory.set(key, entry)
+  return entry
+}
+
+function setMessageMemory(key: string, entry: MessageListMemory): void {
+  if (messageListMemory.has(key)) messageListMemory.delete(key)
+  messageListMemory.set(key, entry)
+  while (messageListMemory.size > MAX_MESSAGE_CACHE) {
+    const oldest = messageListMemory.keys().next().value
+    if (oldest === undefined) break
+    messageListMemory.delete(oldest)
+  }
+}
 
 useAuthStore.subscribe((next, prev) => {
   if (next.auth?.logged_in === false || (prev.auth?.user?.mid ?? null) !== (next.auth?.user?.mid ?? null)) {
@@ -132,7 +151,7 @@ function MessageCard({ item, emotes }: { item: ipc.MessageItem; emotes: Map<stri
 
 function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; accountMid: number | undefined; emotes: Map<string, string> }) {
   const cacheKey = `${accountMid ?? 'guest'}:${kind}`
-  const initialCached = useRef(messageListMemory.get(cacheKey)).current
+  const initialCached = useRef(getMessageMemory(cacheKey)).current
   const [items, setItems] = useState<ipc.MessageItem[]>(initialCached?.items ?? [])
   const [page, setPage] = useState(initialCached?.page ?? 0)
   const [cursor, setCursor] = useState<string | null>(initialCached?.cursor ?? null)
@@ -193,7 +212,7 @@ function MessageList({ kind, accountMid, emotes }: { kind: ipc.MessageKind; acco
   useEffect(() => {
     if (page === 0) return
     const current = messageListMemory.get(cacheKey)
-    messageListMemory.set(cacheKey, {
+    setMessageMemory(cacheKey, {
       items,
       page,
       cursor,

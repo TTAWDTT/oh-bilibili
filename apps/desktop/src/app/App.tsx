@@ -1,19 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AuthModal } from '../features/auth/AuthModal'
-import { DownloadsView } from '../features/downloads/DownloadsView'
-import { AuthorView } from '../features/library/AuthorView'
-import { FavoritesPage } from '../features/library/HighlightsView'
-import { HistoryView } from '../features/library/HistoryView'
-import { LibraryView } from '../features/library/LibraryView'
-import { LikedView } from '../features/library/LikedView'
-import { PlaylistView } from '../features/library/PlaylistView'
 import { NowPlayingRail } from '../features/player/NowPlayingRail'
 import { StageView } from '../features/player/StageView'
 import { PlayerBar } from '../features/player/PlayerBar'
 import { useHasSession, useIsListening, usePlayerStore } from '../features/player/playerStore'
-import { SearchPanel } from '../features/search/SearchPanel'
-import { SettingsView } from '../features/settings/SettingsView'
-import { ProfileView } from '../features/profile/ProfileView'
 import { ToastHost } from '../shared/ui/ToastHost'
 import { ImageViewer } from '../shared/ui/ImageViewer'
 import { ContextMenu } from '../shared/ui/ContextMenu'
@@ -30,18 +20,39 @@ import { useBootstrap } from './useBootstrap'
 import { useShortcuts } from './useShortcuts'
 import { useWatchCoverMotion } from './useWatchCoverMotion'
 import { useSleepTimerNotices } from '../features/player/sleepTimer'
-import { WatchView } from '../features/watch/WatchView'
 import { HomeView } from '../features/home/HomeView'
-import { HotHubView } from '../features/home/HotHubView'
 import { HOT_CHANNELS } from '../shared/lib/biliChannels'
-import { LiveView } from '../features/home/LiveView'
-import { BangumiView } from '../features/home/BangumiView'
-import { WatchLaterView } from '../features/library/WatchLaterView'
-import { FollowingView } from '../features/library/FollowingView'
-import { DynamicView } from '../features/home/DynamicView'
-import { MessagesView } from '../features/messages/MessagesView'
-import { SeasonFollowsView } from '../features/seasons/SeasonFollowsView'
-import { SeasonFollowDetailView } from '../features/seasons/SeasonFollowDetailView'
+
+const DownloadsView = lazy(() => import('../features/downloads/DownloadsView').then((m) => ({ default: m.DownloadsView })))
+const AuthorView = lazy(() => import('../features/library/AuthorView').then((m) => ({ default: m.AuthorView })))
+const FavoritesPage = lazy(() => import('../features/library/HighlightsView').then((m) => ({ default: m.FavoritesPage })))
+const HistoryView = lazy(() => import('../features/library/HistoryView').then((m) => ({ default: m.HistoryView })))
+const LibraryView = lazy(() => import('../features/library/LibraryView').then((m) => ({ default: m.LibraryView })))
+const LikedView = lazy(() => import('../features/library/LikedView').then((m) => ({ default: m.LikedView })))
+const PlaylistView = lazy(() => import('../features/library/PlaylistView').then((m) => ({ default: m.PlaylistView })))
+const SearchPanel = lazy(() => import('../features/search/SearchPanel').then((m) => ({ default: m.SearchPanel })))
+const SettingsView = lazy(() => import('../features/settings/SettingsView').then((m) => ({ default: m.SettingsView })))
+const ProfileView = lazy(() => import('../features/profile/ProfileView').then((m) => ({ default: m.ProfileView })))
+const WatchView = lazy(() => import('../features/watch/WatchView').then((m) => ({ default: m.WatchView })))
+const HotHubView = lazy(() => import('../features/home/HotHubView').then((m) => ({ default: m.HotHubView })))
+const LiveView = lazy(() => import('../features/home/LiveView').then((m) => ({ default: m.LiveView })))
+const BangumiView = lazy(() => import('../features/home/BangumiView').then((m) => ({ default: m.BangumiView })))
+const WatchLaterView = lazy(() => import('../features/library/WatchLaterView').then((m) => ({ default: m.WatchLaterView })))
+const FollowingView = lazy(() => import('../features/library/FollowingView').then((m) => ({ default: m.FollowingView })))
+const DynamicView = lazy(() => import('../features/home/DynamicView').then((m) => ({ default: m.DynamicView })))
+const MessagesView = lazy(() => import('../features/messages/MessagesView').then((m) => ({ default: m.MessagesView })))
+const SeasonFollowsView = lazy(() => import('../features/seasons/SeasonFollowsView').then((m) => ({ default: m.SeasonFollowsView })))
+const SeasonFollowDetailView = lazy(() => import('../features/seasons/SeasonFollowDetailView').then((m) => ({ default: m.SeasonFollowDetailView })))
+
+function RouteFallback() {
+  return (
+    <div
+      className="flex h-full min-h-0 flex-1 bg-[var(--color-ink)]"
+      aria-busy="true"
+      aria-label="正在加载页面"
+    />
+  )
+}
 
 /**
  * 当前页面的标题。
@@ -390,7 +401,9 @@ export default function App() {
             <div key={pageKey} className="bili-page flex h-full flex-col">
               {view.kind !== 'home' && view.kind !== 'settings' && <h1 className="sr-only">{viewTitle(view)}</h1>}
               <CrashNote resetKey={viewResetKey(view)}>
-                <CurrentView view={view} />
+                <Suspense fallback={<RouteFallback />}>
+                  <CurrentView view={view} />
+                </Suspense>
               </CrashNote>
             </div>
             {musicView && listening ? <DanmakuStrip /> : null}

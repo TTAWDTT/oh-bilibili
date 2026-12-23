@@ -15,7 +15,19 @@ import { usePlayerStore } from '../player/playerStore'
 const initialFilters: InboxFilters = { unread: false, duration: '', category: '', season: '' }
 const button = 't min-h-8 rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2.5 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50'
 const active = 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+const MAX_TAG_CACHE = 200
+const TAG_FLUSH_MS = 60
 const tagsByKey = new Map<string, ipc.InboxTags>()
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
 
 export function FollowingInbox({ account, items, restored, onOpen }: {
   account: number | null
@@ -45,24 +57,62 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     let closed = false
     setFailed(false)
     const missing = [...new Set(keys.split(','))].filter((key) => key && !tagsByKey.has(key))
+    if (missing.length === 0) return
+    const pendingBatch = new Map<string, ipc.InboxTags>()
+    let flushTimer: number | null = null
+    let cursor = 0
+    let activeWorkers = 0
     let limited = false
-    async function loadTags() {
-      while (missing.length && !closed && !limited) {
-        const key = missing.shift()!
-        try {
-          const detail = await ipc.inboxTags(key)
-          if (closed) return
-          tagsByKey.set(key, detail)
-          setTags((prev) => prev.get(key) === detail ? prev : new Map(prev).set(key, detail))
-        } catch (cause) {
-          if (closed) return
-          setFailed(true)
-          if (toWireError(cause).class === 'rate_limited') limited = true
+    function flushTags() {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer)
+        flushTimer = null
+      }
+      if (closed || pendingBatch.size === 0) return
+      const entries = [...pendingBatch]
+      pendingBatch.clear()
+      setTags((prev) => {
+        let changed = false
+        for (const [k, v] of entries) {
+          if (prev.get(k) !== v) {
+            changed = true
+            break
+          }
         }
+        if (!changed) return prev
+        const next = new Map(prev)
+        for (const [k, v] of entries) setBounded(next, k, v, MAX_TAG_CACHE)
+        return next
+      })
+    }
+    async function loadTags() {
+      activeWorkers += 1
+      try {
+        while (cursor < missing.length && !closed && !limited) {
+          const key = missing[cursor++]!
+          try {
+            const detail = await ipc.inboxTags(key)
+            if (closed) return
+            setBounded(tagsByKey, key, detail, MAX_TAG_CACHE)
+            pendingBatch.set(key, detail)
+            flushTimer ??= window.setTimeout(flushTags, TAG_FLUSH_MS)
+          } catch (cause) {
+            if (closed) return
+            setFailed(true)
+            if (toWireError(cause).class === 'rate_limited') limited = true
+          }
+        }
+      } finally {
+        activeWorkers -= 1
+        if (activeWorkers === 0) flushTags()
       }
     }
-    for (let i = 0; i < 3; i++) void loadTags()
-    return () => { closed = true }
+    const workers = Math.min(3, missing.length)
+    for (let i = 0; i < workers; i++) void loadTags()
+    return () => {
+      closed = true
+      if (flushTimer !== null) window.clearTimeout(flushTimer)
+    }
   }, [expanded, keys, attempt])
 
   const { groups, categories, seasons } = inboxGroups(items, read, filters, tags)

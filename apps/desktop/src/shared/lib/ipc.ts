@@ -21,7 +21,6 @@ import type { CommentPage, Followed, PlayMode, WatchContinuation, WatchProgress,
   SeasonView,
   Track,
 } from './contract'
-import { mockInvoke } from './mock'
 import { isTauri } from './runtime'
 import type { ThemePreference } from './theme'
 import { clearLegacyHistory, readLegacyWatchProgress } from './legacyWatchProgress'
@@ -36,8 +35,12 @@ export type Health = {
 
 type Args = Record<string, unknown>
 
+let mockModule: Promise<typeof import('./mock')> | undefined
+
 async function call<T>(command: string, args: Args): Promise<T> {
-  return isTauri ? invoke<T>(command, args) : (mockInvoke(command, args) as Promise<T>)
+  if (isTauri) return invoke<T>(command, args)
+  const { mockInvoke } = await (mockModule ??= import('./mock'))
+  return mockInvoke(command, args) as Promise<T>
 }
 
 export function themePreference(mode: ThemePreference | null): Promise<ThemePreference> {

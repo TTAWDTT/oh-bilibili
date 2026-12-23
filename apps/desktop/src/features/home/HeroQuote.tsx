@@ -8,8 +8,19 @@ import { useDanmakuSettings } from '../player/danmakuSettings'
 
 /** 引文取同一段 24 秒里最密的一小簇，读起来像同一刻的观众反应。 */
 const QUOTE_WINDOW_S = 24
+const MAX_QUOTE_CACHE = 100
 
 type Quote = { page: number; pages: number; atMs: number; text: string }
+
+function rememberQuote(cache: Map<string, Quote>, key: string, quote: Quote): void {
+  if (cache.has(key)) cache.delete(key)
+  cache.set(key, quote)
+  while (cache.size > MAX_QUOTE_CACHE) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
 
 /** 同一句刷屏只计一次，取观众发言最集中的一段。 */
 function pickQuote(
@@ -68,6 +79,7 @@ export function useHeroQuote(key: string | undefined): Quote | null {
     if (!key || !enabled) return
     const cached = cache.current.get(quoteKey)
     if (cached) {
+      rememberQuote(cache.current, quoteKey, cached)
       setLoaded({ key: quoteKey, quote: cached })
       return
     }
@@ -83,7 +95,7 @@ export function useHeroQuote(key: string | undefined): Quote | null {
         if (!alive) return
         const picked = pickQuote(filterDanmaku(lines, blockWords, blockTypes), page, meta.pages.length)
         if (!picked) return
-        cache.current.set(quoteKey, picked)
+        rememberQuote(cache.current, quoteKey, picked)
         setLoaded({ key: quoteKey, quote: picked })
       } catch {
         // 取不到就维持普通首推，不做占位
