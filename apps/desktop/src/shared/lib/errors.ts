@@ -17,6 +17,10 @@ export function toWireError(cause: unknown): WireError {
   return { class: 'internal', message: '发生了未预期的错误' }
 }
 
+const RISK_352 = /(?:^|[^a-zA-Z0-9])-352\b/
+const RISK_412 = /(?:^|[^a-zA-Z0-9])-412\b/
+const RATE_799 = /(?:^|[^a-zA-Z0-9])-799\b/
+
 /**
  * Tauri 的 IPC 失败会把底层 reqwest 的原文抛上来：
  * 「error sending request for url (https://api.bilibili.com/...?w_rid=...)」。
@@ -26,8 +30,22 @@ function explainTransport(message: string): string {
   if (/error sending request|error trying to connect|operation timed out|dns error/i.test(message)) {
     return '连不上 B 站，检查一下网络。'
   }
+  const has352 = RISK_352.test(message)
+  const has412 = RISK_412.test(message)
+  if (has352 && has412) {
+    return '触发 B 站风控拦截（-352/-412），请稍后再试或登录后重试。'
+  }
+  if (has352) {
+    return '触发 B 站风控校验（-352），请稍后再试或登录后重试。'
+  }
+  if (has412) {
+    return '触发 B 站风控拦截（-412），请稍后再试或登录后重试。'
+  }
   if (/request was banned/i.test(message)) {
-    return '请求太频繁，等一会儿再试。'
+    return '触发 B 站风控拦截，请稍后再试或登录后重试。'
+  }
+  if (RATE_799.test(message)) {
+    return '请求太频繁（-799），等一会儿再试。'
   }
   return message
 }
