@@ -7,6 +7,7 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { usePlayerStore } from '../player/playerStore'
 import { ContentGrid } from '../tracks/ContentGrid'
+import type { SpaceFailure } from './AuthorSpace'
 import { AuthorVideoForm, AuthorVideoResults } from './AuthorVideoSearch'
 
 const orders = [['pubdate', '最新发布'], ['click', '最多播放'], ['stow', '最多收藏']] as const
@@ -20,15 +21,33 @@ type Props = {
   order: Order
   onOrder: (order: Order) => void
   isFallback: boolean
+  spaceError?: SpaceFailure | null
   canSort?: boolean
   switchingOrder?: boolean
   loadingMore: boolean
-  loadMoreError?: boolean
+  loadMoreError?: SpaceFailure | null
   onNeedMore: () => void
   onRetry?: () => void
+  onLogin?: () => void
 }
 
-export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, onOrder, isFallback, canSort = Boolean(tracks?.length), switchingOrder = false, loadingMore, loadMoreError = false, onNeedMore, onRetry }: Props) {
+export function AuthorSubmissions({
+  view,
+  tracks,
+  pinned,
+  listVersion,
+  order,
+  onOrder,
+  isFallback,
+  spaceError = null,
+  canSort = Boolean(tracks?.length),
+  switchingOrder = false,
+  loadingMore,
+  loadMoreError = null,
+  onNeedMore,
+  onRetry,
+  onLogin,
+}: Props) {
   const activeKey = usePlayerStore(state => state.snapshot?.track?.key ?? null)
   const playing = usePlayerStore(state => state.snapshot?.phase === 'playing')
   const focusSearch = useAppStore(state => state.focusSearch)
@@ -38,6 +57,23 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
     const list = tracks ?? []
     return pinned ? [pinned, ...list.filter(track => track.key !== pinned.key)] : list
   }, [tracks, pinned])
+
+  const openSpace = () => {
+    if (!mid) return
+    void openExternal(`https://space.bilibili.com/${mid}`).catch(cause => toastFailure('打开空间', cause))
+  }
+
+  const emptyDetail = !mid ? '缺少 UP 主 UID，无法读取空间投稿。' : isFallback ? spaceError?.detail : undefined
+
+  const primaryAction = !mid
+    ? { label: '回到搜索', onClick: focusSearch }
+    : isFallback && spaceError?.canLogin && onLogin
+      ? { label: '去登录', onClick: onLogin }
+      : isFallback && onRetry
+        ? { label: '重试', onClick: onRetry }
+        : { label: '在 B 站打开空间', onClick: openSpace }
+
+  const showSecondaryRetry = Boolean(mid && isFallback && spaceError?.canLogin && onLogin && spaceError.retryable && onRetry)
 
   return <section aria-label="作者投稿" className="min-w-0">
     {mid && (
@@ -65,11 +101,19 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
       <AuthorVideoResults key={JSON.stringify([videoQuery, view.videoPage])} view={view} mid={mid} query={videoQuery} />
     ) : <>
       {isFallback && tracks && gallery.length > 0 && (
-        <p className="mb-3 text-[13px] text-[var(--text-2)]">
-          {tracks.length ? `来自搜索结果，共 ${tracks.length} 个` : '空间投稿暂时没取到'}
-        </p>
+        <div role="status" className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--text-2)]">
+          <span>
+            {spaceError ? `来自搜索结果，共 ${tracks.length} 个（${spaceError.title}）` : `来自搜索结果，共 ${tracks.length} 个`}
+          </span>
+          {spaceError?.canLogin && onLogin && (
+            <button type="button" onClick={onLogin} className="t text-[var(--accent)] hover:underline">去登录</button>
+          )}
+          {onRetry && (
+            <button type="button" onClick={onRetry} className="t text-[var(--accent)] hover:underline">重试</button>
+          )}
+        </div>
       )}
-      {/* 新排序的第一页也可能刚好是 50 条；替换列表时要重新启动网格预取。 */}
+      {/* 新排序的第一页也可能刚好是 30 条；替换列表时要重新启动网格预取。 */}
       {gallery.length > 0 && (
         <div
           aria-busy={switchingOrder || undefined}
@@ -81,22 +125,25 @@ export function AuthorSubmissions({ view, tracks, pinned, listVersion, order, on
         </div>
       )}
       {tracks === null ? <BiliLoader label="正在取投稿…" /> : gallery.length === 0 ? (
-        <EmptyState icon="biliTv" compact
-          title={!mid ? '没找到这个 UP 主' : isFallback ? '空间投稿暂时没取到' : '这个 UP 主还没有公开投稿'}
-          action={
-            !mid
-              ? { label: '回到搜索', onClick: focusSearch }
-              : isFallback && onRetry
-                ? { label: '重试', onClick: onRetry }
-                : {
-                    label: '在 B 站打开空间',
-                    onClick: () => void openExternal(`https://space.bilibili.com/${mid}`).catch(cause => toastFailure('打开空间', cause)),
-                  }
-          }
-        />
+        <div className="flex flex-col items-center">
+          <EmptyState icon="biliTv" compact
+            title={!mid ? '没找到这个 UP 主' : isFallback ? (spaceError?.title ?? '空间投稿暂时没取到') : '这个 UP 主还没有公开投稿'}
+            {...(emptyDetail ? { detail: emptyDetail } : {})}
+            action={primaryAction}
+          />
+          {showSecondaryRetry && onRetry && (
+            <div className="-mt-6 mb-6 flex items-center gap-4 text-[13px]">
+              <button type="button" onClick={onRetry} className="t text-[var(--text-2)] hover:text-[var(--accent)] hover:underline">重试</button>
+              <button type="button" onClick={openSpace} className="t text-[var(--text-2)] hover:text-[var(--accent)] hover:underline">在 B 站打开空间</button>
+            </div>
+          )}
+        </div>
       ) : loadingMore ? <BiliLoader compact label="正在取更多投稿…" /> : loadMoreError ? (
-        <div role="status" className="mt-4 flex items-center justify-center gap-2 text-[13px] text-[var(--text-3)]">
-          <span>更多投稿暂时没取到</span>
+        <div role="status" className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[13px] text-[var(--text-3)]">
+          <span>{loadMoreError.title}</span>
+          {loadMoreError.canLogin && onLogin && (
+            <button type="button" onClick={onLogin} className="t text-[var(--accent)] hover:underline">去登录</button>
+          )}
           <button type="button" onClick={onNeedMore} className="t text-[var(--accent)] hover:underline">重试</button>
         </div>
       ) : null}
