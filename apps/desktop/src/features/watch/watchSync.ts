@@ -102,3 +102,24 @@ export function isFirstFrameReady(input: FirstFrameInput): boolean {
   if (input.explicit && offset > 0.5) return false
   return true
 }
+
+export const PROGRESS_POLL_ACTIVE_MS = 250
+export const PROGRESS_POLL_HIDDEN_MS = 1000
+
+/** 控制条收起且无字幕时仍维持 ~1Hz 同步，避免读屏/辅助工具读到冻结的进度。 */
+export function progressPollIntervalMs(input: {
+  controlsVisible: boolean
+  hasSubtitles: boolean
+  subSearchOpen: boolean
+  playing: boolean
+}): number | null {
+  if (input.controlsVisible || input.hasSubtitles || input.subSearchOpen) {
+    return PROGRESS_POLL_ACTIVE_MS
+  }
+  return input.playing ? PROGRESS_POLL_HIDDEN_MS : null
+}
+
+export function sliderPercent(timeMs: number, durationMs: number): number {
+  if (!Number.isFinite(timeMs) || !Number.isFinite(durationMs) || durationMs <= 0) return 0
+  return Math.round(Math.min(100, Math.max(0, (100 * timeMs) / durationMs)))
+}

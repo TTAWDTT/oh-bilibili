@@ -45,8 +45,12 @@ import { describePlaybackError, isExpiredMedia, type PlaybackError, type ShakaGl
 import {
   DRIFT_LAG_SEEK_MS,
   HAVE_CURRENT_DATA,
+  PROGRESS_POLL_ACTIVE_MS,
+  PROGRESS_POLL_HIDDEN_MS,
   decideVideoSync,
   isFirstFrameReady,
+  progressPollIntervalMs,
+  sliderPercent,
 } from './watchSync'
 import {
   findLowerQualityHeight,
@@ -656,6 +660,10 @@ export function WatchPlayer({
       setFinished(sameTrack && snap?.phase === 'ended')
       if (!sameTrack || !enginePlaying || pendingSeek.current !== null) {
         if (!v.paused) v.pause()
+        if (sameTrack && pendingSeek.current === null && (snap?.phase === 'paused' || snap?.phase === 'ended' || snap?.phase === 'stopped')) {
+          const head = Math.round(readPlayhead())
+          setNow((prev) => (prev === head ? prev : head))
+        }
         if (sameTrack && snap?.phase === 'stopped' && pendingSeek.current === null && !v.seeking) {
           const target = Math.min(snap.position_ms / 1000, v.duration)
           if (Math.abs(v.currentTime - target) > 0.02) v.currentTime = target
@@ -1004,13 +1012,28 @@ export function WatchPlayer({
     finishMenuSelection,
   })
   useEffect(() => {
-    // 字幕也使用播放时间，收起控制条时仍要继续换句；搜索面板开着时要标出正在播的那一行。
-    if (!controlsVisible && subTrack === null && !subSearchOpen) return
-    const timer = window.setInterval(() => {
-      if (pendingSeek.current === null) setNow(Math.round(localPlayhead()))
-    }, 250)
+    const intervalMs = progressPollIntervalMs({
+      controlsVisible,
+      hasSubtitles: subTrack !== null,
+      subSearchOpen,
+      playing,
+    })
+    if (intervalMs === null) return
+    const syncNow = (): void => {
+      if (pendingSeek.current !== null) return
+      const next = Math.round(localPlayhead())
+      setNow((prev) =>
+        intervalMs === PROGRESS_POLL_HIDDEN_MS && Math.floor(prev / 1000) === Math.floor(next / 1000)
+          ? prev
+          : next,
+      )
+    }
+    if (intervalMs === PROGRESS_POLL_ACTIVE_MS && usePlayerStore.getState().snapshot?.track?.key === track.key) {
+      syncNow()
+    }
+    const timer = window.setInterval(syncNow, intervalMs)
     return () => window.clearInterval(timer)
-  }, [controlsVisible, subTrack, subSearchOpen])
+  }, [controlsVisible, subTrack, subSearchOpen, playing, track.key])
 
   const duration = data.duration_ms || track.duration_ms || 0
   const [feedback, setFeedback] = useState<{ text: string; icon: IconName; volume?: number } | null>(null)
@@ -1752,7 +1775,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           aria-label="播放进度"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round(Math.min(100, 100 * shownTime / Math.max(1, duration)))}
+          aria-valuenow={sliderPercent(shownTime, duration)}
           title={duration >= 90_000 ? '滚轮缩放进度条，左右键逐秒定位' : undefined}
           aria-valuetext={`${formatTime(shownTime)} / ${formatTime(duration)}`}
           data-scrubbing={scrub !== null}
@@ -2050,7 +2073,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           ) : null}
 
           {data.qualities.length > 0 ? (
-            <div className="relative shrink-0" data-watch-menu>
+            <div className="watch-secondary-control relative shrink-0" data-watch-menu>
               <button
                 type="button"
                 onClick={(event) => toggleMenu('quality', event.currentTarget)}
@@ -2104,7 +2127,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             </div>
           ) : null}
 
-          <div className="relative shrink-0" data-watch-menu>
+          <div className="watch-secondary-control relative shrink-0" data-watch-menu>
             <button
               type="button"
               onClick={(event) => toggleMenu('sleep', event.currentTarget)}
@@ -2133,7 +2156,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             ) : null}
           </div>
 
-          <div className="relative shrink-0" data-watch-menu>
+          <div className="watch-secondary-control relative shrink-0" data-watch-menu>
             <button
               type="button"
               onClick={(event) => toggleMenu('speed', event.currentTarget)}
@@ -2196,6 +2219,82 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
                 <button type="button" aria-pressed={loopOne} onClick={() => setLoopOne(!loopOne)}>
                   <Icon name="repeatOne" size={16} />单集循环{loopOne && <Icon name="check" size={14} />}
                 </button>
+                <div className="watch-compact-settings mt-1 border-t border-white/15 pt-1">
+                  {data.qualities.length > 0 && (
+                    <details className="watch-compact-group">
+                      <summary className="watch-compact-summary">
+                        <span>画质</span>
+                        <span className="text-white/60">
+                          {qualityAuto ? '自动' : (data.qualities.find((q) => q.id === activeId)?.label ?? '画质')}
+                        </span>
+                      </summary>
+                      <div className="flex flex-wrap gap-1 px-2.5 pb-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          aria-pressed={qualityAuto}
+                          onClick={() => {
+                            pickAutoQuality()
+                            finishMenuSelection()
+                          }}
+                          className="watch-compact-chip"
+                        >
+                          自动
+                        </button>
+                        {data.qualities.map((q) => (
+                          <button
+                            key={`compact-${q.id}-${q.height}`}
+                            type="button"
+                            aria-pressed={!qualityAuto && activeId === q.id}
+                            onClick={() => {
+                              pickQuality(q)
+                              finishMenuSelection()
+                            }}
+                            className="watch-compact-chip"
+                          >
+                            {q.label}
+                          </button>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  <details className="watch-compact-group">
+                    <summary className="watch-compact-summary">
+                      <span>倍速</span>
+                      <span className="num text-white/60">{speed}x</span>
+                    </summary>
+                    <div className="flex flex-wrap gap-1 px-2.5 pb-1.5 pt-0.5">
+                      {PLAYBACK_SPEEDS.map((rate) => (
+                        <button
+                          key={`compact-speed-${rate}`}
+                          type="button"
+                          aria-pressed={rate === speed}
+                          onClick={() => {
+                            void setSpeed(rate)
+                            finishMenuSelection()
+                          }}
+                          className="watch-compact-chip num"
+                        >
+                          {rate}x
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                  <details className="watch-compact-group">
+                    <summary className="watch-compact-summary">
+                      <span>睡眠定时</span>
+                      <span className="num text-white/60">
+                        {sleep?.kind === 'minutes' && sleepRemaining !== null
+                          ? formatSleepRemaining(sleepRemaining * 1000)
+                          : sleep?.kind === 'end_of_track'
+                            ? '播完当前'
+                            : '关'}
+                      </span>
+                    </summary>
+                    <div className="pb-1">
+                      <SleepTimerMenu dark onPick={finishMenuSelection} />
+                    </div>
+                  </details>
+                </div>
                 <div className="mt-1 border-t border-white/15 pt-1"><AudioEffectOptions /></div>
               </div>
             )}

@@ -190,6 +190,23 @@
 }
 
 @media (max-width: 639px) {
+  .stage-tonearm {
+    top: -6px;
+    right: 2px;
+    width: 4px;
+    height: 68px;
+    transform-origin: 50% 6px;
+  }
+  .stage-tonearm::before {
+    top: -5px;
+    width: 11px;
+    height: 11px;
+  }
+  .stage-tonearm::after {
+    bottom: -7px;
+    width: 10px;
+    height: 14px;
+  }
   .stage-volume .volume-compact [data-volume-panel] {
     left: auto;
     right: 0;

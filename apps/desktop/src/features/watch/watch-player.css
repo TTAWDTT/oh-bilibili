@@ -76,10 +76,6 @@
     inset-inline: var(--watch-gutter);
   }
 }
-@media (max-width: 420px) {
-  [data-watch-controls] { gap: 1px; }
-  [data-watch-controls] > [data-watch-menu] > button { padding-inline: 3px; }
-}
 [data-watch-controls] button[title="静音"]:hover,
 [data-watch-controls] button[title="取消静音"]:hover { color: white; }
 [data-watch-controls] button[aria-expanded="true"] { background: rgb(255 255 255 / 17%); }
@@ -285,13 +281,67 @@
 
 
 [data-watch-time] { margin-inline-start: 6px; }
-@container (max-width: 408px) {
-  [data-watch-controls] { flex-wrap: wrap; }
-  [data-watch-controls] .watch-chapter-space {
-    flex: 1 0 100%;
-    height: 0;
-  }
-  [data-watch-controls] > button:last-child { margin-inline-start: auto; }
+.watch-compact-settings { display: none; }
+.watch-compact-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  color: rgb(255 255 255 / 92%);
+}
+.watch-compact-summary::-webkit-details-marker { display: none; }
+.watch-compact-summary:is(:hover, :focus-visible) { background: rgb(255 255 255 / 10%); }
+.watch-compact-chip {
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: rgb(255 255 255 / 88%);
+}
+.watch-compact-chip:is(:hover, :focus-visible) { background: rgb(255 255 255 / 12%); }
+.watch-compact-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgb(73 196 245 / 18%);
+  color: var(--accent);
+}
+
+.watch-diag-corner {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: 10;
+  pointer-events: none;
+}
+.watch-diag-center {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  pointer-events: none;
+}
+[data-controls-visible="true"] .watch-diag-center { padding-bottom: 72px; }
+.watch-diag-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  max-width: min(100%, 340px);
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 74%);
+  padding: 7px 12px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: white;
+  text-align: center;
+  backdrop-filter: blur(4px);
 }
 
 [data-watch-player] { container: watch-frame / inline-size; }
@@ -313,6 +363,12 @@
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+[data-watch-player]:has(.watch-diag-center) .watch-feedback {
+  top: 12px;
+  translate: -50% 0;
+  padding: 5px 10px;
+  font-size: 12px;
+}
 .watch-feedback-volume {
   width: 44px;
   height: 3px;
@@ -329,7 +385,56 @@
 .watch-settings > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 12px; }
 .watch-settings > button:is(:hover, :focus-visible) { background: rgb(255 255 255 / 10%); }
 .watch-settings > button[aria-pressed="true"] { color: var(--accent); }
-@container watch-frame (max-width: 440px) {
-  [data-controls-visible="true"] .watch-subtitle { bottom: 102px; }
-  [data-controls-visible="true"][data-watch-cinema="true"] .watch-subtitle { bottom: 140px; }
+@container watch-frame (max-width: 520px) {
+  .watch-overlay {
+    --watch-gutter: 6px;
+    padding-bottom: 3px;
+  }
+  .watch-overlay::before { inset: -16px 0 0; }
+  .watch-timeline { height: 20px; }
+  .watch-seek { height: 18px; }
+  [data-watch-controls] {
+    flex-wrap: nowrap;
+    gap: 1px;
+  }
+  [data-watch-controls] .watch-secondary-control { display: none; }
+  [data-watch-controls] > button,
+  [data-watch-controls] > [data-watch-menu] > button,
+  [data-watch-controls] button[title="静音"],
+  [data-watch-controls] button[title="取消静音"] {
+    height: 28px;
+    min-width: 26px;
+    padding-inline: 2px;
+  }
+  [data-watch-controls] .media-primary {
+    width: 28px;
+    height: 26px;
+    border-radius: 7px;
+  }
+  [data-watch-controls] .media-primary svg,
+  [data-watch-controls] > button svg,
+  [data-watch-controls] button[title="静音"] svg,
+  [data-watch-controls] button[title="取消静音"] svg {
+    width: 18px;
+    height: 18px;
+  }
+  [data-watch-controls] [data-watch-time] {
+    margin-inline-start: 2px;
+    font-size: 11px;
+  }
+  .watch-compact-settings { display: block; }
+  .watch-settings { width: 196px; }
+  [data-watch-cinema="false"] .watch-settings {
+    max-height: max(120px, calc(56.25cqw - 46px));
+  }
+  [data-controls-visible="true"] .watch-diag-center { padding-bottom: 56px; }
+  .watch-diag-pill {
+    flex-direction: column;
+    gap: 6px;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 11.5px;
+  }
+  [data-controls-visible="true"] .watch-subtitle { bottom: 54px; font-size: 13px; }
+  [data-controls-visible="true"][data-watch-cinema="true"] .watch-subtitle { bottom: 96px; }
 }

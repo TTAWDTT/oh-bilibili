@@ -1,12 +1,12 @@
 import type { RailTab } from '../../app/appStore'
 import { useAppStore } from '../../app/appStore'
-import type { Track } from '../../shared/lib/contract'
+import type { PageRef, Track } from '../../shared/lib/contract'
 import { Cover } from '../../shared/ui/Cover'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
 import { ReactionButtons } from '../../shared/ui/ReactionButtons'
 import { LyricsView } from './LyricsView'
-import { usePlayerStore } from './playerStore'
+import { multiPartDurationMeta, playbackSubtitle, usePlayerStore } from './playerStore'
 import { QueueList } from './QueueList'
 import { RelatedList } from './RelatedList'
 
@@ -28,7 +28,21 @@ function RailTabButton({ active, label, onClick }: { active: boolean; label: str
   )
 }
 
-function TrackHeader({ track, quality, loading }: { track: Track; quality: number | null; loading: boolean }) {
+function TrackHeader({
+  track,
+  page,
+  durationMs,
+  quality,
+  loading,
+}: {
+  track: Track
+  page: PageRef | null
+  durationMs: number | null
+  quality: number | null
+  loading: boolean
+}) {
+  const subtitle = playbackSubtitle(track, page)
+  const durationMeta = multiPartDurationMeta(track, page, durationMs)
   return (
     <div className="flex gap-4 px-5 py-4">
       <div className="shrink-0">
@@ -49,14 +63,22 @@ function TrackHeader({ track, quality, loading }: { track: Track; quality: numbe
         >
           {track.title}
         </div>
-        <div className="mt-1 truncate text-[14px] text-[var(--text-2)]" title={track.artist}>
-          {track.artist}
+        <div className="mt-1 truncate text-[14px] text-[var(--text-2)]" title={subtitle}>
+          {subtitle}
         </div>
-        <div className="mt-2 flex items-center gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <ReactionButtons track={track} size={15} />
           <span className="num rounded-[3px] border border-[var(--line)] px-2 py-0 font-mono text-[12px] text-[var(--text-2)]">
             {quality ? `${quality}K` : '——'}
           </span>
+          {durationMeta.secondary ? (
+            <span
+              className="num whitespace-nowrap font-mono text-[11px] text-[var(--text-3)]"
+              title={durationMeta.title}
+            >
+              {durationMeta.primary} / {durationMeta.secondary}
+            </span>
+          ) : null}
         </div>
       </div>
     </div>
@@ -98,7 +120,15 @@ export function NowPlayingRail({ tab, hideHeader = false, active = true }: {
         </button>
       </div>
 
-      {track ? <TrackHeader track={track} quality={snapshot?.quality_kbps ?? null} loading={snapshot?.phase === 'loading'} /> : null}
+      {track ? (
+        <TrackHeader
+          track={track}
+          page={snapshot?.page ?? null}
+          durationMs={snapshot?.duration_ms ?? null}
+          quality={snapshot?.quality_kbps ?? null}
+          loading={snapshot?.phase === 'loading'}
+        />
+      ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col border-t border-hairline">
         {tab === 'queue' ? (
