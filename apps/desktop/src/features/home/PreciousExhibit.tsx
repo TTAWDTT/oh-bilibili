@@ -4,6 +4,7 @@ import { useAppStore } from '../../app/appStore'
 import { formatCount, formatDuration } from '../../shared/lib/format'
 import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
+import '../tracks/cover-shimmer.css'
 
 /**
  * 入站必刷的一件展品。
@@ -31,10 +32,10 @@ export function PreciousExhibit({
       onClick={open}
       aria-label={`观看 ${track.title}`}
       data-focus-id={`precious:${track.key}`}
-      className="group relative block aspect-video w-full shrink-0 overflow-hidden rounded-[8px] bg-[var(--ga1)]"
+      className="group cover-shimmer relative block aspect-video w-full shrink-0 overflow-hidden rounded-[8px]"
     >
       <Cover cover={track.cover} title={track.title} width={hero ? 520 : 260} className="h-full w-full" />
-      <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/65 px-1 text-[11px] leading-[16px] text-white">
+      <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/75 px-1 text-[11px] leading-[16px] text-white [text-shadow:none]">
         {formatDuration(track.duration_ms)}
       </span>
     </button>

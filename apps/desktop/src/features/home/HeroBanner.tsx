@@ -101,7 +101,7 @@ export function HeroBanner({
                 style={{ opacity: i === safeIndex ? 1 : 0 }}
               />
             ))}
-            <span className="num absolute inset-x-0 bottom-0 flex items-center gap-2.5 bg-gradient-to-t from-black/65 to-transparent px-2 pb-1 pt-3 text-[12px] font-normal leading-4 text-white">
+            <span className="num absolute inset-x-0 bottom-0 flex items-center gap-2.5 bg-[linear-gradient(to_top,rgba(0,0,0,0.86)_0%,rgba(0,0,0,0.64)_48%,rgba(0,0,0,0.22)_76%,transparent_100%)] px-2.5 pb-1.5 pt-7 text-[12px] font-normal leading-4 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
               {current.views != null && (
                 <span className="inline-flex items-center gap-1" aria-label={`${formatCount(current.views)} 播放`}>
                   <Icon name="play" size={13} />{formatCount(current.views)}
@@ -113,7 +113,7 @@ export function HeroBanner({
                 </span>
               )}
               {current.duration_ms != null && current.duration_ms > 0 && (
-                <span className="ml-auto">{formatDuration(current.duration_ms)}</span>
+                <span className="ml-auto rounded-[3px] bg-black/75 px-1.5 py-px [text-shadow:none]">{formatDuration(current.duration_ms)}</span>
               )}
             </span>
           </span>

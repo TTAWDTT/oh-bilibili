@@ -5,6 +5,7 @@ import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
 import { PageSpine } from './PageSpine'
 import { showVideoMenu } from './videoMenu'
+import './cover-shimmer.css'
 
 export function WideCard({
   track,
@@ -27,10 +28,11 @@ export function WideCard({
         onClick={onOpen}
         data-focus-id={`wide:${track.key}`}
         aria-label={`观看 ${track.title}`}
-        className={`group relative aspect-video shrink-0 overflow-hidden rounded-[8px] bg-[var(--ga1)] ${lead ? 'w-full' : 'w-[36%] max-w-[190px]'}`}
+        className={`group cover-shimmer relative aspect-video shrink-0 overflow-hidden rounded-[8px] ${lead ? 'w-full' : 'w-[36%] max-w-[190px]'}`}
       >
         <Cover cover={track.cover} title={track.title} width={lead ? 640 : 190} className="bili-card-cover h-full w-full" />
-        <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/65 px-1 text-[11px] leading-[16px] text-white">
+        <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(to_top,rgba(0,0,0,0.52)_0%,transparent_100%)]" />
+        <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/75 px-1 text-[11px] leading-[16px] text-white [text-shadow:none]">
           {formatDuration(track.duration_ms)}
         </span>
         <PageSpine pages={track.pages} trackKey={track.key} />

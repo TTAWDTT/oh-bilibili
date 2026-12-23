@@ -13,6 +13,7 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
 import { BangumiTimeline } from './BangumiTimeline'
+import '../tracks/cover-shimmer.css'
 import './browse-layout.css'
 
 const TABS = [
@@ -210,7 +211,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
           <PageError title={mode === 'mine' ? '追番没取到' : '榜单没取到'} error={error} retry={() => setNonce((n) => n + 1)} />
         ) : (
           <div role="status" aria-label={mode === 'mine' ? '正在取追番' : '正在取榜单'}
-            className="browse-inner grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">
+            className="browse-inner cover-skeleton-shimmer grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">
             {Array.from({ length: 7 }, (_, i) => <CoverSkeleton key={i} aspect="poster" />)}
           </div>
         )
@@ -236,7 +237,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
                 title={item.title}
                 className="group min-w-0 text-left"
               >
-                <span className="relative block overflow-hidden rounded-[6px] bg-[var(--ga1)]" style={{ aspectRatio: '3 / 4' }}>
+                <span className="cover-shimmer relative block overflow-hidden rounded-[6px]" style={{ aspectRatio: '3 / 4' }}>
                   <Cover cover={item.cover} title={item.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
                   {item.rank > 0 ? (
                     <span
@@ -247,14 +248,14 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
                             ? 'bg-[#ff8f3f] text-[#18191c]'
                             : item.rank === 3
                               ? 'bg-[#f6c34a] text-[#18191c]'
-                              : 'bg-black/55 text-white'
+                              : 'bg-black/75 text-white'
                       }`}
                     >
                       {item.rank}
                     </span>
                   ) : null}
                   {item.rating ? (
-                    <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/55 px-1 text-[11px] leading-[15px] text-[#ffe0a3]">
+                    <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/75 px-1 text-[11px] leading-[15px] text-[#ffe0a3]">
                       {item.rating}
                     </span>
                   ) : null}
