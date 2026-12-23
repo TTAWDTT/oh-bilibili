@@ -9,6 +9,13 @@ use crate::error::BiliError;
 
 /// 关注列表每页条数。接口上限 50，超过也只回 50。
 pub const FOLLOW_PAGE_SIZE: u32 = 50;
+/// 空间投稿每页条数。与网页端 `x/space/wbi/arc/search` 保持一致（传 50 易被风控拦截）。
+pub const SPACE_VIDEOS_PAGE_SIZE: u32 = 30;
+const SPACE_WEB_LOCATION: &str = "1550101";
+const DM_IMG_STR: &str = "V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ";
+const DM_COVER_IMG_STR: &str =
+    "QU5HTEUgKEFwcGxlLCBBTkdMRSBNZXRhbCBSZW5kZXJlcjogQXBwbGUgTTEsIFVuc3BlY2lmaWVkIFZlcnNpb24pR29vZ2xlIEluYy4gKEFwcGxlKQ";
+const DM_IMG_INTER: &str = r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveryRegion {
@@ -114,10 +121,11 @@ impl Client {
     pub async fn author_card(&self, mid: u64) -> Result<AuthorCard, BiliError> {
         let v = self
             .get_json_allowing_guest(
-                &format!("{API}/x/web-interface/card?mid={mid}&photo=1"),
+                &self.endpoint(API, &format!("/x/web-interface/card?mid={mid}&photo=1")),
                 std::time::Duration::from_millis(600),
             )
-            .await?;
+            .await
+            .map_err(classify_space_error)?;
         let card = &v["data"]["card"];
         Ok(AuthorCard {
             banner: crate::space_identity::image(&v["data"]["space"]["l_img"]),
@@ -161,23 +169,14 @@ impl Client {
     ) -> Result<(Vec<bilimusic_model::Track>, u32), BiliError> {
         use bilimusic_model::{Millis, Track, TrackKey};
 
-        let order = match order {
-            "click" | "stow" | "pubdate" => order,
-            _ => "pubdate",
-        };
         let v = self
             .signed_get(
-                &format!("{API}/x/space/wbi/arc/search"),
-                vec![
-                    ("mid", mid.to_string()),
-                    ("pn", page.max(1).to_string()),
-                    ("ps", "50".to_string()),
-                    ("order", order.to_string()),
-                    ("keyword", keyword.to_owned()),
-                ],
+                &self.endpoint(API, "/x/space/wbi/arc/search"),
+                space_video_params(mid, page, order, keyword),
                 std::time::Duration::from_millis(400),
             )
-            .await?;
+            .await
+            .map_err(classify_space_error)?;
         let total = v["data"]["page"]["count"].as_u64().unwrap_or(0) as u32;
         let list = v["data"]["list"]["vlist"]
             .as_array()
@@ -479,6 +478,83 @@ impl Client {
     }
 }
 
+fn space_video_params(
+    mid: u64,
+    page: u32,
+    order: &str,
+    keyword: &str,
+) -> Vec<(&'static str, String)> {
+    let order = match order {
+        "click" | "stow" | "pubdate" => order,
+        _ => "pubdate",
+    };
+    vec![
+        ("mid", mid.to_string()),
+        ("ps", SPACE_VIDEOS_PAGE_SIZE.to_string()),
+        ("tid", "0".to_string()),
+        ("pn", page.max(1).to_string()),
+        ("keyword", keyword.to_owned()),
+        ("order", order.to_string()),
+        ("platform", "web".to_string()),
+        ("web_location", SPACE_WEB_LOCATION.to_string()),
+        ("order_avoided", "true".to_string()),
+        ("dm_img_list", "[]".to_string()),
+        ("dm_img_str", DM_IMG_STR.to_string()),
+        ("dm_cover_img_str", DM_COVER_IMG_STR.to_string()),
+        ("dm_img_inter", DM_IMG_INTER.to_string()),
+    ]
+}
+
+fn classify_space_error(err: BiliError) -> BiliError {
+    match err {
+        BiliError::Api { code: -352, message } => BiliError::RateLimited {
+            retry_after: std::time::Duration::from_secs(60),
+            message: format!("触发 B 站风控校验（-352）：{message}"),
+        },
+        BiliError::Api { code: -412, message } => BiliError::RateLimited {
+            retry_after: std::time::Duration::from_secs(60),
+            message: format!("触发 B 站风控拦截（-412）：{message}"),
+        },
+        BiliError::Api { code: -799, message } => BiliError::RateLimited {
+            retry_after: std::time::Duration::from_secs(10),
+            message: format!("请求过于频繁（-799）：{message}"),
+        },
+        BiliError::Api { code: -403, message } => BiliError::Api {
+            code: -403,
+            message: if message.trim().is_empty() {
+                "访问权限不足".into()
+            } else {
+                message
+            },
+        },
+        BiliError::RateLimited {
+            retry_after,
+            message,
+        } => {
+            let lower = message.to_ascii_lowercase();
+            let enriched = if message.contains("-352")
+                || message.contains("-412")
+                || message.contains("-799")
+            {
+                message
+            } else if lower.contains("request was banned") {
+                format!("触发 B 站风控拦截（-412）：{message}")
+            } else if message.contains("冷却中") {
+                format!("触发 B 站风控冷却：{message}")
+            } else if message.contains("风控") {
+                format!("触发 B 站风控校验（-352/-412）：{message}")
+            } else {
+                message
+            };
+            BiliError::RateLimited {
+                retry_after,
+                message: enriched,
+            }
+        }
+        other => other,
+    }
+}
+
 fn discovery_regions_from(data: &serde_json::Value) -> Result<Vec<DiscoveryRegion>, BiliError> {
     #[derive(Deserialize)]
     struct Channel {
@@ -622,6 +698,169 @@ mod discovery_tests {
             Some("百万播放")
         );
         assert!(!notes.contains_key("BV1xx411c7mD"), "空标签不该入表");
-        assert!(!notes.contains_key("BV1yy411c7mE"), "没有 rcmd_reason 就不该有这一项");
+        assert!(
+            !notes.contains_key("BV1yy411c7mE"),
+            "没有 rcmd_reason 就不该有这一项"
+        );
+    }
+
+    #[test]
+    fn 空间投稿参数包含网页风控字段与合法排序() {
+        let params = super::space_video_params(946974, 0, "invalid", "绝区零");
+        let map: std::collections::HashMap<&str, &str> =
+            params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        assert_eq!(map.get("mid"), Some(&"946974"));
+        assert_eq!(map.get("ps"), Some(&"30"));
+        assert_eq!(map.get("pn"), Some(&"1"));
+        assert_eq!(map.get("tid"), Some(&"0"));
+        assert_eq!(map.get("order"), Some(&"pubdate"));
+        assert_eq!(map.get("keyword"), Some(&"绝区零"));
+        assert_eq!(map.get("platform"), Some(&"web"));
+        assert_eq!(map.get("web_location"), Some(&"1550101"));
+        assert_eq!(map.get("order_avoided"), Some(&"true"));
+        assert_eq!(map.get("dm_img_list"), Some(&"[]"));
+        assert!(map.get("dm_img_str").is_some_and(|s| !s.is_empty()));
+        assert!(map.get("dm_cover_img_str").is_some_and(|s| !s.is_empty()));
+        assert!(map.get("dm_img_inter").is_some_and(|s| s.starts_with('{')));
+
+        let click = super::space_video_params(1, 2, "click", "");
+        assert!(click.iter().any(|(k, v)| *k == "order" && v == "click"));
+        assert!(click.iter().any(|(k, v)| *k == "pn" && v == "2"));
+    }
+
+    #[test]
+    fn 空间错误分类保留错误码并区分限流与登录() {
+        use crate::error::BiliError;
+        use std::time::Duration;
+
+        match super::classify_space_error(BiliError::Api {
+            code: -352,
+            message: "风控校验失败".into(),
+        }) {
+            BiliError::RateLimited { message, .. } => {
+                assert!(message.contains("-352"), "{message}");
+            }
+            other => panic!("期望 RateLimited，实际：{other:?}"),
+        }
+        match super::classify_space_error(BiliError::RateLimited {
+            retry_after: Duration::from_secs(60),
+            message: "request was banned".into(),
+        }) {
+            BiliError::RateLimited { message, .. } => {
+                assert!(message.contains("-412"), "{message}");
+                assert!(message.contains("request was banned"), "{message}");
+            }
+            other => panic!("期望 RateLimited，实际：{other:?}"),
+        }
+        match super::classify_space_error(BiliError::Api {
+            code: -799,
+            message: "请求过于频繁".into(),
+        }) {
+            BiliError::RateLimited {
+                retry_after,
+                message,
+            } => {
+                assert_eq!(retry_after, Duration::from_secs(10));
+                assert!(message.contains("-799"), "{message}");
+            }
+            other => panic!("期望 RateLimited，实际：{other:?}"),
+        }
+        match super::classify_space_error(BiliError::Api {
+            code: -403,
+            message: String::new(),
+        }) {
+            BiliError::Api { code: -403, message } => {
+                assert_eq!(message, "访问权限不足");
+            }
+            other => panic!("期望 Api(-403)，实际：{other:?}"),
+        }
+        assert!(matches!(
+            super::classify_space_error(BiliError::NeedsLogin("未登录".into())),
+            BiliError::NeedsLogin(_)
+        ));
+        assert!(matches!(
+            super::classify_space_error(BiliError::Network("timeout".into())),
+            BiliError::Network(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn 空间投稿请求带齐参数并保留错误码() {
+        use crate::client::http_tests::local_client;
+        use crate::error::BiliError;
+        use std::sync::{Arc, Mutex};
+
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_req = seen.clone();
+        let client = local_client(move |path, _, _| {
+            seen_req.lock().unwrap().push(path.to_owned());
+            let body = if path.starts_with("/x/frontend/finger/spi") {
+                r#"{"code":0,"data":{"b_3":"guest-3","b_4":"guest-4"}}"#
+            } else if path.starts_with("/x/web-interface/nav") {
+                r#"{"code":-101,"data":{"wbi_img":{"img_url":"https://img.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://img.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}}"#
+            } else if path.starts_with("/x/space/wbi/arc/search?") && path.contains("mid=101") {
+                return (
+                    412,
+                    vec![],
+                    r#"{"code":-412,"message":"request was banned","ttl":1}"#.into(),
+                );
+            } else if path.starts_with("/x/space/wbi/arc/search?") && path.contains("mid=102") {
+                r#"{"code":-799,"message":"请求过于频繁"}"#
+            } else if path.starts_with("/x/space/wbi/arc/search?") {
+                r#"{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"bvid":"BV1test123456","title":"测试投稿","author":"绝区零","length":"03:20","pic":"//i0.hdslb.com/bfs/archive/a.jpg","play":123,"video_review":4}]}}}"#
+            } else if path.starts_with("/x/web-interface/card?") {
+                r#"{"code":0,"data":{"card":{"name":"绝区零","face":"http://i0.hdslb.com/bfs/face/zzz.jpg","sign":"官方","level_info":{"current_level":6},"vip":{"vipStatus":0}},"follower":1000,"archive_count":1,"like_num":50}}"#
+            } else {
+                panic!("意外请求：{path}");
+            };
+            (200, vec![], body.into())
+        })
+        .await;
+
+        let card = client.author_card(946974).await.expect("名片");
+        assert_eq!(card.face, "https://i0.hdslb.com/bfs/face/zzz.jpg");
+
+        let (tracks, total) = client.space_videos(946974, 1, "pubdate", "").await.expect("投稿");
+        assert_eq!(total, 1);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].artist, "绝区零");
+
+        let space_path = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.starts_with("/x/space/wbi/arc/search?"))
+            .cloned()
+            .expect("应发起空间投稿请求");
+        for required in [
+            "mid=946974",
+            "ps=30",
+            "tid=0",
+            "pn=1",
+            "order=pubdate",
+            "platform=web",
+            "web_location=1550101",
+            "order_avoided=true",
+            "dm_img_list=",
+            "dm_img_str=",
+            "dm_cover_img_str=",
+            "dm_img_inter=",
+            "wts=",
+            "w_rid=",
+        ] {
+            assert!(space_path.contains(required), "缺少 {required}: {space_path}");
+        }
+
+        let err_799 = client.space_videos(102, 1, "pubdate", "").await.unwrap_err();
+        match err_799 {
+            BiliError::RateLimited { message, .. } => assert!(message.contains("-799"), "{message}"),
+            other => panic!("期望 -799 限流，实际：{other:?}"),
+        }
+
+        let err_412 = client.space_videos(101, 1, "pubdate", "").await.unwrap_err();
+        match err_412 {
+            BiliError::RateLimited { message, .. } => assert!(message.contains("-412"), "{message}"),
+            other => panic!("期望 -412 风控拦截，实际：{other:?}"),
+        }
     }
 }

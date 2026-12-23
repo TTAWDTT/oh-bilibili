@@ -3,6 +3,8 @@ import { useAppStore, type AuthorRoute } from '../../app/appStore'
 import { spaceVideos } from '../../shared/lib/ipc'
 import type { Track } from '../../shared/lib/contract'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { classifySpaceFailure, SPACE_VIDEOS_PAGE_SIZE, type SpaceFailure } from './AuthorSpace'
+import { useAuthStore } from '../auth/authStore'
 import { Icon } from '../../shared/ui/Icon'
 import { ContentGrid } from '../tracks/ContentGrid'
 import { usePlayerStore } from '../player/playerStore'
@@ -28,25 +30,36 @@ export function AuthorVideoResults({ view, mid, query }: { view: AuthorRoute; mi
   const page = view.videoPage ?? 1
   const replace = useAppStore(s => s.replace)
   const snapshot = usePlayerStore(s => s.snapshot)
-  const [result, setResult] = useState<[Track[], number] | 'error' | null>(null)
+  const [result, setResult] = useState<[Track[], number] | SpaceFailure | null>(null)
   const [attempt, retry] = useState(0)
+  const setAuthOpen = useAppStore(s => s.setAuthOpen)
   useEffect(() => {
     let active = true
     void spaceVideos(mid, page, 'pubdate', query)
-      .then(data => { if (active) setResult(data) }).catch(() => { if (active) setResult('error') })
+      .then(data => { if (active) setResult(data) })
+      .catch(cause => {
+        if (active) {
+          setResult(classifySpaceFailure(cause, Boolean(useAuthStore.getState().auth?.logged_in), '投稿搜索'))
+        }
+      })
     return () => { active = false }
   }, [mid, page, query, attempt])
   if (!result) return <BiliLoader label="正在搜索 TA 的投稿…" />
-  if (result === 'error') return <p className="py-4 text-sm">投稿搜索暂时不可用。<button type="button" className="px-2 text-[var(--accent)]"
-    onClick={() => { setResult(null); retry(n => n + 1) }}>重试</button></p>
+  if (!Array.isArray(result)) return <div role="status" className="flex flex-wrap items-center gap-2 py-4 text-sm text-[var(--text-2)]">
+    <span>{result.title}</span>
+    {result.canLogin && <button type="button" className="t text-[var(--accent)] hover:underline"
+      onClick={() => setAuthOpen(true)}>去登录</button>}
+    <button type="button" className="t px-1 text-[var(--accent)] hover:underline"
+      onClick={() => { setResult(null); retry(n => n + 1) }}>重试</button>
+  </div>
   const [tracks, total] = result
   return <section aria-label="投稿搜索结果">
     <p className="mb-3 text-[13px] text-[var(--text-3)]">{total ? `共 ${total} 个相关投稿` : '没有找到相关投稿'}</p>
     {tracks.length > 0 && <ContentGrid tracks={tracks} activeKey={snapshot?.track?.key ?? null} playing={snapshot?.phase === 'playing'} />}
-    {(page > 1 || total > 50) && <nav aria-label="投稿搜索翻页" className="mt-5 flex justify-center gap-4 text-sm">
+    {(page > 1 || total > SPACE_VIDEOS_PAGE_SIZE) && <nav aria-label="投稿搜索翻页" className="mt-5 flex justify-center gap-4 text-sm">
       <button type="button" className="disabled:opacity-40" disabled={page === 1} onClick={() => replace({ ...view, videoPage: page - 1 })}>上一页</button>
       <span>第 {page} 页</span>
-      <button type="button" className="disabled:opacity-40" disabled={page * 50 >= total} onClick={() => replace({ ...view, videoPage: page + 1 })}>下一页</button>
+      <button type="button" className="disabled:opacity-40" disabled={page * SPACE_VIDEOS_PAGE_SIZE >= total} onClick={() => replace({ ...view, videoPage: page + 1 })}>下一页</button>
     </nav>}
   </section>
 }

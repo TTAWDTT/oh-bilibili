@@ -4,6 +4,7 @@ import { authorIdentity, useAppStore, type AuthorRoute, type SpaceSection } from
 import { AuthorDynamics } from './AuthorDynamics'
 import { AuthorCatalog } from './AuthorCatalog'
 import { AuthorSubmissions } from './AuthorSubmissions'
+import { classifySpaceFailure, resolveAuthorAvatar, type SpaceFailure } from './AuthorSpace'
 import './author-space.css'
 import { SpaceProfile, useSpaceProfile } from './SpaceProfile'
 import { AuthorCollections } from './AuthorCollections'
@@ -20,12 +21,20 @@ import { useAuthStore } from '../auth/authStore'
 
 const ORDERS = ['pubdate', 'click', 'stow'] as const
 type Order = (typeof ORDERS)[number]
-type Uploads = { order: Order; tracks: Track[]; page: number; total: number; fallback: boolean }
+type Uploads = {
+  order: Order
+  tracks: Track[]
+  page: number
+  total: number
+  fallback: boolean
+  spaceError: SpaceFailure | null
+}
 type AuthorSession = {
   order: Order
   uploads: Map<Order, Uploads>
   scroll: Map<string, number>
   card: ipc.AuthorCard | null
+  avatar: string | null
   pinned: Track | null
   masterpieces: Track[] | null
 }
@@ -42,7 +51,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const { name, mid, section = 'videos' } = view
   const authorKey = authorIdentity(view)
   const [session] = useState<AuthorSession>(() => authorSessions.get(authorKey) ?? {
-    order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, pinned: null, masterpieces: null,
+    order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, avatar: null, pinned: null, masterpieces: null,
   })
   const scrollKey = JSON.stringify({
     ...view,
@@ -56,13 +65,16 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const replace = useAppStore((state) => state.replace)
   const [pinned, setPinned] = useState(session.pinned)
   const [masterpieces, setMasterpieces] = useState(session.masterpieces)
-  const [masterpieceFailed, setMasterpieceFailed] = useState(false)
+  const [masterpieceError, setMasterpieceError] = useState<SpaceFailure | null>(null)
   const [masterpieceAttempt, setMasterpieceAttempt] = useState(0)
   const [brokenBanners, setBrokenBanners] = useState<string[]>([])
   const snapshot = usePlayerStore((state) => state.snapshot)
   const navigate = useAppStore((state) => state.navigate)
   const goBack = useAppStore((state) => state.goBack)
-  const me = useAuthStore((state) => state.auth?.user ?? null)
+  const setAuthOpen = useAppStore((state) => state.setAuthOpen)
+  const auth = useAuthStore((state) => state.auth)
+  const me = auth?.user ?? null
+  const loggedIn = Boolean(auth?.logged_in)
   /** null 表示还没问到：按钮先禁用，避免把旧作者的状态带过来。 */
   const [followed, setFollowed] = useState<boolean | null>(null)
   /** 关注请求在飞时不重复发；失败留在按钮上重试，不弹全局提示。 */
@@ -78,12 +90,14 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     }
   }, [])
   const [card, setCard] = useState(session.card)
+  const [cardAttempt, setCardAttempt] = useState(0)
+  const [cardFailed, setCardFailed] = useState(false)
   const profile = useSpaceProfile(mid)
   const [order, setOrder] = useState(session.order)
   const [uploads, setUploads] = useState(() => session.uploads.get(order) ?? null)
   const [uploadsAttempt, setUploadsAttempt] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [loadMoreError, setLoadMoreError] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<SpaceFailure | null>(null)
   const loadEpoch = useRef(0)
   const loadingRef = useRef(false)
   const loadingOrderRef = useRef<Order | null>(null)
@@ -121,22 +135,27 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     return cancel
   }, [scrollKey, session])
 
-  // 粉丝数与签名走 card 接口，公开可见。
-  useEffect(() => {
+  // 名片优先于投稿列表入队：即使投稿接口触发风控冷却，也能先拿到真实头像与基础信息。
+  useLayoutEffect(() => {
     if (!mid) return
     let cancelled = false
+    setCardFailed(false)
     void ipc
       .authorCard(mid)
       .then((c) => {
         if (cancelled) return
-        session.card = c
-        setCard(c)
+        setCard((prev) => {
+          const merged = c.face || !prev?.face ? c : { ...c, face: prev.face }
+          session.card = merged
+          if (merged.face) session.avatar = merged.face
+          return merged
+        })
       })
-      .catch(() => {})
+      .catch(() => { if (!cancelled) setCardFailed(true) })
     return () => {
       cancelled = true
     }
-  }, [mid, session])
+  }, [mid, cardAttempt, session])
 
   useEffect(() => {
     if (!mid) return
@@ -156,7 +175,12 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
       if (!active) return
       session.masterpieces = list
       setMasterpieces(list)
-    }).catch(() => { if (active && session.masterpieces === null) setMasterpieceFailed(true) })
+      setMasterpieceError(null)
+    }).catch((cause) => {
+      if (active && session.masterpieces === null) {
+        setMasterpieceError(classifySpaceFailure(cause, Boolean(useAuthStore.getState().auth?.logged_in), '代表作'))
+      }
+    })
     return () => { active = false }
   }, [mid, masterpieceAttempt, session])
 
@@ -205,7 +229,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     loadingRef.current = true
     loadingOrderRef.current = current.order
     setLoadingMore(true)
-    setLoadMoreError(false)
+    setLoadMoreError(null)
     try {
       const [list] = await ipc.spaceVideos(mid, current.page + 1, current.order)
       if (loadEpoch.current !== epoch) return
@@ -216,12 +240,14 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         return true
       })
       const page = fresh.length > 0
-        ? { ...current, tracks: [...current.tracks, ...fresh], page: current.page + 1 }
-        : { ...current, total: current.tracks.length }
+        ? { ...current, tracks: [...current.tracks, ...fresh], page: current.page + 1, spaceError: null }
+        : { ...current, total: current.tracks.length, spaceError: null }
       session.uploads.set(current.order, page)
       setUploads(page)
-    } catch {
-      if (loadEpoch.current === epoch) setLoadMoreError(true)
+    } catch (cause) {
+      if (loadEpoch.current === epoch) {
+        setLoadMoreError(classifySpaceFailure(cause, Boolean(useAuthStore.getState().auth?.logged_in)))
+      }
     } finally {
       if (loadEpoch.current === epoch) {
         loadingRef.current = false
@@ -239,7 +265,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     loadingRef.current = false
     loadingOrderRef.current = null
     setLoadingMore(false)
-    setLoadMoreError(false)
+    setLoadMoreError(null)
     const cached = session.uploads.get(order)
     if (cached) {
       setUploads(cached)
@@ -247,7 +273,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         void fetchNextPage(cached, epoch)
       }
     } else {
-      void fetchUploads(name, mid, order).then((page) => {
+      void fetchUploads(name, mid, order, Boolean(useAuthStore.getState().auth?.logged_in)).then((page) => {
         if (loadEpoch.current !== epoch) return
         if (!page.fallback || (!mid && page.tracks.length > 0)) session.uploads.set(order, page)
         setUploads(page)
@@ -256,12 +282,44 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     return () => { loadEpoch.current += 1 }
   }, [name, mid, order, session, uploadsAttempt])
 
+  const retryUploads = (): void => {
+    session.uploads.delete(order)
+    setUploads((current) => (current?.order === order ? null : current))
+    setUploadsAttempt((n) => n + 1)
+    if (mid && (!card?.face || cardFailed)) setCardAttempt((n) => n + 1)
+  }
+
+  useEffect(() => useAuthStore.subscribe((state, previous) => {
+    if (!state.auth?.logged_in || state.auth === previous.auth || previous.auth?.logged_in) return
+    if (uploads?.spaceError?.canLogin || loadMoreError?.canLogin) {
+      session.uploads.delete(order)
+      setUploads((current) => (current?.order === order ? null : current))
+      setUploadsAttempt((n) => n + 1)
+    }
+    if (mid && (!card?.face || cardFailed)) setCardAttempt((n) => n + 1)
+    if (masterpieceError?.canLogin) {
+      setMasterpieceError(null)
+      setMasterpieceAttempt((n) => n + 1)
+    }
+  }), [mid, order, session, uploads?.spaceError?.canLogin, loadMoreError?.canLogin, masterpieceError?.canLogin, card?.face, cardFailed])
+
   const loadMore = async (): Promise<void> => {
     if (!uploads || uploads.order !== order) return
     await fetchNextPage(uploads, loadEpoch.current)
   }
 
-  const avatar = card?.face || tracks?.find((t) => t.up_avatar)?.up_avatar || null
+  const avatar = resolveAuthorAvatar({
+    mid,
+    cardFace: card?.face ?? null,
+    sessionAvatar: session.avatar,
+    tracks,
+    pinned,
+    masterpieces,
+    playingTrack: snapshot?.track ?? null,
+  })
+  useLayoutEffect(() => {
+    if (avatar) session.avatar = avatar
+  }, [avatar, session])
   const dress = card?.dress
   const member = dress?.membership
   const plate = dress?.nameplate
@@ -364,7 +422,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
                 type="button"
                 data-focus-id={`author-dm:${mid}`}
                 onClick={() => navigate({
-                  kind: 'messages', tab: 'direct', peer: { mid, name: card?.name || name, avatar: card?.face ?? '' },
+                  kind: 'messages', tab: 'direct', peer: { mid, name: card?.name || name, avatar: avatar ?? '' },
                   ...(me ? { accountMid: me.mid } : {}),
                 }, undefined, `author-dm:${mid}`)}
                 className="t press flex h-8 items-center gap-1 rounded-[6px] border border-[var(--line)] px-3 text-[14px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
@@ -399,10 +457,12 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
           ) : mid && section === 'collections' ? (
             <AuthorCollections key={`${mid}-${view.shelf?.kind}-${view.shelf?.id}-${view.shelfPage ?? 1}`} view={view} mid={mid} />
           ) : section === 'masterpieces' ? (
-            masterpieceFailed ? (
-              <EmptyState icon="biliTv" compact title="代表作暂时没取到" action={{
-                label: '重试', onClick: () => { setMasterpieceFailed(false); setMasterpieceAttempt(n => n + 1) },
-              }} />
+            masterpieceError ? (
+              <EmptyState icon="biliTv" compact title={masterpieceError.title} detail={masterpieceError.detail} action={
+                masterpieceError.canLogin && !loggedIn
+                  ? { label: '去登录', onClick: () => setAuthOpen(true) }
+                  : { label: '重试', onClick: () => { setMasterpieceError(null); setMasterpieceAttempt(n => n + 1) } }
+              } />
             ) : masterpieces === null ? <BiliLoader label="正在取代表作…" /> : masterpieces.length ? (
               <ContentGrid tracks={masterpieces} activeKey={snapshot?.track?.key ?? null} playing={snapshot?.phase === 'playing'} />
             ) : <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
@@ -410,12 +470,8 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
               canSort={Boolean(tracks?.length || [...session.uploads.values()].some((entry) => entry.tracks.length > 0))}
               switchingOrder={uploads !== null && uploads.order !== order}
-              isFallback={isFallback} loadingMore={loadingMore} loadMoreError={loadMoreError} onNeedMore={loadMore}
-              onRetry={() => {
-                session.uploads.delete(order)
-                setUploads(null)
-                setUploadsAttempt((n) => n + 1)
-              }} />
+              isFallback={isFallback} spaceError={uploads?.spaceError ?? null} loadingMore={loadingMore} loadMoreError={loadMoreError} onNeedMore={loadMore}
+              onRetry={retryUploads} onLogin={() => setAuthOpen(true)} />
           )}
         </div>
       </div>
@@ -423,16 +479,24 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   )
 }
 
-async function fetchUploads(name: string, mid: AuthorRoute['mid'], order: Order): Promise<Uploads> {
+async function fetchUploads(name: string, mid: AuthorRoute['mid'], order: Order, loggedIn: boolean): Promise<Uploads> {
+  let spaceError: SpaceFailure | null = null
   if (mid) {
     try {
       const [tracks, total] = await ipc.spaceVideos(mid, 1, order)
-      return { order, tracks, total, page: 1, fallback: false }
-    } catch {
-      // 空间接口不通时退回搜索聚合，界面上仍标明来源。
+      return { order, tracks, total, page: 1, fallback: false, spaceError: null }
+    } catch (cause) {
+      spaceError = classifySpaceFailure(cause, loggedIn)
     }
+  }
+  if (
+    mid &&
+    spaceError &&
+    (spaceError.kind === 'needs_login' || spaceError.kind === 'risk_control' || spaceError.kind === 'rate_limited')
+  ) {
+    return { order, tracks: [], total: 0, page: 1, fallback: true, spaceError }
   }
   const list = await ipc.searchQ(name, 1).catch(() => [])
   const tracks = list.filter((track) => mid ? track.up_mid === mid : track.artist === name)
-  return { order, tracks, total: tracks.length, page: 1, fallback: true }
+  return { order, tracks, total: tracks.length, page: 1, fallback: true, spaceError }
 }

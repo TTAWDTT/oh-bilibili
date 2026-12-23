@@ -1,31 +1,35 @@
 import { useEffect, useState } from 'react'
+import { useAppStore } from '../../app/appStore'
 import { toastFailure } from '../../app/notice'
 import { formatCount } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
+import { classifySpaceFailure, type SpaceFailure } from './AuthorSpace'
 import { MedalWall } from './MedalWall'
 import { useAuthStore } from '../auth/authStore'
 import { Icon } from '../../shared/ui/Icon'
 import './space-profile.css'
 
-function useSpaceField<T>(mid: number | null | undefined, load: (mid: number) => Promise<T>, enabled = true) {
+function useSpaceField<T>(mid: number | null | undefined, load: (mid: number) => Promise<T>, subject: string, enabled = true) {
   const [value, setValue] = useState<T>()
-  const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<SpaceFailure | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!enabled || !mid) return
     let active = true
-    setFailed(false)
+    setError(null)
     void load(mid).then((next) => {
       if (active) setValue(next)
-    }).catch(() => { if (active) setFailed(true) })
+    }).catch((cause) => {
+      if (active) setError(classifySpaceFailure(cause, Boolean(useAuthStore.getState().auth?.logged_in), subject))
+    })
     return () => { active = false }
-  }, [mid, load, enabled, attempt])
-  return { value, failed, retry: () => setAttempt((n) => n + 1) }
+  }, [mid, load, subject, enabled, attempt])
+  return { value, failed: error !== null, error, retry: () => setAttempt((n) => n + 1) }
 }
 
 export function useSpaceProfile(mid: number | null | undefined) {
   const [requested, setRequested] = useState(false)
-  const profile = useSpaceField(mid, ipc.spaceProfile, requested)
+  const profile = useSpaceField(mid, ipc.spaceProfile, '空间资料', requested)
   return { ...profile, request: () => setRequested(true) }
 }
 
@@ -43,9 +47,10 @@ export function SpaceProfile({ mid, card, isSelf, profile, hidden }: {
   profile: ReturnType<typeof useSpaceProfile>
 }) {
   const [expanded, setExpanded] = useState(false)
-  const room = useSpaceField(mid, ipc.spaceRoom)
-  const notice = useSpaceField(mid, ipc.spaceNotice)
+  const room = useSpaceField(mid, ipc.spaceRoom, '直播间')
+  const notice = useSpaceField(mid, ipc.spaceNotice, '公告')
   const account = useAuthStore((state) => state.auth?.user?.mid)
+  const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const details = profile.value
   const medal = details?.fans_medal
   const charge = details?.charging
@@ -95,10 +100,33 @@ export function SpaceProfile({ mid, card, isSelf, profile, hidden }: {
           {charge.icon ? <img src={charge.icon} alt="" width={17} height={17} referrerPolicy="no-referrer" /> : <Icon name="battery" size={16} />}
           充电
         </button>{charge.count != null && <span className="text-[var(--text-3)]">{formatCount(charge.count)} 人充电</span>}</div>}
-        {profile.failed ? <button type="button" className={link} onClick={profile.retry}>重新加载空间资料</button>
-          : !details && <p role="status" className="text-[var(--text-3)]">正在读取空间资料…</p>}
-        {notice.failed && <button type="button" className={link} onClick={notice.retry}>重新加载公告</button>}
-        {room.failed && <button type="button" className={link} onClick={room.retry}>重新加载直播间</button>}
+        {profile.error ? (
+          <div role="status" className="space-y-1 text-[12px] text-[var(--text-3)]">
+            <p>{profile.error.title}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              {profile.error.canLogin && <button type="button" className={link} onClick={() => setAuthOpen(true)}>去登录</button>}
+              <button type="button" className={link} onClick={profile.retry}>重新加载空间资料</button>
+            </div>
+          </div>
+        ) : !details && <p role="status" className="text-[var(--text-3)]">正在读取空间资料…</p>}
+        {notice.error && (
+          <div role="status" className="space-y-1 text-[12px] text-[var(--text-3)]">
+            <p>{notice.error.title}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              {notice.error.canLogin && <button type="button" className={link} onClick={() => setAuthOpen(true)}>去登录</button>}
+              <button type="button" className={link} onClick={notice.retry}>重新加载公告</button>
+            </div>
+          </div>
+        )}
+        {room.error && (
+          <div role="status" className="space-y-1 text-[12px] text-[var(--text-3)]">
+            <p>{room.error.title}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              {room.error.canLogin && <button type="button" className={link} onClick={() => setAuthOpen(true)}>去登录</button>}
+              <button type="button" className={link} onClick={room.retry}>重新加载直播间</button>
+            </div>
+          </div>
+        )}
         <div><button type="button" className={link} onClick={() => open(`https://space.bilibili.com/${mid}`)}>去 B 站空间查看勋章<Icon name="external" size={12} /></button></div>
       </section>}
     </aside>
