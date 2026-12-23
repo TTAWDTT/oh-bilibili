@@ -14,7 +14,7 @@ mod recovery;
 mod watch_progress;
 pub use watch_progress::{WatchPart, WatchProgress};
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 #[derive(Debug, serde::Serialize)]
 pub struct HistoryEntry {
@@ -166,6 +166,19 @@ impl Library {
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let conn = self.connection()?;
         Ok(f(&conn)?)
+    }
+
+    /// 将 WAL 中已提交的页刷回主库并尽量截断 `-wal` 文件。
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let (busy, log, checkpointed): (i64, i64, i64) = self.with(|conn| {
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+        })?;
+        if busy != 0 {
+            eprintln!("WAL checkpoint 未完全截断（busy={busy}, log={log}, checkpointed={checkpointed}）");
+        }
+        Ok(())
     }
 
     /// upsert 一首歌，返回稳定的本地 id。同一个 provider_key 永远同一个 id。
@@ -1180,7 +1193,7 @@ impl Migration {
 }
 
 /// 只追加。已经发布的迁移不许改，改了会让老用户的库停在半路。
-const MIGRATIONS: [Migration; 10] = [
+const MIGRATIONS: [Migration; 11] = [
     Migration::Sql(
         r#"
 CREATE TABLE tracks (
@@ -1240,6 +1253,7 @@ CREATE TABLE downloads (
   created_at  INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 );
 
+-- 历史遗留/预留表：当前版本歌词已改为内存缓存 + LRCLIB/字幕，保留表结构以兼容既有数据库。
 CREATE TABLE lyrics (
   track_id   INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
   doc_json   TEXT NOT NULL,
@@ -1324,6 +1338,13 @@ INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms)
   SELECT t.provider_key, h.page_no, h.position_ms, h.page_duration_ms
   FROM history h JOIN tracks t ON t.id = h.track_id WHERE h.page_no IS NOT NULL;
 "#),
+    Migration::Sql(
+        r#"
+-- v11：补齐历史键集分页与下载列表排序的复合索引（幂等）。
+CREATE INDEX IF NOT EXISTS idx_history_played_id ON history(played_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_downloads_created_track ON downloads(created_at, track_id);
+"#,
+    ),
 ];
 
 fn complete_v4_track_metadata(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -2456,5 +2477,60 @@ mod tests {
         assert_eq!(ordered[0].key.as_opaque(), "BVRO2");
         assert_eq!(ordered[1].key.as_opaque(), "BVRO1");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn v11_迁移补齐复合索引且重复打开幂等() -> Result<()> {
+        let dir = temp_dir("migrate-v11-indexes");
+        let db = dir.join("library.sqlite");
+        drop(migration_fixture(&db, 10));
+
+        let lib = Library::open(&db)?;
+        let indexes = |library: &Library| -> Result<Vec<String>> {
+            library.with(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_history_played_id', 'idx_downloads_created_track') ORDER BY name",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                rows.collect()
+            })
+        };
+        assert_eq!(
+            indexes(&lib)?,
+            vec!["idx_downloads_created_track", "idx_history_played_id"]
+        );
+        drop(lib);
+
+        let reopened = Library::open(&db)?;
+        assert_eq!(
+            reopened.with(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)))?,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            indexes(&reopened)?,
+            vec!["idx_downloads_created_track", "idx_history_played_id"]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_wal_在文件库上刷回并截断_wal() -> Result<()> {
+        let dir = temp_dir("wal-checkpoint");
+        let db = dir.join("library.sqlite");
+        let wal = dir.join("library.sqlite-wal");
+        let lib = Library::open(&db)?;
+        for i in 0..20 {
+            lib.upsert_track(&track(&format!("WAL{i}")))?;
+        }
+        lib.checkpoint_wal()?;
+        if wal.exists() {
+            assert_eq!(std::fs::metadata(&wal)?.len(), 0, "WAL 截断后应为 0 字节");
+        }
+        let rows = lib.page_tracks(None, 50)?;
+        assert_eq!(rows.len(), 20);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
     }
 }

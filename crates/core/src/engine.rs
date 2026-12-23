@@ -4,10 +4,10 @@
 //! 1. 扛锁绝不跨 await，所以每个锁都在 await 之前释放。
 //! 2. 后台变化发事件，命令成功直接返回结果，UI 不用猜。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bilimusic_audio::{AudioError, Media, Player, PreparedAudio};
 use bilimusic_bili::client::SessionCookies;
@@ -161,6 +161,237 @@ impl Drop for LyricTask {
     }
 }
 
+const KNOWN_CACHE_MAX: usize = 512;
+const LYRICS_CACHE_MAX: usize = 128;
+const DB_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn log_db_error(op: &'static str, error: impl std::fmt::Display) {
+    static LAST_LOGGED: OnceLock<Mutex<HashMap<&'static str, (std::time::Instant, u64)>>> =
+        OnceLock::new();
+    let now = std::time::Instant::now();
+    let map = LAST_LOGGED.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = lock(map);
+    match guard.get_mut(op) {
+        Some((last, suppressed)) if now.duration_since(*last) < DB_LOG_INTERVAL => {
+            *suppressed = suppressed.saturating_add(1);
+        }
+        entry => {
+            let suppressed = entry.as_ref().map_or(0, |(_, count)| *count);
+            guard.insert(op, (now, 0));
+            drop(guard);
+            if suppressed > 0 {
+                eprintln!("数据库写入失败（{op}，此前已合并 {suppressed} 次）：{error}");
+            } else {
+                eprintln!("数据库写入失败（{op}）：{error}");
+            }
+        }
+    }
+}
+
+struct KnownCache {
+    entries: HashMap<String, Track>,
+    order: VecDeque<String>,
+    max: usize,
+}
+
+impl Default for KnownCache {
+    fn default() -> Self {
+        Self::new(KNOWN_CACHE_MAX)
+    }
+}
+
+impl KnownCache {
+    fn new(max: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max: max.max(1),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Track> {
+        self.entries.get(key)
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.to_owned());
+    }
+
+    fn insert_capped(
+        &mut self,
+        key: String,
+        track: Track,
+        overwrite: bool,
+        pinned: Option<&HashSet<String>>,
+    ) {
+        if self.entries.contains_key(&key) {
+            if overwrite {
+                self.entries.insert(key.clone(), track);
+            }
+            self.touch(&key);
+            if let Some(pinned) = pinned {
+                self.evict_to_limit(pinned);
+            }
+            return;
+        }
+        self.entries.insert(key.clone(), track);
+        self.order.push_back(key);
+        if let Some(pinned) = pinned {
+            self.evict_to_limit(pinned);
+        }
+    }
+
+    fn evict_to_limit(&mut self, pinned: &HashSet<String>) {
+        if self.entries.len() <= self.max {
+            return;
+        }
+        let mut kept = VecDeque::with_capacity(self.order.len());
+        while self.entries.len() > self.max {
+            let Some(candidate) = self.order.pop_front() else {
+                break;
+            };
+            if pinned.contains(&candidate) {
+                kept.push_back(candidate);
+            } else {
+                self.entries.remove(&candidate);
+            }
+        }
+        while let Some(candidate) = kept.pop_back() {
+            self.order.push_front(candidate);
+        }
+    }
+}
+
+struct LyricsCache {
+    entries: HashMap<Recording, LyricLookup>,
+    order: VecDeque<Recording>,
+    max: usize,
+}
+
+impl Default for LyricsCache {
+    fn default() -> Self {
+        Self::new(LYRICS_CACHE_MAX)
+    }
+}
+
+impl LyricsCache {
+    fn new(max: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max: max.max(1),
+        }
+    }
+
+    fn touch(&mut self, key: &Recording) {
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.clone());
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, key: &Recording) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn get_mut(&mut self, key: &Recording) -> Option<&mut LyricLookup> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.touch(key);
+        self.entries.get_mut(key)
+    }
+
+    fn remove(&mut self, key: &Recording) -> Option<LyricLookup> {
+        let removed = self.entries.remove(key);
+        if removed.is_some() {
+            self.order.retain(|existing| existing != key);
+        }
+        removed
+    }
+
+    fn insert(&mut self, key: Recording, value: LyricLookup) {
+        let is_cached = matches!(value, LyricLookup::Cached { .. });
+        if is_cached {
+            self.sweep_expired();
+        }
+        if self.entries.contains_key(&key) {
+            self.entries.insert(key.clone(), value);
+            self.touch(&key);
+        } else {
+            self.entries.insert(key.clone(), value);
+            self.order.push_back(key);
+        }
+        if is_cached {
+            self.evict_cached_to_limit();
+        }
+    }
+
+    fn cached_len(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|v| matches!(v, LyricLookup::Cached { .. }))
+            .count()
+    }
+
+    fn sweep_expired(&mut self) {
+        let now = std::time::Instant::now();
+        let expired: Vec<Recording> = self
+            .entries
+            .iter()
+            .filter_map(|(k, v)| match v {
+                LyricLookup::Cached {
+                    expires_at: Some(at),
+                    ..
+                } if now >= *at => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        for key in expired {
+            self.entries.remove(&key);
+            self.order.retain(|existing| existing != &key);
+        }
+    }
+
+    fn evict_cached_to_limit(&mut self) {
+        let mut cached = self.cached_len();
+        if cached <= self.max {
+            return;
+        }
+        let mut pending = VecDeque::new();
+        while cached > self.max {
+            let Some(candidate) = self.order.pop_front() else {
+                break;
+            };
+            match self.entries.get(&candidate) {
+                Some(LyricLookup::Cached { .. }) => {
+                    self.entries.remove(&candidate);
+                    cached -= 1;
+                }
+                Some(LyricLookup::Pending(_)) => pending.push_back(candidate),
+                None => {}
+            }
+        }
+        while let Some(candidate) = pending.pop_back() {
+            self.order.push_front(candidate);
+        }
+    }
+}
+
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
@@ -174,8 +405,8 @@ pub struct Engine {
     queue: Mutex<Queue>,
     state: Mutex<PlayerState>,
     local_track: Mutex<Option<TrackKey>>,
-    known: Mutex<HashMap<String, Track>>,
-    lyrics_cache: Mutex<HashMap<Recording, LyricLookup>>,
+    known: Mutex<KnownCache>,
+    lyrics_cache: Mutex<LyricsCache>,
     #[cfg(test)]
     lyric_search_url: String,
     token: AtomicU64,
@@ -204,6 +435,7 @@ pub struct Engine {
     sync_gate: tokio::sync::Mutex<()>,
     rename_gate: Mutex<()>,
     auth_epoch: AtomicU64,
+    last_logout_epoch: AtomicU64,
     season_downloads: Mutex<HashSet<u64>>,
     /// 会话当前的渲染目标。看与听共用位置，只有画面这一项不同。
     mode: Mutex<crate::wire::PlayMode>,
@@ -324,8 +556,8 @@ impl Engine {
             queue: Mutex::new(Queue::default()),
             state: Mutex::new(PlayerState::Idle),
             local_track: Mutex::new(None),
-            known: Mutex::new(HashMap::new()),
-            lyrics_cache: Mutex::new(HashMap::new()),
+            known: Mutex::new(KnownCache::default()),
+            lyrics_cache: Mutex::new(LyricsCache::default()),
             #[cfg(test)]
             lyric_search_url: lyrics::LRCLIB_SEARCH_URL.to_owned(),
             token: AtomicU64::new(0),
@@ -356,6 +588,7 @@ impl Engine {
             sync_gate: tokio::sync::Mutex::new(()),
             rename_gate: Mutex::new(()),
             auth_epoch: AtomicU64::new(0),
+            last_logout_epoch: AtomicU64::new(u64::MAX),
             season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
             cleared_queue: Mutex::new(None),
@@ -428,14 +661,44 @@ impl Engine {
         });
     }
 
+    fn try_pinned_keys(&self) -> Option<HashSet<String>> {
+        let mut pinned = HashSet::new();
+        {
+            let state = self.state.try_lock().ok()?;
+            if let Some(track) = state.track() {
+                pinned.insert(track.as_opaque().to_owned());
+            }
+        }
+        {
+            let local = self.local_track.try_lock().ok()?;
+            if let Some(track) = local.as_ref() {
+                pinned.insert(track.as_opaque().to_owned());
+            }
+        }
+        {
+            let queue = self.queue.try_lock().ok()?;
+            for track in queue.items() {
+                pinned.insert(track.key.as_opaque().to_owned());
+            }
+        }
+        Some(pinned)
+    }
+
+    fn remember_with_key(&self, key: String, track: &Track, overwrite: bool) {
+        let needs_pin = {
+            let cache = lock(&self.known);
+            cache.len() >= KNOWN_CACHE_MAX && !cache.contains_key(&key)
+        };
+        let pinned = needs_pin.then(|| self.try_pinned_keys()).flatten();
+        lock(&self.known).insert_capped(key, track.clone(), overwrite, pinned.as_ref());
+    }
+
     fn remember(&self, track: &Track) {
-        lock(&self.known).insert(track.key.as_opaque().to_string(), track.clone());
+        self.remember_with_key(track.key.as_opaque().to_string(), track, true);
     }
 
     fn remember_persisted(&self, track: &Track) {
-        lock(&self.known)
-            .entry(track.key.as_opaque().to_string())
-            .or_insert_with(|| track.clone());
+        self.remember_with_key(track.key.as_opaque().to_string(), track, false);
     }
 
     fn find_track(&self, key: &TrackKey) -> Result<Option<Track>, WireError> {
@@ -1621,7 +1884,7 @@ impl Engine {
         // 详情是字段最全的一份（UP 主头像、分区名都在里面），把它写回 known。
         // 入库与卡片都从 known 取，不写回的话历史里的头像会一直是空的——
         // 队列里那份来自列表接口，字段没这么全。
-        lock(&self.known).insert(key.as_opaque().to_string(), detail.track.clone());
+        self.remember_with_key(key.as_opaque().to_string(), &detail.track, true);
         let cached = lock(&self.preloaded_page).as_ref()
             .filter(|page| page.matches(key, detail.cid))
             .map(|page| (page.audio.clone(), page.audio_prefix.clone()));
@@ -2141,7 +2404,9 @@ impl Engine {
             *lock(&self.stopped_resume) = Some((key.clone(), target));
             drop(state);
             let page = self.active_page(&key).map(|page| (page.no, page.duration_ms));
-            let _ = self.library.set_history_position(key.as_opaque(), target, page);
+            if let Err(error) = self.library.set_history_position(key.as_opaque(), target, page) {
+                log_db_error("set_history_position", &error);
+            }
             self.persist_queue();
             return Ok(None);
         }
@@ -2174,7 +2439,13 @@ impl Engine {
         let Some(track) = track else { return Ok(self.snapshot()) };
         *lock(&self.pending_resume) = None;
         let snapshot = self.start_playback(&track, None, None, false).await?;
-        let _ = self.library.set_history_position(track.key.as_opaque(), 0, self.active_page(&track.key).map(|p| (p.no, p.duration_ms)));
+        if let Err(error) = self.library.set_history_position(
+            track.key.as_opaque(),
+            0,
+            self.active_page(&track.key).map(|p| (p.no, p.duration_ms)),
+        ) {
+            log_db_error("set_history_position", &error);
+        }
         Ok(snapshot)
     }
 
@@ -2244,14 +2515,18 @@ impl Engine {
             _ => "off",
         };
         *lock(&self.repeat) = normalized.to_string();
-        let _ = self.library.set_setting("player_repeat", normalized);
+        if let Err(error) = self.library.set_setting("player_repeat", normalized) {
+            log_db_error("set_setting(player_repeat)", &error);
+        }
         self.snapshot()
     }
 
     pub fn set_shuffle(&self, on: bool) -> PlayerSnapshot {
         *lock(&self.shuffle_pref) = on;
         lock(&self.queue).set_shuffle(on);
-        let _ = self.library.set_setting("player_shuffle", if on { "1" } else { "0" });
+        if let Err(error) = self.library.set_setting("player_shuffle", if on { "1" } else { "0" }) {
+            log_db_error("set_setting(player_shuffle)", &error);
+        }
         self.snapshot()
     }
 
@@ -2276,16 +2551,16 @@ impl Engine {
                 ends_at_ms.saturating_sub(now_ms) as f32
             }
             Some(SleepTimer::EndOfTrack) => {
-                let snapshot = self.snapshot();
-                if snapshot.duration_ms == 0 {
+                let (duration_ms, position_ms, speed) = self.sleep_timer_progress();
+                if duration_ms == 0 {
                     FADE_MS
                 } else {
-                    let speed = if snapshot.speed.is_finite() && snapshot.speed > 0.0 {
-                        snapshot.speed.clamp(0.5, 2.0)
+                    let speed = if speed.is_finite() && speed > 0.0 {
+                        speed.clamp(0.5, 2.0)
                     } else {
                         1.0
                     };
-                    snapshot.duration_ms.saturating_sub(snapshot.position_ms) as f32 / speed
+                    duration_ms.saturating_sub(position_ms) as f32 / speed
                 }
             }
             None => FADE_MS,
@@ -2307,6 +2582,49 @@ impl Engine {
         if already_inactive {
             self.emit_state();
         }
+    }
+
+    fn sleep_timer_progress(&self) -> (u64, u64, f32) {
+        let speed = lock(&self.audio_profiles).current().speed;
+        let state = lock(&self.state).clone();
+        let key = state
+            .track()
+            .cloned()
+            .or_else(|| lock(&self.queue).current().map(|entry| entry.track.key.clone()));
+        let local = lock(&self.local_track).is_some();
+        let position_ms = key.as_ref().map_or(0, |k| self.position_for(k, &state));
+        let duration_ms = match &state {
+            PlayerState::Stopped { duration_ms, .. } if *duration_ms > 0 => *duration_ms,
+            _ => self.track_duration_hint(key.as_ref(), local),
+        };
+        (duration_ms, position_ms, speed)
+    }
+
+    fn track_duration_hint(&self, key: Option<&TrackKey>, local: bool) -> u64 {
+        if local {
+            let decoded = lock(&self.player).duration_ms();
+            if decoded > 0 {
+                return decoded;
+            }
+        }
+        let Some(key) = key else { return 0 };
+        if let Some(duration) = self
+            .active_page(key)
+            .map(|p| p.duration_ms)
+            .filter(|d| *d > 0)
+        {
+            return duration;
+        }
+        lock(&self.known)
+            .get(key.as_opaque())
+            .and_then(|t| t.duration.map(|d| d.0))
+            .or_else(|| {
+                lock(&self.queue)
+                    .current()
+                    .filter(|e| &e.track.key == key)
+                    .and_then(|e| e.track.duration.map(|d| d.0))
+            })
+            .unwrap_or(0)
     }
 
     pub fn snapshot(&self) -> PlayerSnapshot {
@@ -2637,9 +2955,12 @@ impl Engine {
         }
         if let Some(track) = &snapshot.track {
             let page = snapshot.page.as_ref().map(|p| (p.no, p.duration_ms));
-            let _ = self
-                .library
-                .set_history_position(track.key.as_opaque(), snapshot.position_ms, page);
+            if let Err(error) =
+                self.library
+                    .set_history_position(track.key.as_opaque(), snapshot.position_ms, page)
+            {
+                log_db_error("set_history_position", &error);
+            }
         }
     }
 
@@ -2648,7 +2969,9 @@ impl Engine {
         let snapshot = self.snapshot();
         if snapshot.mode == crate::wire::PlayMode::Watch {
             if let Some((track, page)) = snapshot.track.as_ref().zip(snapshot.page.as_ref()) {
-                let _ = self.library.finish_watch_part(track.key.as_opaque(), page.no);
+                if let Err(error) = self.library.finish_watch_part(track.key.as_opaque(), page.no) {
+                    log_db_error("finish_watch_part", &error);
+                }
             }
         }
         // 「播完当前」排在单集循环和自动连播之前：这条播完就停，不再重播也不切下一首。
@@ -2867,8 +3190,16 @@ impl Engine {
 
     fn record_history_start_with_page(&self, key: &TrackKey, at: u64, page: Option<(u32, u64)>) {
         let Ok(track) = self.track_of(key) else { return };
-        let Ok(id) = self.library.upsert_track(&track) else { return };
-        let _ = self.library.push_history(id, at, page);
+        let id = match self.library.upsert_track(&track) {
+            Ok(id) => id,
+            Err(error) => {
+                log_db_error("upsert_track", &error);
+                return;
+            }
+        };
+        if let Err(error) = self.library.push_history(id, at, page) {
+            log_db_error("push_history", &error);
+        }
     }
 
     /// 状态说在播、时钟却停了，而且离末尾还远——这是卡住，不是播完。
@@ -2914,6 +3245,9 @@ impl Engine {
         self.persist_cookies(true);
         lock(&self.player).stop();
         self.download_jobs.shutdown();
+        if let Err(error) = self.library.checkpoint_wal() {
+            log_db_error("checkpoint_wal", &error);
+        }
     }
 
     /// 删掉某首歌的历史。
@@ -2977,7 +3311,12 @@ impl Engine {
 
     fn mark_search_cloud_changed(&self) {
         if let Some(mid) = self.source.local_account_mid() {
-            let _ = self.library.set_setting(&format!("local_search_dirty_{mid}"), "1");
+            if let Err(error) = self
+                .library
+                .set_setting(&format!("local_search_dirty_{mid}"), "1")
+            {
+                log_db_error("set_setting(local_search_dirty)", &error);
+            }
         }
     }
 
@@ -3531,21 +3870,50 @@ impl Engine {
         Ok(bilimusic_bili::auth::qr_svg(text)?)
     }
 
-    pub async fn auth_poll(&self, key: &str) -> Result<(String, AuthSnapshot), WireError> {
+    fn finish_auth_poll(
+        &self,
+        epoch: u64,
+        status: bilimusic_bili::auth::QrStatus,
+    ) -> (String, AuthSnapshot) {
         use bilimusic_bili::auth::QrStatus;
-        let status = self.source.poll_qr(key).await?;
         let label = match status {
             QrStatus::Waiting => "waiting",
             QrStatus::Scanned => "scanned",
             QrStatus::Confirmed => "confirmed",
             QrStatus::Expired => "expired",
         };
-        let auth = self.auth();
         if status == QrStatus::Confirmed {
-            self.persist_cookies(false);
+            let guard = lock(&self.cookie_file_gate);
+            let current = self.auth_epoch.load(Ordering::Acquire);
+            if current != epoch {
+                // 只有在最后一次变更仍是退出登录时才清内存凭据，避免误伤之后的新登录。
+                if self.last_logout_epoch.load(Ordering::Acquire) == current {
+                    self.source.clear_cookies_sync();
+                }
+                drop(guard);
+                let auth = self.auth();
+                self.emit(AppEvent::AuthChanged { auth: auth.clone() });
+                return ("expired".to_string(), auth);
+            }
+            if let Err(error) = self
+                .source
+                .save_session(false, |session| self.write_cookies(session))
+            {
+                eprintln!("保存登录状态失败：{error}");
+            }
+            self.auth_epoch.fetch_add(1, Ordering::AcqRel);
+            drop(guard);
+            let auth = self.auth();
             self.emit(AppEvent::AuthChanged { auth: auth.clone() });
+            return (label.to_string(), auth);
         }
-        Ok((label.to_string(), auth))
+        (label.to_string(), self.auth())
+    }
+
+    pub async fn auth_poll(&self, key: &str) -> Result<(String, AuthSnapshot), WireError> {
+        let epoch = self.auth_epoch.load(Ordering::Acquire);
+        let status = self.source.poll_qr(key).await?;
+        Ok(self.finish_auth_poll(epoch, status))
     }
 
     pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
@@ -3558,12 +3926,19 @@ impl Engine {
         let _ = tokio::task::spawn_blocking(move || {
             let _guard = lock(&engine.cookie_file_gate);
             engine.source.clear_cookies_sync();
-            let _ = std::fs::remove_file(&engine.cookie_file);
+            if let Err(error) = std::fs::remove_file(&engine.cookie_file) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("删除登录状态文件失败：{error}");
+                }
+            }
+            let next_epoch = engine.auth_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+            engine
+                .last_logout_epoch
+                .store(next_epoch, Ordering::Release);
         })
         .await;
         {
             let mut slot = lock(&self.preloaded_page);
-            self.auth_epoch.fetch_add(1, Ordering::AcqRel);
             *slot = None;
         }
         let auth = self.auth();
@@ -3625,12 +4000,45 @@ fn load_cookies(source: &Source, path: &std::path::Path) {
     source.import_session(session);
 }
 
+#[cfg(unix)]
+fn is_shared_dir(dir: &Path) -> bool {
+    let Ok(canonical) = std::fs::canonicalize(dir) else {
+        return false;
+    };
+    if canonical == Path::new("/") || canonical == Path::new("/tmp") {
+        return true;
+    }
+    if let Ok(temp_root) = std::fs::canonicalize(std::env::temp_dir()) {
+        if canonical == temp_root {
+            return true;
+        }
+    }
+    false
+}
+
 fn write_cookies_to(cookie_file: &Path, session: &SessionCookies) -> std::io::Result<()> {
-    let dir = cookie_file
+    let explicit_parent = cookie_file
         .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+        .filter(|path| !path.as_os_str().is_empty());
+    let dir = explicit_parent.unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    if let Some(parent) = explicit_parent {
+        use std::os::unix::fs::PermissionsExt;
+        if !is_shared_dir(parent) {
+            let mode = std::fs::metadata(parent)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+    }
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     serde_json::to_writer(&mut file, session)?;
     file.as_file().sync_all()?;
     file.persist(cookie_file)?;
@@ -3699,6 +4107,128 @@ mod saved_session_tests {
                 .iter()
                 .any(|(name, _)| name == "refresh_token"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 保存登录文件收紧父目录为_0700_且文件为_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cookie_file = profile.join("cookies.json");
+        let session = SessionCookies {
+            cookies: vec![("SESSDATA".into(), "secret".into())],
+            refresh_token: None,
+        };
+        write_cookies_to(&cookie_file, &session).unwrap();
+        assert_eq!(
+            std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&cookie_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn known_cache_确定性淘汰并保留活跃与队列曲目() {
+        let make = |id: &str| Track {
+            key: TrackKey::from_provider(id),
+            title: id.into(),
+            artist: String::new(),
+            duration: None,
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        let mut cache = KnownCache::new(3);
+        let pinned = HashSet::from(["BV1".to_owned()]);
+        for id in ["BV1", "BV2", "BV3", "BV4"] {
+            cache.insert_capped(id.into(), make(id), true, Some(&pinned));
+        }
+        assert_eq!(cache.len(), 3);
+        assert!(cache.contains_key("BV1"), "活跃/队列曲目必须保留");
+        assert!(!cache.contains_key("BV2"), "最老的非固定曲目应最先淘汰");
+        assert!(cache.contains_key("BV3"));
+        assert!(cache.contains_key("BV4"));
+    }
+
+    #[test]
+    fn lyrics_cache_淘汰过期和最旧缓存但不丢弃进行中查询() {
+        let rec = |id: &str| (TrackKey::from_provider(id), None);
+        let cached = |expires_at| LyricLookup::Cached {
+            doc: LyricDoc::empty(),
+            expires_at,
+        };
+        let mut cache = LyricsCache::new(2);
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        cache.insert(rec("BVPENDING"), LyricLookup::Pending(vec![tx]));
+        cache.insert(
+            rec("BVEXPIRED"),
+            cached(Some(
+                std::time::Instant::now() - std::time::Duration::from_secs(1),
+            )),
+        );
+        cache.insert(rec("BV1"), cached(None));
+        cache.insert(rec("BV2"), cached(None));
+        assert!(!cache.contains_key(&rec("BVEXPIRED")), "过期项应被清理");
+        cache.insert(rec("BV3"), cached(None));
+        assert!(cache.contains_key(&rec("BVPENDING")), "Pending 查询不能被淘汰");
+        assert!(!cache.contains_key(&rec("BV1")), "最旧缓存应被淘汰");
+        assert!(cache.contains_key(&rec("BV2")));
+        assert!(cache.contains_key(&rec("BV3")));
+    }
+
+    #[tokio::test]
+    async fn 并发退出登录会阻断飞行中的扫码确认写盘且不误伤后续新登录() {
+        use bilimusic_bili::auth::QrStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let cookie_file = dir.path().join("cookies.json");
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+
+        // 场景 A：旧 poll 开始 -> 退出登录 -> 旧 poll 返回 Confirmed，必须清内存且不落盘。
+        let stale_epoch = engine.auth_epoch.load(Ordering::Acquire);
+        let _ = engine.auth_logout().await;
+        engine.source.import_session(SessionCookies {
+            cookies: vec![("SESSDATA".into(), "stale".into())],
+            refresh_token: Some("stale-rt".into()),
+        });
+        let (label, auth) = engine.finish_auth_poll(stale_epoch, QrStatus::Confirmed);
+        assert_eq!(label, "expired");
+        assert!(!auth.logged_in);
+        assert!(!cookie_file.exists(), "过期扫码结果不得写回 cookies.json");
+        assert!(engine.source.export_cookies().is_empty(), "过期扫码内存凭据应被清除");
+
+        // 场景 B：登出后新登录成功 -> 更早的旧 poll 才返回 Confirmed，不得擦除新登录。
+        let fresh_epoch = engine.auth_epoch.load(Ordering::Acquire);
+        engine.source.import_session(SessionCookies {
+            cookies: vec![("SESSDATA".into(), "fresh".into())],
+            refresh_token: Some("fresh-rt".into()),
+        });
+        let (label_fresh, _) = engine.finish_auth_poll(fresh_epoch, QrStatus::Confirmed);
+        assert_eq!(label_fresh, "confirmed");
+        assert!(cookie_file.exists());
+        let (label_stale, _) = engine.finish_auth_poll(stale_epoch, QrStatus::Confirmed);
+        assert_eq!(label_stale, "expired");
+        assert!(engine
+            .source
+            .export_cookies()
+            .iter()
+            .any(|(k, v)| k == "SESSDATA" && v == "fresh"));
+        let saved = std::fs::read_to_string(&cookie_file).unwrap();
+        assert!(saved.contains("fresh"), "旧 poll 不得覆盖新登录文件：{saved}");
     }
 }
 

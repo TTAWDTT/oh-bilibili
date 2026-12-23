@@ -374,12 +374,19 @@ impl RemoteMedia {
     }
 
     fn read_range(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.response.get_mut().unwrap().is_none() {
+        if self
+            .response
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
             let response = self.open_response()?;
-            *self.response.get_mut().unwrap() = Some(response);
+            *self.response.get_mut().unwrap_or_else(|e| e.into_inner()) = Some(response);
         }
-        let slot = self.response.get_mut().unwrap();
-        let response = slot.as_mut().unwrap();
+        let slot = self.response.get_mut().unwrap_or_else(|e| e.into_inner());
+        let Some(response) = slot.as_mut() else {
+            return Err(io::Error::other("音频响应状态异常"));
+        };
         let count = response.body.read(buf)?;
         if count == 0 && response.end.is_some_and(|end| self.pos < end) {
             return Err(io::Error::new(
@@ -415,7 +422,7 @@ impl Read for RemoteMedia {
             match self.read_range(buf) {
                 Ok(n) => return Ok(n),
                 Err(e) => {
-                    *self.response.get_mut().unwrap() = None;
+                    *self.response.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
                     if is_permanent_media_error(&e) {
                         return Err(e);
                     }
@@ -451,7 +458,7 @@ impl Seek for RemoteMedia {
         if next != self.pos {
             self.pos = next;
             // 换位置就丢掉旧连接，下次 read 会重新发 Range。
-            *self.response.get_mut().unwrap() = None;
+            *self.response.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         }
         Ok(self.pos)
     }
@@ -483,6 +490,28 @@ mod tests {
             m.seek(SeekFrom::End(-1001)).unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn 响应锁中毒后_seek_与_read_可恢复() {
+        let mut m = RemoteMedia {
+            client: reqwest::blocking::Client::new(),
+            url: "http://127.0.0.1:1/none".into(),
+            headers: Vec::new(),
+            pos: 0,
+            total: Some(100),
+            prefix: Arc::from(b"hello".as_slice()),
+            response: Mutex::new(None),
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = m.response.lock().unwrap();
+            panic!("poison response mutex");
+        }));
+        assert!(m.response.is_poisoned());
+        assert_eq!(m.seek(SeekFrom::Start(2)).unwrap(), 2);
+        let mut buf = [0u8; 3];
+        assert_eq!(m.read(&mut buf).unwrap(), 3);
+        assert_eq!(&buf, b"llo");
     }
 }
 
