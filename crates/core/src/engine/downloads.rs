@@ -523,12 +523,27 @@ pub(super) fn download_key_of(path: &std::path::Path) -> Option<(String, String)
     ))
 }
 
-/// 下载目录。界面上的「打开目录」用它，免得前端自己拼 HOME。
+/// 下载目录。设了非空 `BILIMUSIC_DATA_DIR` 时隔离到 `<BILIMUSIC_DATA_DIR>/downloads`；
+/// 未设置或为空时沿用系统音乐目录下的 `BiliMusic`，保持既有用户数据位置不变。
 pub fn downloads_dir() -> std::path::PathBuf {
+    resolve_downloads_dir(std::env::var_os("BILIMUSIC_DATA_DIR"), default_downloads_dir())
+}
+
+fn default_downloads_dir() -> std::path::PathBuf {
     dirs::audio_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Music")))
         .unwrap_or_else(std::env::temp_dir)
         .join("BiliMusic")
+}
+
+fn resolve_downloads_dir(
+    override_dir: Option<std::ffi::OsString>,
+    fallback: std::path::PathBuf,
+) -> std::path::PathBuf {
+    match override_dir.filter(|value| !value.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("downloads"),
+        None => fallback,
+    }
 }
 
 #[cfg(test)]
@@ -567,6 +582,49 @@ mod download_restore_tests {
     /// 下载完成要过解码探测，测试里落盘的必须是真音频。
     fn audio_fixture() -> &'static [u8] {
         include_bytes!("../../../audio/tests/fixtures/fragmented.m4s")
+    }
+
+    #[test]
+    fn downloads_dir_respects_bilimusic_data_dir_override() {
+        use super::resolve_downloads_dir;
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        let fallback = PathBuf::from("/host/Music/BiliMusic");
+        assert_eq!(
+            resolve_downloads_dir(Some(OsString::from("/tmp/qa-profile")), fallback.clone()),
+            PathBuf::from("/tmp/qa-profile/downloads")
+        );
+        assert_eq!(
+            resolve_downloads_dir(Some(OsString::new()), fallback.clone()),
+            fallback
+        );
+        assert_eq!(resolve_downloads_dir(None, fallback.clone()), fallback);
+    }
+
+    #[test]
+    fn restore_downloads_only_scans_isolated_dir() {
+        use super::resolve_downloads_dir;
+        use std::ffi::OsString;
+
+        let root = temp_dir("isolated-downloads");
+        let host_dir = root.path().join("host/Music/BiliMusic");
+        let profile_dir = root.path().join("profile");
+        let isolated_dir =
+            resolve_downloads_dir(Some(OsString::from(profile_dir.as_os_str())), host_dir.clone());
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::create_dir_all(&isolated_dir).unwrap();
+
+        let host_file = host_dir.join("宿主文件 [BV1HOST00001].m4a");
+        let isolated_file = isolated_dir.join("隔离文件 [BV1ISOL00001].m4a");
+        std::fs::write(&host_file, b"host").unwrap();
+        std::fs::write(&isolated_file, b"isolated").unwrap();
+
+        let engine = Engine::open_offline(&profile_dir.join("library.sqlite"), isolated_dir.clone())
+            .unwrap();
+        let keys: Vec<String> = engine.downloads().into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, vec!["BV1ISOL00001"]);
+        assert!(host_file.is_file());
     }
 
     #[test]

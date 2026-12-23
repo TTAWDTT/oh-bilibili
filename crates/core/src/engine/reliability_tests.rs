@@ -583,7 +583,12 @@ async fn 歌词超时后重试且并发请求同一录音只查一次() {
             }
             return (
                 200,
-                json!([{"duration": 600.0, "syncedLyrics": "[00:01.00]恢复"}]),
+                json!([{
+                    "trackName": "FixtureSong",
+                    "artistName": "FixtureArtist",
+                    "duration": 600.0,
+                    "syncedLyrics": "[00:01.00]恢复"
+                }]),
             );
         }
         assert!(path.starts_with("/x/player/wbi/v2?"), "{path}");
@@ -598,7 +603,7 @@ async fn 歌词超时后重试且并发请求同一录音只查一次() {
     let track = Track {
         key: song.clone(),
         title: "FixtureSong".into(),
-        artist: String::new(),
+        artist: "FixtureArtist".into(),
         duration: Some(Millis(600_000)),
         cover: None,
         accent: None,
@@ -650,7 +655,15 @@ async fn 歌词任务中止会通知等待者且可重新请求() {
                 observed.notify_one();
                 std::thread::sleep(Duration::from_millis(200));
             }
-            return (200, json!([{"duration": 660.0, "syncedLyrics": "[00:01.00]重试成功"}]));
+            return (
+                200,
+                json!([{
+                    "trackName": "FixtureSong",
+                    "artistName": "FixtureArtist",
+                    "duration": 660.0,
+                    "syncedLyrics": "[00:01.00]重试成功"
+                }]),
+            );
         }
         assert!(path.starts_with("/x/player/wbi/v2?"), "{path}");
         (200, json!({"code": 0, "data": {}}))
@@ -658,7 +671,8 @@ async fn 歌词任务中止会通知等待者且可重新请求() {
     let folder = tempfile::tempdir().unwrap();
     let engine = lyric_fixture(source, &origin, &folder.path().join("library.sqlite"));
     let key = TrackKey::from_provider("BVLyricCancellation");
-    let track = engine.source.detail(&key).await.unwrap().track;
+    let mut track = engine.source.detail(&key).await.unwrap().track;
+    track.artist = "FixtureArtist".into();
     engine.remember(&track);
     let recording = (key.clone(), None);
     let (sender, waiting) = tokio::sync::oneshot::channel();
