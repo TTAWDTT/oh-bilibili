@@ -13,6 +13,7 @@ import { preloadOptions, usePreloadSettings, isPreloadPolicy } from '../watch/ne
 import { MouseShortcutSettings } from './MouseShortcutSettings'
 import { useAutoplay } from '../watch/autoplay'
 import { useDanmakuSettings } from '../player/danmakuSettings'
+import { useBiliCulture } from '../culture/biliPreferences'
 import { saveThemePreference, themeOptions, useThemePreference, type ThemePreference } from '../../shared/lib/theme'
 
 /**
@@ -71,6 +72,8 @@ let themeSeq = 0
 
 function AppearanceSettings() {
   const preference = useThemePreference((state) => state.preference)
+  const cultureOn = useBiliCulture((state) => state.enabled)
+  const setCultureEnabled = useBiliCulture((state) => state.setEnabled)
   const [saving, setSaving] = useState(false)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -117,6 +120,17 @@ function AppearanceSettings() {
           )
         })}
       </fieldset>
+      <div className="mt-3 border-t border-[var(--color-hairline)] pt-1.5">
+        <SwitchRow
+          label="B 站风味提示与高能标识"
+          on={cultureOn}
+          onChange={setCultureEnabled}
+          describedBy="bili-culture-hint"
+        />
+        <p id="bili-culture-hint" className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-3)]">
+          开启首页问候、高能弹幕与空降标识、舞台金句空降及听歌名片。
+        </p>
+      </div>
     </Section>
   )
 }
@@ -208,6 +222,9 @@ export function SettingsView() {
           <Section title="关于">
             <p className="num text-[13px] text-[var(--text-2)]">
               oh-bilibili {health?.version ?? '…'} · {health?.platform ?? '…'}
+            </p>
+            <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-3)]">
+              内置下载组件 yt-dlp 随安装包以 GPL-3.0-or-later 分发，许可正文与第三方声明见随附 GPL-3.0.txt 与 yt-dlp-third-party.txt。
             </p>
             {isTauri ? null : (
               <div className="mt-4 flex items-start gap-2 text-[12px] leading-relaxed text-[var(--accent)]">

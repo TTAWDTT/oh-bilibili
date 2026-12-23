@@ -20,9 +20,13 @@ import './discovery.css'
 import { HeroBanner } from './HeroBanner'
 import { RegionFeed, regionMemory } from './RegionFeed'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { BiliTvMark } from '../../shared/ui/BiliTvMark'
 import { Icon } from '../../shared/ui/Icon'
 import { Cover } from '../../shared/ui/Cover'
 import { formatCount, formatDuration } from '../../shared/lib/format'
+import { greetingForHour } from '../culture/biliCulture'
+import { useBiliCulture } from '../culture/biliPreferences'
+import '../culture/culture.css'
 import '../tracks/cover-shimmer.css'
 /** 首页推荐等这么久还没回来就提示「加载较慢」，但请求继续等，不提前判死。 */
 const FEED_SLOW_MS = 8000
@@ -54,6 +58,8 @@ export function HomeView() {
   const navigate = useAppStore((s) => s.navigate)
   const activeKey = usePlayerStore((s) => s.snapshot?.track?.key ?? null)
   const playing = usePlayerStore((s) => s.snapshot?.phase === 'playing')
+  const cultureEnabled = useBiliCulture((s) => s.enabled)
+  const greeting = greetingForHour(new Date().getHours())
   const channel = useAppStore((state) => state.view.kind === 'home' ? state.view.channel : undefined)
   const [catalog, setCatalog] = useState(DISCOVERY_REGIONS)
   const { tabs, saveTabs } = useDiscoveryTabs(catalog)
@@ -317,7 +323,19 @@ export function HomeView() {
       {!scope && slow && !attempt.current.append ? slowNotice : null}
 
       {!scope && hero.length > 0 ? (
-        <div data-home-recommend className="browse-inner discovery-recommend">
+        <div
+          data-home-recommend
+          data-culture-greeting={cultureEnabled ? 'true' : undefined}
+          className="browse-inner discovery-recommend"
+        >
+          {cultureEnabled ? (
+            <p data-home-greeting className="home-bili-greeting">
+              <BiliTvMark size={13} className="home-bili-greeting-mark shrink-0" />
+              <span className="truncate">{greeting.text}</span>
+              <span aria-hidden className="hidden text-[var(--line)] sm:inline">·</span>
+              <span className="hidden shrink-0 sm:inline">干杯~</span>
+            </p>
+          ) : null}
           <h2 className="sr-only">推荐</h2>
           <div className="discovery-lead-grid" data-new-recommendations={hero !== restoredHero}>
             <HeroBanner

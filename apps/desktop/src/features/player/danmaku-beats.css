@@ -12,3 +12,30 @@
   inset: 100% -1px auto;
   height: 5px;
 }
+
+.beat-bar-peak {
+  background: linear-gradient(180deg, #fb7299 0%, #23ade5 100%);
+  box-shadow: 0 0 6px rgb(251 114 153 / 0.55);
+}
+
+.watch-beat-peak-badge {
+  background: rgb(251 114 153 / 0.16);
+  color: #f8a5be;
+  border: 1px solid rgb(251 114 153 / 0.32);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes beat-peak-glow {
+    0%,
+    100% {
+      opacity: 0.86;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  .beat-bar-peak {
+    animation: beat-peak-glow 2.8s ease-in-out infinite;
+  }
+}

@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { isReadableDanmakuColor, type DanmakuItem } from './DanmakuField'
 import { formatTime } from '../../shared/lib/format'
+import { useBiliCulture } from '../culture/biliPreferences'
+import {
+  detectHighEnergyPeaks,
+  findHighEnergyKeyword,
+  formatPeakBadge,
+  type HighEnergyPeak,
+} from '../culture/highEnergy'
 import './danmaku-beats.css'
 
 const BUCKETS = 120
@@ -39,9 +46,16 @@ export function DanmakuBeats({
   onSeek?: ((atMs: number) => void) | undefined
 }) {
   const stripRef = useRef<HTMLDivElement | null>(null)
+  const cultureEnabled = useBiliCulture((state) => state.enabled)
   const [active, setActive] = useState<number | null>(null)
   const [pinned, setPinned] = useState(false)
   const [hoverTarget, setHoverTarget] = useState<number | null>(null)
+
+  const peakByBucket = useMemo(() => {
+    if (!cultureEnabled) return new Map<number, HighEnergyPeak>()
+    const peaks = detectHighEnergyPeaks(items, startMs, durationMs, { bucketCount: BUCKETS })
+    return new Map<number, HighEnergyPeak>(peaks.map((peak) => [peak.bucketIndex, peak]))
+  }, [cultureEnabled, items, startMs, durationMs])
 
   const bars = useMemo(() => {
     if (durationMs <= 0 || items.length === 0) return null
@@ -129,6 +143,17 @@ export function DanmakuBeats({
   }
   const firstFilled = bars.findIndex((bar) => bar.count > 0)
   const shown = active !== null ? bars[active] : undefined
+  const activePeak = active !== null ? peakByBucket.get(active) : undefined
+  const keywordSample = cultureEnabled && shown && !activePeak
+    ? shown.samples.find((line) => findHighEnergyKeyword(line.text) !== null)
+    : undefined
+  const keywordLabel = keywordSample ? findHighEnergyKeyword(keywordSample.text) : null
+  const badgeText = activePeak
+    ? formatPeakBadge(activePeak)
+    : keywordSample && keywordLabel
+      ? `${keywordLabel} · 空降 ${formatTime(keywordSample.at)}`
+      : null
+  const jumpAt = activePeak?.atMs ?? keywordSample?.at ?? shown?.samples[0]?.at ?? 0
   const startLabel = shown && formatTime(shown.start)
   const endLabel = shown && formatTime(shown.end)
   const close = (): void => {
@@ -205,29 +230,38 @@ export function DanmakuBeats({
     >
       <span className="sr-only">弹幕热度</span>
       <div aria-hidden className="flex h-full items-end gap-px">
-        {bars.map((bar, i) => (
-          <span
-            key={i}
-            data-bucket={i}
-            onClick={
-              interactive && bar.count > 0
-                ? (event) => {
-                    event.stopPropagation()
-                    // 固定预览后焦点留在热度条上，Esc 才有落点。
-                    stripRef.current?.focus()
-                    setHoverTarget(null)
-                    setActive(i)
-                    setPinned(true)
-                  }
-                : undefined
-            }
-            className="flex-1 rounded-[1px]"
-            style={{
-              height: bar.height,
-              background: interactive && i === active ? 'var(--accent)' : `rgb(255 255 255 / ${bar.opacity})`,
-            }}
-          />
-        ))}
+        {bars.map((bar, i) => {
+          const isPeak = cultureEnabled && peakByBucket.has(i)
+          return (
+            <span
+              key={i}
+              data-bucket={i}
+              data-high-energy={isPeak ? 'true' : undefined}
+              onClick={
+                interactive && bar.count > 0
+                  ? (event) => {
+                      event.stopPropagation()
+                      // 固定预览后焦点留在热度条上，Esc 才有落点。
+                      stripRef.current?.focus()
+                      setHoverTarget(null)
+                      setActive(i)
+                      setPinned(true)
+                    }
+                  : undefined
+              }
+              className={`flex-1 rounded-[1px]${isPeak ? ' beat-bar-peak' : ''}`}
+              style={{
+                height: isPeak ? Math.max(bar.height, 4) : bar.height,
+                background:
+                  interactive && i === active
+                    ? 'var(--accent)'
+                    : isPeak
+                      ? undefined
+                      : `rgb(255 255 255 / ${bar.opacity})`,
+              }}
+            />
+          )
+        })}
       </div>
       {shown && shown.samples.length > 0 ? (
         <div
@@ -240,11 +274,15 @@ export function DanmakuBeats({
           className="watch-beat-preview absolute bottom-full z-40 rounded-lg border border-white/15 bg-[#202226] px-3 py-2 text-white shadow-lg"
           style={{ '--beat-at': `${((active ?? 0) + 0.5) * (100 / BUCKETS)}%` } as CSSProperties}
         >
-          {startLabel !== endLabel && (
+          {badgeText ? (
+            <div data-high-energy-badge className="watch-beat-peak-badge num mb-1.5 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium">
+              {badgeText}
+            </div>
+          ) : startLabel !== endLabel ? (
             <div className="num mb-1.5 text-[11px] text-slate-300">
               {startLabel} – {endLabel}
             </div>
-          )}
+          ) : null}
           <div className="flex flex-col gap-1">
             {shown.samples.map((line, i) => (
               <span
@@ -260,14 +298,14 @@ export function DanmakuBeats({
             type="button"
             onClick={(event) => {
               event.stopPropagation()
-              onSeek?.(shown.samples[0]!.at)
+              onSeek?.(jumpAt)
               setActive(null)
               setPinned(false)
               stripRef.current?.focus()
             }}
             className="t press mt-2 flex h-7 w-full items-center justify-center rounded-[4px] bg-white/10 text-[12px] font-medium text-white hover:bg-white/20"
           >
-            从 {formatTime(shown.samples[0]!.at)} 播放
+            {badgeText ? `空降 ${formatTime(jumpAt)}` : `从 ${formatTime(shown.samples[0]!.at)} 播放`}
           </button>
         </div>
       ) : null}

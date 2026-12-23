@@ -25,6 +25,10 @@ import { VolumeControl } from './VolumeControl'
 import { AudioEffectsButton } from './AudioEffectsButton'
 import { SpeedButton } from './PlayerBar'
 import { SleepTimerButton } from './sleepTimer'
+import { formatTime } from '../../shared/lib/format'
+import { useBiliCulture } from '../culture/biliPreferences'
+import { detectHighEnergyPeaks } from '../culture/highEnergy'
+import '../culture/culture.css'
 import './stage.css'
 
 /**
@@ -40,14 +44,17 @@ export function StageView() {
   const navigate = useAppStore((state) => state.navigate)
   const setStage = useAppStore((state) => state.setStage)
   const snapshot = usePlayerStore((state) => state.snapshot)
+  const progressDurationMs = usePlayerStore((state) => state.progress.duration_ms)
   const next = usePlayerStore((state) => state.next)
   const prev = usePlayerStore((state) => state.prev)
+  const cultureEnabled = useBiliCulture((state) => state.enabled)
   const [doc, setDoc] = useState<LyricDoc | null>(null)
   const [related, setRelated] = useState<Track[]>([])
   const [lyricsLoading, setLyricsLoading] = useState(false)
   const [lyricsFailed, setLyricsFailed] = useState<string | null>(null)
   const [lyricsAttempt, setLyricsAttempt] = useState(0)
   const [relatedOpen, setRelatedOpen] = useState(false)
+  const [quoteIndex, setQuoteIndex] = useState(0)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const vinylRef = useRef<HTMLDivElement | null>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
@@ -182,6 +189,17 @@ export function StageView() {
 
   const lineTimes = useMemo(() => open && doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc, open])
   const activeLine = useSmoothIndex(lineTimes, snapshot?.phase === 'playing' ? null : snapshot?.position_ms ?? 0)
+  const stageDurationMs = progressDurationMs || snapshot?.duration_ms || snapshot?.page?.duration_ms || 0
+  const stagePeaks = useMemo(
+    () => (open && !local && cultureEnabled && stageDurationMs > 0
+      ? detectHighEnergyPeaks(danmaku, 0, stageDurationMs)
+      : []),
+    [open, local, cultureEnabled, danmaku, stageDurationMs],
+  )
+
+  useEffect(() => {
+    setQuoteIndex(0)
+  }, [trackKey, cid])
 
   // 舞台内弹出的浮层（倍速、声音设置、睡眠定时）挂在 document.body 上，
   // 焦点落在浮层里时也要拦截 Tab，防止穿回舞台背后的页面。
@@ -219,6 +237,8 @@ export function StageView() {
   const lines = doc?.lines ?? []
   // 用平滑索引：只在「换行」时重渲染，而不是每秒 5 次
   const active = activeLine
+  const safeQuoteIndex = stagePeaks.length > 0 ? quoteIndex % stagePeaks.length : 0
+  const activePeak = stagePeaks[safeQuoteIndex] ?? null
 
   return (
     <div
@@ -340,6 +360,40 @@ export function StageView() {
                     </button>
                   )}
                 </div>
+                {activePeak ? (
+                  <div
+                    data-stage-high-energy
+                    className="stage-quote-chip stage-extra mt-2.5 flex max-w-full items-center gap-1 rounded-full py-0.5 pl-2.5 pr-1 text-[12px] backdrop-blur"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void usePlayerStore.getState().seek(activePeak.atMs)}
+                      title={`空降 ${formatTime(activePeak.atMs)}：${activePeak.sample}`}
+                      className="t flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-1.5 text-left"
+                    >
+                      <span className="stage-quote-badge shrink-0 font-medium">{activePeak.label}</span>
+                      {activePeak.sample !== activePeak.label ? (
+                        <span className="max-w-[168px] truncate text-[var(--text-1)] sm:max-w-[216px]">
+                          「{activePeak.sample}」
+                        </span>
+                      ) : null}
+                      <span className="stage-quote-jump num shrink-0 whitespace-nowrap font-medium">
+                        空降 {formatTime(activePeak.atMs)}
+                      </span>
+                    </button>
+                    {stagePeaks.length > 1 ? (
+                      <button
+                        type="button"
+                        aria-label="切换下一条高能弹幕"
+                        onClick={() => setQuoteIndex((current) => (current + 1) % stagePeaks.length)}
+                        className="t press num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full border-l border-[var(--color-hairline)] pl-2 pr-1.5 text-[11.5px] text-[var(--text-2)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]"
+                      >
+                        <span>{safeQuoteIndex + 1}/{stagePeaks.length}</span>
+                        <Icon name="chevronRight" size={11} />
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="stage-extra mt-3 hidden w-full max-w-[360px] justify-center lg:flex">
                   <DanmakuComposer trackKey={track.key} page={snapshot?.page ?? null} />
                 </div>
