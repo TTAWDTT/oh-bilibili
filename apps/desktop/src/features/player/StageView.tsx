@@ -51,6 +51,7 @@ export function StageView() {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const vinylRef = useRef<HTMLDivElement | null>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
+  const navigatingAway = useRef(false)
   const track = snapshot?.track ?? null
   const cid = snapshot?.page?.cid
   const trackKey = track?.key
@@ -134,6 +135,7 @@ export function StageView() {
 
   useEffect(() => {
     if (!open) return
+    navigatingAway.current = false
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const frame = requestAnimationFrame(() => {
       stageRef.current?.querySelector<HTMLButtonElement>('button[aria-label="退出舞台"]')?.focus()
@@ -148,8 +150,14 @@ export function StageView() {
     return () => {
       cancelAnimationFrame(frame)
       window.removeEventListener('keydown', onKey)
-      const fallback = document.querySelector<HTMLButtonElement>('button[aria-label="打开播放舞台"]')
-      const restore = [previousFocus.current, fallback].find(
+      if (navigatingAway.current) {
+        navigatingAway.current = false
+        return
+      }
+      // macOS WKWebView 鼠标点击不会把焦点移到「打开播放舞台」，
+      // 退出舞台时优先还给舞台入口按钮，避免跳回背后卡片的「观看」。
+      const stageButton = document.querySelector<HTMLButtonElement>('button[aria-label="打开播放舞台"]')
+      const restore = [stageButton, previousFocus.current].find(
         (element): element is HTMLElement =>
           element instanceof HTMLElement &&
           element !== document.body &&
@@ -272,7 +280,7 @@ export function StageView() {
       </div>
 
       <div className="stage-content relative z-10 flex min-h-0 w-full max-w-[1180px] flex-1 flex-col px-4 pb-4 pt-16 md:px-8">
-        <div className="grid min-h-0 flex-1 content-start items-start gap-5 lg:content-center lg:grid-cols-[minmax(280px,0.85fr)_minmax(0,1.15fr)] lg:items-center lg:gap-10">
+        <div className="grid min-h-0 flex-1 content-start items-start gap-5 lg:content-center lg:grid-cols-[minmax(300px,0.9fr)_minmax(0,1.1fr)] lg:items-center lg:gap-10">
           <div className="flex min-h-0 flex-col items-center justify-center">
             <div className="stage-disc" data-playing={snapshot?.phase === 'playing'}>
               <div
@@ -306,6 +314,7 @@ export function StageView() {
                   <button
                     type="button"
                     onClick={() => {
+                      navigatingAway.current = true
                       closeNow()
                       navigate({
                         kind: 'watch',
@@ -366,6 +375,7 @@ export function StageView() {
                       type="button"
                       data-focus-id={`stage:${item.key}`}
                       onClick={() => {
+                        navigatingAway.current = true
                         closeNow()
                         navigate({ kind: 'watch', track: item }, undefined, `stage:${item.key}`)
                       }}

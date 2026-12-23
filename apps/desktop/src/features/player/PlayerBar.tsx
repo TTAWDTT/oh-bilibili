@@ -100,6 +100,7 @@ function TrackInfo({ track, quality }: { track: Track | null; quality: number | 
         data-stage-origin={track.key}
         data-focus-id="player-stage"
         onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true })
           rememberStageOrigin(event.currentTarget, track)
           setStage(true)
         }}

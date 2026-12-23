@@ -77,10 +77,10 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
   if (!open) {
     if (error || !(buffering || loading || recovering || waitingForAudio || (playing && dropping))) return null
     return (
-      <div className={dropping ? 'pointer-events-none absolute left-3 top-3 z-10' : 'pointer-events-none absolute inset-0 z-10 flex items-center justify-center'}>
-        <button type="button" onClick={onOpen} className="pointer-events-auto flex items-center gap-2 rounded bg-black/70 px-3 py-2 text-[12px] text-white">
-          {!dropping && <span aria-hidden className="bili-buffer-spin h-4 w-4 rounded-full border-2 border-white/25 border-t-white" />}
-          {reason} · 播放诊断
+      <div className={dropping ? 'watch-diag-corner' : 'watch-diag-center'}>
+        <button type="button" onClick={onOpen} className="watch-diag-pill">
+          {!dropping && <span aria-hidden className="bili-buffer-spin h-4 w-4 shrink-0 rounded-full border-2 border-white/25 border-t-white" />}
+          <span>{reason} · 播放诊断</span>
         </button>
       </div>
     )

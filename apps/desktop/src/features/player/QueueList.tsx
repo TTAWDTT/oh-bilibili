@@ -3,7 +3,6 @@ import { Icon } from '../../shared/ui/Icon'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { isImeComposing } from '../../shared/lib/ime'
-import { formatDuration } from '../../shared/lib/format'
 import { watchViewForTrack } from '../../shared/lib/watchTarget'
 import type { Track } from '../../shared/lib/contract'
 import { Cover } from '../../shared/ui/Cover'
@@ -16,7 +15,7 @@ import { Modal } from '../../shared/ui/Modal'
 import { toastDone, toastFailure, toastWarn } from '../../app/notice'
 import { AddToPlaylistModal } from '../library/AddToPlaylist'
 import { useLibraryStore } from '../library/libraryStore'
-import { usePlayerStore } from './playerStore'
+import { multiPartDurationMeta, playbackSubtitle, usePlayerStore } from './playerStore'
 
 // 虚拟列表要求固定行高，所以这个值就是行的实际高度。
 // 40px 装两行字（14px 标题 + 12px 副行）只剩 2px 留白，读起来很挤；
@@ -49,6 +48,10 @@ function QueueRow({
 }) {
   const [dragging, setDragging] = useState(false)
   const [edge, setEdge] = useState<'before' | 'after' | null>(null)
+  const activePage = usePlayerStore((state) => (active ? state.snapshot?.page ?? null : null))
+  const activeDurationMs = usePlayerStore((state) => (active ? state.snapshot?.duration_ms ?? null : null))
+  const durationMeta = multiPartDurationMeta(track, activePage, activeDurationMs)
+  const subtitle = active ? playbackSubtitle(track, activePage) : track.artist
   return (
     // 外层 div 负责拖拽（WebKit 对 <button draggable> 起拖不可靠），播放和移除作为兄弟 <button> 避免嵌套交互控件。
     <div
@@ -127,11 +130,16 @@ function QueueRow({
           >
             {track.title}
           </span>
-          <span className="mt-[3px] block truncate text-[12px] leading-[1.45] text-[var(--text-2)] group-hover:text-[var(--text-2)]" title={track.artist}>
-            {track.artist}
+          <span className="mt-[3px] block truncate text-[12px] leading-[1.45] text-[var(--text-2)] group-hover:text-[var(--text-2)]" title={subtitle}>
+            {subtitle}
           </span>
         </span>
-        <span className="num shrink-0 font-mono text-[12px] text-[var(--text-2)]">{formatDuration(track.duration_ms)}</span>
+        <span className="num flex shrink-0 flex-col items-end font-mono leading-[1.3]" title={durationMeta.title}>
+          <span className="text-[12px] text-[var(--text-2)]">{durationMeta.primary}</span>
+          {durationMeta.secondary ? (
+            <span className="whitespace-nowrap text-[11px] text-[var(--text-3)]">{durationMeta.secondary}</span>
+          ) : null}
+        </span>
       </div>
       <button
         type="button"

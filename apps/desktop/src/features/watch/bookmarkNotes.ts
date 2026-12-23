@@ -62,3 +62,34 @@ export function noteMarkdown(track: Track, page: number, note: string): string {
     .replace(/>/g, '&gt;')
   return `# ${title}\n\n- BV：${track.key}\n- 分 P：${page}\n\n${note}\n`
 }
+
+export type BookmarkSummary = {
+  current: VideoBookmark[]
+  totalCount: number
+  otherCount: number
+  hasNote: boolean
+  exportLabel: string
+  emptyText: string
+  footerText: string
+}
+
+/** 汇总当前分 P 与全部有效书签，保证空分 P 与导出按钮文案语义一致。 */
+export function bookmarkSummary(note: string, currentPage: number, pageCount: number): BookmarkSummary {
+  const current = parseBookmarks(note, currentPage, pageCount)
+  const all = parseBookmarks(note, null, pageCount, pageCount)
+  const totalCount = all.length
+  const otherCount = Math.max(0, totalCount - current.length)
+  const hasNote = note.trim().length > 0
+  const exportLabel = totalCount > 0 ? `导出全部 ${totalCount}` : '导出笔记'
+  const emptyText = otherCount > 0
+    ? `本 P 还没有书签，其他分 P 共 ${otherCount} 条`
+    : hasNote
+      ? '本 P 还没有时间书签（已有笔记）'
+      : '还没有书签'
+  const footerText = otherCount > 0
+    ? `共 ${totalCount} 条（含其他分 P）`
+    : totalCount > 0
+      ? `共 ${totalCount} 条书签`
+      : '已有视频笔记'
+  return { current, totalCount, otherCount, hasNote, exportLabel, emptyText, footerText }
+}

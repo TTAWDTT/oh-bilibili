@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { PageRef, PlayerSnapshot, QueueView, RepeatMode, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
+import { formatDuration } from '../../shared/lib/format'
 import { readPlayhead, syncPlayhead } from '../../shared/lib/playhead'
 import { setLevel } from '../../shared/lib/level'
 import { toastDone, toastFailure } from '../../app/notice'
@@ -506,6 +507,58 @@ export function playbackSubtitle(track: Track, page?: PageRef | null): string {
   if (!page || (track.pages ?? page.no) < 2) return track.artist
   const part = page.title && page.title !== track.title ? `P${page.no} ${page.title}` : `P${page.no}`
   return [part, track.artist].filter(Boolean).join(' · ')
+}
+
+export type QueueDurationMeta = {
+  primary: string
+  secondary: string | null
+  title?: string
+}
+
+/** 区分多 P 曲目的当前分 P 时长与全片总时长，避免队列和底栏读数看似矛盾。 */
+export function multiPartDurationMeta(
+  track: Track,
+  activePage?: PageRef | null,
+  activeDurationMs?: number | null,
+): QueueDurationMeta {
+  const totalMs = track.duration_ms
+  const pages = track.pages ?? null
+  const partMs = activePage?.duration_ms || activeDurationMs || null
+  const isMulti = (pages !== null && pages >= 2) || (activePage != null && activePage.no >= 2)
+  const differs =
+    partMs !== null &&
+    partMs > 0 &&
+    totalMs !== null &&
+    totalMs > 0 &&
+    Math.abs(totalMs - partMs) > 2000
+
+  if (activePage && partMs !== null && partMs > 0 && (isMulti || differs)) {
+    return {
+      primary: formatDuration(partMs),
+      secondary: totalMs !== null && differs ? `总 ${formatDuration(totalMs)}` : null,
+      title: totalMs !== null && differs
+        ? `当前 P${activePage.no} 时长 ${formatDuration(partMs)}，全片总时长 ${formatDuration(totalMs)}`
+        : `当前 P${activePage.no} 时长 ${formatDuration(partMs)}`,
+    }
+  }
+  if (!activePage && differs && partMs !== null && totalMs !== null) {
+    return {
+      primary: formatDuration(partMs),
+      secondary: `总 ${formatDuration(totalMs)}`,
+      title: `当前分 P 时长 ${formatDuration(partMs)}，全片总时长 ${formatDuration(totalMs)}`,
+    }
+  }
+  if (pages !== null && pages >= 2 && totalMs !== null) {
+    return {
+      primary: formatDuration(totalMs),
+      secondary: `共 ${pages}P`,
+      title: `共 ${pages} 个分 P，总时长 ${formatDuration(totalMs)}`,
+    }
+  }
+  return {
+    primary: formatDuration(totalMs),
+    secondary: null,
+  }
 }
 
 /** 会话是否活着：有加载、在放、暂停、播完都算，没有会话（idle）就不算。 */
