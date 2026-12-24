@@ -15,6 +15,15 @@ export type ListenerRank = {
   progress: number
 }
 
+export type ListeningHabit = {
+  period: GreetingPeriod
+  label: string
+  count: number
+  total: number
+  /** 占比，保留两位小数（0..1）。 */
+  share: number
+}
+
 export type ListeningCardStats = {
   historyCount: number
   historyHasMore?: boolean
@@ -23,7 +32,17 @@ export type ListeningCardStats = {
   noteCount: number
   topArtist: string | null
   rank: ListenerRank
+  habit?: ListeningHabit | null
 }
+
+const HABIT_LABELS: Record<GreetingPeriod, string> = {
+  morning: '早八搭子',
+  afternoon: '午后摸鱼人',
+  evening: '黄金档玩家',
+  night: '深夜党',
+}
+
+const HABIT_TIE_ORDER: readonly GreetingPeriod[] = ['evening', 'night', 'afternoon', 'morning']
 
 const RANK_TIERS: ReadonlyArray<{
   level: 1 | 2 | 3 | 4 | 5
@@ -138,6 +157,48 @@ export function pickTopArtist(
   return winner
 }
 
+/**
+ * 从真实本地播放历史时间戳（毫秒）推导常听时段称号。
+ * 有效记录不足 3 条时返回 null，避免捏造画像。
+ */
+export function listeningHabitFromHistory(
+  entries: ReadonlyArray<{ played_at?: number | null }>,
+): ListeningHabit | null {
+  const counts: Record<GreetingPeriod, number> = {
+    morning: 0,
+    afternoon: 0,
+    evening: 0,
+    night: 0,
+  }
+  let total = 0
+  for (const entry of entries) {
+    const ts = entry.played_at
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue
+    const hour = new Date(ts).getHours()
+    if (!Number.isFinite(hour)) continue
+    const period = greetingForHour(hour).period
+    counts[period] += 1
+    total += 1
+  }
+  if (total < 3) return null
+  let winner: GreetingPeriod = HABIT_TIE_ORDER[0]!
+  let best = -1
+  for (const period of HABIT_TIE_ORDER) {
+    const count = counts[period]
+    if (count > best) {
+      best = count
+      winner = period
+    }
+  }
+  return {
+    period: winner,
+    label: HABIT_LABELS[winner],
+    count: best,
+    total,
+    share: Number((best / total).toFixed(2)),
+  }
+}
+
 /** 生成可复制的纯文本听歌名片，只包含真实本地统计。 */
 export function formatListeningCard(stats: ListeningCardStats): string {
   const historyLabel = stats.historyHasMore ? `${stats.historyCount}+` : String(stats.historyCount)
@@ -153,6 +214,9 @@ export function formatListeningCard(stats: ListeningCardStats): string {
     lines.push(`视频笔记：${stats.noteCount}`)
   } else {
     lines.push('名场面书签：0')
+  }
+  if (stats.habit) {
+    lines.push(`常听时段：${stats.habit.label}（${Math.round(stats.habit.share * 100)}%）`)
   }
   if (stats.topArtist) {
     lines.push(`常听 UP 主：${stats.topArtist}`)

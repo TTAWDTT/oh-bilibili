@@ -1,9 +1,13 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { BiliDanmakuSetting, BiliDanmakuSwitch } from '../../shared/ui/BiliDanmakuIcons'
 import { Icon } from '../../shared/ui/Icon'
+import { formatTime } from '../../shared/lib/format'
 import { isImeComposing } from '../../shared/lib/ime'
+import { useBiliCulture } from '../culture/biliPreferences'
+import { useActiveDanmaku } from '../culture/danmakuContext'
+import { extractDanmakuHotWords, type PeakDanmakuLine } from '../culture/highEnergy'
 import { useDanmakuSettings } from './danmakuSettings'
 import './danmaku-settings.css'
 
@@ -42,7 +46,13 @@ export function danmakuSettingsAnchor(trigger: HTMLButtonElement): Anchor {
   }
 }
 
-export function DanmakuPanel() {
+export function DanmakuPanel({
+  items,
+  onSeek,
+}: {
+  items?: readonly PeakDanmakuLine[] | undefined
+  onSeek?: ((atMs: number) => void) | undefined
+} = {}) {
   const [anchor, setAnchor] = useState<Anchor | null>(null)
   const enabled = useDanmakuSettings((state) => state.enabled)
   const setEnabled = useDanmakuSettings((state) => state.setEnabled)
@@ -71,7 +81,12 @@ export function DanmakuPanel() {
       >
         <BiliDanmakuSetting size={18} />
       </button>
-      <DanmakuSettingsPanel anchor={anchor} onClose={() => setAnchor(null)} />
+      <DanmakuSettingsPanel
+        anchor={anchor}
+        onClose={() => setAnchor(null)}
+        items={items}
+        onSeek={onSeek}
+      />
     </div>
   )
 }
@@ -81,18 +96,34 @@ export function DanmakuSettingsPanel({
   onClose,
   cinema = false,
   composer,
+  items,
+  onSeek,
 }: {
   anchor: Anchor | null
   onClose: () => void
   cinema?: boolean
   composer?: { mode: number; setMode: (mode: number) => void }
+  items?: readonly PeakDanmakuLine[] | undefined
+  onSeek?: ((atMs: number) => void) | undefined
 }) {
   const {
     opacity, size, speed, area, patch,
     blockTypes, toggleBlockType, blockWords, setBlockWords,
     mergeSame, setMergeSame, preferDanmaku, sendColor, setSendColor,
   } = useDanmakuSettings()
+  const cultureEnabled = useBiliCulture((state) => state.enabled)
+  const spamShield = useBiliCulture((state) => state.spamShield)
+  const setSpamShield = useBiliCulture((state) => state.setSpamShield)
+  const contextItems = useActiveDanmaku((state) => state.items)
+  const contextOnSeek = useActiveDanmaku((state) => state.onSeek)
   const [blockDraft, setBlockDraft] = useState('')
+
+  const effectiveItems = items ?? contextItems
+  const effectiveSeek = onSeek ?? contextOnSeek
+  const hotWords = useMemo(
+    () => (anchor && cultureEnabled && effectiveItems.length > 0 ? extractDanmakuHotWords(effectiveItems, 5) : []),
+    [anchor, cultureEnabled, effectiveItems],
+  )
 
   if (!anchor) return null
 
@@ -119,6 +150,31 @@ export function DanmakuSettingsPanel({
               <Icon name="close" size={16} />
             </button>
           </div>
+          {hotWords.length > 0 ? (
+            <div data-danmaku-hot-words className="danmaku-hot-section">
+              <div className="danmaku-hot-header">
+                <span className="danmaku-hot-label">热词空降</span>
+                <span className="text-[11px] text-[var(--dm-secondary)]">点词跳转高能处</span>
+              </div>
+              <div className="danmaku-hot-list">
+                {hotWords.map((entry) => (
+                  <button
+                    key={entry.word}
+                    type="button"
+                    data-hot-word-chip
+                    disabled={!effectiveSeek}
+                    title={`空降 ${formatTime(entry.peakAtMs)}（出现 ${entry.count} 次）`}
+                    aria-label={`空降「${entry.word}」到 ${formatTime(entry.peakAtMs)}`}
+                    onClick={() => effectiveSeek?.(entry.peakAtMs)}
+                    className="t press danmaku-hot-chip"
+                  >
+                    <span className="truncate">{entry.word}</span>
+                    <span className="num danmaku-hot-count">×{entry.count}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="text-[12px] leading-none text-[var(--dm-secondary)]">显示区域</div>
           <div role="group" aria-label="显示区域" className="mt-1.5 flex gap-1">
             {DANMAKU_AREAS.map((option) => (
@@ -179,15 +235,22 @@ export function DanmakuSettingsPanel({
               ))}
             </div>
             {[
-              { label: '合并同句', checked: mergeSame, toggle: () => setMergeSame(!mergeSame) },
+              {
+                label: '防刷屏护体',
+                checked: spamShield,
+                hint: '过滤纯标点、纯数字及重复单字（如 ???/111/哈哈哈）',
+                toggle: () => setSpamShield(!spamShield),
+              },
+              { label: '合并同句', checked: mergeSame, hint: undefined, toggle: () => setMergeSame(!mergeSame) },
               ...(composer ? [
-                { label: '弹幕优先', checked: preferDanmaku, toggle: () => patch({ preferDanmaku: !preferDanmaku }) },
+                { label: '弹幕优先', checked: preferDanmaku, hint: undefined, toggle: () => patch({ preferDanmaku: !preferDanmaku }) },
               ] : []),
             ].map((item) => (
               <button key={item.label}
                 type="button"
                 role="switch"
                 aria-checked={item.checked}
+                title={item.hint}
                 onClick={item.toggle}
                 className="mt-2 flex w-full items-center justify-between border-t border-[var(--dm-line)] pt-2 text-[12px] leading-none text-[var(--dm-secondary)] hover:text-[var(--dm-text)]"
               >

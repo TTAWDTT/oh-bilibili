@@ -7,6 +7,10 @@
   --dm-hover: var(--hover);
   --dm-toggle-track: var(--ga6);
   --dm-toggle-thumb: var(--panel);
+  --dm-pink: var(--bili-pink, #b83b64);
+  --dm-pink-soft: color-mix(in srgb, var(--dm-pink) 11%, transparent);
+  --dm-accent-soft: var(--accent-soft);
+  --dm-accent-text: var(--accent-strong);
   position: fixed;
   inset: 0;
   z-index: 70;
@@ -22,13 +26,17 @@
   --dm-hover: rgb(255 255 255 / 26%);
   --dm-toggle-track: #777e8a;
   --dm-toggle-thumb: #fff;
+  --dm-pink: #f8a5be;
+  --dm-pink-soft: rgb(251 114 153 / 18%);
+  --dm-accent-soft: rgb(73 196 245 / 16%);
+  --dm-accent-text: #8bddff;
   --range-track: #fff;
   --range-thumb: #fff;
 }
 
 .danmaku-settings-portal [role="dialog"] {
   pointer-events: auto;
-  max-height: min(390px, calc(100dvh - 24px));
+  max-height: min(460px, calc(100dvh - 24px));
   color: var(--dm-text);
   background: var(--dm-surface);
   border-color: var(--dm-line);
@@ -80,4 +88,65 @@
 .danmaku-setting-choice[aria-pressed="true"] {
   background: var(--accent-fill);
   color: var(--accent-on-fill);
+}
+
+.danmaku-hot-section {
+  border-bottom: 1px solid var(--dm-line);
+  padding-bottom: 7px;
+}
+
+.danmaku-hot-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.danmaku-hot-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--dm-pink);
+}
+
+.danmaku-hot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.danmaku-hot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--dm-pink) 28%, var(--dm-line));
+  border-radius: 999px;
+  background: var(--dm-pink-soft);
+  padding: 3px 8px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--dm-text);
+}
+
+.danmaku-hot-chip:hover:not(:disabled) {
+  border-color: var(--dm-accent-text);
+  background: var(--dm-accent-soft);
+  color: var(--dm-accent-text);
+}
+
+.danmaku-hot-chip:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.danmaku-hot-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--dm-pink);
+}
+
+.danmaku-hot-chip:hover:not(:disabled) .danmaku-hot-count {
+  color: var(--dm-accent-text);
 }

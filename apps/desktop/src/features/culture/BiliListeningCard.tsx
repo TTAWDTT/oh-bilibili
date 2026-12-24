@@ -12,6 +12,7 @@ import {
   countNoteMoments,
   formatListeningCard,
   listenerRank,
+  listeningHabitFromHistory,
   pickTopArtist,
 } from './biliCulture'
 import './culture.css'
@@ -26,7 +27,7 @@ export function BiliListeningCard() {
   const cultureEnabled = useBiliCulture((state) => state.enabled)
   const storePlaylists = useLibraryStore((state) => state.playlists)
   const storeNotes = useVideoNoteStore((state) => state.notes)
-  const [historyItems, setHistoryItems] = useState<Array<{ artist?: string | null }>>([])
+  const [historyItems, setHistoryItems] = useState<Array<{ artist?: string | null; played_at?: number | null }>>([])
   const [historyCount, setHistoryCount] = useState(0)
   const [historyHasMore, setHistoryHasMore] = useState(false)
   const [fallbackPlaylists, setFallbackPlaylists] = useState<number>(0)
@@ -43,7 +44,7 @@ export function BiliListeningCard() {
       if (history) {
         setHistoryCount(history.length)
         setHistoryHasMore(history.length >= HISTORY_LIMIT)
-        setHistoryItems(history.map((entry) => ({ artist: entry.track.artist })))
+        setHistoryItems(history.map((entry) => ({ artist: entry.track.artist, played_at: entry.played_at })))
       }
       if (playlists) {
         setFallbackPlaylists(playlists.length)
@@ -67,6 +68,7 @@ export function BiliListeningCard() {
     return countNoteMoments(merged)
   }, [storeNotes])
   const topArtist = useMemo(() => pickTopArtist(historyItems), [historyItems])
+  const habit = useMemo(() => listeningHabitFromHistory(historyItems), [historyItems])
   const activityScore = computeActivityScore({ historyCount, playlistCount, momentCount, noteCount })
   const rank = listenerRank(activityScore)
   const cardStats = {
@@ -77,6 +79,7 @@ export function BiliListeningCard() {
     noteCount,
     topArtist,
     rank,
+    habit,
   }
 
   if (!cultureEnabled) return null
@@ -106,6 +109,15 @@ export function BiliListeningCard() {
               <span className="num">Lv.{rank.level}</span>
               <span>{rank.title}</span>
             </span>
+            {habit ? (
+              <span
+                data-listening-habit={habit.period}
+                title={`最近 ${habit.total} 条记录中有 ${habit.count} 条落在此时段（${Math.round(habit.share * 100)}%）`}
+                className="bili-habit-pill inline-flex items-center rounded-full px-2 py-0.5 text-[11.5px] font-medium"
+              >
+                {habit.label}
+              </span>
+            ) : null}
           </div>
           <p className="mt-1 text-[12px] text-[var(--text-2)]">
             {activityScore === 0 && loaded

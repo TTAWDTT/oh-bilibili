@@ -34,6 +34,9 @@ import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { WatchPoster } from './WatchPoster'
 import { useTimelineZoom } from './useTimelineZoom'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
+import { useBiliCulture } from '../culture/biliPreferences'
+import { useActiveDanmaku } from '../culture/danmakuContext'
+import { detectHighEnergyPeaks, formatPeakBadge } from '../culture/highEnergy'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
 import { WatchEndOverlay } from './WatchEndOverlay'
 import { useWatchSubtitles } from './useWatchSubtitles'
@@ -376,6 +379,8 @@ export function WatchPlayer({
   const danmakuBlockTypes = useDanmakuSettings((s) => s.blockTypes)
   const sendColor = useDanmakuSettings((s) => s.sendColor)
   const danmakuMergeSame = useDanmakuSettings((s) => s.mergeSame)
+  const cultureEnabled = useBiliCulture((s) => s.enabled)
+  const spamShield = useBiliCulture((s) => s.spamShield)
   useEffect(() => {
     if (!cinema && menu === 'pages') setMenu(null)
   }, [cinema, menu])
@@ -435,10 +440,10 @@ export function WatchPlayer({
     setMenu((current) => current === next ? null : next)
   }
 
-  /** 屏蔽词和屏蔽类型只作用于画面上的弹幕，右栏列表仍保留全部。 */
+  /** 屏蔽词、屏蔽类型和防刷屏护体只作用于画面与热度，右栏列表仍保留全部。 */
   const visibleDanmaku = useMemo(
-    () => filterDanmaku(danmaku, danmakuBlockWords, danmakuBlockTypes),
-    [danmaku, danmakuBlockWords, danmakuBlockTypes],
+    () => filterDanmaku(danmaku, danmakuBlockWords, danmakuBlockTypes, { spamShield }),
+    [danmaku, danmakuBlockWords, danmakuBlockTypes, spamShield],
   )
 
   /** 引擎可能停在另一条视频上（比如这条没打开），别把别人的时间当成本条。 */
@@ -1326,6 +1331,48 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
   }, [visibleDanmaku])
   const previewTime = timeline.timeAt(hoverAt ?? 0)
   const previewTile = hoverAt === null ? null : shotAt(Math.floor(previewTime / 1000))
+  const timelinePeaks = useMemo(
+    () => (cultureEnabled && danmakuOn && timeline.span > 0 && visibleDanmaku.length > 0
+      ? detectHighEnergyPeaks(visibleDanmaku, timeline.start, timeline.span)
+      : []),
+    [cultureEnabled, danmakuOn, timeline.start, timeline.span, visibleDanmaku],
+  )
+  const hoverPeak = useMemo(() => {
+    if (hoverAt === null || timelinePeaks.length === 0) return null
+    const toleranceMs = Math.min(4000, Math.max(1500, timeline.span * 0.02))
+    let best: (typeof timelinePeaks)[number] | null = null
+    let bestGap = toleranceMs
+    for (const peak of timelinePeaks) {
+      const gap = Math.abs(peak.atMs - previewTime)
+      if (gap <= bestGap) {
+        best = peak
+        bestGap = gap
+      }
+    }
+    return best
+  }, [hoverAt, timelinePeaks, timeline.span, previewTime])
+
+  const danmakuSeekOwner = useRef<symbol>(Symbol('watch-player'))
+  const danmakuSeekRef = useRef<(ms: number) => void>(() => {})
+  danmakuSeekRef.current = (ms: number) => {
+    if (!duration) return
+    const paused = usePlayerStore.getState().snapshot?.phase === 'paused'
+    void seekTo(ms / duration).then((applied) => {
+      if (applied && paused && usePlayerStore.getState().snapshot?.phase === 'paused') togglePlay()
+    })
+  }
+  const jumpToDanmaku = useCallback((ms: number) => danmakuSeekRef.current(ms), [])
+  useEffect(() => {
+    useActiveDanmaku.getState().setActive(
+      danmakuSeekOwner.current,
+      visibleDanmaku,
+      duration > 0 ? jumpToDanmaku : null,
+    )
+  }, [visibleDanmaku, duration, jumpToDanmaku])
+  useEffect(() => {
+    const owner = danmakuSeekOwner.current
+    return () => useActiveDanmaku.getState().clearActive(owner)
+  }, [])
 
   const danmakuTools = (
     <WatchDanmakuTools
@@ -1854,19 +1901,43 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           className="bili-progress watch-seek absolute inset-x-0 bottom-0 cursor-pointer touch-none"
         >
           {hoverAt !== null && (
-            <WatchSeekPreview
-              key={previewTile?.image ?? ''}
-              ratio={hoverAt}
-              time={previewTime}
-              heat={danmakuOn ? heatBySecond.get(Math.floor(previewTime / 1000)) : undefined}
-              chapter={chapterAt(previewTime)?.title}
-              tile={previewTile}
-              sheet={shots}
-            />
+            <span
+              className="watch-seek-preview-wrap"
+              data-has-peak={hoverPeak ? 'true' : undefined}
+              style={{ left: `clamp(var(--preview-half), ${hoverAt * 100}%, calc(100% - var(--preview-half)))` }}
+            >
+              <WatchSeekPreview
+                key={previewTile?.image ?? ''}
+                ratio={hoverAt}
+                time={previewTime}
+                heat={danmakuOn ? heatBySecond.get(Math.floor(previewTime / 1000)) : undefined}
+                chapter={chapterAt(previewTime)?.title}
+                tile={previewTile}
+                sheet={shots}
+              />
+              {hoverPeak && (
+                <span data-watch-seek-peak-badge aria-hidden="true" className="watch-seek-peak-badge">
+                  <span className="watch-seek-peak-pill">{hoverPeak.label}</span>
+                  {hoverPeak.sample !== hoverPeak.label && (
+                    <span className="truncate">{hoverPeak.sample}</span>
+                  )}
+                </span>
+              )}
+            </span>
           )}
           <span className="watch-seek-rail">
             <span className="watch-seek-fill" style={{ width: `${shownPercent}%` }} />
           </span>
+          {timelinePeaks.map((peak) => (
+            <span
+              key={`peak-${peak.bucketIndex}-${peak.atMs}`}
+              data-watch-peak
+              aria-hidden="true"
+              title={formatPeakBadge(peak)}
+              className="watch-seek-peak"
+              style={{ left: `${timeline.ratioAt(peak.atMs) * 100}%` }}
+            />
+          ))}
           {chapters.filter((chapter) => chapter.at >= timeline.start && chapter.at <= timeline.end).map((chapter) => (
             <span
               key={chapter.at}
