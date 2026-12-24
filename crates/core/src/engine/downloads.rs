@@ -22,12 +22,14 @@ impl Engine {
             view.state = "failed".into();
             view.progress = 0.0;
             view.error = Some(error.message().into());
-            let _ = self.library.update_download(
+            if let Err(err) = self.library.update_download(
                 &view.key,
                 view.path.as_deref(),
                 &view.state,
                 view.error.as_deref(),
-            );
+            ) {
+                eprintln!("更新下载记录失败：{err}");
+            }
             self.emit(AppEvent::Download {
                 view: view.clone(),
             });
@@ -179,12 +181,14 @@ impl Engine {
         let mut views = Vec::with_capacity(records.len());
         for record in &records {
             if record.state != "done" && record.state != "failed" {
-                let _ = self.library.update_download(
+                if let Err(err) = self.library.update_download(
                     record.key.as_opaque(),
                     record.path.as_deref(),
                     "failed",
                     Some("上次下载被中断"),
-                );
+                ) {
+                    eprintln!("更新下载记录失败：{err}");
+                }
             }
             views.push(restored_download(record));
         }
@@ -358,12 +362,14 @@ impl Engine {
                 }
             };
             let path_text = path.map(|p| p.to_string_lossy().to_string());
-            let _ = engine.library.update_download(
+            if let Err(err) = engine.library.update_download(
                 &view_key,
                 path_text.as_deref(),
                 state,
                 error.as_deref(),
-            );
+            ) {
+                eprintln!("更新下载记录失败：{err}");
+            }
             if let Some(item) = list.iter_mut().find(|d| d.key == view_key) {
                 item.state = state.to_string();
                 item.progress = if state == "done" { 1.0 } else { 0.0 };
