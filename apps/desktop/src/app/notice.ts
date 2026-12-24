@@ -11,9 +11,30 @@ const TONE: Record<WireError['class'], ToastTone> = {
   internal: 'error',
 }
 
+const PLAYBACK_OPS = new Set([
+  '播放',
+  '开始播放',
+  '播放控制',
+  '重新播放',
+  '下一首',
+  '上一首',
+  '播放下一首',
+  '重播当前曲目',
+])
+const DEDUP_WINDOW_MS = 1500
+let recentToast: { key: string; at: number } | null = null
+
 export function toastWire(error: WireError, op: string): void {
-  const { title, detail } = describeWireError(error)
-  useAppStore.getState().pushToast(TONE[error.class], title, `${op}：${detail}`)
+  const wire = toWireError(error)
+  const { title, detail } = describeWireError(wire)
+  const scope = PLAYBACK_OPS.has(op) ? 'playback' : op
+  const key = `${scope}\0${wire.class}\0${title}\0${detail}`
+  const now = Date.now()
+  if (recentToast && recentToast.key === key && now - recentToast.at < DEDUP_WINDOW_MS) {
+    return
+  }
+  recentToast = { key, at: now }
+  useAppStore.getState().pushToast(TONE[wire.class], title, `${op}：${detail}`)
 }
 
 export function toastFailure(op: string, cause: unknown): void {

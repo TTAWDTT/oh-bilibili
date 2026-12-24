@@ -1992,10 +1992,97 @@ fn resolve_profile_dir<E>(
     fallback
 }
 
+/// 当指定了 `BILIMUSIC_DATA_DIR` 时，禁用 `main` 窗口的自动创建，
+/// 改在 `setup` 中用隔离的 WebView 存储重新构建（保留默认启动路径完全不变）。
+fn take_isolated_main_window_config(
+    windows: &mut [tauri::utils::config::WindowConfig],
+    override_dir: Option<&std::ffi::OsStr>,
+) -> Option<tauri::utils::config::WindowConfig> {
+    if !override_dir.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    for window_cfg in windows {
+        if window_cfg.label == "main" {
+            let config = window_cfg.clone();
+            window_cfg.create = false;
+            return Some(config);
+        }
+    }
+    None
+}
+
+/// 将隔离数据目录映射为稳定的 16 字节 RFC 4122 UUID，供 WKWebView 自定义数据仓使用。
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn webview_store_id(dir: &std::path::Path) -> [u8; 16] {
+    const FNV_OFFSET: u128 = 0x6c62272e07bb0142_62b821756295c58d;
+    const FNV_PRIME: u128 = 0x0000000001000000_000000000000013b;
+    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut hash = FNV_OFFSET;
+    for byte in b"oh-bilibili:webview-store:v1:\0"
+        .iter()
+        .chain(canonical.as_os_str().as_encoded_bytes())
+    {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    let mut bytes = hash.to_be_bytes();
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    bytes
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+static SIGNAL_EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+extern "C" fn handle_termination_signal(_sig: std::ffi::c_int) {
+    SIGNAL_EXIT_REQUESTED.store(true, Ordering::Release);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn install_signal_handlers() {
+    const SIGINT: std::ffi::c_int = 2;
+    const SIGTERM: std::ffi::c_int = 15;
+    const SIG_IGN: usize = 1;
+    extern "C" {
+        fn signal(signum: std::ffi::c_int, handler: usize) -> usize;
+    }
+    let handler = handle_termination_signal as *const () as usize;
+    for sig in [SIGINT, SIGTERM] {
+        // SAFETY: 处理器只执行一次无锁 AtomicBool::store，满足异步信号安全要求；
+        // 若父进程已忽略该信号（SIG_IGN），则立即恢复。
+        unsafe {
+            if signal(sig, handler) == SIG_IGN {
+                signal(sig, SIG_IGN);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn install_signal_handlers() {}
+
+fn take_signal_exit() -> bool {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        return SIGNAL_EXIT_REQUESTED.swap(false, Ordering::AcqRel);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_signal_handlers();
+    let mut context = tauri::generate_context!();
+    let isolated_main_window_config = take_isolated_main_window_config(
+        &mut context.config_mut().app.windows,
+        std::env::var_os("BILIMUSIC_DATA_DIR").as_deref(),
+    );
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let dir = resolve_profile_dir(
                 std::env::var_os("BILIMUSIC_DATA_DIR"),
                 app.path().app_data_dir(),
@@ -2004,7 +2091,25 @@ pub fn run() {
             app.manage(lock_profile(&dir)?);
             let db_path = dir.join("library.sqlite");
 
-            let window = app.get_webview_window("main").ok_or("找不到主窗口")?;
+            let window = if let Some(config) = isolated_main_window_config {
+                let mut builder =
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+                // WKWebView（macOS >= 14）不支持 data_directory，改用按数据目录哈希的独立数据仓；
+                // Windows/Linux 直接将 WebView 目录落在 BILIMUSIC_DATA_DIR/webview 下。
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                {
+                    builder = builder.data_store_identifier(webview_store_id(&dir));
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                {
+                    let webview_dir = dir.join("webview");
+                    std::fs::create_dir_all(&webview_dir)?;
+                    builder = builder.data_directory(webview_dir);
+                }
+                builder.build()?
+            } else {
+                app.get_webview_window("main").ok_or("找不到主窗口")?
+            };
             #[cfg(windows)]
             window.set_decorations(false)?;
 
@@ -2119,10 +2224,15 @@ pub fn run() {
                 tauri::async_runtime::spawn(media.run(engine.subscribe()));
             }
 
-            // 进度心跳。只有真的在播才发，退出后自动停止。
+            // 进度心跳。只有真的在播才发，退出后自动停止；顺便响应 SIGTERM/SIGINT 优雅退出。
             let ticker = Arc::downgrade(&engine);
+            let exit_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(200));
+                if take_signal_exit() {
+                    exit_handle.exit(0);
+                    break;
+                }
                 let Some(engine) = ticker.upgrade() else {
                     break;
                 };
@@ -2298,7 +2408,7 @@ pub fn run() {
             download_enqueue,
             sync_now,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("oh-bilibili 启动失败")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
@@ -2491,5 +2601,57 @@ mod tests {
             assert_eq!(std::fs::read(&target).unwrap(), b"keep");
             assert_eq!(std::fs::read(&third).unwrap(), b"new");
         }
+    }
+
+    #[test]
+    fn 隔离数据目录禁用自动建窗并生成稳定且互异的存储标识() {
+        let mut windows = vec![tauri::utils::config::WindowConfig {
+            label: "main".into(),
+            create: true,
+            ..Default::default()
+        }];
+        assert!(super::take_isolated_main_window_config(&mut windows, None).is_none());
+        assert!(windows[0].create);
+        assert!(
+            super::take_isolated_main_window_config(&mut windows, Some(std::ffi::OsStr::new("")))
+                .is_none()
+        );
+        assert!(windows[0].create);
+
+        let extracted = super::take_isolated_main_window_config(
+            &mut windows,
+            Some(std::ffi::OsStr::new("/tmp/isolated-profile")),
+        )
+        .expect("应取出 main 窗口配置");
+        assert_eq!(extracted.label, "main");
+        assert!(extracted.create);
+        assert!(!windows[0].create, "隔离模式下必须禁止 Tauri 提前创建默认窗口");
+
+        let dir_a = TempProfileDir::new("webview-id-a").unwrap();
+        let dir_b = TempProfileDir::new("webview-id-b").unwrap();
+        let id_a1 = super::webview_store_id(&dir_a.0);
+        let id_a2 = super::webview_store_id(&dir_a.0);
+        let id_b = super::webview_store_id(&dir_b.0);
+        assert_eq!(id_a1, id_a2);
+        assert_ne!(id_a1, id_b);
+        assert_eq!(id_a1[6] & 0xf0, 0x50, "应符合 RFC 4122 version 位");
+        assert_eq!(id_a1[8] & 0xc0, 0x80, "应符合 RFC 4122 variant 位");
+
+        #[cfg(unix)]
+        {
+            let link = dir_b.0.join("alias-to-a");
+            std::os::unix::fs::symlink(&dir_a.0, &link).unwrap();
+            assert_eq!(super::webview_store_id(&link), id_a1);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn 终止信号标志消费后自动复位() {
+        super::SIGNAL_EXIT_REQUESTED.store(false, Ordering::Release);
+        assert!(!super::take_signal_exit());
+        super::handle_termination_signal(15);
+        assert!(super::take_signal_exit());
+        assert!(!super::take_signal_exit());
     }
 }
