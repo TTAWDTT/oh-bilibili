@@ -851,16 +851,113 @@ mod discovery_tests {
             assert!(space_path.contains(required), "缺少 {required}: {space_path}");
         }
 
-        let err_799 = client.space_videos(102, 1, "pubdate", "").await.unwrap_err();
-        match err_799 {
-            BiliError::RateLimited { message, .. } => assert!(message.contains("-799"), "{message}"),
-            other => panic!("期望 -799 限流，实际：{other:?}"),
-        }
-
         let err_412 = client.space_videos(101, 1, "pubdate", "").await.unwrap_err();
         match err_412 {
             BiliError::RateLimited { message, .. } => assert!(message.contains("-412"), "{message}"),
             other => panic!("期望 -412 风控拦截，实际：{other:?}"),
         }
+
+        let card_after_412 = client.author_card(946974).await.expect("空间 -412 不应冻结名片接口");
+        assert_eq!(card_after_412.name, "绝区零");
+
+        let client_799 = local_client(|path, _, _| {
+            let body = if path.starts_with("/x/frontend/finger/spi") {
+                r#"{"code":0,"data":{"b_3":"guest-3","b_4":"guest-4"}}"#
+            } else if path.starts_with("/x/web-interface/nav") {
+                r#"{"code":-101,"data":{"wbi_img":{"img_url":"https://img.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://img.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}}"#
+            } else if path.starts_with("/x/space/wbi/arc/search?") && path.contains("mid=102") {
+                r#"{"code":-799,"message":"请求过于频繁"}"#
+            } else if path.starts_with("/x/web-interface/card?") {
+                r#"{"code":0,"data":{"card":{"name":"绝区零","face":"http://i0.hdslb.com/bfs/face/zzz.jpg","sign":"官方","level_info":{"current_level":6},"vip":{"vipStatus":0}},"follower":1000,"archive_count":1,"like_num":50}}"#
+            } else {
+                panic!("意外请求：{path}");
+            };
+            (200, vec![], body.into())
+        })
+        .await;
+        let err_799 = client_799.space_videos(102, 1, "pubdate", "").await.unwrap_err();
+        match err_799 {
+            BiliError::RateLimited { message, .. } => assert!(message.contains("-799"), "{message}"),
+            other => panic!("期望 -799 限流，实际：{other:?}"),
+        }
+        assert!(
+            client_799.author_card(946974).await.is_ok(),
+            "空间 -799 不应冻结名片接口"
+        );
+    }
+
+    #[tokio::test]
+    async fn 空间_412_仅触发空间冷却不影响其他接口且秒数取整() {
+        use crate::client::http_tests::local_client;
+        use crate::client::API;
+        use crate::error::BiliError;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let space_hits = Arc::new(AtomicUsize::new(0));
+        let nav_hits = Arc::new(AtomicUsize::new(0));
+        let space_hits_srv = space_hits.clone();
+        let nav_hits_srv = nav_hits.clone();
+        let client = local_client(move |path, _, _| {
+            if path.starts_with("/x/frontend/finger/spi") {
+                (200, vec![], r#"{"code":0,"data":{"b_3":"guest-3","b_4":"guest-4"}}"#.into())
+            } else if path.starts_with("/x/web-interface/nav") {
+                nav_hits_srv.fetch_add(1, Ordering::Relaxed);
+                (
+                    200,
+                    vec![],
+                    r#"{"code":-101,"data":{"wbi_img":{"img_url":"https://img.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://img.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}}"#.into(),
+                )
+            } else if path.starts_with("/x/space/wbi/arc/search?") {
+                space_hits_srv.fetch_add(1, Ordering::Relaxed);
+                (
+                    412,
+                    vec![],
+                    r#"{"code":-412,"message":"request was banned","ttl":1}"#.into(),
+                )
+            } else if path.starts_with("/x/web-interface/card?") {
+                (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"card":{"name":"绝区零","face":"https://i0.hdslb.com/bfs/face/zzz.jpg","sign":"官方","level_info":{"current_level":6},"vip":{"vipStatus":0}},"follower":1000,"archive_count":1,"like_num":50}}"#.into(),
+                )
+            } else if path.starts_with("/x/relation/stat?") {
+                (200, vec![], r#"{"code":0,"data":{"follower":1000,"following":10}}"#.into())
+            } else if path.starts_with("/x/web-interface/popular?") {
+                (200, vec![], r#"{"code":0,"data":{"list":[],"no_more":true}}"#.into())
+            } else {
+                panic!("意外请求：{path}");
+            }
+        })
+        .await;
+
+        let first = client.space_videos(946974, 1, "pubdate", "").await.unwrap_err();
+        assert!(matches!(first, BiliError::RateLimited { ref message, .. } if message.contains("-412")));
+
+        let card = client.author_card(946974).await.expect("author_card 不应受空间冷却影响");
+        assert_eq!(card.name, "绝区零");
+        let stat_url = client.endpoint(API, "/x/relation/stat?vmid=946974");
+        assert!(client.get_json_relation(&stat_url, Duration::ZERO).await.is_ok());
+        let popular_url = client.endpoint(API, "/x/web-interface/popular?pn=1&ps=50");
+        assert!(client.get_json(&popular_url, Duration::ZERO).await.is_ok());
+
+        let repeated = client.space_videos(946974, 1, "pubdate", "").await.unwrap_err();
+        match &repeated {
+            BiliError::RateLimited {
+                retry_after,
+                message,
+            } => {
+                assert_eq!(retry_after.subsec_nanos(), 0, "冷却秒数应为整数秒：{retry_after:?}");
+                assert!(*retry_after >= Duration::from_secs(1) && *retry_after <= Duration::from_secs(60));
+                assert!(message.contains("-412"), "{message}");
+            }
+            other => panic!("期望空间冷却 RateLimited(-412)，实际：{other:?}"),
+        }
+        let rendered = repeated.to_string();
+        assert!(!rendered.contains('.'), "冷却提示不应带小数秒：{rendered}");
+        assert!(rendered.contains("s 后重试"), "{rendered}");
+        assert_eq!(space_hits.load(Ordering::Relaxed), 1, "冷却中不应重复请求空间投稿");
+        assert_eq!(nav_hits.load(Ordering::Relaxed), 1, "冷却中不应重复拉取 nav");
     }
 }

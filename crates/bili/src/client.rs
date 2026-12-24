@@ -35,6 +35,7 @@ pub(crate) const CONFIRM_REFRESH: &str = "/x/passport-login/web/confirm/refresh"
 /// 密钥缓存的寿命。nav 的 key 每天换一次，取 30 分钟足够稳也不浪费请求。
 const KEY_TTL: Duration = Duration::from_secs(30 * 60);
 const RISK_COOLDOWN: Duration = Duration::from_secs(60);
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(10);
 #[cfg(any(test, feature = "test-fixtures"))]
 const LOCAL_FIXTURE_HEADER: &str = "x-bilimusic-test";
 
@@ -42,6 +43,54 @@ const LOCAL_FIXTURE_HEADER: &str = "x-bilimusic-test";
 enum WbiLane {
     General,
     Play,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CooldownBucket {
+    Global,
+    Space,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CooldownState {
+    until: Instant,
+    reason: &'static str,
+}
+
+fn cooldown_bucket(url: &str) -> CooldownBucket {
+    let parsed = reqwest::Url::parse(url).ok();
+    let path = parsed
+        .as_ref()
+        .map(reqwest::Url::path)
+        .unwrap_or_else(|| url.split('?').next().unwrap_or(url));
+    match path.trim_end_matches('/') {
+        "/x/space/wbi/arc/search" | "/x/space/arc/search" | "/x/space/wbi/acc/info" => {
+            CooldownBucket::Space
+        }
+        _ => CooldownBucket::Global,
+    }
+}
+
+fn cooldown_reason(bucket: CooldownBucket, code: Option<i64>) -> &'static str {
+    match (bucket, code) {
+        (CooldownBucket::Space, Some(-412)) => "上一次空间请求触发了风控拦截（-412），冷却中",
+        (CooldownBucket::Space, Some(-352)) => "上一次空间请求触发了风控校验（-352），冷却中",
+        (CooldownBucket::Space, Some(-799)) => "上一次空间请求过于频繁（-799），冷却中",
+        (CooldownBucket::Space, Some(429)) => "上一次空间请求过于频繁（HTTP 429），冷却中",
+        (CooldownBucket::Space, _) => "上一次空间请求触发了风控，冷却中",
+        (CooldownBucket::Global, Some(-799)) => "上一次请求过于频繁（-799），冷却中",
+        (CooldownBucket::Global, Some(429)) => "上一次请求过于频繁（HTTP 429），冷却中",
+        (CooldownBucket::Global, Some(-412)) => "上一次请求触发了风控拦截（-412），冷却中",
+        (CooldownBucket::Global, Some(-352)) => "上一次请求触发了风控校验（-352），冷却中",
+        (CooldownBucket::Global, _) => "上一次请求触发了风控，冷却中",
+    }
+}
+
+fn ceil_retry_after(remaining: Duration) -> Duration {
+    let secs = remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() > 0));
+    Duration::from_secs(secs.max(1))
 }
 
 fn session_origin(url: &reqwest::Url) -> bool {
@@ -149,7 +198,9 @@ pub struct Client {
     play_gate: tokio::sync::Mutex<Option<Instant>>,
     /// 关系接口单独一条闸门：设置页打开时不能排在推荐预取后面。
     relation_gate: tokio::sync::Mutex<Option<Instant>>,
-    cooldown: tokio::sync::Mutex<Option<Instant>>,
+    cooldown: tokio::sync::Mutex<Option<CooldownState>>,
+    /// 严格空间接口（如 `x/space/wbi/arc/search`）独立冷却，避免单接口 -412 冻结全站。
+    space_cooldown: tokio::sync::Mutex<Option<CooldownState>>,
     nav: RwLock<NavState>,
     #[cfg(any(test, feature = "test-fixtures"))]
     test_origin: Option<String>,
@@ -202,6 +253,7 @@ impl Client {
             play_gate: tokio::sync::Mutex::new(None),
             relation_gate: tokio::sync::Mutex::new(None),
             cooldown: tokio::sync::Mutex::new(None),
+            space_cooldown: tokio::sync::Mutex::new(None),
             nav: RwLock::new(NavState::default()),
             #[cfg(any(test, feature = "test-fixtures"))]
             test_origin: None,
@@ -484,13 +536,27 @@ impl Client {
     }
 
     async fn wait_cooldown(&self) -> Result<(), BiliError> {
-        let guard = self.cooldown.lock().await;
-        if let Some(until) = *guard {
+        self.wait_cooldown_for(CooldownBucket::Global).await
+    }
+
+    async fn wait_cooldown_for(&self, bucket: CooldownBucket) -> Result<(), BiliError> {
+        Client::check_cooldown_slot(&self.cooldown).await?;
+        if bucket == CooldownBucket::Space {
+            Client::check_cooldown_slot(&self.space_cooldown).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_cooldown_slot(
+        slot: &tokio::sync::Mutex<Option<CooldownState>>,
+    ) -> Result<(), BiliError> {
+        let guard = slot.lock().await;
+        if let Some(state) = *guard {
             let now = Instant::now();
-            if until > now {
+            if state.until > now {
                 return Err(BiliError::RateLimited {
-                    retry_after: until - now,
-                    message: "上一次请求触发了风控，冷却中".into(),
+                    retry_after: ceil_retry_after(state.until - now),
+                    message: state.reason.into(),
                 });
             }
         }
@@ -527,10 +593,11 @@ impl Client {
         relation: bool,
         ignore_cooldown: bool,
     ) -> Result<Value, BiliError> {
+        let bucket = cooldown_bucket(url);
         // 冷却只压普通接口。播放链路是主路径：评论区被限流不该顺手把视频也停了，
         // 真被风控拦下时 classify 仍会重新记一次冷却。
         if !ignore_cooldown {
-            self.wait_cooldown().await?;
+            self.wait_cooldown_for(bucket).await?;
         }
         self.ensure_fingerprint().await?;
         self.send_json(url, min_interval, allow_guest, relation, ignore_cooldown)
@@ -545,13 +612,14 @@ impl Client {
         relation: bool,
         ignore_cooldown: bool,
     ) -> Result<Value, BiliError> {
+        let bucket = cooldown_bucket(url);
         if relation {
             Client::wait_slot(&self.relation_gate, min_interval).await;
         } else {
             self.gate(min_interval).await;
         }
         if !ignore_cooldown {
-            self.wait_cooldown().await?;
+            self.wait_cooldown_for(bucket).await?;
         }
 
         let req = self
@@ -568,33 +636,50 @@ impl Client {
         }
         let body = Self::read_text_bounded(resp, MAX_RESPONSE_BYTES).await?;
 
-        self.classify(status.as_u16(), retry_after, &body, allow_guest).await
+        self.classify_for(bucket, status.as_u16(), retry_after, &body, allow_guest)
+            .await
     }
 
     async fn classify_non_2xx(
         &self,
+        bucket: CooldownBucket,
         status: u16,
         retry_after: Option<Duration>,
         body: &str,
         message: Option<&str>,
     ) -> BiliError {
         if status == 429 {
-            let wait = retry_after.unwrap_or(RISK_COOLDOWN);
-            self.set_cooldown(wait).await;
+            let wait = ceil_retry_after(retry_after.unwrap_or(RISK_COOLDOWN));
+            self.set_cooldown_for(bucket, wait, cooldown_reason(bucket, Some(429)))
+                .await;
             return BiliError::RateLimited {
                 retry_after: wait,
                 message: message.unwrap_or("请求过于频繁").into(),
             };
         }
         if status == 412 {
-            self.set_cooldown(RISK_COOLDOWN).await;
+            self.set_cooldown_for(bucket, RISK_COOLDOWN, cooldown_reason(bucket, Some(-412)))
+                .await;
         }
         let head: String = body.chars().take(120).collect();
         BiliError::Blocked { status, head }
     }
 
+    #[cfg(test)]
     async fn classify(
         &self,
+        status: u16,
+        retry_after: Option<Duration>,
+        body: &str,
+        allow_guest: bool,
+    ) -> Result<Value, BiliError> {
+        self.classify_for(CooldownBucket::Global, status, retry_after, body, allow_guest)
+            .await
+    }
+
+    async fn classify_for(
+        &self,
+        bucket: CooldownBucket,
         status: u16,
         retry_after: Option<Duration>,
         body: &str,
@@ -604,7 +689,9 @@ impl Client {
         let value: Value = match serde_json::from_str(body) {
             Ok(v) => v,
             Err(_) => {
-                return Err(self.classify_non_2xx(status, retry_after, body, None).await);
+                return Err(self
+                    .classify_non_2xx(bucket, status, retry_after, body, None)
+                    .await);
             }
         };
 
@@ -614,19 +701,23 @@ impl Client {
             .or_else(|| value["error"].as_str());
         let Some(code) = value.get("code").and_then(Value::as_i64) else {
             if non_2xx {
-                return Err(self.classify_non_2xx(status, retry_after, body, msg).await);
+                return Err(self
+                    .classify_non_2xx(bucket, status, retry_after, body, msg)
+                    .await);
             }
             return Ok(value);
         };
         match code {
-            0 if non_2xx => Err(self.classify_non_2xx(status, retry_after, body, msg).await),
+            0 if non_2xx => Err(self
+                .classify_non_2xx(bucket, status, retry_after, body, msg)
+                .await),
             0 => Ok(value),
             -101 if allow_guest => Ok(value),
             -101 => Err(BiliError::NeedsLogin(
                 value["message"].as_str().unwrap_or("未登录").into(),
             )),
             -352 | -412 => {
-                self.record_risk_code(code).await;
+                self.record_risk_code_for(bucket, code).await;
                 let code_tag = if code == -352 { "-352" } else { "-412" };
                 let raw = value["message"]
                     .as_str()
@@ -639,6 +730,22 @@ impl Client {
                 };
                 Err(BiliError::RateLimited {
                     retry_after: RISK_COOLDOWN,
+                    message,
+                })
+            }
+            -799 => {
+                self.record_risk_code_for(bucket, code).await;
+                let raw = value["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("请求过于频繁");
+                let message = if raw.contains("-799") {
+                    raw.to_string()
+                } else {
+                    format!("请求过于频繁（-799）：{raw}")
+                };
+                Err(BiliError::RateLimited {
+                    retry_after: RATE_LIMIT_COOLDOWN,
                     message,
                 })
             }
@@ -689,11 +796,21 @@ impl Client {
         }
         match status.as_u16() {
             429 => {
-                let wait = parse_retry_after(response.headers()).unwrap_or(RISK_COOLDOWN);
-                self.set_cooldown(wait).await;
+                let wait = ceil_retry_after(parse_retry_after(response.headers()).unwrap_or(RISK_COOLDOWN));
+                self.set_cooldown_for(
+                    CooldownBucket::Global,
+                    wait,
+                    cooldown_reason(CooldownBucket::Global, Some(429)),
+                )
+                .await;
             }
             412 => {
-                self.set_cooldown(RISK_COOLDOWN).await;
+                self.set_cooldown_for(
+                    CooldownBucket::Global,
+                    RISK_COOLDOWN,
+                    cooldown_reason(CooldownBucket::Global, Some(-412)),
+                )
+                .await;
             }
             _ => {}
         }
@@ -701,11 +818,28 @@ impl Client {
     }
 
     pub(crate) async fn record_risk_code(&self, code: i64) {
-        if matches!(code, -352 | -412) {
-            if code == -352 {
-                *self.keys.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.record_risk_code_for(CooldownBucket::Global, code)
+            .await;
+    }
+
+    async fn record_risk_code_for(&self, bucket: CooldownBucket, code: i64) {
+        match code {
+            -352 | -412 => {
+                if code == -352 {
+                    *self.keys.write().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                self.set_cooldown_for(bucket, RISK_COOLDOWN, cooldown_reason(bucket, Some(code)))
+                    .await;
             }
-            self.set_cooldown(RISK_COOLDOWN).await;
+            -799 => {
+                self.set_cooldown_for(
+                    bucket,
+                    RATE_LIMIT_COOLDOWN,
+                    cooldown_reason(bucket, Some(-799)),
+                )
+                .await;
+            }
+            _ => {}
         }
     }
 
@@ -740,7 +874,12 @@ impl Client {
         let resp = self.send_session_get(url, min_interval).await?;
         match resp.status() {
             reqwest::StatusCode::PRECONDITION_FAILED => {
-                self.set_cooldown(RISK_COOLDOWN).await;
+                self.set_cooldown_for(
+                    CooldownBucket::Global,
+                    RISK_COOLDOWN,
+                    cooldown_reason(CooldownBucket::Global, Some(-412)),
+                )
+                .await;
                 Err(BiliError::RateLimited {
                     retry_after: RISK_COOLDOWN,
                     message: "B 站返回 HTTP 412".into(),
@@ -941,7 +1080,14 @@ impl Client {
             self.absorb_cookies(resp.headers());
         }
         let body = Self::read_text_bounded(resp, MAX_RESPONSE_BYTES).await?;
-        self.classify(status.as_u16(), retry_after, &body, false).await
+        self.classify_for(
+            CooldownBucket::Global,
+            status.as_u16(),
+            retry_after,
+            &body,
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn send_session_post(
@@ -969,6 +1115,7 @@ impl Client {
         params: Vec<(&str, String)>,
         min_interval: Duration,
     ) -> Result<Value, BiliError> {
+        self.wait_cooldown_for(cooldown_bucket(base)).await?;
         let url = self.signed_url(base, &params).await?;
         self.get_json(&url, min_interval).await
     }
@@ -1006,10 +1153,22 @@ impl Client {
             .await
     }
 
-    async fn set_cooldown(&self, dur: Duration) {
-        let mut guard = self.cooldown.lock().await;
+    async fn set_cooldown_for(
+        &self,
+        bucket: CooldownBucket,
+        dur: Duration,
+        reason: &'static str,
+    ) {
+        let slot = match bucket {
+            CooldownBucket::Global => &self.cooldown,
+            CooldownBucket::Space => &self.space_cooldown,
+        };
+        let mut guard = slot.lock().await;
         let until = Instant::now() + dur;
-        *guard = Some(guard.map_or(until, |existing| existing.max(until)));
+        *guard = match *guard {
+            Some(existing) if existing.until >= until => Some(existing),
+            _ => Some(CooldownState { until, reason }),
+        };
     }
     #[cfg(test)]
     pub(crate) fn for_test_origin(origin: &str) -> Result<Client, BiliError> {
@@ -1443,6 +1602,104 @@ mod cookie_scope_tests {
             .unwrap();
         let err = Client::read_text_bounded(resp, 64).await.unwrap_err();
         assert!(matches!(err, crate::BiliError::Parse(ref m) if m.contains("体积限制")));
+    }
+
+    #[test]
+    fn 冷却分桶与秒数向上取整() {
+        use super::{ceil_retry_after, cooldown_bucket, CooldownBucket};
+        use std::time::Duration;
+
+        assert_eq!(
+            cooldown_bucket("https://api.bilibili.com/x/space/wbi/arc/search?mid=1&w_rid=abc"),
+            CooldownBucket::Space
+        );
+        assert_eq!(
+            cooldown_bucket("http://127.0.0.1:8080/x/space/wbi/acc/info?mid=1"),
+            CooldownBucket::Space
+        );
+        assert_eq!(
+            cooldown_bucket("https://api.bilibili.com/x/space/arc/search/?mid=1"),
+            CooldownBucket::Space
+        );
+        for non_space in [
+            "https://api.bilibili.com/x/space/wbi/arc/search/extra",
+            "https://api.bilibili.com/x/web-interface/card?mid=1&photo=1",
+            "https://api.bilibili.com/x/relation/stat?vmid=1",
+            "https://api.bilibili.com/x/web-interface/popular?pn=1&ps=50",
+            "https://api.bilibili.com/x/web-interface/wbi/search/type?keyword=a",
+        ] {
+            assert_eq!(cooldown_bucket(non_space), CooldownBucket::Global, "{non_space}");
+        }
+
+        assert_eq!(ceil_retry_after(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(ceil_retry_after(Duration::from_nanos(1)), Duration::from_secs(1));
+        assert_eq!(ceil_retry_after(Duration::new(54, 488_874_250)), Duration::from_secs(55));
+        assert_eq!(format!("{:?}", ceil_retry_after(Duration::new(54, 488_874_250))), "55s");
+        assert_eq!(ceil_retry_after(Duration::from_secs(55)), Duration::from_secs(55));
+    }
+
+    #[tokio::test]
+    async fn 全局_799_触发全局冷却并向上取整秒数() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen_hits = hits.clone();
+        let client = super::http_tests::local_client(move |path, _, _| match path {
+            "/x/frontend/finger/spi" => (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"b_3":"guest-3","b_4":"guest-4"}}"#.into(),
+            ),
+            "/x/web-interface/nav" => (
+                200,
+                vec![],
+                r#"{"code":-101,"data":{"wbi_img":{"img_url":"https://img.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://img.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}}"#.into(),
+            ),
+            "/x/web-interface/popular?pn=1&ps=50" => {
+                seen_hits.fetch_add(1, Ordering::Relaxed);
+                (200, vec![], r#"{"code":-799,"message":"请求过于频繁"}"#.into())
+            }
+            other => panic!("冷却期间不应继续请求：{other}"),
+        })
+        .await;
+
+        let popular = client.endpoint(super::API, "/x/web-interface/popular?pn=1&ps=50");
+        let first = client.get_json(&popular, Duration::ZERO).await.unwrap_err();
+        match first {
+            crate::BiliError::RateLimited {
+                retry_after,
+                message,
+            } => {
+                assert_eq!(retry_after, Duration::from_secs(10));
+                assert!(message.contains("-799"), "{message}");
+            }
+            other => panic!("期望 -799 RateLimited，实际：{other:?}"),
+        }
+
+        let second = client.get_json(&popular, Duration::ZERO).await.unwrap_err();
+        match &second {
+            crate::BiliError::RateLimited {
+                retry_after,
+                message,
+            } => {
+                assert_eq!(retry_after.subsec_nanos(), 0, "冷却秒数应为整数秒：{retry_after:?}");
+                assert!(*retry_after >= Duration::from_secs(1) && *retry_after <= Duration::from_secs(10));
+                assert!(message.contains("-799"), "{message}");
+            }
+            other => panic!("期望全局冷却 RateLimited，实际：{other:?}"),
+        }
+        let rendered = second.to_string();
+        assert!(!rendered.contains('.'), "冷却提示不应带小数秒：{rendered}");
+        assert!(rendered.contains("s 后重试"), "{rendered}");
+
+        let space_url = client.endpoint(super::API, "/x/space/wbi/arc/search");
+        assert!(matches!(
+            client.signed_get(&space_url, vec![("mid", "1".into())], Duration::ZERO).await,
+            Err(crate::BiliError::RateLimited { ref message, .. }) if message.contains("-799")
+        ));
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
     }
 }
 
