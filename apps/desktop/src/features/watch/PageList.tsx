@@ -133,7 +133,7 @@ export function PageList({
                   onClick={() => onPage(page.no)}
                   title={page.title}
                   className={`navigation-row flex w-full items-start gap-2 rounded-[6px] px-2 py-1.5 text-left ${
-                    active ? 'navigation-row-active' : 'bg-transparent'
+                    active ? 'navigation-row-active' : ''
                   }`}
                 >
                   <span

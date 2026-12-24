@@ -287,10 +287,21 @@
   pointer-events: auto;
 }
 
+.bili-playlist-card:hover .bili-playlist-play:disabled,
+.bili-playlist-card:focus-within .bili-playlist-play:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
 @media (hover: none), (max-width: 767px) {
   .bili-playlist-play {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .bili-playlist-play:disabled {
+    opacity: 0.35;
+    pointer-events: none;
   }
 }
 
@@ -546,6 +557,18 @@
   to { transform: translateX(var(--title-travel)); }
 }
 @layer components {
+.listening-bar {
+  display: flex;
+  height: 64px;
+  gap: 0.375rem;
+}
+@media (min-width: 768px) {
+  .listening-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr) minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+}
 @media (max-width: 420px) {
   .listening-bar {
     display: grid;

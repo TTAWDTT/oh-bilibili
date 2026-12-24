@@ -201,7 +201,7 @@ export function PlayerBar() {
   return (
     // 三等分列宽让控制区真正落在窗口中线，两侧对称才不会显得偏。
     /* 只裁横向：进度条的悬停时间标签要能露到播放条上方，不能被整条裁掉。 */
-    <section className="listening-bar relative z-20 flex h-[64px] shrink-0 items-center gap-1.5 overflow-x-clip border-t border-hairline bg-[var(--panel)] px-3 md:grid md:grid-cols-[minmax(0,1fr)_minmax(220px,1fr)_minmax(0,1fr)] md:gap-3">
+    <section className="listening-bar relative z-20 shrink-0 items-center overflow-x-clip border-t border-hairline bg-[var(--panel)] px-3">
       <AddToPlaylistModal track={track} open={adding} onClose={() => setAdding(false)} />
       <TrackInfo track={track} quality={snapshot?.quality_kbps ?? null} />
 

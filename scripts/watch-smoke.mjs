@@ -563,7 +563,18 @@ async function checkLibraryShelf(page) {
     const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '曲库')
     hit?.click()
   })()`)
-  await sleep(800)
+  let narrowReady = false
+  for (let i = 0; i < 30 && !narrowReady; i += 1) {
+    await sleep(200)
+    narrowReady = await page.evaluate(`(() => {
+      const cards = [...document.querySelectorAll('[data-playlist-name]')]
+      if (cards.length !== 6) return false
+      return cards.every((card) => {
+        const play = card.querySelector('button[aria-label^="播放歌单"]')
+        return !!play && (play.disabled || getComputedStyle(play).opacity === '1')
+      })
+    })()`)
+  }
   const narrow = await read()
   let fallbackReady = false
   for (let i = 0; i < 20 && !fallbackReady; i += 1) {
@@ -574,14 +585,18 @@ async function checkLibraryShelf(page) {
         !!card.querySelector('[data-playlist-fallback]')
     })()`)
   }
-  check(
-    '窄窗和无悬停设备保留可读封套与播放全部，坏图回落字标',
+  const narrowOverflow = await page.evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth`)
+  const narrowOk =
+    narrowReady &&
     narrow.length === 6 &&
-      narrow.every((card) => card.width >= 140 && card.playInside) &&
-      narrow.every((card) => card.playDisabled || card.playOpacity === '1') &&
-      fallbackReady &&
-      !(await page.evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth`)),
-  )
+    narrow.every((card) => card.width >= 140 && card.playInside) &&
+    narrow.every((card) => card.playDisabled || card.playOpacity === '1') &&
+    fallbackReady &&
+    !narrowOverflow
+  check('窄窗和无悬停设备保留可读封套与播放全部，坏图回落字标', narrowOk)
+  if (!narrowOk) {
+    console.log(JSON.stringify({ narrowReady, fallbackReady, narrowOverflow, narrow }))
+  }
 
   const openedLongDetail = await page.evaluate(`(() => {
     const title = document.querySelector('[data-playlist-name="单曲循环 · 今晚只听这一首"] [title="单曲循环 · 今晚只听这一首"]')

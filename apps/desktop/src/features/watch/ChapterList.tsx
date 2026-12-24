@@ -55,7 +55,7 @@ export function ChapterList({
                   title={chapter.title}
                   aria-current={on ? 'time' : undefined}
                   className={`navigation-row flex w-full items-baseline gap-2 rounded-[6px] px-3 py-1.5 text-left ${
-                    on ? 'navigation-row-active' : 'bg-transparent'
+                    on ? 'navigation-row-active' : ''
                   }`}
                 >
                   <TimeMark at={chapter.at} current={on} />
