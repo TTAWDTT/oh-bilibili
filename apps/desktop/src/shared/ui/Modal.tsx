@@ -64,7 +64,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
         ;(event.shiftKey ? last : first)?.focus()
         return
       }
-      if (event.shiftKey && active === first) {
+      if (event.shiftKey && (active === first || active === panelRef.current)) {
         event.preventDefault()
         last?.focus()
       } else if (!event.shiftKey && active === last) {
@@ -76,7 +76,7 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
     document.addEventListener('keydown', onKey)
     // 子元素带 autoFocus 时 React 已经聚焦好了，别再把焦点抢回面板本身。
     const timer = window.setTimeout(() => {
-      if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus()
+      if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus({ preventScroll: true })
     }, 0)
     const panel = panelRef.current
     return () => {
@@ -107,8 +107,11 @@ export function Modal({ open, title, description, onClose, children, width = 'ma
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        /* ui.css 的 :focus-visible 未进 @layer，会覆盖 Tailwind v4 工具类；WKWebView 会在
+           programmatic focus 上触发它。用行内 outline:none 只消掉容器外框，不伤内部焦点环。 */
+        style={{ outline: 'none' }}
         /* 窗口矮的时候整块要能压缩：内容在 body 里滚，标题与关闭键始终留在视口内。 */
-        className={`modal-panel relative flex max-h-[calc(100vh-3rem)] w-full flex-col ${width} rounded-[10px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)] focus:outline-none focus-visible:outline-none`}
+        className={`modal-panel relative flex max-h-[calc(100vh-3rem)] w-full flex-col ${width} rounded-[10px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-popover)]`}
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-hairline px-5 py-4">
           <div className="min-w-0">
