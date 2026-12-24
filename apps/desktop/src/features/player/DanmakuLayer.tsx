@@ -10,6 +10,7 @@ import type { PageRef } from '../../shared/lib/contract'
 import type { DanmakuItem } from './DanmakuField'
 import { filterDanmaku } from './danmakuFilter'
 import { withLocalEchoes } from './danmakuMerge'
+import { useBiliCulture } from '../culture/biliPreferences'
 
 const EMPTY: never[] = []
 
@@ -22,6 +23,7 @@ export function useStageDanmaku(trackKey: string | undefined, page: PageRef | nu
   const enabled = useDanmakuSettings((s) => s.enabled)
   const blockWords = useDanmakuSettings((s) => s.blockWords)
   const blockTypes = useDanmakuSettings((s) => s.blockTypes)
+  const spamShield = useBiliCulture((s) => s.spamShield)
   const darkSurface = useThemePreference((s) => s.resolved === 'dark')
   const cid = page?.cid
   const key = trackKey ? danmakuPartKey(trackKey, page?.no) : ''
@@ -44,12 +46,12 @@ export function useStageDanmaku(trackKey: string | undefined, page: PageRef | nu
   return useMemo(() => {
     if (!enabled || !trackKey) return EMPTY
     const all = withLocalEchoes(items, sent.map((s) => ({ ...s, mode: 1, own: true })))
-    return filterDanmaku(all, blockWords, blockTypes).map((item) =>
+    return filterDanmaku(all, blockWords, blockTypes, { spamShield }).map((item) =>
       item.color.startsWith('#') && !isReadableDanmakuColor(item.color, darkSurface)
         ? { ...item, color: 'var(--text-1)' }
         : item,
     )
-  }, [enabled, trackKey, items, sent, blockWords, blockTypes, darkSurface])
+  }, [enabled, trackKey, items, sent, blockWords, blockTypes, spamShield, darkSurface])
 }
 
 export function DanmakuLayer({ items }: { items: DanmakuItem[] }) {

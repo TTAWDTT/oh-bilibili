@@ -1692,7 +1692,7 @@ mod cookie_scope_tests {
         }
         let rendered = second.to_string();
         assert!(!rendered.contains('.'), "冷却提示不应带小数秒：{rendered}");
-        assert!(rendered.contains("s 后重试"), "{rendered}");
+        assert!(rendered.contains(" 秒后重试"), "{rendered}");
 
         let space_url = client.endpoint(super::API, "/x/space/wbi/arc/search");
         assert!(matches!(

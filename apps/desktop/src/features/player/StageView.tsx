@@ -294,7 +294,10 @@ export function StageView() {
             <div className="relative min-w-0 flex-1 overflow-hidden self-stretch">
               <DanmakuLayer items={danmaku} />
             </div>
-            <DanmakuPanel />
+            <DanmakuPanel
+              items={danmaku}
+              onSeek={(at) => void usePlayerStore.getState().seek(at)}
+            />
           </>
         )}
       </div>

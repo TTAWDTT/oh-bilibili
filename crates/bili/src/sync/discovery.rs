@@ -956,7 +956,7 @@ mod discovery_tests {
         }
         let rendered = repeated.to_string();
         assert!(!rendered.contains('.'), "冷却提示不应带小数秒：{rendered}");
-        assert!(rendered.contains("s 后重试"), "{rendered}");
+        assert!(rendered.contains(" 秒后重试"), "{rendered}");
         assert_eq!(space_hits.load(Ordering::Relaxed), 1, "冷却中不应重复请求空间投稿");
         assert_eq!(nav_hits.load(Ordering::Relaxed), 1, "冷却中不应重复拉取 nav");
     }
