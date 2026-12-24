@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::sync::Mutex;
 
 use bilimusic_model::{Millis, PageCursor, Track, TrackId, TrackKey};
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 mod recovery;
@@ -128,12 +129,17 @@ impl Library {
 
     fn from_connection(conn: Connection) -> Result<Library> {
         conn.busy_timeout(Duration::from_secs(5))?;
+        // 打开或迁移失败时关闭连接不得触发 WAL checkpoint 与删伴随文件，确保恢复流程保留原现场。
+        let prev_no_ckpt = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let library = Library {
             conn: Mutex::new(conn),
         };
         library.migrate()?;
+        library
+            .connection()?
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, prev_no_ckpt)?;
         Ok(library)
     }
 
@@ -166,6 +172,41 @@ impl Library {
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let conn = self.connection()?;
         Ok(f(&conn)?)
+    }
+
+    /// 将当前数据库以一致性快照导出到 `dest`（先写同目录临时目录，再以原子硬链接落位，拒绝覆盖已有文件或符号链接）。
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let parent = dest
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = dest
+            .file_name()
+            .ok_or_else(|| StoreError::Invalid("备份路径缺少文件名".into()))?;
+        if dest.symlink_metadata().is_ok() {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "备份目标文件已存在",
+            )));
+        }
+        let stage_dir = tempfile::Builder::new()
+            .prefix(".bilimusic-backup-")
+            .tempdir_in(parent)?;
+        let staged = stage_dir.path().join(file_name);
+        let staged_str = staged
+            .to_str()
+            .ok_or_else(|| StoreError::Invalid("备份路径包含无效 UTF-8 字符".into()))?;
+        self.with(|conn| {
+            conn.execute("VACUUM INTO ?1", params![staged_str])?;
+            Ok(())
+        })?;
+        // Windows 下 FlushFileBuffers 需要写权限，只读句柄会返回 ERROR_ACCESS_DENIED。
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)?
+            .sync_all()?;
+        std::fs::hard_link(&staged, dest)?;
+        Ok(())
     }
 
     /// 将 WAL 中已提交的页刷回主库并尽量截断 `-wal` 文件。
@@ -2531,6 +2572,43 @@ mod tests {
         assert_eq!(rows.len(), 20);
         drop(lib);
         let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn backup_to_导出一致性快照且拒绝覆盖已有文件或符号链接() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("library.sqlite");
+        let backup = dir.path().join("backup.sqlite");
+        let lib = Library::open(&db)?;
+        let item = track("BK1");
+        let id = lib.upsert_track(&item)?;
+        let playlist = lib.create_playlist("备份歌单")?;
+        lib.add_to_playlist(playlist.id, id)?;
+
+        lib.backup_to(&backup)?;
+        let reopened = Library::open(&backup)?;
+        assert_eq!(reopened.playlists()?.len(), 1);
+        assert_eq!(reopened.playlists()?[0].name, "备份歌单");
+        assert_eq!(reopened.playlist_tracks(playlist.id)?.len(), 1);
+        assert_eq!(reopened.playlist_tracks(playlist.id)?[0].key, item.key);
+        drop(reopened);
+
+        let before_overwrite = std::fs::read(&backup)?;
+        let err = lib.backup_to(&backup).expect_err("应拒绝覆盖已存在的备份文件");
+        assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists), "{err:?}");
+        assert_eq!(std::fs::read(&backup)?, before_overwrite);
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("outside.sqlite");
+            std::fs::write(&target, b"keep-target")?;
+            let link = dir.path().join("link.sqlite");
+            std::os::unix::fs::symlink(&target, &link)?;
+            let err = lib.backup_to(&link).expect_err("应拒绝写入符号链接");
+            assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists), "{err:?}");
+            assert_eq!(std::fs::read(&target)?, b"keep-target");
+        }
         Ok(())
     }
 }

@@ -1,43 +1,14 @@
 import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './app/App'
-import { CrashNote, redactErrorText } from './app/CrashNote'
+import { CrashNote, recordRuntimeError, redactErrorText } from './app/CrashNote'
 import { toastFailure } from './app/notice'
 import { showMainWindow, themePreference } from './shared/lib/ipc'
 import { isTauri } from './shared/lib/runtime'
 import { saveThemePreference, startTheme } from './shared/lib/theme'
 import './styles.css'
 
-export type RuntimeErrorEntry = {
-  kind: 'error' | 'unhandledrejection'
-  at: string
-  message: string
-  source?: string
-  stack?: string
-}
-
-declare global {
-  interface Window {
-    __ohbErrors?: RuntimeErrorEntry[]
-  }
-}
-
-const MAX_RUNTIME_ERRORS = 30
-const runtimeErrors: RuntimeErrorEntry[] = []
-
-function recordRuntimeError(entry: RuntimeErrorEntry): void {
-  try {
-    runtimeErrors.push(entry)
-    while (runtimeErrors.length > MAX_RUNTIME_ERRORS) runtimeErrors.shift()
-    window.__ohbErrors = [...runtimeErrors]
-  } catch {
-    // 诊断记录失败不影响正常界面流程
-  }
-}
-
-export function recentRuntimeErrors(): readonly RuntimeErrorEntry[] {
-  return [...runtimeErrors]
-}
+export { recentRuntimeErrors, type RuntimeErrorEntry } from './app/CrashNote'
 
 function installErrorRing(): void {
   if (typeof window === 'undefined') return

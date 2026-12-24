@@ -1618,6 +1618,12 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
     }
     case 'health':
       return { ok: true, version: '0.1.0', engine: 'browser-mock', platform: 'web' }
+    case 'export_library_backup': {
+      const now = new Date()
+      const pad = (value: number) => String(value).padStart(2, '0')
+      const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`
+      return `backup-${stamp}.sqlite`
+    }
     case 'open_external':
       return null
     case 'save_screenshot':

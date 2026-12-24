@@ -56,6 +56,35 @@ fn unix_time_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Howard Hinnant 公历算法：将 Unix 纪元起算的天数转为 (年, 月, 日)。
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year, m as u32, d as u32)
+}
+
+fn backup_stem_at(now: std::time::SystemTime) -> String {
+    let secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let hour = sod / 3_600;
+    let min = (sod % 3_600) / 60;
+    let sec = sod % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("backup-{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
+}
+
 #[derive(Default)]
 pub struct WatchOptions {
     pub backup_line: bool,
@@ -3230,6 +3259,29 @@ impl Engine {
         self.database_backup.as_deref()
     }
 
+    /// 将当前曲库一致性备份到 `dir/backup-YYYYMMDD-HHMMSS[-N].sqlite`，仅返回安全文件名。
+    pub fn export_library_backup(&self, dir: &Path) -> Result<String, WireError> {
+        let stem = backup_stem_at(std::time::SystemTime::now());
+        for attempt in 1..=1000u32 {
+            let filename = if attempt == 1 {
+                format!("{stem}.sqlite")
+            } else {
+                format!("{stem}-{attempt}.sqlite")
+            };
+            let target = dir.join(&filename);
+            match self.library.backup_to(&target) {
+                Ok(()) => return Ok(filename),
+                Err(bilimusic_store::StoreError::Io(err))
+                    if err.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(WireError::internal("同名备份文件过多，请先清理目录"))
+    }
+
     pub fn watch_progress(&self, keys: &[String]) -> Result<HashMap<String, WatchProgress>, WireError> {
         Ok(self.library.watch_progress(keys)?)
     }
@@ -4635,5 +4687,35 @@ mod offline_boot_tests {
         let rows = reopened.library.page_tracks(None, 50).unwrap();
         assert_eq!(rows.len(), 25);
         reopened.shutdown();
+    }
+
+    #[test]
+    fn backup_stem_formats_utc_and_export_returns_safe_unique_filename() {
+        assert_eq!(
+            super::backup_stem_at(std::time::UNIX_EPOCH),
+            "backup-19700101-000000"
+        );
+        // 2024-02-29T23:59:59Z (闰日)
+        assert_eq!(
+            super::backup_stem_at(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_709_251_199)),
+            "backup-20240229-235959"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let export_dir = dir.path().join("exports");
+        std::fs::create_dir_all(&export_dir).unwrap();
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        let first = engine.export_library_backup(&export_dir).unwrap();
+        assert!(first.starts_with("backup-") && first.ends_with(".sqlite"), "实际: {first}");
+        assert!(!first.contains('/') && !first.contains('\\'));
+        assert!(export_dir.join(&first).is_file());
+        // 即使同秒或已存在同名文件，也不会覆盖原文件。
+        let first_bytes = std::fs::read(export_dir.join(&first)).unwrap();
+        let second = engine.export_library_backup(&export_dir).unwrap();
+        assert_ne!(second, first);
+        assert!(export_dir.join(&second).is_file());
+        assert_eq!(std::fs::read(export_dir.join(&first)).unwrap(), first_bytes);
+        engine.shutdown();
     }
 }

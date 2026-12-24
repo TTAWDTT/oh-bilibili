@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import type { Health } from '../../shared/lib/ipc'
-import { toastFailure } from '../../app/notice'
+import { recentRuntimeErrors, redactErrorText } from '../../app/CrashNote'
+import { toastDone, toastFailure } from '../../app/notice'
+import { copyText } from '../../shared/lib/clipboard'
 import { isMacOS, isTauri } from '../../shared/lib/runtime'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { PageTitle } from '../../shared/ui/PageTitle'
@@ -135,6 +137,127 @@ function AppearanceSettings() {
   )
 }
 
+function safeFileName(raw: string): string {
+  const parts = raw.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? raw
+}
+
+function buildDiagnosticsReport(health: Health | null): string {
+  const errors = recentRuntimeErrors().slice(-30).map((entry) => ({
+    kind: entry.kind,
+    at: entry.at,
+    message: redactErrorText(entry.message),
+    ...(entry.source ? { source: redactErrorText(entry.source) } : {}),
+    ...(entry.stack ? { stack: redactErrorText(entry.stack) } : {}),
+  }))
+  return JSON.stringify(
+    {
+      app: 'oh-bilibili',
+      version: health?.version ?? 'unknown',
+      platform: health?.platform ?? 'unknown',
+      engine: health?.engine ?? (isTauri ? 'tauri' : 'browser-mock'),
+      database_backup: Boolean(health?.database_backup),
+      recent_errors: errors,
+    },
+    null,
+    2,
+  )
+}
+
+function DiagnosticsSection({ health }: { health: Health | null }) {
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const [backingUp, setBackingUp] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
+
+  function handleCopyDiagnostics() {
+    void copyText(buildDiagnosticsReport(health)).then((ok) => {
+      if (!mountedRef.current) return
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      setCopyState(ok ? 'copied' : 'failed')
+      if (ok) toastDone('已复制诊断信息', '不含 Cookie、令牌、链接或本机路径')
+      else toastFailure('复制诊断信息', '剪贴板暂时不可用')
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        if (mountedRef.current) setCopyState('idle')
+      }, 2000)
+    })
+  }
+
+  async function handleBackup() {
+    if (backingUp) return
+    setBackingUp(true)
+    try {
+      const saved = await ipc.exportLibraryBackup()
+      if (!mountedRef.current) return
+      toastDone('小电视已帮你的歌单留好存档', safeFileName(saved))
+    } catch (cause) {
+      if (mountedRef.current) toastFailure('备份曲库数据库', cause)
+    } finally {
+      if (mountedRef.current) setBackingUp(false)
+    }
+  }
+
+  const copyLabel =
+    copyState === 'copied' ? '已复制诊断信息' : copyState === 'failed' ? '复制失败' : '复制诊断信息'
+  const errorCount = recentRuntimeErrors().length
+
+  return (
+    <Section title="诊断与备份">
+      {health?.database_backup ? (
+        <div
+          role="status"
+          className="mb-3 flex items-start gap-2 rounded-[6px] border border-[var(--line)] bg-[var(--panel-raised)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-1)]"
+        >
+          <Icon name="alert" size={14} className="mt-[2px] shrink-0 text-[var(--warn)]" />
+          <div className="min-w-0">
+            <p className="font-medium">本地曲库曾从损坏状态重建</p>
+            <p className="mt-0.5 text-[12px] text-[var(--text-2)]">
+              损坏前的文件已保留在应用数据目录的备份文件夹中，需要排查时可复制诊断信息。
+            </p>
+          </div>
+        </div>
+      ) : null}
+      <p className="num text-[12.5px] leading-relaxed text-[var(--text-2)]">
+        oh-bilibili {health?.version ?? '…'} · {health?.platform ?? '…'} · 最近错误 {errorCount} 条
+      </p>
+      <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-3)]">
+        诊断信息只含版本、平台、重建标记与脱敏错误；曲库备份写入文稿目录 oh-bilibili 文件夹。
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={handleCopyDiagnostics}
+          className="t press inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--line)] bg-[var(--panel-raised)] px-3 py-1.5 text-[13px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+        >
+          <Icon name="copy" size={13} />
+          {copyLabel}
+        </button>
+        <button
+          type="button"
+          disabled={backingUp}
+          onClick={() => void handleBackup()}
+          className="t press inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--line)] bg-[var(--panel-raised)] px-3 py-1.5 text-[13px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+        >
+          <Icon name="download" size={13} />
+          {backingUp ? '备份中…' : '备份曲库数据库'}
+        </button>
+      </div>
+    </Section>
+  )
+}
+
 /** 偏好设置。账号与个人内容在「我的」，这里只放可修改项和参考信息。 */
 export function SettingsView() {
   const { policy, setPolicy } = usePreloadSettings()
@@ -218,6 +341,8 @@ export function SettingsView() {
             <ShortcutTable />
             <MouseShortcutSettings />
           </Section>
+
+          <DiagnosticsSection health={health} />
 
           <Section title="关于">
             <p className="num text-[13px] text-[var(--text-2)]">
