@@ -45,6 +45,12 @@
   color: var(--bili-pink);
 }
 
+.bili-habit-pill {
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 28%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
 .bili-rank-progress {
   background: linear-gradient(90deg, var(--bili-pink), var(--accent-fill));
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   HIGH_ENERGY_KEYWORDS,
   detectHighEnergyPeaks,
+  extractDanmakuHotWords,
   findHighEnergyKeyword,
   formatPeakBadge,
 } from '../apps/desktop/src/features/culture/highEnergy.ts'
@@ -11,8 +12,13 @@ import {
   formatListeningCard,
   greetingForHour,
   listenerRank,
+  listeningHabitFromHistory,
   pickTopArtist,
 } from '../apps/desktop/src/features/culture/biliCulture.ts'
+import {
+  filterDanmaku,
+  isLowSignalDanmaku,
+} from '../apps/desktop/src/features/player/danmakuFilter.ts'
 
 // 1. 高能关键词匹配：具体长词优先于短词
 assert.equal(findHighEnergyKeyword('前方高能预警！！'), '前方高能')
@@ -189,5 +195,137 @@ const cappedText = formatListeningCard({
 })
 assert.ok(cappedText.includes('已听/看投稿：100+'))
 assert.ok(cappedText.includes('视频笔记：1'))
+
+// 10. 弹幕热词提取（去重、过滤填充噪声、返回真实高密度爆发点、不伪造）
+assert.deepEqual(extractDanmakuHotWords([]), [])
+assert.deepEqual(
+  extractDanmakuHotWords([
+    { at: 1000, text: '哈哈哈哈' },
+    { at: 1200, text: '哈哈' },
+    { at: 1400, text: '111' },
+    { at: 1600, text: '666' },
+    { at: 1800, text: '???' },
+    { at: 2000, text: '燃' },
+    { at: 2200, text: '燃' },
+    { at: 2400, text: '独一无二的话' },
+  ]),
+  [],
+)
+{
+  const hot = extractDanmakuHotWords(
+    [
+      { at: 12_000, text: '神仙编曲' },
+      { at: 58_000, text: '神仙编曲！' },
+      { at: 59_500, text: '神仙编曲' },
+      { at: 61_000, text: '神仙编曲' },
+      { at: 30_000, text: '这段前方高能预警' },
+      { at: 31_000, text: '前方高能' },
+      { at: 32_000, text: '前方高能！' },
+      { at: 80_000, text: '泪目了' },
+      { at: 81_000, text: '泪目' },
+      { at: 90_000, text: '全员起立' },
+      { at: 91_000, text: '全员起立' },
+      { at: 95_000, text: '副歌绝了' },
+      { at: 96_000, text: '副歌太稳' },
+      { at: 97_000, text: '哈哈哈哈哈' },
+    ],
+    3,
+  )
+  assert.equal(hot.length, 3)
+  assert.equal(hot[0].word, '神仙编曲')
+  assert.equal(hot[0].count, 4)
+  assert.equal(hot[0].peakAtMs, 58_000)
+  assert.equal(hot[1].word, '前方高能')
+  assert.equal(hot[1].count, 3)
+  assert.equal(hot[1].peakAtMs, 30_000)
+  assert.ok(!hot.some((entry) => entry.word === '高能'), '子串应去重避免重复热词')
+  assert.ok(hot.some((entry) => entry.word === '泪目' || entry.word === '全员起立' || entry.word === '副歌'))
+}
+
+// 11. 防刷屏护体：isLowSignalDanmaku 与 filterDanmaku 可选参数（默认行为不变）
+for (const noise of ['', '   ', '?', '？', '???!', '。。。', '1', '6', '111', '666', '23333', '哈', '哈哈', '哈哈哈', '哈哈哈哈！', 'h', 'hhh', 'www', 'hahaha']) {
+  assert.equal(isLowSignalDanmaku(noise), true, `应识别为刷屏噪声: ${JSON.stringify(noise)}`)
+}
+for (const signal of ['前方高能', '开口跪', '爷青回', 'GG', 'NB', 'awsl', '1:42', '空降 1:42', '燃', '神', '好听']) {
+  assert.equal(isLowSignalDanmaku(signal), false, `应保留有效弹幕: ${JSON.stringify(signal)}`)
+}
+{
+  const raw = [
+    { at: 0, text: '???', mode: 1 },
+    { at: 100, text: '哈哈哈', mode: 1 },
+    { at: 200, text: '111', mode: 5 },
+    { at: 300, text: '开口跪', mode: 1 },
+    { at: 400, text: '剧透预警', mode: 4 },
+  ]
+  assert.equal(filterDanmaku(raw, [], []), raw, '默认调用必须保持原样返回')
+  const shielded = filterDanmaku(raw, [], [], { spamShield: true })
+  assert.deepEqual(shielded.map((x) => x.text), ['开口跪', '剧透预警'])
+  const combined = filterDanmaku(raw, ['剧透'], [], { spamShield: true })
+  assert.deepEqual(combined.map((x) => x.text), ['开口跪'])
+}
+
+// 12. 常听时段称号：empty / <3 / 四个时段 / 名片输出
+const localAt = (hour, day = 1) => new Date(2026, 0, day, hour, 30, 0, 0).getTime()
+assert.equal(listeningHabitFromHistory([]), null)
+assert.equal(listeningHabitFromHistory([{ played_at: localAt(23, 1) }, { played_at: localAt(23, 2) }]), null)
+assert.equal(
+  listeningHabitFromHistory([
+    { played_at: localAt(23, 1) },
+    { played_at: null },
+    { played_at: 0 },
+    { played_at: Number.NaN },
+    { played_at: localAt(1, 2) },
+  ]),
+  null,
+)
+
+const nightHabit = listeningHabitFromHistory([
+  { played_at: localAt(23, 1) },
+  { played_at: localAt(1, 2) },
+  { played_at: localAt(3, 3) },
+  { played_at: localAt(14, 4) },
+])
+assert.equal(nightHabit?.period, 'night')
+assert.equal(nightHabit?.label, '深夜党')
+assert.equal(nightHabit?.count, 3)
+assert.equal(nightHabit?.total, 4)
+assert.equal(nightHabit?.share, 0.75)
+
+assert.equal(
+  listeningHabitFromHistory([
+    { played_at: localAt(7, 1) },
+    { played_at: localAt(8, 2) },
+    { played_at: localAt(10, 3) },
+  ])?.label,
+  '早八搭子',
+)
+assert.equal(
+  listeningHabitFromHistory([
+    { played_at: localAt(12, 1) },
+    { played_at: localAt(15, 2) },
+    { played_at: localAt(17, 3) },
+  ])?.label,
+  '午后摸鱼人',
+)
+assert.equal(
+  listeningHabitFromHistory([
+    { played_at: localAt(18, 1) },
+    { played_at: localAt(20, 2) },
+    { played_at: localAt(22, 3) },
+  ])?.label,
+  '黄金档玩家',
+)
+
+const habitCardText = formatListeningCard({
+  historyCount: 4,
+  playlistCount: 1,
+  momentCount: 0,
+  noteCount: 0,
+  topArtist: null,
+  rank: listenerRank(7),
+  habit: nightHabit,
+})
+assert.ok(habitCardText.includes('常听时段：深夜党（75%）'))
+assert.ok(!cardText.includes('常听时段：'), '无时段数据时不应输出伪造时段')
 
 console.log('bili culture ok')

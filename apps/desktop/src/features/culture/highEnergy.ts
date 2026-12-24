@@ -40,11 +40,21 @@ export type PeakOptions = {
   minSpacingBuckets?: number
 }
 
+export type DanmakuHotWord = {
+  word: string
+  count: number
+  peakAtMs: number
+}
+
 const DEFAULT_BUCKETS = 120
 const DEFAULT_MAX_PEAKS = 3
 const DEFAULT_MIN_COUNT = 5
 const DEFAULT_MULTIPLIER = 2.2
 const LOW_SIGNAL_TEXT = /^(?:\p{Nd}|[\p{P}\s]+)$/u
+const OUTER_PUNCT_PATTERN = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu
+const FILLER_PATTERN = /^(?:[哈呵嘿嘻呜啊哦嗯呃额草]+|(?:ha|he|hh|ww)+h?)$/i
+const HOT_WORD_WINDOW_MS = 5000
+const MAX_HOT_WORD_LEN = 16
 
 export function findHighEnergyKeyword(text: string): HighEnergyKeyword | null {
   const trimmed = text.trim()
@@ -207,4 +217,126 @@ export function detectHighEnergyPeaks(
   return picked
     .sort((a, b) => a.atMs - b.atMs)
     .map(({ score: _score, ...peak }) => peak)
+}
+
+function normalizeHotWord(raw: string): string {
+  return raw.trim().replace(OUTER_PUNCT_PATTERN, '').replace(/\s+/g, ' ')
+}
+
+function isTrivialHotWord(normalized: string): boolean {
+  const compact = normalized.replace(/[\p{P}\p{S}\s]+/gu, '')
+  if (compact.length < 2) return true
+  if (/^\p{Nd}+$/u.test(compact)) return true
+  if (FILLER_PATTERN.test(compact)) return true
+  const chars = [...compact.toLowerCase()]
+  if (new Set(chars).size === 1) return true
+  return false
+}
+
+function findDensestTimestamp(timestamps: readonly number[]): number {
+  const sorted = [...timestamps].sort((a, b) => a - b)
+  if (sorted.length === 0) return 0
+  let bestStart = sorted[0]!
+  let bestCount = 0
+  let left = 0
+  for (let right = 0; right < sorted.length; right += 1) {
+    while (sorted[right]! - sorted[left]! > HOT_WORD_WINDOW_MS) {
+      left += 1
+    }
+    const count = right - left + 1
+    if (count > bestCount) {
+      bestCount = count
+      bestStart = sorted[left]!
+    }
+  }
+  return bestStart
+}
+
+/**
+ * 从当前真实弹幕中提取高频复现的 B 站热词/短句及其最密集爆发时刻。
+ * 忽略单字、纯数字、纯标点与重复笑声等无意义填充词；无复现词时返回空数组。
+ */
+export function extractDanmakuHotWords(
+  items: readonly PeakDanmakuLine[],
+  limit = 5,
+): DanmakuHotWord[] {
+  const maxItems = Math.max(0, Math.floor(limit))
+  if (maxItems === 0 || items.length === 0) return []
+
+  type BucketEntry = {
+    labelCounts: Map<string, number>
+    timestamps: number[]
+    isKeyword: boolean
+  }
+  const byKey = new Map<string, BucketEntry>()
+  const record = (word: string, at: number, isKeyword: boolean): void => {
+    const key = word.toLowerCase()
+    let entry = byKey.get(key)
+    if (!entry) {
+      entry = { labelCounts: new Map(), timestamps: [], isKeyword }
+      byKey.set(key, entry)
+    } else if (isKeyword) {
+      entry.isKeyword = true
+    }
+    entry.labelCounts.set(word, (entry.labelCounts.get(word) ?? 0) + 1)
+    entry.timestamps.push(at)
+  }
+
+  for (const item of items) {
+    if (!Number.isFinite(item.at) || item.at < 0) continue
+    const normalized = normalizeHotWord(item.text)
+    if (!normalized || isTrivialHotWord(normalized)) continue
+    const keyword = findHighEnergyKeyword(normalized)
+    if (normalized.length <= MAX_HOT_WORD_LEN) {
+      record(normalized, item.at, keyword !== null && keyword === normalized)
+    }
+    if (keyword && keyword !== normalized) {
+      record(keyword, item.at, true)
+    }
+  }
+
+  type Candidate = DanmakuHotWord & { key: string; isKeyword: boolean; firstAtMs: number }
+  const candidates: Candidate[] = []
+  for (const [key, entry] of byKey.entries()) {
+    const count = entry.timestamps.length
+    if (count < 2) continue
+    let word = key
+    let bestLabelCount = -1
+    for (const [label, labelCount] of entry.labelCounts.entries()) {
+      if (labelCount > bestLabelCount) {
+        bestLabelCount = labelCount
+        word = label
+      }
+    }
+    const peakAtMs = findDensestTimestamp(entry.timestamps)
+    const firstAtMs = Math.min(...entry.timestamps)
+    candidates.push({
+      key,
+      word,
+      count,
+      peakAtMs,
+      isKeyword: entry.isKeyword,
+      firstAtMs,
+    })
+  }
+
+  candidates.sort(
+    (a, b) =>
+      b.count - a.count ||
+      Number(b.isKeyword) - Number(a.isKeyword) ||
+      b.key.length - a.key.length ||
+      a.firstAtMs - b.firstAtMs,
+  )
+
+  const picked: Candidate[] = []
+  for (const candidate of candidates) {
+    const overlaps = picked.some(
+      (existing) => existing.key.includes(candidate.key) || candidate.key.includes(existing.key),
+    )
+    if (overlaps) continue
+    picked.push(candidate)
+    if (picked.length === maxItems) break
+  }
+
+  return picked.map(({ word, count, peakAtMs }) => ({ word, count, peakAtMs }))
 }
