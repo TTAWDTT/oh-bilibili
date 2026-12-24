@@ -29,7 +29,7 @@ import { AudioEffectOptions } from '../player/AudioEffectsButton'
 import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon, type IconName } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
-import { isTopOverlay } from '../../shared/ui/dialogStack'
+import { OVERLAY_SELECTOR, isTopOverlay } from '../../shared/ui/dialogStack'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
 import { WatchPoster } from './WatchPoster'
 import { useTimelineZoom } from './useTimelineZoom'
@@ -74,59 +74,83 @@ const cssColor = (value: number): string => `#${value.toString(16).padStart(6, '
  * 画质 id 是 B 站全局的档位编号（80=1080P、112=1080P+），跨视频通用；
  * 只存高度会把同高的 1080P 和 1080P+ 混成一个，下次打开就落到高码率那档。
  */
-const QUALITY_KEY = 'bilimusic.quality'
-const QUALITY_ID_KEY = 'bilimusic.quality.id'
-const QUALITY_AUTO_KEY = 'bilimusic.quality.auto'
+const QUALITY_KEY = 'oh-bilibili:quality'
+const QUALITY_ID_KEY = 'oh-bilibili:quality.id'
+const QUALITY_AUTO_KEY = 'oh-bilibili:quality.auto'
+
+const LEGACY_QUALITY_KEYS: Record<string, string> = {
+  [QUALITY_KEY]: 'bilimusic.quality',
+  [QUALITY_ID_KEY]: 'bilimusic.quality.id',
+  [QUALITY_AUTO_KEY]: 'bilimusic.quality.auto',
+}
 
 const SUBTITLE_TOOL_ITEM = 't press px-3 py-1 text-left text-[12px] text-white/85 hover:bg-white/10'
 
+function readQualityStorage(key: string): string | null {
+  try {
+    const current = localStorage.getItem(key)
+    if (current !== null) return current
+    const legacyKey = LEGACY_QUALITY_KEYS[key]
+    if (!legacyKey) return null
+    const legacy = localStorage.getItem(legacyKey)
+    if (legacy === null) return null
+    try {
+      localStorage.setItem(key, legacy)
+      localStorage.removeItem(legacyKey)
+    } catch {
+      // 隐私模式或存储已满时保留旧值，确保这次会话不丢画质偏好
+    }
+    return legacy
+  } catch {
+    return null
+  }
+}
+
+function writeQualityStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+    const legacyKey = LEGACY_QUALITY_KEYS[key]
+    if (legacyKey) localStorage.removeItem(legacyKey)
+  } catch {
+    // 隐私模式写不进去，只影响这次会话
+  }
+}
+
 /** 没手动选过档就是自动；手选一次以后按那一档走，直到用户点回「自动」。 */
 function loadQualityAuto(): boolean {
-  try {
-    return localStorage.getItem(QUALITY_AUTO_KEY) !== '0'
-  } catch {
-    return true
-  }
+  return readQualityStorage(QUALITY_AUTO_KEY) !== '0'
 }
 
 function saveQualityAuto(auto: boolean): void {
-  try {
-    localStorage.setItem(QUALITY_AUTO_KEY, auto ? '1' : '0')
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
+  writeQualityStorage(QUALITY_AUTO_KEY, auto ? '1' : '0')
 }
 
 function loadQualityId(): number {
-  try {
-    return Number(localStorage.getItem(QUALITY_ID_KEY) ?? 0) || 0
-  } catch {
-    return 0
-  }
+  return Number(readQualityStorage(QUALITY_ID_KEY) ?? 0) || 0
 }
 
 function loadQualityHeight(): number {
-  try {
-    return Number(localStorage.getItem(QUALITY_KEY) ?? 0) || 0
-  } catch {
-    return 0
-  }
+  return Number(readQualityStorage(QUALITY_KEY) ?? 0) || 0
 }
 
 function saveQualityId(id: number): void {
-  try {
-    localStorage.setItem(QUALITY_ID_KEY, String(id))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
+  writeQualityStorage(QUALITY_ID_KEY, String(id))
 }
 
 function saveQualityHeight(height: number): void {
-  try {
-    localStorage.setItem(QUALITY_KEY, String(height))
-  } catch {
-    // 隐私模式写不进去，只影响这次会话
-  }
+  writeQualityStorage(QUALITY_KEY, String(height))
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable ||
+    target.getAttribute('role') === 'textbox'
+  )
 }
 
 /**
@@ -1331,12 +1355,110 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
   }, [visibleDanmaku])
   const previewTime = timeline.timeAt(hoverAt ?? 0)
   const previewTile = hoverAt === null ? null : shotAt(Math.floor(previewTime / 1000))
-  const timelinePeaks = useMemo(
-    () => (cultureEnabled && danmakuOn && timeline.span > 0 && visibleDanmaku.length > 0
-      ? detectHighEnergyPeaks(visibleDanmaku, timeline.start, timeline.span)
+  const fullPeaks = useMemo(
+    () => (cultureEnabled && danmakuOn && duration > 0 && visibleDanmaku.length > 0
+      ? detectHighEnergyPeaks(visibleDanmaku, 0, duration)
       : []),
-    [cultureEnabled, danmakuOn, timeline.start, timeline.span, visibleDanmaku],
+    [cultureEnabled, danmakuOn, duration, visibleDanmaku],
   )
+  const timelinePeaks = useMemo(
+    () => (!timeline.zoomed
+      ? fullPeaks
+      : cultureEnabled && danmakuOn && timeline.span > 0 && visibleDanmaku.length > 0
+        ? detectHighEnergyPeaks(visibleDanmaku, timeline.start, timeline.span)
+        : []),
+    [timeline.zoomed, fullPeaks, cultureEnabled, danmakuOn, timeline.start, timeline.span, visibleDanmaku],
+  )
+  const jumpTargets = useMemo(() => {
+    if (chapters.length > 0) {
+      return [...chapters]
+        .sort((a, b) => a.at - b.at)
+        .map((chapter) => ({
+          at: chapter.at,
+          label: chapter.title.trim(),
+          kind: 'chapter' as const,
+        }))
+    }
+    if (cultureEnabled && fullPeaks.length > 0) {
+      return fullPeaks.map((peak) => ({
+        at: peak.atMs,
+        label: '',
+        kind: 'peak' as const,
+      }))
+    }
+    return []
+  }, [chapters, cultureEnabled, fullPeaks])
+  const topPeak = cultureEnabled ? (fullPeaks[0] ?? null) : null
+  const replayPeak = (atMs: number): void => {
+    if (!duration || switchingPart) return
+    nextFired.current = true
+    setCountdownCancelled(true)
+    setFinished(false)
+    announce({ icon: 'flame', text: `回味高能 ${formatTime(atMs)}` })
+    void seekTo(atMs / duration).then((applied) => {
+      if (!applied) return
+      const snap = usePlayerStore.getState().snapshot
+      if (snap?.track?.key === track.key && snap.phase === 'paused') {
+        void usePlayerStore.getState().toggle()
+      }
+    })
+  }
+  const jumpByBracketRef = useRef<(key: '[' | ']') => boolean>(() => false)
+  jumpByBracketRef.current = (key) => {
+    if (
+      switchingPart ||
+      ended ||
+      !duration ||
+      jumpTargets.length === 0 ||
+      useAppStore.getState().stage ||
+      menu !== null ||
+      shotMenu !== null ||
+      helpOpen ||
+      subSearchOpen ||
+      highlightDraft !== null
+    ) {
+      return false
+    }
+    const overlayOpen = [...document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)].some(
+      (el) => el.getClientRects().length > 0 && !el.classList.contains('stage'),
+    )
+    if (overlayOpen) return false
+    const at = pendingSeek.current ? lastSeek.current ?? now : localPlayhead()
+    const isPrev = key === '['
+    let target: (typeof jumpTargets)[number] | undefined
+    if (isPrev) {
+      for (let i = jumpTargets.length - 1; i >= 0; i -= 1) {
+        if (jumpTargets[i]!.at < at - 1500) {
+          target = jumpTargets[i]
+          break
+        }
+      }
+    } else {
+      target = jumpTargets.find((item) => item.at > at + 500)
+    }
+    if (!target) return false
+    const stamp = formatTime(target.at)
+    const shortTitle = target.label.length > 16 ? `${target.label.slice(0, 15)}…` : target.label
+    const text = target.kind === 'peak'
+      ? (isPrev ? `← 上一高能 ${stamp}` : `下一高能 ${stamp} →`)
+      : shortTitle
+        ? (isPrev ? `← ${shortTitle} ${stamp}` : `${shortTitle} ${stamp} →`)
+        : (isPrev ? `← 上一章节 ${stamp}` : `下一章节 ${stamp} →`)
+    announce({ icon: isPrev ? 'prev' : 'next', text })
+    void seekTo(target.at / duration)
+    return true
+  }
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isImeComposing(event)) return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key !== '[' && event.key !== ']') return
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+      if (jumpByBracketRef.current(event.key)) event.preventDefault()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   const hoverPeak = useMemo(() => {
     if (hoverAt === null || timelinePeaks.length === 0) return null
     const toleranceMs = Math.min(4000, Math.max(1500, timeline.span * 0.02))
@@ -1536,6 +1658,8 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           onCancelCountdown={() => setCountdownCancelled(true)}
           onAdvance={advance}
           onReplay={onReplay}
+          topPeak={topPeak}
+          onReplayPeak={replayPeak}
           liked={liked}
           coins={coins}
           faved={faved}
@@ -1753,6 +1877,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
               `${bindingLabel(shortcutBindings.seekBack, isMacOS)} / ${bindingLabel(shortcutBindings.seekForward, isMacOS)}`,
               '后退 / 前进 5 秒',
             ],
+            ['[ / ]', '上一 / 下一章节或高能'],
             [
               `${bindingLabel(shortcutBindings.volumeDown, isMacOS)} / ${bindingLabel(shortcutBindings.volumeUp, isMacOS)}`,
               '音量 ±5%',
