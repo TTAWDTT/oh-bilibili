@@ -151,7 +151,7 @@ export async function checkDiagnostics(page, web, wait, check) {
   await captureClipboard()
   await page.evaluate(`${action('复制诊断')}.click()`)
   check('诊断可复制首帧耗时，摘要只含统计和状态', await wait("window.copiedDiag?.includes('画面首帧') && window.copiedDiag.includes('备用线路') && !/https?:|token|private/.test(window.copiedDiag)"))
-  await page.evaluate("localStorage.removeItem('bilimusic.quality.auto')")
+  await page.evaluate("localStorage.removeItem('bilimusic.quality.auto'); localStorage.removeItem('oh-bilibili:quality.auto')")
   await open('?commentJumps=1&singleLine=1')
   check('源站只提供一条线路时隐藏换线路', await page.evaluate(`!${action('换线路')}`))
   await page.evaluate(`import('/src/features/player/playerStore.ts').then(({usePlayerStore}) => usePlayerStore.getState().seek(45000))`)

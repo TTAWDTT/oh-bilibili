@@ -24,7 +24,7 @@ export async function checkShortcuts(page, web, wait, check) {
     page.evaluate(`import('/src/features/player/playerStore.ts').then((m) => m.usePlayerStore.getState().snapshot?.volume ?? null)`)
   const setVolume = (value) =>
     page.evaluate(`import('/src/features/player/playerStore.ts').then((m) => m.usePlayerStore.getState().setVolume(${value}))`)
-  const storedBindings = () => page.evaluate(`JSON.parse(localStorage.getItem('bilimusic.shortcuts'))`)
+  const storedBindings = () => page.evaluate(`JSON.parse(localStorage.getItem('oh-bilibili:shortcuts'))`)
   const openSettings = async () => {
     await page.evaluate(`import('/src/app/appStore.ts').then((app) => app.useAppStore.getState().navigate({ kind: 'settings' }))`)
     await wait(`document.querySelector('h1')?.textContent?.trim() === '设置' && !!document.querySelector('[data-shortcut-action="danmaku"]')`)

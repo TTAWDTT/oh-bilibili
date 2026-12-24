@@ -2,7 +2,7 @@ import { chooseOption } from './select-option.mjs'
 export async function checkPreload(page, web, wait, check) {
   await page.evaluate(`location.href = ${JSON.stringify(web + '?multiP=1&preloadCheck=1')}`)
   await wait("location.search.includes('preloadCheck') && !!document.querySelector('[data-home-recommend]')")
-  await page.evaluate("localStorage.removeItem('bilimusic.nextPagePreload'); location.reload()")
+  await page.evaluate("localStorage.removeItem('bilimusic.nextPagePreload'); localStorage.removeItem('oh-bilibili:watch:next-page-preload'); location.reload()")
   await wait("!!document.querySelector('[data-home-recommend]')")
   await page.evaluate("import('/src/app/appStore.ts').then(m => m.useAppStore.getState().navigate({ kind: 'settings' }))")
   const select = 'document.querySelector(\'[role=combobox][aria-label="下一 P 预加载"]\')'

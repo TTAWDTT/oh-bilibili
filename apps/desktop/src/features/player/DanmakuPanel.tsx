@@ -308,7 +308,7 @@ export function DanmakuSettingsPanel({
                     onClick={() =>
                       setBlockWords(blockWords.filter((item) => item !== word))
                     }
-                    className="t press rounded-[3px] bg-[var(--dm-fill)] px-1.5 py-0.5 text-[10px] text-[var(--dm-secondary)] hover:bg-[var(--dm-hover)]"
+                    className="t press rounded-[3px] bg-[var(--dm-fill)] px-1.5 py-0.5 text-[11px] text-[var(--dm-secondary)] hover:bg-[var(--dm-hover)]"
                   >
                     {word} ×
                   </button>

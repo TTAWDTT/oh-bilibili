@@ -8,7 +8,7 @@ globalThis.localStorage = {
 }
 
 // 导入前先放一段坏 JSON，确认读不出来时整张表回默认。
-saved.set('bilimusic.shortcuts', '{ 不是 JSON')
+saved.set('oh-bilibili:shortcuts', '{ 不是 JSON')
 
 const {
   DEFAULT_BINDINGS,
@@ -117,7 +117,7 @@ assert.equal(conflict, 'mute', '和静音撞键时返回被换走的动作')
 const swapped = bindingsOf(useShortcutSettings.getState())
 assert.equal(swapped.danmaku.code, 'KeyM')
 assert.equal(swapped.mute.code, 'KeyD', '互换后静音拿走弹幕原来的键')
-const stored = JSON.parse(saved.get('bilimusic.shortcuts'))
+const stored = JSON.parse(saved.get('oh-bilibili:shortcuts'))
 assert.equal(stored.danmaku.code, 'KeyM', '冲突互换写回 localStorage')
 assert.equal(stored.mute.code, 'KeyD')
 assert.equal(useShortcutSettings.getState().setBinding('favorite', { code: 'KeyG', ...none }), null)
@@ -125,6 +125,6 @@ assert.equal(bindingsOf(useShortcutSettings.getState()).favorite.code, 'KeyG')
 
 useShortcutSettings.getState().reset()
 assert.deepEqual(bindingsOf(useShortcutSettings.getState()), DEFAULT_BINDINGS, '恢复默认清掉改键')
-assert.deepEqual(JSON.parse(saved.get('bilimusic.shortcuts')), DEFAULT_BINDINGS, '恢复默认也落盘')
+assert.deepEqual(JSON.parse(saved.get('oh-bilibili:shortcuts')), DEFAULT_BINDINGS, '恢复默认也落盘')
 
 console.log('快捷键设置测试通过')

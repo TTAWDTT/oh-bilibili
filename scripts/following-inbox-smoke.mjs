@@ -25,7 +25,7 @@ export async function checkFollowingInbox(page, web, wait, check) {
   await page.viewport(380, 800)
   await page.evaluate('location.href=' + JSON.stringify(web + '?loggedIn=1&inboxRetry=1&inboxHoldFirstTag=1'))
   await wait('document.querySelector("[data-track-card]")')
-  await page.evaluate("Object.keys(localStorage).filter(key=>key.startsWith('bilimusic.followingInbox.')).forEach(key=>localStorage.removeItem(key))")
+  await page.evaluate("Object.keys(localStorage).filter(key=>key.startsWith('bilimusic.followingInbox.')||key.startsWith('oh-bilibili:following-inbox-read:')).forEach(key=>localStorage.removeItem(key))")
   await enter()
   check('动态中的投稿收件箱按两位 UP 主分组，排除图文、直播和转发', await page.evaluate(`${root}.querySelectorAll(':scope > section').length===2 && !${root}.textContent.includes('拍摄日记') && ${root}.querySelectorAll('[aria-label=未看]').length===2`))
   check('380px 下分组、封面和工具栏都在窗口内', await page.evaluate(`[...${root}.querySelectorAll('button,select,img')].every(el=>{const r=el.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth+1})`))
