@@ -103,6 +103,7 @@ export function resolveAuthorAvatar(sources: {
   mid: number | null | undefined
   cardFace?: string | null
   sessionAvatar?: string | null
+  routeAvatar?: string | null
   tracks?: readonly Track[] | null
   pinned?: Track | null
   masterpieces?: readonly Track[] | null
@@ -116,6 +117,7 @@ export function resolveAuthorAvatar(sources: {
   return (
     sources.cardFace?.trim() ||
     sources.sessionAvatar?.trim() ||
+    sources.routeAvatar?.trim() ||
     sources.tracks?.map(fromTrack).find(Boolean) ||
     fromTrack(sources.pinned) ||
     sources.masterpieces?.map(fromTrack).find(Boolean) ||
