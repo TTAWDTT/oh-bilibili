@@ -1,16 +1,18 @@
 import { create } from 'zustand'
+import { readMigratedStorage } from './storage.ts'
 
 /**
  * 搜索历史。B 站搜索框点进去会显示最近搜过的词。
  *
  * 存在 localStorage，最多 12 条，重复的词提到最前。
  */
-const KEY = 'bilimusic.searchHistory'
+const KEY = 'oh-bilibili:search-history'
+const LEGACY_KEY = 'bilimusic.searchHistory'
 const MAX = 12
 
 function load(): string[] {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = readMigratedStorage(KEY, LEGACY_KEY)
     if (!raw) return []
     const list = JSON.parse(raw) as unknown
     return Array.isArray(list) ? list.filter((v): v is string => typeof v === 'string').slice(0, MAX) : []
