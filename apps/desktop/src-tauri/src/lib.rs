@@ -697,6 +697,21 @@ fn health(engine: tauri::State<'_, Arc<Engine>>) -> Health {
     }
 }
 
+/// 将当前曲库一致性备份到文稿目录 `oh-bilibili/`，只返回安全文件名避免向前端泄露本机路径。
+#[tauri::command]
+async fn export_library_backup(
+    app: tauri::AppHandle,
+    engine: tauri::State<'_, Arc<Engine>>,
+) -> Result<String, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = documents_dir(&app)?;
+        engine.export_library_backup(&dir)
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("备份曲库任务中断：{error}")))?
+}
+
 #[tauri::command(rename_all = "snake_case")]
 async fn search_page(
     engine: tauri::State<'_, Arc<Engine>>,
@@ -2254,6 +2269,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             health,
+            export_library_backup,
             listen_awake,
             theme_preference,
             show_main_window,

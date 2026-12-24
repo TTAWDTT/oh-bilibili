@@ -1,6 +1,37 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { copyText } from '../shared/lib/clipboard'
 
+export type RuntimeErrorEntry = {
+  kind: 'error' | 'unhandledrejection'
+  at: string
+  message: string
+  source?: string
+  stack?: string
+}
+
+declare global {
+  interface Window {
+    __ohbErrors?: RuntimeErrorEntry[]
+  }
+}
+
+const MAX_RUNTIME_ERRORS = 30
+const runtimeErrors: RuntimeErrorEntry[] = []
+
+export function recordRuntimeError(entry: RuntimeErrorEntry): void {
+  try {
+    runtimeErrors.push(entry)
+    while (runtimeErrors.length > MAX_RUNTIME_ERRORS) runtimeErrors.shift()
+    if (typeof window !== 'undefined') window.__ohbErrors = [...runtimeErrors]
+  } catch {
+    // 诊断记录失败不影响正常界面流程
+  }
+}
+
+export function recentRuntimeErrors(): readonly RuntimeErrorEntry[] {
+  return [...runtimeErrors]
+}
+
 const MAX_REDACTED_LENGTH = 2000
 
 const SENSITIVE_QUERY_RE =
@@ -8,13 +39,19 @@ const SENSITIVE_QUERY_RE =
 const BEARER_RE = /\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9\-._~+/]+=*/gi
 const SENSITIVE_PAIR_RE =
   /(\b(?:set-cookie|cookie|authorization|x-csrf-token|sessdata|bili_jct|refresh_token|access_key|access_token|csrf_token|csrf|token)\b["']?\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic)\s+\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s;,}\]&]+)/gi
+const RAW_URL_RE = /\bhttps?:\/\/[^\s'"()<>，。；：、！？）]+/gi
+const UNIX_HOME_RE = /(?:file:\/\/)?\/(?:Users|home)\/[^/\s"'<>:;,)\]]+/g
+const WIN_HOME_RE = /(?:file:\/\/\/)?[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'<>:;,)\]]+/gi
 
-/** 脱敏错误信息中的 Cookie、Token 与签名查询参数，并限制单条长度。 */
+/** 脱敏错误信息中的 Cookie、Token、签名参数、原始 URL 与本机用户目录，并限制单条长度。 */
 export function redactErrorText(input: string): string {
   const cleaned = input
     .replace(BEARER_RE, '$1 [REDACTED]')
     .replace(SENSITIVE_QUERY_RE, '$1[REDACTED]')
     .replace(SENSITIVE_PAIR_RE, '$1[REDACTED]')
+    .replace(RAW_URL_RE, '[链接已隐藏]')
+    .replace(UNIX_HOME_RE, '~')
+    .replace(WIN_HOME_RE, '~')
   return cleaned.length > MAX_REDACTED_LENGTH
     ? `${cleaned.slice(0, MAX_REDACTED_LENGTH)}…`
     : cleaned
@@ -27,9 +64,16 @@ function formatErrorSummary(error: Error, componentStack: string): string {
   const sections = [redactErrorText(head)]
   const stack = componentStack.trim()
   if (stack) sections.push(`组件栈:\n${redactErrorText(stack)}`)
-  if (typeof window !== 'undefined' && Array.isArray(window.__ohbErrors) && window.__ohbErrors.length > 0) {
-    const recent = window.__ohbErrors.slice(-5).map((entry) => {
-      const detail = entry.source ? ` (${entry.source})` : ''
+  const recorded = recentRuntimeErrors()
+  const pool =
+    recorded.length > 0
+      ? recorded
+      : typeof window !== 'undefined' && Array.isArray(window.__ohbErrors)
+        ? window.__ohbErrors
+        : []
+  if (pool.length > 0) {
+    const recent = pool.slice(-5).map((entry) => {
+      const detail = entry.source ? ` (${redactErrorText(entry.source)})` : ''
       return `[${entry.at}] ${entry.kind}: ${redactErrorText(entry.message)}${detail}`
     })
     sections.push(`最近运行时错误:\n${recent.join('\n')}`)

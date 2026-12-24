@@ -1,10 +1,45 @@
 use super::{Library, Result, StoreError};
 use rusqlite::ErrorCode;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+/// 在 SQLite 打开文件并触发 `PRAGMA journal_mode=WAL` 之前先检查魔数。
+/// 否则损坏的非 SQLite 文件在 Windows 上会被 bundled SQLite 3.54 关闭连接时删除 `-wal`/`-shm`，
+/// 在 macOS 上也会被截断或覆写伴随文件。
+fn has_invalid_sqlite_header(path: &Path) -> bool {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    let mut buf = [0u8; SQLITE_HEADER.len()];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    // 0 字节文件是 SQLite 合法的新建空库，不能当成损坏文件搬走。
+    filled > 0 && &buf[..filled] != SQLITE_HEADER
+}
 
 impl Library {
     pub fn open_recovering(path: &Path) -> Result<(Self, Option<PathBuf>)> {
+        if has_invalid_sqlite_header(path) {
+            let backup = back_up_corrupt_database(path)?;
+            return Ok((Self::open(path)?, Some(backup)));
+        }
         match Self::open(path) {
             Ok(library) => Ok((library, None)),
             Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
@@ -112,8 +147,32 @@ mod tests {
         let (_, recovered_backup) = Library::open_recovering(&path)?;
         let recovered_backup = recovered_backup.expect("应返回备份目录");
         assert_eq!(fs::read(recovered_backup.join("library.sqlite"))?, b"corrupt main 2");
-        assert!(recovered_backup.join("library.sqlite-wal").exists());
-        assert!(recovered_backup.join("library.sqlite-shm").exists());
+        assert_eq!(fs::read(recovered_backup.join("library.sqlite-wal"))?, b"wal 2");
+        assert_eq!(fs::read(recovered_backup.join("library.sqlite-shm"))?, b"shm 2");
+        assert!(Library::open_recovering(&path)?.1.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn 有效魔数但内容损坏的数据库仍保留伴随文件备份() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.sqlite");
+        let wal = dir.path().join("library.sqlite-wal");
+        let shm = dir.path().join("library.sqlite-shm");
+        let mut corrupt = vec![0u8; 4096];
+        corrupt[..SQLITE_HEADER.len()].copy_from_slice(SQLITE_HEADER);
+        // 页大小设为非法值 3，绕过魔数预检并让 SQLite 在打开时返回 NotADatabase/DatabaseCorrupt。
+        corrupt[16] = 0x00;
+        corrupt[17] = 0x03;
+        fs::write(&path, &corrupt)?;
+        fs::write(&wal, b"wal keep")?;
+        fs::write(&shm, b"shm keep")?;
+
+        let (_, backup) = Library::open_recovering(&path)?;
+        let backup = backup.expect("应返回备份目录");
+        assert_eq!(fs::read(backup.join("library.sqlite"))?, corrupt);
+        assert!(backup.join("library.sqlite-wal").exists());
+        assert!(backup.join("library.sqlite-shm").exists());
         assert!(Library::open_recovering(&path)?.1.is_none());
         Ok(())
     }

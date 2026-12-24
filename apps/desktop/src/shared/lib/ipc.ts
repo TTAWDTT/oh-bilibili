@@ -63,6 +63,10 @@ export function health(): Promise<Health> {
   return call<Health>('health', {})
 }
 
+export function exportLibraryBackup(): Promise<string> {
+  return call<string>('export_library_backup', {})
+}
+
 export async function searchPage(
   query: string,
   page: number,
