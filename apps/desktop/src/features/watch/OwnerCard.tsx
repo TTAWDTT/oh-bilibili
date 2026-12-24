@@ -36,7 +36,7 @@ export function OwnerCard({
   const isSelf = selfMid !== null && data.owner_mid === selfMid
   const hover = useAuthorHover()
   const goAuthor = (): void => {
-    navigate({ kind: 'author', name: data.owner, mid: data.owner_mid ?? null })
+    navigate({ kind: 'author', name: data.owner, mid: data.owner_mid ?? null, avatar: data.owner_avatar })
   }
   const ownerUser: Followed | null = data.owner_mid
     ? {
@@ -63,7 +63,7 @@ export function OwnerCard({
       card={hover.card}
       onHide={hover.hide}
       onKeep={hover.keep}
-      onOpen={(user) => navigate({ kind: 'author', name: user.name, mid: user.mid })}
+      onOpen={(user) => navigate({ kind: 'author', name: user.name, mid: user.mid, avatar: user.face })}
     />
   )
 

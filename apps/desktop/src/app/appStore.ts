@@ -6,7 +6,7 @@ import { create } from 'zustand'
 export type SpaceSection = 'videos' | 'masterpieces' | 'collections' | 'catalog' | 'dynamics'
 export type SpaceShelf = { id: number; kind: 'season' | 'series'; name: string }
 export type AuthorRoute = {
-  kind: 'author'; name: string; mid?: number | null; section?: SpaceSection; shelf?: SpaceShelf; shelfPage?: number
+  kind: 'author'; name: string; mid?: number | null; avatar?: string | null; section?: SpaceSection; shelf?: SpaceShelf; shelfPage?: number
   catalog?: CatalogKind; catalogChild?: CatalogChild & { title: string }; catalogPage?: number; catalogOffsets?: string[]
   videoQuery?: string; videoPage?: number
   dynamicQuery?: string; dynamicPages?: number

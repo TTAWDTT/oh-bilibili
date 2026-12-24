@@ -4,7 +4,10 @@ import type { Track } from '../../shared/lib/contract'
 import { spaceCollections, spaceCollectionWorks, type SpaceCollection } from '../../shared/lib/ipc'
 import { Cover } from '../../shared/ui/Cover'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
+import { useAuthStore } from '../auth/authStore'
+import { classifySpaceFailure, type SpaceFailure } from './AuthorSpace'
 
 type Directory =
   | { kind: 'collections'; entries: SpaceCollection[]; total: number }
@@ -14,25 +17,39 @@ export function AuthorCollections({ view, mid }: { view: AuthorRoute; mid: numbe
   const navigate = useAppStore((s) => s.navigate)
   const replace = useAppStore((s) => s.replace)
   const goBack = useAppStore((s) => s.goBack)
+  const setAuthOpen = useAppStore((s) => s.setAuthOpen)
   const { shelf, shelfPage: page = 1 } = view
   const [directory, setDirectory] = useState<Directory | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<SpaceFailure | null>(null)
   const [attempt, setAttempt] = useState(0)
 
   const shelfKind = shelf?.kind
   const shelfId = shelf?.id
+  const subject = shelf ? '作品目录' : '合集和系列'
 
   useEffect(() => {
     let active = true
-    setFailed(false)
+    setFailure(null)
     setDirectory(null)
     const request: Promise<Directory> = shelfKind && shelfId !== undefined
       ? spaceCollectionWorks(mid, shelfKind, shelfId, page).then(([entries, total]) => ({ kind: 'works', entries, total }))
       : spaceCollections(mid, page).then(([entries, total]) => ({ kind: 'collections', entries, total }))
     void request.then(result => { if (active) setDirectory(result) })
-      .catch(() => { if (active) setFailed(true) })
+      .catch(cause => {
+        if (active) setFailure(classifySpaceFailure(cause, Boolean(useAuthStore.getState().auth?.logged_in), subject))
+      })
     return () => { active = false }
-  }, [mid, shelfKind, shelfId, page, attempt])
+  }, [mid, shelfKind, shelfId, page, attempt, subject])
+
+  useEffect(() => useAuthStore.subscribe((state, previous) => {
+    if (!state.auth?.logged_in || state.auth === previous.auth || previous.auth?.logged_in) return
+    if (failure?.canLogin) {
+      setFailure(null)
+      setAttempt(n => n + 1)
+    }
+  }), [failure])
+
+  const onRetry = () => { setFailure(null); setAttempt(n => n + 1) }
 
   const pages = Math.ceil((directory?.total ?? 0) / (shelf ? 30 : 12))
   const button = 'group min-w-0 text-left'
@@ -50,10 +67,18 @@ export function AuthorCollections({ view, mid }: { view: AuthorRoute; mid: numbe
           <h3 className="break-words text-[18px] font-semibold">{shelf.name}</h3>
         </div>
       )}
-      {failed ? (
-        <div className="py-6 text-[14px] text-[var(--text-2)]">
-          {shelf ? '作品目录暂时没取到。' : '合集和系列暂时没取到。'}
-          <button type="button" className={link} onClick={() => { setFailed(false); setAttempt(n => n + 1) }}>重试</button>
+      {failure ? (
+        <div role="status" className="flex flex-col items-center">
+          <EmptyState compact icon="alert" title={failure.title}
+            {...(failure.detail && failure.detail !== failure.title ? { detail: failure.detail } : {})}
+            action={failure.canLogin
+              ? { label: '去登录', onClick: () => setAuthOpen(true) }
+              : failure.retryable
+                ? { label: '重试', onClick: onRetry }
+                : null} />
+          {failure.canLogin && failure.retryable && (
+            <button type="button" className={link + ' -mt-6 mb-4'} onClick={onRetry}>重试</button>
+          )}
         </div>
       ) : !directory ? <BiliLoader label="正在取目录…" /> : !directory.entries.length ? (
         <p className="py-6 text-[14px] text-[var(--text-3)]">{shelf ? '没有公开作品' : '还没有公开的合集或系列'}</p>
