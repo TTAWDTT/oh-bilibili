@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent } from 'react'
 import { create } from 'zustand'
+import { readMigratedStorage } from '../../shared/lib/storage.ts'
 
 export const mouseActions = {
   system: '系统默认',
@@ -11,20 +12,16 @@ export const mouseActions = {
 export type MouseAction = keyof typeof mouseActions
 type Side = 'back' | 'forward'
 type MouseSettings = Record<Side, MouseAction> & { setAction: (side: Side, action: MouseAction) => void }
-const storageKey = 'bilimusic.mouseShortcut.'
+const storageKey = 'oh-bilibili:mouse-shortcut:'
+const legacyStorageKey = 'bilimusic.mouseShortcut.'
 
 export function isMouseAction(value: string | null): value is MouseAction {
   return value !== null && Object.hasOwn(mouseActions, value)
 }
 
 function load(side: Side): MouseAction {
-  try {
-    const value = localStorage.getItem(storageKey + side)
-    if (isMouseAction(value)) return value
-  } catch {
-    // 禁用本地存储时仍可在本次使用中改键。
-  }
-  return 'system'
+  const value = readMigratedStorage(storageKey + side, legacyStorageKey + side)
+  return isMouseAction(value) ? value : 'system'
 }
 
 export const useMouseShortcuts = create<MouseSettings>((set) => ({

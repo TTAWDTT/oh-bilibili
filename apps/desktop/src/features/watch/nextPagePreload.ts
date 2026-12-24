@@ -1,19 +1,18 @@
 import { create } from 'zustand'
+import { readMigratedStorage } from '../../shared/lib/storage.ts'
 
 export const preloadOptions = { wifi: '仅 Wi-Fi', always: '所有网络', off: '关闭' } as const
 export type PreloadPolicy = keyof typeof preloadOptions
-const key = 'bilimusic.nextPagePreload'
+const key = 'oh-bilibili:watch:next-page-preload'
+const legacyKey = 'bilimusic.nextPagePreload'
 
 export function isPreloadPolicy(value: string | null): value is PreloadPolicy {
   return value !== null && Object.hasOwn(preloadOptions, value)
 }
 
 function readPolicy(): PreloadPolicy {
-  try {
-    const saved = localStorage.getItem(key)
-    if (isPreloadPolicy(saved)) return saved
-  } catch {}
-  return 'wifi'
+  const saved = readMigratedStorage(key, legacyKey)
+  return isPreloadPolicy(saved) ? saved : 'wifi'
 }
 
 export const usePreloadSettings = create<{ policy: PreloadPolicy; setPolicy: (p: PreloadPolicy) => void }>((set) => ({

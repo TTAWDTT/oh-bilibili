@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import type { InboxFilters } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { useAuthStore } from '../auth/authStore'
-import { inboxGroups, readPosts, trackFromPost } from './followingInboxModel'
+import { inboxGroups, trackFromPost } from './followingInboxModel'
 import { toWireError } from '../../shared/lib/errors'
 import { formatDuration } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
+import { readMigratedStorage } from '../../shared/lib/storage'
 import { Avatar } from '../../shared/ui/Avatar'
 import { Icon } from '../../shared/ui/Icon'
 import { Cover } from '../../shared/ui/Cover'
@@ -29,14 +30,26 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void
   }
 }
 
+function loadReadPosts(storageKey: string, legacyStorageKey: string): Set<string> {
+  const raw = readMigratedStorage(storageKey, legacyStorageKey)
+  if (raw === null) return new Set()
+  try {
+    const saved: unknown = JSON.parse(raw)
+    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
 export function FollowingInbox({ account, items, restored, onOpen }: {
   account: number | null
   items: ipc.DynamicItem[]
   restored: InboxFilters | undefined
   onOpen: (item: ipc.DynamicItem, event: MouseEvent<HTMLButtonElement>, visible: ipc.DynamicItem[], filters: InboxFilters) => void
 }) {
-  const storageKey = 'bilimusic.followingInbox.read.' + (account ?? 'guest')
-  const [read, setRead] = useState(() => readPosts(storageKey))
+  const storageKey = 'oh-bilibili:following-inbox-read:' + (account ?? 'guest')
+  const legacyStorageKey = 'bilimusic.followingInbox.read.' + (account ?? 'guest')
+  const [read, setRead] = useState(() => loadReadPosts(storageKey, legacyStorageKey))
   const [filters, setFilters] = useState(restored ?? initialFilters)
   const [expanded, setExpanded] = useState(Boolean(restored?.category || restored?.season))
   const [selecting, setSelecting] = useState(false)

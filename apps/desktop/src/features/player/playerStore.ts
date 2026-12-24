@@ -4,6 +4,7 @@ import * as ipc from '../../shared/lib/ipc'
 import { formatDuration } from '../../shared/lib/format'
 import { readPlayhead, syncPlayhead } from '../../shared/lib/playhead'
 import { setLevel } from '../../shared/lib/level'
+import { readMigratedStorage } from '../../shared/lib/storage'
 import { toastDone, toastFailure } from '../../app/notice'
 
 /** 只认最后一次发起的播放/定位命令，迟到的响应不能覆盖用户更晚的操作。 */
@@ -75,25 +76,23 @@ export const PLAYBACK_SPEEDS = [2, 1.5, 1.25, 1, 0.75, 0.5] as const
 /** 旧版只在浏览器里保存全局倍速。迁移成功后移除。 */
 const SPEED_KEY = 'bilimusic.speed'
 /** 上次的音量。引擎重新启动时也把用户的选择补回去。 */
-const VOLUME_KEY = 'bilimusic.volume'
-const AUDIBLE_VOLUME_KEY = 'bilimusic.audibleVolume'
+const VOLUME_KEY = 'oh-bilibili:volume'
+const LEGACY_VOLUME_KEY = 'bilimusic.volume'
+const AUDIBLE_VOLUME_KEY = 'oh-bilibili:audible-volume'
+const LEGACY_AUDIBLE_VOLUME_KEY = 'bilimusic.audibleVolume'
 const CLEAR_UNDO_MS = 6000
 let clearUndoTimer: number | null = null
 
-function loadVolume(key = VOLUME_KEY): number | null {
-  try {
-    const raw = localStorage.getItem(key)
-    if (raw === null) return null
-    const value = Number(raw)
-    if (!Number.isFinite(value)) return null
-    return Math.min(1, Math.max(0, value))
-  } catch {
-    return null
-  }
+function loadVolume(key = VOLUME_KEY, legacyKey = LEGACY_VOLUME_KEY): number | null {
+  const raw = readMigratedStorage(key, legacyKey)
+  if (raw === null) return null
+  const value = Number(raw)
+  if (!Number.isFinite(value)) return null
+  return Math.min(1, Math.max(0, value))
 }
 
 export const usePlayerStore = create<PlayerStore>()((set, get) => {
-  let audibleVolume = loadVolume(AUDIBLE_VOLUME_KEY) || loadVolume() || 0.7
+  let audibleVolume = loadVolume(AUDIBLE_VOLUME_KEY, LEGACY_AUDIBLE_VOLUME_KEY) || loadVolume() || 0.7
   let requestedVolume: { value: number; persist: boolean } | null = null
   let sendingVolume: Promise<void> | null = null
   let volumeTicket = 0

@@ -1,14 +1,12 @@
 import { create } from 'zustand'
+import { readMigratedStorage } from '../../shared/lib/storage.ts'
 
 /** 自动连播。B 站默认开着：播完倒计时进下一个，不喜欢可以关掉。 */
-const KEY = 'bilimusic.autoplay'
+const KEY = 'oh-bilibili:watch:autoplay'
+const LEGACY_KEY = 'bilimusic.autoplay'
 
 function load(): boolean {
-  try {
-    return localStorage.getItem(KEY) !== '0'
-  } catch {
-    return true
-  }
+  return readMigratedStorage(KEY, LEGACY_KEY) !== '0'
 }
 
 export const useAutoplay = create<{ enabled: boolean; setEnabled: (v: boolean) => void }>((set) => ({

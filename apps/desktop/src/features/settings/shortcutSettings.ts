@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { isMacOS } from '../../shared/lib/runtime.ts'
+import { readMigratedStorage } from '../../shared/lib/storage.ts'
 
 export type ShortcutAction =
   | 'playPause'
@@ -54,7 +55,8 @@ export const DEFAULT_BINDINGS: Record<ShortcutAction, ShortcutBinding> = {
   search: { code: 'KeyK', meta: isMacOS, ctrl: !isMacOS, alt: false, shift: false },
 }
 
-const KEY = 'bilimusic.shortcuts'
+const KEY = 'oh-bilibili:shortcuts'
+const LEGACY_KEY = 'bilimusic.shortcuts'
 
 const CODE_LABELS: Record<string, string> = {
   Space: '空格',
@@ -158,7 +160,7 @@ function readBinding(value: unknown, fallback: ShortcutBinding): ShortcutBinding
 function load(): Record<ShortcutAction, ShortcutBinding> {
   const bindings = { ...DEFAULT_BINDINGS }
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = readMigratedStorage(KEY, LEGACY_KEY)
     if (!raw) return bindings
     const stored = JSON.parse(raw) as Record<string, unknown>
     for (const action of SHORTCUT_ACTIONS) {
