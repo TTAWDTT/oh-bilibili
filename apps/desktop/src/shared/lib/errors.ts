@@ -21,13 +21,31 @@ const RISK_352 = /(?:^|[^a-zA-Z0-9])-352\b/
 const RISK_412 = /(?:^|[^a-zA-Z0-9])-412\b/
 const RATE_799 = /(?:^|[^a-zA-Z0-9])-799\b/
 
+const SENSITIVE_KV =
+  /\b(SESSDATA|bili_jct|DedeUserID(?:__ckMd5)?|w_rid|wts|access_token|refresh_token|csrf|cookie|set-cookie|authorization|token|auth_key|upsig)=([^&\s'"()<>，。；：、！？）]+)/gi
+const SENSITIVE_HEADER = /\b(Cookie|Set-Cookie|Authorization)\s*:\s*([^\r\n;，。；]+)/gi
+const RAW_URL = /\bhttps?:\/\/[^\s'"()<>，。；：、！？）]+/gi
+
+function redactSensitive(message: string): string {
+  return message
+    .replace(SENSITIVE_KV, '$1=[已隐藏]')
+    .replace(SENSITIVE_HEADER, '$1: [已隐藏]')
+    .replace(RAW_URL, '[链接已隐藏]')
+}
+
+function normalizeRetryDurations(message: string): string {
+  return message
+    .replace(/(\d+(?:\.\d+)?)\s*ms\s*后重试/gi, (_, raw: string) => `${Math.max(0, Math.ceil(Number(raw) / 1000))} 秒后重试`)
+    .replace(/(\d+(?:\.\d+)?)\s*s\s*后重试/gi, (_, raw: string) => `${Math.max(0, Math.ceil(Number(raw)))} 秒后重试`)
+}
+
 /**
  * Tauri 的 IPC 失败会把底层 reqwest 的原文抛上来：
  * 「error sending request for url (https://api.bilibili.com/...?w_rid=...)」。
  * 这条串里带着签名和完整查询参数，既看不懂也不该出现在界面上。
  */
 function explainTransport(message: string): string {
-  if (/error sending request|error trying to connect|operation timed out|dns error/i.test(message)) {
+  if (/error sending request|error trying to connect|operation timed out|dns error|connection refused|connection reset|failed to lookup/i.test(message)) {
     return '连不上 B 站，检查一下网络。'
   }
   const has352 = RISK_352.test(message)
@@ -47,7 +65,7 @@ function explainTransport(message: string): string {
   if (RATE_799.test(message)) {
     return '请求太频繁（-799），等一会儿再试。'
   }
-  return message
+  return normalizeRetryDurations(redactSensitive(message))
 }
 
 const HEADLINE: Record<ErrorClass, string> = {
@@ -59,9 +77,10 @@ const HEADLINE: Record<ErrorClass, string> = {
 }
 
 export function describeWireError(error: WireError): { title: string; detail: string } {
+  const message = explainTransport(error.message)
   const retry =
-    error.class === 'rate_limited' && error.retry_after_ms !== undefined
+    error.class === 'rate_limited' && error.retry_after_ms !== undefined && error.retry_after_ms > 0
       ? `（${Math.ceil(error.retry_after_ms / 1000)} 秒后重试）`
       : ''
-  return { title: HEADLINE[error.class], detail: `${error.message}${retry}` }
+  return { title: HEADLINE[error.class], detail: `${message}${retry}` }
 }

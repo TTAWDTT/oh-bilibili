@@ -909,7 +909,7 @@ impl Engine {
     ) -> Result<PlayerSnapshot, WireError> {
         let token = self.begin_online_playback(track);
         let result = self.fetch_and_load(&track.key, token, history_resume.map(|r| r.page), backup_line).await;
-        self.finish_playback(track, token, watch_duration, history_resume, result)
+        self.finish_playback(track, token, watch_duration, history_resume, result, false)
     }
 
     fn begin_online_playback(&self, track: &Track) -> LoadToken {
@@ -959,6 +959,7 @@ impl Engine {
         watch_duration: Option<Millis>,
         history_resume: Option<HistoryResume>,
         result: Result<Prepared, WireError>,
+        emit_notice: bool,
     ) -> Result<PlayerSnapshot, WireError> {
         let key = &track.key;
         let mut state = lock(&self.state);
@@ -1001,10 +1002,12 @@ impl Engine {
                     .fail(crate::state::Fault::Network(err.message().to_string()));
                 drop(state);
                 self.emit_state();
-                self.emit(AppEvent::Notice {
-                    error: err.clone(),
-                    op: "播放".into(),
-                });
+                if emit_notice {
+                    self.emit(AppEvent::Notice {
+                        error: err.clone(),
+                        op: "播放".into(),
+                    });
+                }
                 Err(err)
             }
         }
@@ -2919,6 +2922,7 @@ impl Engine {
                 line.map(|_| Millis(snapshot.duration_ms)),
                 None,
                 result,
+                true,
             )?
         } else {
             if let Some(page) = &snapshot.page {
@@ -4517,5 +4521,119 @@ mod offline_boot_tests {
         let cached_a = engine.cache_cover(&url_a, &cache_dir).await.unwrap();
         assert_eq!(cached_a, path_a);
         assert_eq!(hits.load(Ordering::SeqCst), 2, "二次读取必须命中本地缓存");
+    }
+
+    #[test]
+    fn finish_playback_仅在显式要求时发错误通知() {
+        use super::{AppEvent, WireError};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        let track = Track {
+            key: TrackKey::from_provider("BV1notice"),
+            title: "通知测试".into(),
+            artist: "UP".into(),
+            duration: Some(Millis(120_000)),
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: Some(1),
+        };
+        let mut rx = engine.subscribe();
+
+        let token_quiet = engine.begin_online_playback(&track);
+        let err = engine
+            .finish_playback(
+                &track,
+                token_quiet,
+                None,
+                None,
+                Err(WireError::Retryable {
+                    message: "error sending request for url (https://api.bilibili.com/test?w_rid=secret)".into(),
+                    retry_after_ms: None,
+                }),
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), "error sending request for url (https://api.bilibili.com/test?w_rid=secret)");
+        assert_eq!(engine.snapshot().phase, "faulted");
+        let mut saw_notice = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, AppEvent::Notice { .. }) {
+                saw_notice = true;
+            }
+        }
+        assert!(!saw_notice, "返回给调用方的播放失败不应重复发射 Notice");
+
+        let token_bg = engine.begin_online_playback(&track);
+        let _ = engine.finish_playback(
+            &track,
+            token_bg,
+            None,
+            None,
+            Err(WireError::Retryable {
+                message: "network down".into(),
+                retry_after_ms: None,
+            }),
+            true,
+        );
+        let mut bg_notices = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let AppEvent::Notice { op, .. } = ev {
+                bg_notices.push(op);
+            }
+        }
+        assert_eq!(bg_notices, vec!["播放".to_string()], "后台恢复失败必须发射 Notice");
+    }
+
+    #[test]
+    fn shutdown_刷回并截断文件库_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let wal = dir.path().join("library.sqlite-wal");
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        for i in 0..25 {
+            engine
+                .library
+                .upsert_track(&Track {
+                    key: TrackKey::from_provider(&format!("BV1wal{i}")),
+                    title: format!("曲目 {i}"),
+                    artist: "UP".into(),
+                    duration: Some(Millis(100_000)),
+                    cover: None,
+                    accent: None,
+                    views: None,
+                    danmaku: None,
+                    up_avatar: None,
+                    up_mid: None,
+                    tname: None,
+                    typeid: None,
+                    pages: Some(1),
+                })
+                .unwrap();
+        }
+        assert!(
+            wal.exists() && std::fs::metadata(&wal).unwrap().len() > 0,
+            "写入后 WAL 应包含待刷回数据"
+        );
+        engine.shutdown();
+        assert!(engine.is_stopped());
+        if wal.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal).unwrap().len(),
+                0,
+                "Engine::shutdown 后 library.sqlite-wal 必须截断为 0 字节"
+            );
+        }
+        drop(engine);
+        let reopened = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        let rows = reopened.library.page_tracks(None, 50).unwrap();
+        assert_eq!(rows.len(), 25);
+        reopened.shutdown();
     }
 }
