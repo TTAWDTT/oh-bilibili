@@ -3,59 +3,66 @@
  * 按钮与右栏都从这里取过渡与按压反馈，避免每个组件各自发明一套。
  */
 
-/* 基础层：选区、可选中文本、键盘焦点环、细滚动条 */
-::selection {
-  background: var(--accent-soft);
+@layer base {
+  /* 基础层：选区、可选中文本、键盘焦点环、细滚动条 */
+  ::selection {
+    background: var(--accent-soft);
+  }
+
+  /* 键盘焦点环必须可见：两条头发丝一样的白线在纯黑底上才分得清。 */
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
 }
 
-/* 键盘焦点环必须可见：两条头发丝一样的白线在纯黑底上才分得清。 */
-:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+@layer components {
+  /* 进度条只有 12px 高，默认的 2px 外描边会在画面上铺成一整条蓝带。
+     键盘聚焦时改用轨道内的一条白线，鼠标点过不抢画面。 */
+  .bili-progress:focus-visible {
+    outline: none;
+    border-radius: 999px;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+  }
+
+  /* 横向卡片条：滚动手势还在，但不留一条常驻的滚动条。 */
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
-/* 进度条只有 12px 高，默认的 2px 外描边会在画面上铺成一整条蓝带。
-   键盘聚焦时改用轨道内的一条白线，鼠标点过不抢画面。 */
-.bili-progress:focus-visible {
-  outline: none;
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    background-clip: content-box;
+    border: 2px solid transparent;
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--text-3);
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
-/* 横向卡片条：滚动手势还在，但不留一条常驻的滚动条。 */
-.no-scrollbar {
-  scrollbar-width: none;
-}
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
-  background-clip: content-box;
-  border: 2px solid transparent;
-  border-radius: 999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-3);
-  background-clip: content-box;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
+@layer components {
 /*
  * 过渡只碰颜色、透明度与 transform。width/height/top/left 上的过渡会触发逐帧布局，
  * 让列表在滚动与 hover 时抖动，所以这里把它们排除在属性白名单之外。
@@ -135,6 +142,7 @@
     opacity: 1;
   }
 }
+}
 
 /* 直播的「LIVE」红点与封面上那三根跳动的电平条：B 站直播卡上最认得出的两处动效。 */
 @keyframes bili-live-pulse {
@@ -155,6 +163,7 @@
   }
 }
 
+@layer components {
 .bili-buffer-spin {
   animation: bili-buffer-spin 0.9s linear infinite;
 }
@@ -234,6 +243,7 @@
   animation-fill-mode: both;
   will-change: transform;
 }
+}
 
 @keyframes danmaku-drift {
   from { transform: translateX(0); }
@@ -242,6 +252,7 @@
   to { transform: translateX(calc(-1 * var(--dm-travel, 100vw) - 100%)); }
 }
 
+@layer components {
 /* ── 灵动感 ─────────────────────────────────────────
  * B 站的界面是「轻快」的：hover 有小抬升，按下有回弹，卡片进场错峰。
  * 全部用 transform 与 opacity，不动布局，所以不会掉帧。
@@ -359,6 +370,7 @@
     transition: none;
   }
 }
+}
 
 /* 卡片进场：错峰淡入上移。--i 是序号，由组件传入 */
 @keyframes bili-card-in {
@@ -372,6 +384,7 @@
   }
 }
 
+@layer components {
 .bili-card-enter {
   animation: bili-card-in 320ms var(--ease) both;
   animation-delay: calc(var(--i, 0) * 28ms);
@@ -424,6 +437,7 @@
   border-radius: 999px;
   background: var(--range-thumb, var(--accent-strong));
 }
+}
 
 /*
  * 页面切换：从 0.55 淡到 1，只动 opacity。
@@ -445,6 +459,7 @@
   }
 }
 
+@layer components {
 .bili-page {
   animation: bili-page-fade-in 150ms cubic-bezier(0.33, 1, 0.68, 1) both;
 }
@@ -485,12 +500,14 @@
   animation-delay: 0.3s;
   height: 6px;
 }
+}
 
 @keyframes bili-bar-jump {
   0%, 100% { transform: scaleY(0.45); }
   50% { transform: scaleY(1); }
 }
 
+@layer components {
 .time-mark {
   display: inline-block;
   flex-shrink: 0;
@@ -523,10 +540,12 @@
     animation: player-title-scroll var(--title-duration) .4s linear alternate infinite;
   }
 }
+}
 @keyframes player-title-scroll {
   from { transform: translateX(0); }
   to { transform: translateX(var(--title-travel)); }
 }
+@layer components {
 @media (max-width: 420px) {
   .listening-bar {
     display: grid;
@@ -542,6 +561,7 @@
 [data-queue-dragging="true"] { opacity: .45; }
 [draggable="true"][data-drop-edge="before"] { box-shadow: inset 0 2px var(--accent); }
 [draggable="true"][data-drop-edge="after"] { box-shadow: inset 0 -2px var(--accent); }
+}
 
 /* 搜索建议下拉：从输入框下方展开，带一点向下的滑入 */
 @keyframes bili-suggest-in {
@@ -549,12 +569,14 @@
   to { opacity: 1; transform: translateY(0); }
 }
 
+@layer components {
 .bili-suggest {
   animation: bili-suggest-in 180ms var(--ease) both;
 }
 
 .bili-loader {
   animation: bili-loader-bounce 900ms cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
+}
 }
 
 @keyframes bili-loader-bounce {
@@ -563,10 +585,12 @@
   70% { transform: translateY(0) scale(1.04, 0.94); }
 }
 
+@layer components {
 @media (prefers-reduced-motion: reduce) {
   .bili-loader {
     animation: none;
   }
+}
 }
 
 /* ── 弹性动效 ─────────────────────────────────────────
@@ -574,10 +598,13 @@
  * B 站的动作是「弹」的：按下先缩，松手过冲一点再回稳。
  * 这里引入一条带过冲的弹簧曲线，所有交互都用它。
  */
-:root {
-  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+@layer base {
+  :root {
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
 }
 
+@layer components {
 /* 按钮：按下缩到 0.94 并带过冲回弹 */
 .bili-press {
   transition: transform 180ms var(--spring), box-shadow 180ms var(--spring);
@@ -644,6 +671,7 @@
 .bili-icon-btn:not(.bili-tri-btn):hover svg {
   transform: scale(1.12);
 }
+}
 
 /* 切到某一页时，那一项图标弹一下，像 B 站侧栏选中时的那下回应 */
 @keyframes bili-icon-pop {
@@ -652,8 +680,10 @@
   100% { transform: scale(1); }
 }
 
+@layer components {
 .bili-icon-pop {
   animation: bili-icon-pop 280ms var(--spring) both;
+}
 }
 
 /*
@@ -672,6 +702,7 @@
   }
 }
 
+@layer components {
 [data-new-recommendations="true"] > .bili-hero-swap {
   animation: bili-hero-swap 240ms var(--ease) both;
 }
@@ -716,34 +747,59 @@ button:hover > .bili-channel-icon {
   transform: scale(1.006);
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 }
-
-button:where(:not(:disabled)),
-:where([role='button']) {
-  cursor: pointer;
 }
 
-:where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press, .navigation-row)) {
-  transition:
-    transform 160ms var(--spring),
-    color 160ms var(--ease),
-    background-color 160ms var(--ease),
-    border-color 160ms var(--ease),
-    opacity 160ms var(--ease);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press)):active {
-    transform: scale(0.97);
+@layer base {
+  button:where(:not(:disabled)),
+  :where([role='button']) {
+    cursor: pointer;
   }
 
+  :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press, .navigation-row)) {
+    transition:
+      transform 160ms var(--spring),
+      color 160ms var(--ease),
+      background-color 160ms var(--ease),
+      border-color 160ms var(--ease),
+      opacity 160ms var(--ease);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press)):active {
+      transform: scale(0.97);
+    }
+  }
+
+  button:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press, .navigation-row)) {
+      transition-property: color, background-color, border-color, opacity;
+    }
+  }
+
+  /* 输入框兜底：聚焦时给一圈 B 站蓝，任何输入框都不会「点了没反应」 */
+  input:not([type='checkbox']):not([type='radio']):focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid transparent;
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 35%, transparent);
+  }
+
+  /* 可点击的容器：hover 时给一点点背景，提示它可以点 */
+  [data-clickable]:hover {
+    background: var(--ga1);
+  }
+}
+
+@layer components {
+@media (prefers-reduced-motion: no-preference) {
   .press-cover:active > .bili-card-cover {
     transform: scale(1.015);
   }
-}
-
-button:disabled {
-  cursor: default;
-  opacity: 0.5;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -764,9 +820,6 @@ button:disabled {
   .t {
     transition-property: color, background-color, border-color, box-shadow, opacity;
   }
-  :where(button:not(:disabled), [role='button']):not(:where(.t, .press, .bili-press, .press-cover, .no-press, .navigation-row)) {
-    transition-property: color, background-color, border-color, opacity;
-  }
   .bili-icon-hover:hover,
   .bili-icon-btn:not(.bili-tri-btn):hover svg,
   button:hover > .bili-channel-icon,
@@ -775,19 +828,6 @@ button:disabled {
   .bili-range:focus-visible::-webkit-slider-thumb {
     transform: none;
   }
-}
-
-/* 输入框兜底：聚焦时给一圈 B 站蓝，任何输入框都不会「点了没反应」 */
-input:not([type='checkbox']):not([type='radio']):focus-visible,
-textarea:focus-visible,
-select:focus-visible {
-  outline: 2px solid transparent;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 35%, transparent);
-}
-
-/* 可点击的容器：hover 时给一点点背景，提示它可以点 */
-[data-clickable]:hover {
-  background: var(--ga1);
 }
 
 /* 播放中的卡片：三根跳动的小柱，颜色和尺寸由组件类决定，不覆盖主题色 */
@@ -810,6 +850,7 @@ select:focus-visible {
     animation: none;
   }
 }
+}
 
 
 /* 卡片 hover 弹幕：从右边缘进入，走到左边缘之外。 */
@@ -818,6 +859,7 @@ select:focus-visible {
   to { transform: translateX(-100%); }
 }
 
+@layer components {
 .card-danmaku {
   right: 0;
   animation-name: bili-card-danmaku;
@@ -951,6 +993,7 @@ select:focus-visible {
   -webkit-mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
   mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
 }
+}
 
 @keyframes modal-panel-in {
   from { opacity: 0; transform: scale(0.98); }
@@ -968,6 +1011,7 @@ select:focus-visible {
   to { transform: rotate(1turn); }
 }
 
+@layer components {
 @media (prefers-reduced-motion: no-preference) {
   .modal-panel { animation: modal-panel-in 180ms var(--ease); }
   .toast-in { animation: toast-in 180ms var(--ease); }
@@ -976,4 +1020,5 @@ select:focus-visible {
     animation: floating-panel-in 150ms var(--ease);
   }
   .spin-slow { animation: spin-slow 22s linear infinite; }
+}
 }
