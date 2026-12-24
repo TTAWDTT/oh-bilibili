@@ -193,7 +193,7 @@ impl Client {
     pub async fn watch_later(&self) -> Result<Vec<u64>, BiliError> {
         let v = self
             .get_json(
-                &format!("{API}/x/v2/history/toview"),
+                &self.endpoint(API, "/x/v2/history/toview"),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -209,7 +209,7 @@ impl Client {
 
         let v = self
             .get_json(
-                &format!("{API}/x/v2/history/toview"),
+                &self.endpoint(API, "/x/v2/history/toview"),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -292,7 +292,7 @@ impl Client {
             .csrf()
             .ok_or_else(|| BiliError::NeedsLogin("没有 bili_jct".into()))?;
         self.post_form(
-            &format!("{API}/x/v2/history/toview/add"),
+            &self.endpoint(API, "/x/v2/history/toview/add"),
             vec![("aid", aid.to_string()), ("csrf", csrf)],
         )
         .await?;
@@ -305,7 +305,7 @@ impl Client {
             .csrf()
             .ok_or_else(|| BiliError::NeedsLogin("没有 bili_jct".into()))?;
         self.post_form(
-            &format!("{API}/x/v2/history/toview/del"),
+            &self.endpoint(API, "/x/v2/history/toview/del"),
             vec![("aid", aid.to_string()), ("csrf", csrf)],
         )
         .await?;
@@ -323,7 +323,7 @@ impl Client {
             ("re_src", "11".to_string()),
             ("csrf", csrf),
         ];
-        self.post_form(&format!("{API}/x/relation/modify"), body)
+        self.post_form(&self.endpoint(API, "/x/relation/modify"), body)
             .await?;
         Ok(())
     }
@@ -388,7 +388,7 @@ impl Client {
             ("select_like", if also_like { "1" } else { "0" }.to_string()),
             ("csrf", csrf),
         ];
-        self.post_form(&format!("{API}/x/web-interface/coin/add"), body)
+        self.post_form(&self.endpoint(API, "/x/web-interface/coin/add"), body)
             .await?;
         Ok(())
     }
@@ -553,5 +553,33 @@ mod tests {
         assert!(followed.contains(&(2, true)), "attribute 6（互关）应被视为已关注");
         assert!(followed.contains(&(3, false)));
         assert!(followed.contains(&(45, true)));
+    }
+
+    #[tokio::test]
+    async fn watch_later_解析稿件列表并透传未登录错误() {
+        use crate::error::BiliError;
+
+        let ok_client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/x/v2/history/toview" => (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"list":[{"aid":101},{"title":"缺少aid"},{"aid":202}]}}"#.into(),
+            ),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        assert_eq!(ok_client.watch_later().await.unwrap(), vec![101, 202]);
+
+        let err_client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/x/v2/history/toview" => (200, vec![], r#"{"code":-101,"message":"账号未登录"}"#.into()),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        match err_client.watch_later().await.unwrap_err() {
+            BiliError::NeedsLogin(message) => assert_eq!(message, "账号未登录"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

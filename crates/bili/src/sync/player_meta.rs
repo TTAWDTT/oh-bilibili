@@ -86,7 +86,10 @@ impl Client {
         }
         let rel = self
             .get_json(
-                &format!("{API}/x/web-interface/archive/relation?bvid={bvid}"),
+                &self.endpoint(
+                    API,
+                    &format!("/x/web-interface/archive/relation?bvid={bvid}"),
+                ),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -129,7 +132,8 @@ impl Client {
             ("pool", "0".to_string()),
             ("csrf", csrf),
         ];
-        self.post_form(&format!("{API}/x/v2/dm/post"), body).await?;
+        self.post_form(&self.endpoint(API, "/x/v2/dm/post"), body)
+            .await?;
         Ok(())
     }
 
@@ -174,7 +178,7 @@ impl Client {
         }
         let v = self
             .get_json(
-                &format!("{API}/x/tag/archive/tags?bvid={bvid}"),
+                &self.endpoint(API, &format!("/x/tag/archive/tags?bvid={bvid}")),
                 std::time::Duration::from_millis(300),
             )
             .await?;
@@ -192,14 +196,14 @@ impl Client {
     pub async fn comment_emotes(&self) -> Result<Vec<(String, String)>, BiliError> {
         let v = self
             .get_json(
-                &format!("{API}/x/emote/user/panel/web?business=reply"),
+                &self.endpoint(API, "/x/emote/user/panel/web?business=reply"),
                 std::time::Duration::from_millis(300),
             )
             .await?;
         let mut pairs = emote_pairs(&v);
         if let Ok(extra) = self
             .get_json(
-                &format!("{API}/x/emote/package?business=reply&ids=6"),
+                &self.endpoint(API, "/x/emote/package?business=reply&ids=6"),
                 std::time::Duration::from_millis(300),
             )
             .await
@@ -217,7 +221,10 @@ impl Client {
         }
         let v = self
             .get_json(
-                &format!("{API}/x/player/videoshot?bvid={bvid}&cid={cid}&index=1"),
+                &self.endpoint(
+                    API,
+                    &format!("/x/player/videoshot?bvid={bvid}&cid={cid}&index=1"),
+                ),
                 std::time::Duration::from_millis(300),
             )
             .await?;
@@ -259,7 +266,7 @@ impl Client {
         }
         let v = self
             .signed_get(
-                &format!("{API}/x/player/wbi/v2"),
+                &self.endpoint(API, "/x/player/wbi/v2"),
                 vec![
                     ("bvid", bvid.to_string()),
                     ("cid", cid.to_string()),
@@ -305,7 +312,7 @@ impl Client {
         }
         let v = self
             .signed_get(
-                &format!("{API}/x/web-interface/view/conclusion/get"),
+                &self.endpoint(API, "/x/web-interface/view/conclusion/get"),
                 vec![
                     ("bvid", bvid.to_string()),
                     ("cid", cid.to_string()),
@@ -505,5 +512,80 @@ mod emote_tests {
                 ("[2233娘_大笑]".to_string(), "https://i0.hdslb.com/c.png".to_string())
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn relation_state_解析互动状态并透传接口错误() {
+        use crate::client::http_tests::local_client;
+        use crate::error::BiliError;
+
+        let client = local_client(|path, _, _| {
+            if path == "/x/frontend/finger/spi" {
+                (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into())
+            } else if path == "/x/web-interface/archive/relation?bvid=BV1xx411c7mD" {
+                (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"like":true,"favorite":false,"coin":2}}"#.into(),
+                )
+            } else if path == "/x/web-interface/archive/relation?bvid=BV1err000001" {
+                (200, vec![], r#"{"code":-404,"message":"啥都木有"}"#.into())
+            } else {
+                panic!("unexpected path: {path}");
+            }
+        })
+        .await;
+
+        assert_eq!(
+            client.relation_state("BV1xx411c7mD").await.unwrap(),
+            (true, false, 2)
+        );
+        match client.relation_state("BV1err000001").await.unwrap_err() {
+            BiliError::Api { code: -404, message } => assert_eq!(message, "啥都木有"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn video_meta_解析在看人数与字幕章节并透传接口错误() {
+        use crate::client::http_tests::local_client;
+        use crate::error::BiliError;
+
+        let client = local_client(|path, _, _| {
+            if path == "/x/frontend/finger/spi" {
+                (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into())
+            } else if path == "/x/web-interface/nav" {
+                (
+                    200,
+                    vec![],
+                    r#"{"code":-101,"data":{"wbi_img":{"img_url":"https://img.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://img.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}}"#.into(),
+                )
+            } else if path.starts_with("/x/player/wbi/v2?") && path.contains("cid=10") {
+                (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"online_count":42,"subtitle":{"subtitles":[{"lan":"zh-CN","lan_doc":"中文","subtitle_url":"//i0.hdslb.com/sub.json"},{"lan":"empty","lan_doc":"空","subtitle_url":""}]},"view_points":[{"from":55,"content":"副歌"}]}}"#.into(),
+                )
+            } else if path.starts_with("/x/player/wbi/v2?") && path.contains("cid=99") {
+                (200, vec![], r#"{"code":-404,"message":"稿件不存在"}"#.into())
+            } else {
+                panic!("unexpected path: {path}");
+            }
+        })
+        .await;
+
+        let meta = client.video_meta("BV1xx411c7mD", 10).await.unwrap();
+        assert_eq!(meta.online, 42);
+        assert_eq!(meta.subtitles.len(), 1);
+        assert_eq!(meta.subtitles[0].lan, "zh-CN");
+        assert_eq!(meta.subtitles[0].label, "中文");
+        assert_eq!(meta.chapters.len(), 1);
+        assert_eq!(meta.chapters[0].at_ms, 55_000);
+        assert_eq!(meta.chapters[0].title, "副歌");
+
+        match client.video_meta("BV1xx411c7mD", 99).await.unwrap_err() {
+            BiliError::Api { code: -404, message } => assert_eq!(message, "稿件不存在"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

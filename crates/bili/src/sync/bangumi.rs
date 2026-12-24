@@ -69,8 +69,9 @@ impl Client {
         let page = page.max(1);
         let v = self
             .get_json(
-                &format!(
-                    "{LIVE_API}/room/v1/room/get_user_recommend?page={page}&page_size={count}"
+                &self.endpoint(
+                    LIVE_API,
+                    &format!("/room/v1/room/get_user_recommend?page={page}&page_size={count}"),
                 ),
                 std::time::Duration::from_millis(400),
             )
@@ -110,7 +111,7 @@ impl Client {
     ) -> Result<Vec<BangumiItem>, BiliError> {
         let v = self
             .get_json(
-                &bangumi_rank_url(season_type),
+                &self.endpoint(API, &bangumi_rank_path(season_type)),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -150,8 +151,11 @@ impl Client {
         let page = page.max(1);
         let v = self
             .get_json(
-                &format!(
-                    "{API}/x/space/bangumi/follow/list?type=1&follow_status=0&pn={page}&ps=20&vmid={mid}"
+                &self.endpoint(
+                    API,
+                    &format!(
+                        "/x/space/bangumi/follow/list?type=1&follow_status=0&pn={page}&ps=20&vmid={mid}"
+                    ),
                 ),
                 std::time::Duration::from_millis(400),
             )
@@ -170,7 +174,7 @@ impl Client {
     pub async fn bangumi_timeline(&self) -> Result<Vec<BangumiDay>, BiliError> {
         let v = self
             .get_json(
-                &format!("{API}/pgc/web/timeline?types=1&before=6&after=6"),
+                &self.endpoint(API, "/pgc/web/timeline?types=1&before=6&after=6"),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -224,8 +228,8 @@ impl Client {
     }
 }
 
-fn bangumi_rank_url(season_type: u32) -> String {
-    format!("{API}/pgc/web/rank/list?day=3&season_type={season_type}")
+fn bangumi_rank_path(season_type: u32) -> String {
+    format!("/pgc/web/rank/list?day=3&season_type={season_type}")
 }
 
 fn bangumi_follow_item(value: &serde_json::Value) -> Option<BangumiItem> {
@@ -256,7 +260,7 @@ mod bangumi_tests {
 
     #[test]
     fn 番剧排行按类别拼接口() {
-        assert!(super::bangumi_rank_url(4).ends_with("season_type=4"));
+        assert!(super::bangumi_rank_path(4).ends_with("season_type=4"));
     }
 
     #[test]
@@ -278,5 +282,51 @@ mod bangumi_tests {
             item.cover.as_deref(),
             Some("https://i0.hdslb.com/bfs/bangumi/image/cover.png")
         );
+    }
+
+    #[tokio::test]
+    async fn bangumi_timeline_解析时间表并透传接口错误() {
+        use crate::client::http_tests::local_client;
+        use crate::error::BiliError;
+
+        let ok_client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/pgc/web/timeline?types=1&before=6&after=6" => (
+                200,
+                vec![],
+                r#"{"code":0,"result":[{"date":"11-16","day_of_week":7,"is_today":1,"episodes":[{"season_id":123,"title":"示例番","square_cover":"http://i0.hdslb.com/sq.png","cover":"http://i0.hdslb.com/cv.png","pub_index":"第12话","pub_time":"12:00"}]}]}"#.into(),
+            ),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+
+        let days = ok_client.bangumi_timeline().await.unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].date, "11-16");
+        assert_eq!(days[0].weekday, 7);
+        assert!(days[0].today);
+        assert_eq!(days[0].episodes.len(), 1);
+        assert_eq!(days[0].episodes[0].season_id, 123);
+        assert_eq!(
+            days[0].episodes[0].cover.as_deref(),
+            Some("https://i0.hdslb.com/sq.png")
+        );
+        assert_eq!(days[0].episodes[0].pub_index, "第12话");
+        assert_eq!(days[0].episodes[0].pub_time, "12:00");
+
+        let err_client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/pgc/web/timeline?types=1&before=6&after=6" => (
+                200,
+                vec![],
+                r#"{"code":-404,"message":"时间表暂不可用"}"#.into(),
+            ),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        match err_client.bangumi_timeline().await.unwrap_err() {
+            BiliError::Api { code: -404, message } => assert_eq!(message, "时间表暂不可用"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

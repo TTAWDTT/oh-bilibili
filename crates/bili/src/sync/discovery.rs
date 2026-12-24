@@ -213,7 +213,7 @@ impl Client {
     pub async fn space_stat(&self, mid: u64) -> Result<(u64, u64), BiliError> {
         let v = self
             .get_json_relation(
-                &format!("{API}/x/relation/stat?vmid={mid}"),
+                &self.endpoint(API, &format!("/x/relation/stat?vmid={mid}")),
                 std::time::Duration::from_millis(300),
             )
             .await?;
@@ -270,7 +270,7 @@ impl Client {
     pub async fn search_users(&self, keyword: &str, page: u32) -> Result<Vec<UserHit>, BiliError> {
         let v = self
             .signed_get(
-                &format!("{API}/x/web-interface/wbi/search/type"),
+                &self.endpoint(API, "/x/web-interface/wbi/search/type"),
                 vec![
                     ("search_type", "bili_user".to_string()),
                     ("keyword", keyword.to_string()),
@@ -316,7 +316,10 @@ impl Client {
     pub async fn ranking(&self, rid: u32) -> Result<Vec<bilimusic_model::Track>, BiliError> {
         let v = self
             .get_json(
-                &format!("{API}/x/web-interface/ranking/v2?rid={rid}&type=all"),
+                &self.endpoint(
+                    API,
+                    &format!("/x/web-interface/ranking/v2?rid={rid}&type=all"),
+                ),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -333,7 +336,10 @@ impl Client {
         let page = page.max(1);
         let v = self
             .get_json(
-                &format!("{API}/x/web-interface/newlist?rid={rid}&type=0&pn={page}&ps=20"),
+                &self.endpoint(
+                    API,
+                    &format!("/x/web-interface/newlist?rid={rid}&type=0&pn={page}&ps=20"),
+                ),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -343,7 +349,10 @@ impl Client {
     pub async fn discovery_regions(&self) -> Result<Vec<DiscoveryRegion>, BiliError> {
         let value = self
             .get_json(
-                &format!("{API}/x/kv-frontend/namespace/data?appKey=333.1339&nscode=10"),
+                &self.endpoint(
+                    API,
+                    "/x/kv-frontend/namespace/data?appKey=333.1339&nscode=10",
+                ),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -358,7 +367,10 @@ impl Client {
         let page = page.max(1);
         let result = self
             .get_json(
-                &format!("{API}/x/web-interface/region/feed/rcmd?from_region={rid}&display_id={page}&request_cnt=15&device=web&plat=30"),
+                &self.endpoint(
+                    API,
+                    &format!("/x/web-interface/region/feed/rcmd?from_region={rid}&display_id={page}&request_cnt=15&device=web&plat=30"),
+                ),
                 std::time::Duration::from_millis(400),
             )
             .await;
@@ -381,7 +393,7 @@ impl Client {
         let page = page.max(1);
         let v = self
             .get_json(
-                &format!("{API}/x/web-interface/popular?pn={page}&ps=50"),
+                &self.endpoint(API, &format!("/x/web-interface/popular?pn={page}&ps=50")),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -397,7 +409,7 @@ impl Client {
     pub async fn weekly_issues(&self) -> Result<Vec<WeeklyIssue>, BiliError> {
         let v = self
             .get_json(
-                &format!("{API}/x/web-interface/popular/series/list"),
+                &self.endpoint(API, "/x/web-interface/popular/series/list"),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -435,7 +447,7 @@ impl Client {
     /// 单期原始响应。解析放在 [`Self::weekly_issue`]，这里只负责签名取数。
     pub async fn weekly_issue_raw(&self, number: u32) -> Result<serde_json::Value, BiliError> {
         self.signed_get(
-            &format!("{API}/x/web-interface/popular/series/one"),
+            &self.endpoint(API, "/x/web-interface/popular/series/one"),
             vec![
                 ("number", number.to_string()),
                 ("web_location", "333.976".to_string()),
@@ -452,7 +464,7 @@ impl Client {
     pub async fn precious(&self) -> Result<(String, String, Vec<PreciousItem>), BiliError> {
         let v = self
             .get_json(
-                &format!("{API}/x/web-interface/popular/precious?page_size=20&page=1"),
+                &self.endpoint(API, "/x/web-interface/popular/precious?page_size=20&page=1"),
                 std::time::Duration::from_millis(400),
             )
             .await?;
@@ -959,5 +971,39 @@ mod discovery_tests {
         assert!(rendered.contains(" 秒后重试"), "{rendered}");
         assert_eq!(space_hits.load(Ordering::Relaxed), 1, "冷却中不应重复请求空间投稿");
         assert_eq!(nav_hits.load(Ordering::Relaxed), 1, "冷却中不应重复拉取 nav");
+    }
+
+    #[tokio::test]
+    async fn popular_解析热门列表与标签并透传接口错误() {
+        use crate::client::http_tests::local_client;
+        use crate::error::BiliError;
+
+        let client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/x/web-interface/popular?pn=1&ps=50" => (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"no_more":true,"list":[{"bvid":"BV1pop000001","title":"热门歌","duration":180,"pic":"//i0.hdslb.com/p.jpg","owner":{"name":"歌手","mid":8,"face":"http://i0.hdslb.com/f.jpg"},"stat":{"view":5000,"danmaku":12},"rcmd_reason":{"content":"百万播放"}}]}}"#.into(),
+            ),
+            "/x/web-interface/popular?pn=2&ps=50" => (
+                200,
+                vec![],
+                r#"{"code":-400,"message":"请求错误"}"#.into(),
+            ),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+
+        let (tracks, no_more, notes) = client.popular(1).await.unwrap();
+        assert!(no_more);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].key.as_opaque(), "BV1pop000001");
+        assert_eq!(tracks[0].artist, "歌手");
+        assert_eq!(notes.get("BV1pop000001").map(String::as_str), Some("百万播放"));
+
+        match client.popular(2).await.unwrap_err() {
+            BiliError::Api { code: -400, message } => assert_eq!(message, "请求错误"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }
