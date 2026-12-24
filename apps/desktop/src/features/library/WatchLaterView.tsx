@@ -223,9 +223,11 @@ function WatchLaterList({ account }: { account: number | undefined }) {
         const keys = list.map((track) => track.key)
         if (keys.length > 0) {
           void ipc.historyPositions(keys)
-            .then((entries) => { if (!cancelled) setHistory(new Map(entries)) }).catch(() => {})
+            .then((entries) => { if (!cancelled) setHistory(new Map(entries)) })
+            .catch((cause) => { console.warn('[WatchLater] 读取观看历史进度失败:', cause) })
           void ipc.watchProgress(keys)
-            .then((entries) => { if (!cancelled) setProgress(entries) }).catch(() => {})
+            .then((entries) => { if (!cancelled) setProgress(entries) })
+            .catch((cause) => { console.warn('[WatchLater] 读取分 P 观看进度失败:', cause) })
         }
       })
       .catch((e) => {

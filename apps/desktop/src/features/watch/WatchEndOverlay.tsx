@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { formatCount, formatTime } from '../../shared/lib/format'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import { Icon } from '../../shared/ui/Icon'
+import { formatPeakBadge, type HighEnergyPeak } from '../culture/highEnergy'
 import type { NextUp } from './WatchPlayer'
 
 export interface WatchEndOverlayProps {
@@ -14,6 +15,8 @@ export interface WatchEndOverlayProps {
   onCancelCountdown: () => void
   onAdvance: () => void
   onReplay: () => void
+  topPeak?: HighEnergyPeak | null
+  onReplayPeak?: (atMs: number) => void
   liked: boolean
   coins: number
   faved: boolean
@@ -33,6 +36,8 @@ export function WatchEndOverlay({
   onCancelCountdown,
   onAdvance,
   onReplay,
+  topPeak,
+  onReplayPeak,
   liked,
   coins,
   faved,
@@ -227,6 +232,20 @@ export function WatchEndOverlay({
           <Icon name="refresh" size={15} />
           重播
         </button>
+        {topPeak && onReplayPeak ? (
+          <button
+            type="button"
+            data-watch-end-peak
+            onClick={() => onReplayPeak(topPeak.atMs)}
+            title={formatPeakBadge(topPeak)}
+            aria-label={`回味高能：空降 ${formatTime(topPeak.atMs)}`}
+            className="t press flex h-9 items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-3.5 text-[13px] text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_22%,transparent)]"
+          >
+            <Icon name="flame" size={14} />
+            <span>回味高能</span>
+            <span className="num text-[11px] opacity-85">{formatTime(topPeak.atMs)}</span>
+          </button>
+        ) : null}
         {nextTitle ? (
           <button
             type="button"

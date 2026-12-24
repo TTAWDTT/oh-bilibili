@@ -3,6 +3,7 @@ import type { Track } from '../../shared/lib/contract'
 import { formatTime } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { Icon } from '../../shared/ui/Icon'
+import { useBiliCulture } from '../culture/biliPreferences'
 import { filterDanmaku } from '../player/danmakuFilter'
 import { useDanmakuSettings } from '../player/danmakuSettings'
 
@@ -71,7 +72,8 @@ export function useHeroQuote(key: string | undefined): Quote | null {
   const enabled = useDanmakuSettings((state) => state.enabled)
   const blockWords = useDanmakuSettings((state) => state.blockWords)
   const blockTypes = useDanmakuSettings((state) => state.blockTypes)
-  const quoteKey = JSON.stringify([key, blockWords, blockTypes])
+  const spamShield = useBiliCulture((state) => state.spamShield)
+  const quoteKey = JSON.stringify([key, blockWords, blockTypes, spamShield])
   const cache = useRef(new Map<string, Quote>())
   const [loaded, setLoaded] = useState<{ key: string; quote: Quote } | null>(null)
 
@@ -93,7 +95,11 @@ export function useHeroQuote(key: string | undefined): Quote | null {
         if (!cid) return
         const lines = await ipc.danmakuColored(key, cid)
         if (!alive) return
-        const picked = pickQuote(filterDanmaku(lines, blockWords, blockTypes), page, meta.pages.length)
+        const picked = pickQuote(
+          filterDanmaku(lines, blockWords, blockTypes, { spamShield }),
+          page,
+          meta.pages.length,
+        )
         if (!picked) return
         rememberQuote(cache.current, quoteKey, picked)
         setLoaded({ key: quoteKey, quote: picked })
@@ -104,7 +110,7 @@ export function useHeroQuote(key: string | undefined): Quote | null {
     return () => {
       alive = false
     }
-  }, [key, enabled, blockWords, blockTypes, quoteKey])
+  }, [key, enabled, blockWords, blockTypes, spamShield, quoteKey])
 
   return enabled && loaded?.key === quoteKey ? loaded.quote : null
 }
