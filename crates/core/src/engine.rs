@@ -4,7 +4,7 @@
 //! 1. 扛锁绝不跨 await，所以每个锁都在 await 之前释放。
 //! 2. 后台变化发事件，命令成功直接返回结果，UI 不用猜。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -218,8 +218,9 @@ fn log_db_error(op: &'static str, error: impl std::fmt::Display) {
 }
 
 struct KnownCache {
-    entries: HashMap<String, Track>,
-    order: VecDeque<String>,
+    entries: HashMap<String, (Track, u64)>,
+    order: BTreeMap<u64, String>,
+    seq: u64,
     max: usize,
 }
 
@@ -233,13 +234,19 @@ impl KnownCache {
     fn new(max: usize) -> Self {
         Self {
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            order: BTreeMap::new(),
+            seq: 0,
             max: max.max(1),
         }
     }
 
+    fn next_seq(&mut self) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
     fn get(&self, key: &str) -> Option<&Track> {
-        self.entries.get(key)
+        self.entries.get(key).map(|(track, _)| track)
     }
 
     fn contains_key(&self, key: &str) -> bool {
@@ -250,6 +257,7 @@ impl KnownCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.seq = 0;
     }
 
     fn len(&self) -> usize {
@@ -257,8 +265,20 @@ impl KnownCache {
     }
 
     fn touch(&mut self, key: &str) {
-        self.order.retain(|existing| existing != key);
-        self.order.push_back(key.to_owned());
+        let Some((_, stamp)) = self.entries.get(key) else {
+            return;
+        };
+        let old_stamp = *stamp;
+        if old_stamp == self.seq {
+            return;
+        }
+        let next = self.next_seq();
+        if let Some((_, slot)) = self.entries.get_mut(key) {
+            *slot = next;
+        }
+        // 复用从 order 移出的 String，避免命中时分配。
+        let reused = self.order.remove(&old_stamp).unwrap_or_else(|| key.to_owned());
+        self.order.insert(next, reused);
     }
 
     fn insert_capped(
@@ -268,18 +288,26 @@ impl KnownCache {
         overwrite: bool,
         pinned: Option<&HashSet<String>>,
     ) {
-        if self.entries.contains_key(&key) {
+        if let Some((existing, stamp)) = self.entries.get_mut(&key) {
             if overwrite {
-                self.entries.insert(key.clone(), track);
+                *existing = track;
             }
-            self.touch(&key);
+            let old_stamp = *stamp;
+            if old_stamp != self.seq {
+                let next = self.seq.wrapping_add(1);
+                self.seq = next;
+                *stamp = next;
+                let reused = self.order.remove(&old_stamp).unwrap_or(key);
+                self.order.insert(next, reused);
+            }
             if let Some(pinned) = pinned {
                 self.evict_to_limit(pinned);
             }
             return;
         }
-        self.entries.insert(key.clone(), track);
-        self.order.push_back(key);
+        let next = self.next_seq();
+        self.entries.insert(key.clone(), (track, next));
+        self.order.insert(next, key);
         if let Some(pinned) = pinned {
             self.evict_to_limit(pinned);
         }
@@ -289,26 +317,28 @@ impl KnownCache {
         if self.entries.len() <= self.max {
             return;
         }
-        let mut kept = VecDeque::with_capacity(self.order.len());
+        let mut kept = Vec::new();
         while self.entries.len() > self.max {
-            let Some(candidate) = self.order.pop_front() else {
+            let Some((stamp, candidate)) = self.order.pop_first() else {
                 break;
             };
             if pinned.contains(&candidate) {
-                kept.push_back(candidate);
+                kept.push((stamp, candidate));
             } else {
                 self.entries.remove(&candidate);
             }
         }
-        while let Some(candidate) = kept.pop_back() {
-            self.order.push_front(candidate);
+        for (stamp, candidate) in kept {
+            self.order.insert(stamp, candidate);
         }
     }
 }
 
 struct LyricsCache {
-    entries: HashMap<Recording, LyricLookup>,
-    order: VecDeque<Recording>,
+    entries: HashMap<Recording, (LyricLookup, u64)>,
+    order: BTreeMap<u64, Recording>,
+    seq: u64,
+    cached_count: usize,
     max: usize,
 }
 
@@ -322,14 +352,16 @@ impl LyricsCache {
     fn new(max: usize) -> Self {
         Self {
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            order: BTreeMap::new(),
+            seq: 0,
+            cached_count: 0,
             max: max.max(1),
         }
     }
 
-    fn touch(&mut self, key: &Recording) {
-        self.order.retain(|existing| existing != key);
-        self.order.push_back(key.clone());
+    fn next_seq(&mut self) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
     }
 
     #[cfg(test)]
@@ -338,19 +370,25 @@ impl LyricsCache {
     }
 
     fn get_mut(&mut self, key: &Recording) -> Option<&mut LyricLookup> {
-        if !self.entries.contains_key(key) {
-            return None;
+        let old_stamp = self.entries.get(key)?.1;
+        if old_stamp != self.seq {
+            let next = self.next_seq();
+            if let Some((_, stamp)) = self.entries.get_mut(key) {
+                *stamp = next;
+            }
+            let reused = self.order.remove(&old_stamp).unwrap_or_else(|| key.clone());
+            self.order.insert(next, reused);
         }
-        self.touch(key);
-        self.entries.get_mut(key)
+        self.entries.get_mut(key).map(|(value, _)| value)
     }
 
     fn remove(&mut self, key: &Recording) -> Option<LyricLookup> {
-        let removed = self.entries.remove(key);
-        if removed.is_some() {
-            self.order.retain(|existing| existing != key);
+        let (removed, old_stamp) = self.entries.remove(key)?;
+        if matches!(removed, LyricLookup::Cached { .. }) {
+            self.cached_count = self.cached_count.saturating_sub(1);
         }
-        removed
+        self.order.remove(&old_stamp);
+        Some(removed)
     }
 
     fn insert(&mut self, key: Recording, value: LyricLookup) {
@@ -358,65 +396,78 @@ impl LyricsCache {
         if is_cached {
             self.sweep_expired();
         }
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key.clone(), value);
-            self.touch(&key);
+        if let Some((existing, stamp)) = self.entries.get_mut(&key) {
+            let was_cached = matches!(existing, LyricLookup::Cached { .. });
+            *existing = value;
+            if was_cached && !is_cached {
+                self.cached_count = self.cached_count.saturating_sub(1);
+            } else if !was_cached && is_cached {
+                self.cached_count += 1;
+            }
+            let old_stamp = *stamp;
+            if old_stamp != self.seq {
+                let next = self.seq.wrapping_add(1);
+                self.seq = next;
+                *stamp = next;
+                let reused = self.order.remove(&old_stamp).unwrap_or(key);
+                self.order.insert(next, reused);
+            }
         } else {
-            self.entries.insert(key.clone(), value);
-            self.order.push_back(key);
+            let next = self.next_seq();
+            if is_cached {
+                self.cached_count += 1;
+            }
+            self.entries.insert(key.clone(), (value, next));
+            self.order.insert(next, key);
         }
         if is_cached {
             self.evict_cached_to_limit();
         }
     }
 
-    fn cached_len(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|v| matches!(v, LyricLookup::Cached { .. }))
-            .count()
-    }
-
     fn sweep_expired(&mut self) {
         let now = std::time::Instant::now();
-        let expired: Vec<Recording> = self
+        let expired: Vec<(Recording, u64)> = self
             .entries
             .iter()
-            .filter_map(|(k, v)| match v {
+            .filter_map(|(k, (v, stamp))| match v {
                 LyricLookup::Cached {
                     expires_at: Some(at),
                     ..
-                } if now >= *at => Some(k.clone()),
+                } if now >= *at => Some((k.clone(), *stamp)),
                 _ => None,
             })
             .collect();
-        for key in expired {
-            self.entries.remove(&key);
-            self.order.retain(|existing| existing != &key);
+        for (key, stamp) in expired {
+            if let Some((removed, _)) = self.entries.remove(&key) {
+                if matches!(removed, LyricLookup::Cached { .. }) {
+                    self.cached_count = self.cached_count.saturating_sub(1);
+                }
+            }
+            self.order.remove(&stamp);
         }
     }
 
     fn evict_cached_to_limit(&mut self) {
-        let mut cached = self.cached_len();
-        if cached <= self.max {
+        if self.cached_count <= self.max {
             return;
         }
-        let mut pending = VecDeque::new();
-        while cached > self.max {
-            let Some(candidate) = self.order.pop_front() else {
+        let mut pending = Vec::new();
+        while self.cached_count > self.max {
+            let Some((stamp, candidate)) = self.order.pop_first() else {
                 break;
             };
-            match self.entries.get(&candidate) {
+            match self.entries.get(&candidate).map(|(v, _)| v) {
                 Some(LyricLookup::Cached { .. }) => {
                     self.entries.remove(&candidate);
-                    cached -= 1;
+                    self.cached_count = self.cached_count.saturating_sub(1);
                 }
-                Some(LyricLookup::Pending(_)) => pending.push_back(candidate),
+                Some(LyricLookup::Pending(_)) => pending.push((stamp, candidate)),
                 None => {}
             }
         }
-        while let Some(candidate) = pending.pop_back() {
-            self.order.push_front(candidate);
+        for (stamp, candidate) in pending {
+            self.order.insert(stamp, candidate);
         }
     }
 }
@@ -480,11 +531,22 @@ pub struct Engine {
     restoring: Mutex<Option<(usize, usize)>>,
     /// 最近一次清空前的完整队列。只保留一层，供界面上的「撤销」使用。
     cleared_queue: Mutex<Option<Queue>>,
+    queue_persist_gate: Mutex<()>,
+    last_persisted_queue: Mutex<Option<queue_persist::PersistedQueueKey>>,
+    queue_persist_dirty: AtomicBool,
+    #[cfg(test)]
+    queue_persist_writes: AtomicU64,
     preloaded_page: Mutex<Option<next_page::PreloadedPage>>,
     watch_gate: WatchGate,
     history_gate: Mutex<()>,
     history_seq: AtomicU64,
     stopped: AtomicBool,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.flush_queue_persist_if_dirty();
+    }
 }
 
 fn direct_seqno(raw: &str) -> Result<u64, WireError> {
@@ -621,6 +683,11 @@ impl Engine {
             season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
             cleared_queue: Mutex::new(None),
+            queue_persist_gate: Mutex::new(()),
+            last_persisted_queue: Mutex::new(None),
+            queue_persist_dirty: AtomicBool::new(false),
+            #[cfg(test)]
+            queue_persist_writes: AtomicU64::new(0),
             mode: Mutex::new(crate::wire::PlayMode::Listen),
             tickets: crate::tickets::Tickets::new(),
             started_at: std::time::Instant::now(),
@@ -659,15 +726,23 @@ impl Engine {
 
     /// 进度心跳。只在真的在播时发，UI 不用自己算时间。
     pub fn emit_progress(&self) {
-        let snap = self.snapshot();
-        if snap.phase == "playing" {
-            self.emit(AppEvent::Progress {
-                position_ms: snap.position_ms,
-                duration_ms: snap.duration_ms,
-                level: lock(&self.player).clock().level(),
-                sent_at_ms: self.started_at.elapsed().as_millis() as u64,
-            });
-        }
+        let track_key = {
+            let state = lock(&self.state);
+            match &*state {
+                PlayerState::Playing { track, .. } => track.clone(),
+                _ => return,
+            }
+        };
+        let local = self.is_local_track(&track_key);
+        let position_ms = self.position_for_flags(&track_key, false, true, local);
+        let duration_ms = self.track_duration_hint(Some(&track_key), local);
+        let level = lock(&self.player).clock().level();
+        self.emit(AppEvent::Progress {
+            position_ms,
+            duration_ms,
+            level,
+            sent_at_ms: self.started_at.elapsed().as_millis() as u64,
+        });
     }
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<AppEvent> {
@@ -690,6 +765,14 @@ impl Engine {
         });
     }
 
+    fn emit_and_snapshot(&self) -> PlayerSnapshot {
+        let snapshot = self.snapshot();
+        self.emit(AppEvent::State {
+            snapshot: snapshot.clone(),
+        });
+        snapshot
+    }
+
     fn try_pinned_keys(&self) -> Option<HashSet<String>> {
         let mut pinned = HashSet::new();
         {
@@ -706,20 +789,83 @@ impl Engine {
         }
         {
             let queue = self.queue.try_lock().ok()?;
-            for track in queue.items() {
-                pinned.insert(track.key.as_opaque().to_owned());
+            for entry in queue.entries() {
+                pinned.insert(entry.track.key.as_opaque().to_owned());
             }
         }
         Some(pinned)
     }
 
     fn remember_with_key(&self, key: String, track: &Track, overwrite: bool) {
-        let needs_pin = {
-            let cache = lock(&self.known);
-            cache.len() >= KNOWN_CACHE_MAX && !cache.contains_key(&key)
-        };
-        let pinned = needs_pin.then(|| self.try_pinned_keys()).flatten();
+        {
+            let mut cache = lock(&self.known);
+            if cache.contains_key(&key) {
+                if overwrite {
+                    cache.insert_capped(key, track.clone(), true, None);
+                } else {
+                    cache.touch(&key);
+                }
+                return;
+            }
+            if cache.len() < cache.max {
+                cache.insert_capped(key, track.clone(), overwrite, None);
+                return;
+            }
+        }
+        let pinned = self.try_pinned_keys();
         lock(&self.known).insert_capped(key, track.clone(), overwrite, pinned.as_ref());
+    }
+
+    fn remember_batch<'a>(&self, tracks: impl IntoIterator<Item = &'a Track>, overwrite: bool) {
+        let mut iter = tracks.into_iter().peekable();
+        if iter.peek().is_none() {
+            return;
+        }
+        let mut pinned_cache: Option<Option<HashSet<String>>> = None;
+        loop {
+            let need_pin = {
+                let mut cache = lock(&self.known);
+                let mut overflow = None;
+                for track in iter.by_ref() {
+                    let key = track.key.as_opaque();
+                    if cache.contains_key(key) {
+                        if overwrite {
+                            cache.insert_capped(key.to_owned(), track.clone(), true, None);
+                        } else {
+                            cache.touch(key);
+                        }
+                        continue;
+                    }
+                    if cache.len() >= cache.max && pinned_cache.is_none() {
+                        overflow = Some(track);
+                        break;
+                    }
+                    let pinned = pinned_cache.as_ref().and_then(|p| p.as_ref());
+                    cache.insert_capped(key.to_owned(), track.clone(), overwrite, pinned);
+                }
+                overflow
+            };
+            let Some(pending_track) = need_pin else {
+                break;
+            };
+            let pinned = self.try_pinned_keys();
+            let mut cache = lock(&self.known);
+            cache.insert_capped(
+                pending_track.key.as_opaque().to_owned(),
+                pending_track.clone(),
+                overwrite,
+                pinned.as_ref(),
+            );
+            pinned_cache = Some(pinned);
+        }
+    }
+
+    fn remember_many(&self, tracks: &[Track]) {
+        self.remember_batch(tracks.iter(), true);
+    }
+
+    fn remember_persisted_many(&self, tracks: &[Track]) {
+        self.remember_batch(tracks.iter(), false);
     }
 
     fn remember(&self, track: &Track) {
@@ -789,9 +935,7 @@ impl Engine {
         let q = SearchQuery::parse(query, page)
             .map_err(|e| WireError::input("query", e.to_string()))?;
         let result = self.source.search_page(&q, order, tid, duration).await?;
-        for track in &result.tracks {
-            self.remember(track);
-        }
+        self.remember_many(&result.tracks);
         Ok(result)
     }
 
@@ -840,9 +984,7 @@ impl Engine {
         let q = SearchQuery::parse(query, page)
             .map_err(|e| WireError::input("query", e.to_string()))?;
         let tracks = self.source.search_ordered(&q, order).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
@@ -1023,8 +1165,7 @@ impl Engine {
                 drop(state);
 
                 self.announce_playback(track);
-                self.emit_state();
-                Ok(self.snapshot())
+                Ok(self.emit_and_snapshot())
             }
             Err(err) => {
                 *state = std::mem::replace(&mut *state, PlayerState::Idle)
@@ -1071,8 +1212,7 @@ impl Engine {
                     lock(&self.player).play();
                     *state = std::mem::replace(&mut *state, PlayerState::Idle).play();
                     drop(state);
-                    self.emit_state();
-                    return Ok(self.snapshot());
+                    return Ok(self.emit_and_snapshot());
                 }
                 _ => {}
             }
@@ -1091,12 +1231,12 @@ impl Engine {
         resume_from_history: bool,
         explicit_resume: Option<u64>,
     ) -> Result<PlayerSnapshot, WireError> {
-        let download = lock(&self.downloads)
+        let download_path = lock(&self.downloads)
             .iter()
             .find(|d| d.key == key.as_opaque() && matches!(d.state.as_str(), "done" | "missing"))
-            .cloned()
+            .map(|d| d.path.clone())
             .ok_or_else(|| WireError::input("key", "这条记录还没有下载完成"))?;
-        let file = open_download_file(download.path.as_deref())
+        let file = open_download_file(download_path.as_deref())
             .ok_or_else(|| WireError::input("key", "本地音频无法读取，请重试下载"))?;
         let track = self.track_of(key)?;
         self.remember(&track);
@@ -1148,8 +1288,7 @@ impl Engine {
                 duration: track.duration.unwrap_or(Millis::ZERO),
             },
         ));
-        self.emit_state();
-        Ok(self.snapshot())
+        Ok(self.emit_and_snapshot())
     }
 
     fn is_local_track(&self, key: &TrackKey) -> bool {
@@ -1474,7 +1613,7 @@ impl Engine {
             }
         };
         if stop_watch {
-            self.emit_state();
+            return self.emit_and_snapshot();
         }
         self.snapshot()
     }
@@ -1501,10 +1640,9 @@ impl Engine {
                 gate.generation = gate.generation.wrapping_add(1);
                 *lock(&self.mode) = mode;
             }
-            let snapshot = self.snapshot();
+            let snapshot = self.emit_and_snapshot();
             // 模式本身也是快照的一部分。同一条已经加载好时不会走 play_key，
             // 没有这条事件，界面就会一直以为还在看。
-            self.emit_state();
             return Ok(snapshot);
         }
 
@@ -1514,8 +1652,8 @@ impl Engine {
             *lock(&self.listen_bookmark) = None;
             if let Some(context) = continuation {
                 let following = context.following.as_deref();
-                for track in following.unwrap_or_default() {
-                    self.remember_persisted(track);
+                if let Some(tracks) = following {
+                    self.remember_persisted_many(tracks);
                 }
                 lock(&self.queue).continue_watching(following, context.autoplay);
                 self.persist_queue();
@@ -1557,7 +1695,9 @@ impl Engine {
             if let Some(at) = at_ms.filter(|v| *v > 0) {
                 snapshot = self.seek_async(at).await?;
             }
-            self.emit_state();
+            self.emit(AppEvent::State {
+                snapshot: snapshot.clone(),
+            });
             return Ok(snapshot);
         }
         if !watch_handoff {
@@ -1565,9 +1705,7 @@ impl Engine {
                 self.seek_async(at).await?;
             }
         }
-        let snapshot = self.snapshot();
-        self.emit_state();
-        Ok(snapshot)
+        Ok(self.emit_and_snapshot())
     }
 
     /// 给测试与手动触发用的进度上报。
@@ -1589,9 +1727,7 @@ impl Engine {
         keyword: &str,
     ) -> Result<(Vec<bilimusic_model::Track>, u32), WireError> {
         let (tracks, total) = self.source.search_space_videos(mid, page, order, keyword).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok((tracks, total))
     }
 
@@ -1619,9 +1755,7 @@ impl Engine {
         kind: crate::wire::SpacePick,
     ) -> Result<Vec<Track>, WireError> {
         let tracks = self.source.space_picks(mid, kind).await?;
-        for track in &tracks {
-            self.remember(track);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
@@ -1644,9 +1778,7 @@ impl Engine {
             .source
             .space_collection_works(mid, kind, id, page)
             .await?;
-        for track in &tracks {
-            self.remember(track);
-        }
+        self.remember_many(&tracks);
         Ok((tracks, total))
     }
 
@@ -1773,18 +1905,14 @@ impl Engine {
 
     pub async fn watch_later_entries(&self) -> Result<Vec<bilimusic_bili::sync::WatchLaterEntry>, WireError> {
         let entries = self.source.watch_later_entries().await?;
-        for entry in &entries {
-            self.remember(&entry.track);
-        }
+        self.remember_batch(entries.iter().map(|entry| &entry.track), true);
         Ok(entries)
     }
 
     /// 首页推荐。风控拒绝时返回空列表，界面显示「换一批」。
     pub async fn home_feed(&self, fresh: u32) -> Result<Vec<bilimusic_model::Track>, WireError> {
         let tracks = self.source.home_feed(fresh).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
@@ -2147,8 +2275,8 @@ impl Engine {
     ) -> Result<PlayerSnapshot, WireError> {
         let watching = *lock(&self.mode) == crate::wire::PlayMode::Watch;
         let (phase, failed, refresh_watch) = {
-            let state = lock(&self.state).clone();
-            let failed = match &state {
+            let state = lock(&self.state);
+            let failed = match &*state {
                 PlayerState::Faulted { track, .. } => Some(track.clone()),
                 _ => None,
             };
@@ -2215,8 +2343,7 @@ impl Engine {
             let current = std::mem::replace(&mut *st, PlayerState::Idle);
             *st = current.play();
         }
-        self.emit_state();
-        self.snapshot()
+        self.emit_and_snapshot()
     }
 
     pub fn toggle(&self) -> PlayerSnapshot {
@@ -2237,8 +2364,7 @@ impl Engine {
             let current = std::mem::replace(&mut *st, PlayerState::Idle);
             *st = if is_playing { current.pause() } else { current.play() };
         }
-        self.emit_state();
-        self.snapshot()
+        self.emit_and_snapshot()
     }
 
     fn reconnect_output(&self) {
@@ -2287,7 +2413,7 @@ impl Engine {
             // emit_state 内部会 snapshot()，那里还要再锁一次 state。
             // 在锁没放的时候调它，同一个线程会把自己锁死——实测整个界面
             // 冻住、CPU 0%，采样里所有线程都停在 snapshot 的第一把锁上。
-            self.emit_state();
+            return self.emit_and_snapshot();
         }
         self.snapshot()
     }
@@ -2306,8 +2432,7 @@ impl Engine {
         }
         drop(gate);
         self.persist_queue();
-        self.emit_state();
-        self.snapshot()
+        self.emit_and_snapshot()
     }
 
     fn stopped_state(&self, state: &mut PlayerState, snapshot: &PlayerSnapshot) -> PlayerState {
@@ -2370,12 +2495,14 @@ impl Engine {
         match self.request_seek(position_ms).and_then(|request| request.map(DecoderSeek::wait).transpose()) {
             Ok(Some((token, restart))) => {
                 self.confirm_seek(token, restart);
-                self.emit_state();
+                self.emit_and_snapshot()
             }
-            Err(error) => self.emit(AppEvent::Notice { error, op: "调整进度".into() }),
-            Ok(None) => self.emit_state(),
+            Err(error) => {
+                self.emit(AppEvent::Notice { error, op: "调整进度".into() });
+                self.snapshot()
+            }
+            Ok(None) => self.emit_and_snapshot(),
         }
-        self.snapshot()
     }
 
     pub async fn seek_async(&self, position_ms: u64) -> Result<PlayerSnapshot, WireError> {
@@ -2418,9 +2545,34 @@ impl Engine {
             return Err(WireError::internal("音轨没有打开"));
         }
         *lock(&self.last_transport_at) = std::time::Instant::now();
-        let track = self.snapshot_track(&state);
+        let (track_key, track_duration) = match state.track() {
+            Some(key) => {
+                let dur = lock(&self.known)
+                    .get(key.as_opaque())
+                    .and_then(|t| t.duration.map(|d| d.0))
+                    .unwrap_or(0);
+                (Some(key.clone()), dur)
+            }
+            None => match lock(&self.queue).current() {
+                Some(entry) => (
+                    Some(entry.track.key.clone()),
+                    entry.track.duration.map_or(0, |d| d.0),
+                ),
+                None => (None, 0),
+            },
+        };
         let local = lock(&self.local_track).is_some();
-        let duration = self.playback_duration(&state, track.as_ref(), local);
+        let page = track_key.as_ref().and_then(|key| self.active_page(key));
+        let stopped_duration = match &*state {
+            PlayerState::Stopped { duration_ms, .. } if *duration_ms > 0 => Some(*duration_ms),
+            _ => None,
+        };
+        let duration = self.playback_duration_with(
+            stopped_duration,
+            track_duration,
+            page.as_ref(),
+            local,
+        );
         // 分片标记的总时长可能比最后一帧稍晚，右端保留一秒交给解码器自然播完。
         let target = if local && duration > 0 {
             position_ms.min(duration - 1)
@@ -2435,8 +2587,8 @@ impl Engine {
             let key = track.clone();
             *lock(&self.stopped_resume) = Some((key.clone(), target));
             drop(state);
-            let page = self.active_page(&key).map(|page| (page.no, page.duration_ms));
-            if let Err(error) = self.library.set_history_position(key.as_opaque(), target, page) {
+            let page_meta = page.as_ref().map(|p| (p.no, p.duration_ms));
+            if let Err(error) = self.library.set_history_position(key.as_opaque(), target, page_meta) {
                 log_db_error("set_history_position", &error);
             }
             self.persist_queue();
@@ -2444,8 +2596,8 @@ impl Engine {
         }
         if !local && matches!(*state, PlayerState::Idle | PlayerState::Loading { .. }) {
             drop(state);
-            if let Some(track) = track {
-                *lock(&self.pending_resume) = Some((track.key, target));
+            if let Some(key) = track_key {
+                *lock(&self.pending_resume) = Some((key, target));
                 lock(&self.player).seek(target);
                 self.persist_queue();
             }
@@ -2602,6 +2754,9 @@ impl Engine {
         } else {
             1.0
         };
+        if timer.is_none() && (gain - 1.0).abs() < f32::EPSILON && (lock(&self.volume).sleep_gain - 1.0).abs() < f32::EPSILON {
+            return;
+        }
         self.update_output_volume(|output| output.sleep_gain = gain);
         if remaining_ms > 0.0 || !matches!(timer, Some(SleepTimer::Minutes { .. })) {
             return;
@@ -2618,17 +2773,23 @@ impl Engine {
 
     fn sleep_timer_progress(&self) -> (u64, u64, f32) {
         let speed = lock(&self.audio_profiles).current().speed;
-        let state = lock(&self.state).clone();
-        let key = state
-            .track()
-            .cloned()
-            .or_else(|| lock(&self.queue).current().map(|entry| entry.track.key.clone()));
-        let local = lock(&self.local_track).is_some();
-        let position_ms = key.as_ref().map_or(0, |k| self.position_for(k, &state));
-        let duration_ms = match &state {
-            PlayerState::Stopped { duration_ms, .. } if *duration_ms > 0 => *duration_ms,
-            _ => self.track_duration_hint(key.as_ref(), local),
+        let (state_key, is_stopped, stopped_duration) = {
+            let state = lock(&self.state);
+            let stopped_duration = match &*state {
+                PlayerState::Stopped { duration_ms, .. } if *duration_ms > 0 => Some(*duration_ms),
+                _ => None,
+            };
+            (state.track().cloned(), stopped_duration.is_some() || matches!(*state, PlayerState::Stopped { .. }), stopped_duration)
         };
+        let is_state_track = state_key.is_some();
+        let key = state_key
+            .or_else(|| lock(&self.queue).current().map(|entry| entry.track.key.clone()));
+        let local = key.as_ref().is_some_and(|k| self.is_local_track(k));
+        let position_ms = key.as_ref().map_or(0, |k| {
+            self.position_for_flags(k, is_stopped && is_state_track, is_state_track, local)
+        });
+        let duration_ms = stopped_duration
+            .unwrap_or_else(|| self.track_duration_hint(key.as_ref(), local));
         (duration_ms, position_ms, speed)
     }
 
@@ -2661,22 +2822,63 @@ impl Engine {
 
     pub fn snapshot(&self) -> PlayerSnapshot {
         let profile = lock(&self.audio_profiles).current();
-        let state = lock(&self.state).clone();
-        let mut track = self.snapshot_track(&state);
-        let position_ms = track
-            .as_ref()
-            .map_or(0, |track| self.position_for(&track.key, &state));
-        let local = lock(&self.local_track).is_some();
-        let duration_ms = self.playback_duration(&state, track.as_ref(), local);
-        let quality = state.prepared().filter(|_| !local).map(|p| p.quality.kbps());
+        let (phase, state_key, stopped_duration, is_stopped, prepared_quality) = {
+            let state = lock(&self.state);
+            let stopped_duration = match &*state {
+                PlayerState::Stopped { duration_ms, .. } if *duration_ms > 0 => Some(*duration_ms),
+                _ => None,
+            };
+            let is_stopped = matches!(&*state, PlayerState::Stopped { .. });
+            let quality = state.prepared().map(|p| p.quality.kbps());
+            (
+                state.phase(),
+                state.track().cloned(),
+                stopped_duration,
+                is_stopped,
+                quality,
+            )
+        };
+        let is_state_track = state_key.is_some();
+        let (mut track, shuffle) = match &state_key {
+            Some(key) => {
+                let track = lock(&self.known).get(key.as_opaque()).cloned();
+                let q = lock(&self.queue);
+                let shuffle = if q.is_empty() {
+                    *lock(&self.shuffle_pref)
+                } else {
+                    q.shuffle()
+                };
+                (track, shuffle)
+            }
+            None => {
+                let q = lock(&self.queue);
+                let track = q.current().map(|entry| entry.track.clone());
+                let shuffle = if q.is_empty() {
+                    *lock(&self.shuffle_pref)
+                } else {
+                    q.shuffle()
+                };
+                (track, shuffle)
+            }
+        };
+        let local_key = lock(&self.local_track).clone();
+        let local = local_key.is_some();
+        let position_ms = track.as_ref().map_or(0, |t| {
+            let is_local_for_key = local_key.as_ref() == Some(&t.key);
+            self.position_for_flags(&t.key, is_stopped && is_state_track, is_state_track, is_local_for_key)
+        });
+        let page = track.as_ref().and_then(|t| self.active_page(&t.key));
+        let track_duration = track.as_ref().and_then(|t| t.duration.map(|d| d.0)).unwrap_or(0);
+        let duration_ms = self.playback_duration_with(stopped_duration, track_duration, page.as_ref(), local);
+        let quality = prepared_quality.filter(|_| !local);
         if local {
             if let Some(track) = track.as_mut() {
                 track.cover = None;
             }
         }
         PlayerSnapshot {
-            page: track.as_ref().and_then(|t| self.active_page(&t.key)),
-            phase: state.phase().to_string(),
+            page,
+            phase: phase.to_string(),
             duration_ms,
             track,
             local,
@@ -2686,25 +2888,22 @@ impl Engine {
             normalize: profile.normalize,
             voice: profile.voice,
             repeat: lock(&self.repeat).clone(),
-            shuffle: {
-                let q = lock(&self.queue);
-                if q.is_empty() {
-                    *lock(&self.shuffle_pref)
-                } else {
-                    q.shuffle()
-                }
-            },
+            shuffle,
             quality_kbps: quality,
             mode: *lock(&self.mode),
             sleep: *lock(&self.sleep),
         }
     }
 
-    fn playback_duration(&self, state: &PlayerState, track: Option<&Track>, local: bool) -> u64 {
-        if let PlayerState::Stopped { duration_ms, .. } = state {
-            if *duration_ms > 0 {
-                return *duration_ms;
-            }
+    fn playback_duration_with(
+        &self,
+        stopped_duration: Option<u64>,
+        track_duration: u64,
+        page: Option<&PageRef>,
+        local: bool,
+    ) -> u64 {
+        if let Some(duration_ms) = stopped_duration {
+            return duration_ms;
         }
         if local {
             let decoded_duration = lock(&self.player).duration_ms();
@@ -2712,13 +2911,9 @@ impl Engine {
                 return decoded_duration;
             }
         }
-        track.map_or(0, |track| {
-            self.active_page(&track.key)
-                .map(|p| p.duration_ms)
-                .filter(|d| *d > 0)
-                .or(track.duration.map(|d| d.0))
-                .unwrap_or(0)
-        })
+        page.map(|p| p.duration_ms)
+            .filter(|d| *d > 0)
+            .unwrap_or(track_duration)
     }
 
     fn active_page(&self, key: &TrackKey) -> Option<PageRef> {
@@ -2728,20 +2923,19 @@ impl Engine {
             .map(|(_, page)| page.clone())
     }
 
-    fn snapshot_track(&self, state: &PlayerState) -> Option<Track> {
-        match state.track() {
-            Some(key) => lock(&self.known).get(key.as_opaque()).cloned(),
-            None => lock(&self.queue).current().map(|entry| entry.track.clone()),
-        }
-    }
-
-    fn position_for(&self, key: &TrackKey, state: &PlayerState) -> u64 {
-        if matches!(state, PlayerState::Stopped { track, .. } if track == key) {
+    fn position_for_flags(
+        &self,
+        key: &TrackKey,
+        is_stopped_for_key: bool,
+        is_state_track: bool,
+        is_local_for_key: bool,
+    ) -> u64 {
+        if is_stopped_for_key {
             return self.stopped_resume_for(key).unwrap_or(0);
         }
-        if let Some(at) = self.pending_resume_for(key).filter(|_| !self.is_local_track(key)) {
+        if let Some(at) = self.pending_resume_for(key).filter(|_| !is_local_for_key) {
             at
-        } else if state.track() == Some(key) {
+        } else if is_state_track {
             lock(&self.player).clock().position_ms()
         } else {
             0
@@ -2760,8 +2954,7 @@ impl Engine {
             if engine.stopped.load(Ordering::Acquire) {
                 break;
             }
-            let snapshot = engine.snapshot();
-            if snapshot.phase == "playing" {
+            if matches!(*lock(&engine.state), PlayerState::Playing { .. }) {
                 engine.persist_queue();
             }
         });
@@ -2812,7 +3005,7 @@ impl Engine {
             }
             let progress = PlaybackProgress {
                 cid: self.active_page(track).map(|page| page.cid),
-                seconds: self.position_for(track, &state) / 1000,
+                seconds: self.position_for_flags(track, false, true, false) / 1000,
                 key: track.clone(),
                 token: *token,
             };
@@ -2874,7 +3067,10 @@ impl Engine {
                     if ticks >= 12 {
                         ticks = 0;
                         // seek 刚发出时时钟还在 0，这时候回写会清掉续播点。
-                        if lock(&engine.last_transport_at).elapsed()
+                        if matches!(
+                            *lock(&engine.state),
+                            PlayerState::Playing { .. } | PlayerState::Paused { .. }
+                        ) && lock(&engine.last_transport_at).elapsed()
                             >= std::time::Duration::from_secs(5)
                         {
                             engine.persist_history_progress();
@@ -2891,16 +3087,16 @@ impl Engine {
                     }
                     // 没到末尾却停了，说明是卡住（网络断、解码出错）。
                     // 从当前位置原地续播，而不是当成播完跳下一首。
-                    if lock(&engine.last_transport_at).elapsed() < std::time::Duration::from_secs(5) {
-                        stalled = 0;
-                        stalled_token = None;
-                        continue;
-                    }
                     let Some(token) = engine.stalled_midway().filter(|_| lock(&engine.local_track).is_none()) else {
                         stalled = 0;
                         stalled_token = None;
                         continue;
                     };
+                    if lock(&engine.last_transport_at).elapsed() < std::time::Duration::from_secs(5) {
+                        stalled = 0;
+                        stalled_token = None;
+                        continue;
+                    }
                     if stalled_token != Some(token) {
                         stalled_token = Some(token);
                         stalled = 1;
@@ -2978,8 +3174,24 @@ impl Engine {
     }
 
     fn persist_history_progress(&self) {
-        let snapshot = self.snapshot();
-        self.persist_history_snapshot(&snapshot);
+        let track_key = {
+            let state = lock(&self.state);
+            match &*state {
+                PlayerState::Playing { track, .. } | PlayerState::Paused { track, .. } => {
+                    track.clone()
+                }
+                _ => return,
+            }
+        };
+        let is_local = self.is_local_track(&track_key);
+        let position_ms = self.position_for_flags(&track_key, false, true, is_local);
+        let page = self.active_page(&track_key).map(|p| (p.no, p.duration_ms));
+        if let Err(error) = self
+            .library
+            .set_history_position(track_key.as_opaque(), position_ms, page)
+        {
+            log_db_error("set_history_position", &error);
+        }
     }
 
     fn persist_history_snapshot(&self, snapshot: &PlayerSnapshot) {
@@ -3249,9 +3461,7 @@ impl Engine {
     /// 播放历史，最近的在前。
     pub fn history(&self, limit: u32) -> Result<Vec<Track>, WireError> {
         let tracks = self.library.history(limit)?;
-        for track in &tracks {
-            self.remember_persisted(track);
-        }
+        self.remember_persisted_many(&tracks);
         Ok(tracks)
     }
 
@@ -3345,8 +3555,11 @@ impl Engine {
         } else {
             (None, false)
         };
-        let available: HashSet<_> = self.downloads().into_iter()
-            .filter(|entry| entry.state == "done").map(|entry| entry.key).collect();
+        let available: HashSet<String> = lock(&self.downloads)
+            .iter()
+            .filter(|entry| entry.state == "done")
+            .map(|entry| entry.key.clone())
+            .collect();
         let mut library = self.library.search_history_downloads()?;
         library.retain_mut(|row| {
             row.downloaded = available.contains(row.track.key.as_opaque());
@@ -3383,9 +3596,7 @@ impl Engine {
         before: Option<(i64, i64)>,
     ) -> Result<Vec<HistoryEntry>, WireError> {
         let entries = self.library.history_with_time(limit, before)?;
-        for entry in &entries {
-            self.remember_persisted(&entry.track);
-        }
+        self.remember_batch(entries.iter().map(|entry| &entry.track), false);
         Ok(entries)
     }
 
@@ -3429,9 +3640,7 @@ impl Engine {
 
     pub fn playlist_tracks(&self, playlist_id: i64) -> Result<Vec<Track>, WireError> {
         let tracks = self.library.playlist_tracks(playlist_id)?;
-        for track in &tracks {
-            self.remember_persisted(track);
-        }
+        self.remember_persisted_many(&tracks);
         Ok(tracks)
     }
 
@@ -3521,18 +3730,14 @@ impl Engine {
 
     pub async fn ranking(&self, rid: u32) -> Result<Vec<Track>, WireError> {
         let tracks = self.source.ranking(rid).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
     /// 分区最新投稿。发现页的分区范围只换内容，不换页面。
     pub async fn region_new(&self, rid: u32, page: u32) -> Result<Vec<Track>, WireError> {
         let tracks = self.source.region_new(rid, page).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
@@ -3542,9 +3747,7 @@ impl Engine {
 
     pub async fn discovery_region_feed(&self, rid: u32, page: u32) -> Result<Vec<Track>, WireError> {
         let tracks = self.source.discovery_region_feed(rid, page).await?;
-        for track in &tracks {
-            self.remember(track);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
@@ -3621,9 +3824,7 @@ impl Engine {
 
     pub async fn popular(&self, page: u32) -> Result<crate::wire::PopularPage, WireError> {
         let (tracks, no_more, notes) = self.source.popular(page).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok(crate::wire::PopularPage {
             items: tracks
                 .into_iter()
@@ -3652,9 +3853,7 @@ impl Engine {
     /// 每周必看某一期的片单。
     pub async fn weekly_issue(&self, number: u32) -> Result<crate::wire::WeeklyPage, WireError> {
         let page = self.source.weekly_issue(number).await?;
-        for t in &page.tracks {
-            self.remember(t);
-        }
+        self.remember_many(&page.tracks);
         Ok(crate::wire::WeeklyPage {
             subject: page.subject,
             label: page.label,
@@ -3666,9 +3865,7 @@ impl Engine {
     /// 入站必刷。返回标题、官方文案与带推荐语的条目。
     pub async fn precious(&self) -> Result<crate::wire::PreciousView, WireError> {
         let (title, explain, items) = self.source.precious().await?;
-        for item in &items {
-            self.remember(&item.track);
-        }
+        self.remember_batch(items.iter().map(|item| &item.track), true);
         Ok(crate::wire::PreciousView {
             title,
             explain,
@@ -3903,9 +4100,7 @@ impl Engine {
             return Ok(Vec::new());
         }
         let tracks = self.source.related(key).await?;
-        for t in &tracks {
-            self.remember(t);
-        }
+        self.remember_many(&tracks);
         Ok(tracks)
     }
 
@@ -4217,6 +4412,15 @@ mod saved_session_tests {
         assert!(!cache.contains_key("BV2"), "最老的非固定曲目应最先淘汰");
         assert!(cache.contains_key("BV3"));
         assert!(cache.contains_key("BV4"));
+
+        // 命中 BV3 后应刷新其 LRU 顺序，下次淘汰应淘汰 BV4 而非 BV3。
+        cache.touch("BV3");
+        cache.insert_capped("BV5".into(), make("BV5"), true, Some(&pinned));
+        assert_eq!(cache.len(), 3);
+        assert!(cache.contains_key("BV1"));
+        assert!(cache.contains_key("BV3"), "刚访问过的 BV3 不应先被淘汰");
+        assert!(!cache.contains_key("BV4"), "更久未访问的 BV4 应先被淘汰");
+        assert!(cache.contains_key("BV5"));
     }
 
     #[test]
@@ -4243,6 +4447,14 @@ mod saved_session_tests {
         assert!(!cache.contains_key(&rec("BV1")), "最旧缓存应被淘汰");
         assert!(cache.contains_key(&rec("BV2")));
         assert!(cache.contains_key(&rec("BV3")));
+
+        // 访问 BV2 后再插入 BV4，应淘汰更久未访问的 BV3。
+        assert!(cache.get_mut(&rec("BV2")).is_some());
+        cache.insert(rec("BV4"), cached(None));
+        assert!(cache.contains_key(&rec("BVPENDING")));
+        assert!(cache.contains_key(&rec("BV2")));
+        assert!(!cache.contains_key(&rec("BV3")));
+        assert!(cache.contains_key(&rec("BV4")));
     }
 
     #[tokio::test]
