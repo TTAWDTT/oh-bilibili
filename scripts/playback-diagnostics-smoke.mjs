@@ -11,7 +11,8 @@ export async function checkDiagnostics(page, web, wait, check) {
     if (!navigation.result || navigation.result.errorText) {
       throw new Error(`打开诊断测试页失败：${navigation.result?.errorText ?? navigation.error?.message}`)
     }
-    await wait(`location.search === ${JSON.stringify(query)} && document.querySelector('[data-track-card]') && window.shaka?.Player`)
+    await wait(`location.search === ${JSON.stringify(query)} && document.querySelector('[data-track-card]')`)
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await page.evaluate(`(() => {
       const proto = window.shaka.Player.prototype
       window.loads = []

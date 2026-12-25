@@ -45,7 +45,7 @@ export async function checkBookmarks(page, web, wait, check) {
     upgraded.bookmarks[0].page === 2 && upgraded.bookmarks[0].at === 51000 &&
     upgraded.bookmarks[0].remark === '升级前的书签' && upgraded.policy === 'off')
   await newPage('multiPages=1')
-  await wait(`window.shaka?.Player`)
+  await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
   await page.evaluate(`window.shaka.Player.prototype.load = async function () { await new Promise((resolve) => setTimeout(resolve, 20)) }`)
   await click(element('[data-track-card] button[aria-label^="观看"]'))
   await wait(`!!document.querySelector('[data-bookmark-add]')`)
@@ -117,7 +117,7 @@ export async function checkBookmarks(page, web, wait, check) {
   await keyEvent('Escape', 'Escape')
 
   await newPage('seasonNone=1')
-  await wait(`window.shaka?.Player`)
+  await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
   await page.evaluate(`window.shaka.Player.prototype.load = async function () { await new Promise((resolve) => setTimeout(resolve, 20)) }`)
   await click(element('[data-track-card] button[aria-label^="观看"]'))
   await wait(`[...document.querySelectorAll('button')].some((button) => button.textContent.trim() === '书签')`)

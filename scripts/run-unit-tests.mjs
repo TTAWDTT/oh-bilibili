@@ -33,6 +33,7 @@ const SUITES = [
   { name: 'test:watch-helpers', args: ['scripts/watch-helpers-test.mjs'] },
   { name: 'test:bili-culture', args: ['scripts/bili-culture-test.mjs'] },
   { name: 'test:storage-migration', args: ['scripts/storage-migration-test.mjs'] },
+  { name: 'test:virtual-window', args: ['scripts/virtual-window-test.mjs'] },
 ]
 
 const activeChildren = new Set()

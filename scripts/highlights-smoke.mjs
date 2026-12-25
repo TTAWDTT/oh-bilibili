@@ -2,7 +2,8 @@ import { checkHighlightPlayback } from './highlight-playback-smoke.mjs'
 
 export async function checkHighlights(page, web, wait, check, contrastRatio) {
   await page.evaluate(`location.href = ${JSON.stringify(web + '?multiP=1&commentJumps=1')}`)
-  await wait("window.shaka?.Player && document.querySelector('[data-track-card] button[aria-label^=观看]')")
+  await wait("document.querySelector('[data-track-card] button[aria-label^=观看]')")
+  await page.evaluate("import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())")
   await page.evaluate("window.shaka.Player.prototype.load = async () => {}; document.querySelector('[data-track-card] button[aria-label^=观看]').click()")
   await wait("document.querySelectorAll('[data-watch-pages] ol button').length > 1")
   await page.clickExactText('收藏名场面')

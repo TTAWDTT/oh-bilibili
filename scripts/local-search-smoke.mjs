@@ -7,7 +7,8 @@ export async function checkLocalSearch(page, web, wait, check) {
   }
   await page.viewport(1200, 800)
   await page.evaluate(`location.href=${JSON.stringify(web+'?loggedIn=1&seasonFollow=1&favThree=1&multiP=1&commentJumps=1')}`)
-  await wait("document.querySelector('[data-track-card]') && window.shaka?.Player")
+  await wait("document.querySelector('[data-track-card]')")
+  await page.evaluate("import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())")
   const track = await page.evaluate("import('/src/shared/lib/mockCatalog.ts').then(m=>m.CATALOG[0])")
   await page.evaluate(`localStorage.setItem(${JSON.stringify('oh-bilibili:watch-note:'+track.key)},'P2 [01:15] 独家实验\\n测量误差'); window.shaka.Player.prototype.load=async()=>{}; ${input}.focus()`)
   await wait("document.querySelector('[data-search-suggest-panel]')")

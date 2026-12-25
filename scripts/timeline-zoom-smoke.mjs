@@ -5,7 +5,8 @@ export async function checkTimelineZoom(page, web, wait, check) {
   const preview = 'document.querySelector("[data-watch-seek-preview]")'
   const open = async (query) => {
     await page.evaluate(`location.href = ${JSON.stringify(web + '?' + query)}`)
-    await wait(`location.search === ${JSON.stringify('?' + query)} && window.shaka?.Player && document.querySelector('[data-track-card]')`)
+    await wait(`location.search === ${JSON.stringify('?' + query)} && document.querySelector('[data-track-card]')`)
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await page.evaluate(`window.shaka.Player.prototype.load = async function () {}`)
     await page.evaluate(`document.querySelector('[data-track-card] button[aria-label^="观看"]').click()`)
     await wait(`${probe}?.ready && ${slider}`)

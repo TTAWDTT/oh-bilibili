@@ -23,7 +23,8 @@ export async function checkHighlightPlayback(page, web, wait, check) {
     await page.viewport(1320, 900)
     await page.cdp('Page.navigate', { url: url.href })
     const card = "document.querySelector('[data-track-card] button[aria-label^=观看]')"
-    await wait(`location.href === ${JSON.stringify(url.href)} && window.shaka?.Player && ${card}`)
+    await wait(`location.href === ${JSON.stringify(url.href)} && ${card}`)
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await page.evaluate(`${card}.click()`)
 
     const video = "document.querySelector('[data-watch-player] video')"

@@ -7,7 +7,8 @@ export async function checkAudioEffects(page, web, wait, check) {
   }
   await page.viewport(1320, 900)
   await page.evaluate(`location.href = ${JSON.stringify(web)}`)
-  await wait(`document.querySelector('[data-home-recommend]') && window.shaka?.Player`)
+  await wait(`document.querySelector('[data-home-recommend]')`)
+  await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
   await page.evaluate(`window.shaka.Player.prototype.load = async function () {}`)
   await click(`document.querySelector('[data-track-card] button[aria-label^="观看"]')`)
   await page.viewport(380, 660)

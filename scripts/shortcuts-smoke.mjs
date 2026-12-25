@@ -36,7 +36,7 @@ export async function checkShortcuts(page, web, wait, check) {
   const openVideo = async (query = '?seasonNone=1') => {
     await page.evaluate(`location.href = ${JSON.stringify(web + query)}`)
     await wait(`location.search === ${JSON.stringify(query)} && !!document.querySelector('[data-home-recommend]')`)
-    await wait(`window.shaka?.Player`)
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await page.evaluate(`window.shaka.Player.prototype.load = async function () { await new Promise((resolve) => setTimeout(resolve, 20)) }`)
     await click(element('[data-track-card] button[aria-label^="观看"]'))
     await wait(`!!document.querySelector('[data-watch-player] button[aria-label="播放"]:not([disabled]), [data-watch-player] button[aria-label="暂停"]')`)

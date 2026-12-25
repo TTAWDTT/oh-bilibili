@@ -26,7 +26,8 @@ export async function checkWatchGestures(page, web, wait, check) {
   }
   await page.viewport(1320, 900)
   await page.evaluate(`location.href = ${JSON.stringify(web + '?seasonNone=1&commentJumps=1')}`)
-  await wait(`window.shaka?.Player && ${q('[data-track-card]')}`)
+  await wait(`${q('[data-track-card]')}`)
+  await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
   await page.evaluate(`window.shaka.Player.prototype.load = async function () {}`)
   await click(q('[data-track-card] button[aria-label^="听"]'))
   await click(q('[data-track-card] button[aria-label^="观看"]'))

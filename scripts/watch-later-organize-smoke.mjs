@@ -90,6 +90,8 @@ export async function checkLaterOrganizer(page, web, wait, check) {
     await mockInvoke('import_watch_progress', { legacy: {
       [${JSON.stringify(keys[0])}]: { last_page: 1, parts: [{ page: 1, position_ms: 0, duration_ms: null, finished: true }] }
     } })
+    const { ensureShakaLoaded } = await import('/src/features/watch/shaka.ts')
+    await ensureShakaLoaded()
     window.shaka.Player.prototype.load = async function(){}
     document.querySelector('[data-watchlater-row] button[aria-label^="观看"]').click()
   })()`)

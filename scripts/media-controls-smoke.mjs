@@ -57,7 +57,8 @@ export async function checkMediaControls(page, web, wait, check) {
     return buttons.length === 3 && buttons.every(b => b.getBoundingClientRect().width >= 40)
   })()`))
   await page.evaluate(`location.href = ${JSON.stringify(web + '?multiP=1&commentJumps=1')}`)
-  await wait("window.shaka?.Player && document.querySelector('[data-track-card]')")
+  await wait("document.querySelector('[data-track-card]')")
+  await page.evaluate("import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())")
   await page.evaluate("window.shaka.Player.prototype.load = async () => {}; document.querySelector('[data-track-card] button[aria-label^=观看]').click()")
   const watch = "document.querySelector('[data-watch-controls]')"
   await wait(`(${watch})?.querySelector('button[aria-label=字幕]')`)

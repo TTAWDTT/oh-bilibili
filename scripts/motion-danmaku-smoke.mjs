@@ -144,7 +144,8 @@ try {
   const toast = select('.toast-in[role="status"]')
   await check('登录成功提示有入场动画', `${toast}?.textContent.includes('已登录') && getComputedStyle(${toast}).animationName !== 'none'`)
   await navigate('?loggedIn=1&commentJumps=1')
-  await waitFor('观看预览已准备', () => evaluate(`window.shaka?.Player && Boolean(${select('[data-track-card]')})`))
+  await waitFor('观看预览已准备', () => evaluate(`Boolean(${select('[data-track-card]')})`))
+  await evaluate("import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())")
   await evaluate('window.shaka.Player.prototype.load = async () => {}')
   await click(select('[data-track-card] button[aria-label^="观看"]'))
 

@@ -95,7 +95,7 @@ export async function checkWatchInteractions(page, web, wait, check) {
   try {
     await page.cdp('Page.navigate', { url: web + '?loggedIn=1&commentJumps=1&highlightMedia=/fixture.mpd' })
     await wait(`window.watchFixture && ${find('[data-home-recommend]')}`)
-    await wait('window.shaka?.Player')
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await run(installShakaProbe)
     const slider = find('[data-watch-player] [role="slider"][aria-label="播放进度"]')
     const seekCount = `${timeline('player_seek')}.length`

@@ -15,7 +15,8 @@ export async function checkPreload(page, web, wait, check) {
   await wait(select)
   check('重开保留关闭选择', await page.evaluate(`(${select}).value === 'off'`))
   await page.evaluate("import('/src/app/appStore.ts').then(m => m.useAppStore.getState().navigate({ kind: 'home' }))")
-  await wait("window.shaka?.Player && !!document.querySelector('[data-track-card] button[aria-label^=观看]')")
+  await wait("!!document.querySelector('[data-track-card] button[aria-label^=观看]')")
+  await page.evaluate("import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())")
   await page.evaluate(`(() => {
     const variants = [{height:360, bandwidth:300000, active:true}, {height:1080, bandwidth:950000, active:false},
       {height:1080, bandwidth:2400000, active:false}]

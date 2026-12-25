@@ -29,7 +29,7 @@ export async function checkSubtitles(page, web, wait, check) {
   const openVideo = async (query) => {
     await page.evaluate(`location.href = ${JSON.stringify(`${web}?${query}`)}`)
     await wait(`location.search === ${JSON.stringify(`?${query}`)} && document.querySelector('[data-home-recommend]')`)
-    await wait(`window.shaka?.Player`)
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await page.evaluate(`window.shaka.Player.prototype.load = async function () { await new Promise((resolve) => setTimeout(resolve, 20)) }`)
     await click(element('[data-track-card] button[aria-label^="观看"]'))
     await wait(playerReady)
