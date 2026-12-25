@@ -38,13 +38,15 @@ pub(super) fn is_allowed_image_url(url: &reqwest::Url, allow_loopback: bool) -> 
 }
 
 async fn read_bounded(mut response: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
-    if response
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
+    let content_len = response.content_length();
+    if content_len.is_some_and(|len| len > max_bytes as u64) {
         return Err("图片体积超过上限".into());
     }
-    let mut bytes = Vec::new();
+    if content_len == Some(0) {
+        return Ok(Vec::new());
+    }
+    let initial_cap = content_len.map_or(0, |len| (len as usize).min(256 * 1024));
+    let mut bytes = Vec::with_capacity(initial_cap);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -58,11 +60,57 @@ async fn read_bounded(mut response: reqwest::Response, max_bytes: usize) -> Resu
     Ok(bytes)
 }
 
-fn resolve_allowed_local_cover(url: &reqwest::Url, allowed_roots: &[PathBuf]) -> Option<PathBuf> {
-    if url.host().is_some() || !url.username().is_empty() || url.password().is_some() {
-        return None;
+const IMAGE_EXTS: [&str; 6] = [".jpg", ".png", ".webp", ".gif", ".avif", ".heic"];
+
+fn hex_u64(value: u64) -> [u8; 16] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 16];
+    let mut v = value;
+    for slot in out.iter_mut().rev() {
+        *slot = HEX[(v & 0x0f) as usize];
+        v >>= 4;
     }
-    let path = url.to_file_path().ok()?;
+    out
+}
+
+fn format_cover_name<'a>(buf: &'a mut [u8; 21], stem: &[u8; 16], ext: &str) -> &'a str {
+    let ext_bytes = ext.as_bytes();
+    buf[..16].copy_from_slice(stem);
+    buf[16..16 + ext_bytes.len()].copy_from_slice(ext_bytes);
+    // stem is ASCII hex and ext is one of IMAGE_EXTS.
+    std::str::from_utf8(&buf[..16 + ext_bytes.len()]).expect("ascii cover name")
+}
+
+fn probe_cached_cover(mut dir: PathBuf, stem: &[u8; 16]) -> Result<PathBuf, PathBuf> {
+    use std::io::Read;
+    let mut name_buf = [0u8; 21];
+    let mut prefix = [0u8; 12];
+    for ext in IMAGE_EXTS {
+        let name = format_cover_name(&mut name_buf, stem, ext);
+        dir.push(name);
+        match File::open(&dir) {
+            Ok(mut file) => {
+                if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix) == Some(ext) {
+                    return Ok(dir);
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotADirectory | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                dir.pop();
+                return Err(dir);
+            }
+            Err(_) => {}
+        }
+        dir.pop();
+    }
+    Err(dir)
+}
+
+fn resolve_allowed_local_path(path: PathBuf, allowed_roots: &[PathBuf]) -> Option<PathBuf> {
     let canonical = std::fs::canonicalize(path).ok()?;
     if !canonical.is_file() {
         return None;
@@ -78,12 +126,15 @@ fn resolve_allowed_local_cover(url: &reqwest::Url, allowed_roots: &[PathBuf]) ->
 impl Engine {
     /// 把封面拉到本地，给系统媒体面板用。它只认文件路径，且不会带 B 站要求的 Referer。
     pub async fn cache_cover(&self, url: &str, dir: &Path) -> Option<PathBuf> {
-        const IMAGE_EXTS: [&str; 6] = [".jpg", ".png", ".webp", ".gif", ".avif", ".heic"];
         let url = reqwest::Url::parse(url).ok()?;
         if url.scheme() == "file" {
+            if url.host().is_some() || !url.username().is_empty() || url.password().is_some() {
+                return None;
+            }
+            let path = url.to_file_path().ok()?;
             let allowed_roots = [dir.to_path_buf(), self.downloads_dir.clone()];
             return tokio::task::spawn_blocking(move || {
-                resolve_allowed_local_cover(&url, &allowed_roots)
+                resolve_allowed_local_path(path, &allowed_roots)
             })
             .await
             .ok()?;
@@ -91,31 +142,19 @@ impl Engine {
         if !is_allowed_image_url(&url, self.allow_loopback_images.load(Ordering::Relaxed)) {
             return None;
         }
-        let stem = format!("{:016x}", fnv1a_64(url.as_str().as_bytes()));
+        let stem = hex_u64(fnv1a_64(url.as_str().as_bytes()));
         let probe_dir = dir.to_path_buf();
-        let probe_stem = stem.clone();
-        if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || {
-            for ext in IMAGE_EXTS {
-                let candidate = probe_dir.join(format!("{probe_stem}{ext}"));
-                let mut prefix = [0; 12];
-                if let Ok(mut file) = File::open(&candidate) {
-                    use std::io::Read;
-                    if file.read_exact(&mut prefix).is_ok() && image_extension(&prefix) == Some(ext)
-                    {
-                        return Some(candidate);
-                    }
-                }
-            }
-            None
-        })
-        .await
+        let write_dir = match tokio::task::spawn_blocking(move || probe_cached_cover(probe_dir, &stem))
+            .await
         {
-            return Some(hit);
-        }
+            Ok(Ok(hit)) => return Some(hit),
+            Ok(Err(dir)) => dir,
+            Err(_) => dir.to_path_buf(),
+        };
         let response = self
             .image_http
             .get(url)
-            .header("Referer", bilimusic_bili::client::REFERER)
+            .header(reqwest::header::REFERER, bilimusic_bili::client::REFERER)
             .send()
             .await
             .ok()?;
@@ -124,17 +163,27 @@ impl Engine {
         }
         let bytes = read_bounded(response, MAX_COVER_BYTES).await.ok()?;
         let ext = image_extension(&bytes)?;
-        let write_dir = dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let path = write_dir.join(format!("{stem}{ext}"));
-            std::fs::create_dir_all(&write_dir).ok()?;
-            let mut temp = tempfile::Builder::new()
+            let mut name_buf = [0u8; 21];
+            let name = format_cover_name(&mut name_buf, &stem, ext);
+            let mut temp = match tempfile::Builder::new()
                 .prefix(".cover-")
                 .tempfile_in(&write_dir)
-                .ok()?;
+            {
+                Ok(temp) => temp,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir_all(&write_dir).ok()?;
+                    tempfile::Builder::new()
+                        .prefix(".cover-")
+                        .tempfile_in(&write_dir)
+                        .ok()?
+                }
+                Err(_) => return None,
+            };
             std::io::Write::write_all(&mut temp, &bytes).ok()?;
+            let path = write_dir.join(name);
             temp.persist(&path).ok()?;
-            prune_covers(&write_dir, &path);
+            prune_covers(&write_dir, name);
             Some(path)
         })
         .await
@@ -149,7 +198,7 @@ impl Engine {
         let response = self
             .image_http
             .get(url)
-            .header("Referer", bilimusic_bili::client::REFERER)
+            .header(reqwest::header::REFERER, bilimusic_bili::client::REFERER)
             .send()
             .await
             .and_then(|response| response.error_for_status())
@@ -208,24 +257,35 @@ fn save_image_bytes(bytes: &[u8], dir: &Path) -> Result<PathBuf, WireError> {
     write().map_err(|e| WireError::internal(format!("保存原图失败：{e}")))
 }
 
-fn prune_covers(dir: &Path, current: &Path) {
+fn prune_covers(dir: &Path, current_name: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut other: Vec<_> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path == current || entry.file_name().to_string_lossy().starts_with(".cover-") {
-                return None;
-            }
-            let metadata = entry.metadata().ok()?;
-            metadata.is_file().then(|| (metadata.modified().ok(), path))
-        })
-        .collect();
+    let current_os = std::ffi::OsStr::new(current_name);
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == current_os || name.to_string_lossy().starts_with(".cover-") {
+            continue;
+        }
+        candidates.push(entry);
+    }
+    // 即使把目录项都算作普通文件也未超过上限，无需逐个 stat()。
+    if candidates.len() + 1 <= COVER_CACHE_LIMIT {
+        return;
+    }
+    let mut other = Vec::with_capacity(candidates.len());
+    for entry in candidates {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_file() {
+            other.push((metadata.modified().ok(), entry.path()));
+        }
+    }
     let excess = (other.len() + 1).saturating_sub(COVER_CACHE_LIMIT);
     if excess > 0 {
-        other.sort_unstable();
+        other.select_nth_unstable(excess - 1);
         for (_, path) in other.into_iter().take(excess) {
             let _ = std::fs::remove_file(path);
         }
