@@ -5,6 +5,13 @@
     <!-- viewport-fit=cover：真机上让页面铺到刘海与圆角之下，再由 CSS 的 safe-area 内边距躲开它们 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <!-- 预连 B 站静态图床（符合 img-src https:）；<img> 使用无 CORS 的 no-referrer 请求，故不加 crossorigin -->
+    <link rel="dns-prefetch" href="https://i0.hdslb.com" />
+    <link rel="dns-prefetch" href="https://i1.hdslb.com" />
+    <link rel="dns-prefetch" href="https://i2.hdslb.com" />
+    <link rel="preconnect" href="https://i0.hdslb.com" />
+    <link rel="preconnect" href="https://i1.hdslb.com" />
+    <link rel="preconnect" href="https://i2.hdslb.com" />
     <script src="/theme-boot.js"></script>
     <title>oh-bilibili</title>
     <style>

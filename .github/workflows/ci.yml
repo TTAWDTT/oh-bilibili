@@ -16,6 +16,7 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,7 +28,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Typecheck
         run: npm run typecheck -w @bilimusic/desktop
@@ -41,9 +42,15 @@ jobs:
       - name: UI audit
         run: npm run ui:audit
 
+      - name: IPC audit
+        run: node scripts/ipc-audit.mjs
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
     strategy:
       fail-fast: false
       matrix:
@@ -54,11 +61,11 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Create placeholder yt-dlp (macOS)
         if: runner.os == 'macOS'
@@ -78,4 +85,4 @@ jobs:
         run: cargo check --locked --workspace --all-targets
 
       - name: Test workspace libs
-        run: cargo test --locked --workspace --lib
+        run: cargo test --locked --workspace --lib --no-fail-fast
