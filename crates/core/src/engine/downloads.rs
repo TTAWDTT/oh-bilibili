@@ -17,22 +17,28 @@ const LOCAL_AUDIO_DECODE_ERROR: &str = "本地音频无法解码，请重试下�
 impl Engine {
     pub(super) fn fail_local_download(&self, key: &TrackKey) -> WireError {
         let error = WireError::input("key", LOCAL_AUDIO_DECODE_ERROR);
-        let mut downloads = lock(&self.downloads);
-        if let Some(view) = downloads.iter_mut().find(|view| view.key == key.as_opaque()) {
-            view.state = "failed".into();
-            view.progress = 0.0;
-            view.error = Some(error.message().into());
-            if let Err(err) = self.library.update_download(
-                &view.key,
-                view.path.as_deref(),
-                &view.state,
-                view.error.as_deref(),
-            ) {
-                eprintln!("更新下载记录失败：{err}");
-            }
-            self.emit(AppEvent::Download {
-                view: view.clone(),
-            });
+        let event_view = {
+            let mut downloads = lock(&self.downloads);
+            downloads
+                .iter_mut()
+                .find(|view| view.key == key.as_opaque())
+                .map(|view| {
+                    view.state = "failed".into();
+                    view.progress = 0.0;
+                    view.error = Some(error.message().into());
+                    if let Err(err) = self.library.update_download(
+                        &view.key,
+                        view.path.as_deref(),
+                        &view.state,
+                        view.error.as_deref(),
+                    ) {
+                        eprintln!("更新下载记录失败：{err}");
+                    }
+                    view.clone()
+                })
+        };
+        if let Some(view) = event_view {
+            self.emit(AppEvent::Download { view });
         }
         error
     }
@@ -56,11 +62,11 @@ impl Engine {
     pub fn download_cancel(&self, key: &str) -> Result<Vec<DownloadView>, WireError> {
         let cancelled = {
             let mut list = lock(&self.downloads);
-            let active = list
-                .iter()
-                .find(|d| d.key == key)
-                .is_some_and(|d| matches!(d.state.as_str(), "queued" | "running"));
-            if !active {
+            let Some(idx) = list.iter().position(|d| d.key == key) else {
+                drop(list);
+                return Ok(self.downloads());
+            };
+            if !matches!(list[idx].state.as_str(), "queued" | "running") {
                 drop(list);
                 return Ok(self.downloads());
             }
@@ -73,12 +79,11 @@ impl Engine {
             if let Some(path) = retry_path {
                 self.library
                     .update_download(key, Some(&path), "failed", Some("下载已取消"))?;
-                if let Some(item) = list.iter_mut().find(|d| d.key == key) {
-                    item.state = "failed".into();
-                    item.progress = 0.0;
-                    item.path = Some(path);
-                    item.error = Some("下载已取消".into());
-                }
+                let item = &mut list[idx];
+                item.state = "failed".into();
+                item.progress = 0.0;
+                item.path = Some(path);
+                item.error = Some("下载已取消".into());
             } else {
                 self.library.delete_download(key)?;
                 list.retain(|d| d.key != key);
@@ -262,7 +267,8 @@ impl Engine {
         };
         let (retry_path, available, job_id, superseded) = {
             let mut list = lock(&self.downloads);
-            let existing = list.iter().find(|d| d.key == view.key);
+            let existing_idx = list.iter().position(|d| d.key == view.key);
+            let existing = existing_idx.map(|idx| &list[idx]);
             if let Some(existing) = existing {
                 let mut current = existing.clone();
                 current.refresh_file_state();
@@ -289,7 +295,9 @@ impl Engine {
                 drop(superseded);
                 return Err(err.into());
             }
-            list.retain(|d| d.key != view.key);
+            if let Some(idx) = existing_idx {
+                list.remove(idx);
+            }
             list.push(view.clone());
             (retry_path, available, job_id, superseded)
         };
@@ -333,12 +341,16 @@ impl Engine {
                     return Err(LOCAL_AUDIO_DECODE_ERROR.into());
                 }
                 let target = dir.join(path.file_name().ok_or("没有音频文件名")?);
+                let canonical_target = std::fs::canonicalize(&target).ok();
                 if list.iter().any(|item| {
                     item.key != view_key
-                        && item
-                            .path
-                            .as_deref()
-                            .is_some_and(|owned| same_existing_path(Path::new(owned), &target))
+                        && item.path.as_deref().is_some_and(|owned| {
+                            same_existing_path_with_canonical(
+                                Path::new(owned),
+                                &target,
+                                canonical_target.as_deref(),
+                            )
+                        })
                 }) {
                     return Err("同名文件属于另一条下载，请先给它改名".into());
                 }
@@ -349,7 +361,6 @@ impl Engine {
                 download_space::accept_download(&path, target, &view_key, limit, retry)
                     .map_err(|error| error.to_string())
             });
-            drop(staged);
             let (state, path, error) = match (result, probe_error) {
                 (Ok(path), None) => ("done", Some(path), None),
                 (Ok(path), Some(e)) => {
@@ -370,13 +381,16 @@ impl Engine {
             ) {
                 eprintln!("更新下载记录失败：{err}");
             }
-            if let Some(item) = list.iter_mut().find(|d| d.key == view_key) {
+            let snapshot = list.iter_mut().find(|d| d.key == view_key).map(|item| {
                 item.state = state.to_string();
                 item.progress = if state == "done" { 1.0 } else { 0.0 };
                 item.path = path_text;
                 item.error = error;
-                let mut snapshot = item.clone();
-                drop(list);
+                item.clone()
+            });
+            drop(list);
+            drop(staged);
+            if let Some(mut snapshot) = snapshot {
                 snapshot.refresh_file_state();
                 engine.emit(AppEvent::Download { view: snapshot });
             }
@@ -442,10 +456,34 @@ fn restored_download(record: &StoredDownload) -> DownloadView {
 impl DownloadView {
     fn refresh_file_state(&mut self) {
         if matches!(self.state.as_str(), "done" | "missing") {
-            let readable = open_download_file(self.path.as_deref()).is_some();
-            self.state = if readable { "done" } else { "missing" }.into();
+            let readable = is_download_file_readable(self.path.as_deref());
+            let next_state = if readable { "done" } else { "missing" };
+            if self.state != next_state {
+                self.state.clear();
+                self.state.push_str(next_state);
+            }
             self.progress = if readable { 1.0 } else { 0.0 };
         }
+    }
+}
+
+fn is_download_file_readable(path: Option<&str>) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    let path = Path::new(path);
+    #[cfg(unix)]
+    {
+        crate::lyrics::open_nonblock_read(path)
+            .and_then(|file| file.metadata().ok())
+            .is_some_and(|meta| meta.is_file())
+    }
+    #[cfg(not(unix))]
+    {
+        if !path.is_file() {
+            return false;
+        }
+        File::open(path).is_ok()
     }
 }
 
@@ -457,14 +495,22 @@ pub(super) fn open_download_file(path: Option<&str>) -> Option<File> {
     File::open(path).ok()
 }
 
+fn same_existing_path_with_canonical(a: &Path, b: &Path, canonical_b: Option<&Path>) -> bool {
+    if a == b {
+        return true;
+    }
+    let Some(cb) = canonical_b else {
+        return false;
+    };
+    std::fs::canonicalize(a).ok().as_deref() == Some(cb)
+}
+
 pub(super) fn same_existing_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => false,
-    }
+    let canonical_b = std::fs::canonicalize(b).ok();
+    same_existing_path_with_canonical(a, b, canonical_b.as_deref())
 }
 
 const AUDIO_EXTS: [&str; 7] = ["m4a", "webm", "opus", "mp3", "flac", "aac", "ogg"];
@@ -493,23 +539,43 @@ fn legacy_downloads(dir: &Path) -> std::io::Result<Vec<(TrackKey, String, String
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut paths = entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
-    paths.sort();
-    let mut known = HashSet::new();
-    let mut downloads = Vec::new();
-    for path in paths.into_iter().filter(|path| path.is_file()) {
-        if let Some((key, title)) = download_key_of(&path) {
-            if known.insert(key.clone()) {
-                downloads.push((TrackKey::from_provider(key), title, path.to_string_lossy().into_owned()));
-            }
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let Some((key, title)) = download_key_of(&path) else {
+            continue;
+        };
+        let file_type = entry.file_type()?;
+        let is_regular = file_type.is_file();
+        if !is_regular && !file_type.is_symlink() {
+            continue;
         }
+        candidates.push((path, key, title, is_regular));
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut known = HashSet::with_capacity(candidates.len());
+    let mut downloads = Vec::new();
+    for (path, key, title, is_regular) in candidates {
+        if known.contains(&key) {
+            continue;
+        }
+        if !is_regular && !path.is_file() {
+            continue;
+        }
+        known.insert(key.clone());
+        downloads.push((
+            TrackKey::from_provider(key),
+            title,
+            path.to_string_lossy().into_owned(),
+        ));
     }
     Ok(downloads)
 }
 
 pub(super) fn download_key_of(path: &std::path::Path) -> Option<(String, String)> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !AUDIO_EXTS.contains(&ext.as_str()) {
+    let ext = path.extension()?.to_str()?;
+    if !AUDIO_EXTS.iter().any(|candidate| ext.eq_ignore_ascii_case(candidate)) {
         return None;
     }
     let stem = path.file_stem()?.to_str()?;
@@ -1705,6 +1771,42 @@ printf '"%s"\n' "$file"
             download_key_of(std::path::Path::new("/tmp/晴天 [BV1xx411c7mD].part")),
             None
         );
+        assert_eq!(
+            download_key_of(std::path::Path::new("/tmp/晴天 [BV1xx411c7mD].M4A")),
+            Some(("BV1xx411c7mD".into(), "晴天".into()))
+        );
+    }
+
+    #[test]
+    fn legacy_downloads_skips_dirs_and_unrelated_files() {
+        let dir = temp_dir("legacy-filter");
+        let real = dir.path().join("晴天 [BV1REAL00001].m4a");
+        std::fs::write(&real, b"audio").unwrap();
+        std::fs::create_dir(dir.path().join("假音频 [BV1DIR000001].m4a")).unwrap();
+        std::fs::write(dir.path().join("lyrics [BV1LRC000001].lrc"), b"lrc").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"txt").unwrap();
+        #[cfg(unix)]
+        {
+            let target = temp_dir("legacy-symlink-target").path().join("ok.m4a");
+            let keep = dir.path().join("target.bin");
+            std::fs::write(&keep, b"linked").unwrap();
+            std::os::unix::fs::symlink(
+                &keep,
+                dir.path().join("链 [BV1LINK00001].m4a"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                &target,
+                dir.path().join("断 [BV1BROK00001].m4a"),
+            )
+            .unwrap();
+        }
+        let found = super::legacy_downloads(dir.path()).unwrap();
+        let keys: Vec<&str> = found.iter().map(|(k, _, _)| k.as_opaque()).collect();
+        #[cfg(unix)]
+        assert_eq!(keys, vec!["BV1REAL00001", "BV1LINK00001"]);
+        #[cfg(not(unix))]
+        assert_eq!(keys, vec!["BV1REAL00001"]);
     }
 
     #[cfg(unix)]
