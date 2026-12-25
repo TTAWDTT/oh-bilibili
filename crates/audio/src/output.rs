@@ -75,38 +75,37 @@ impl Output {
         };
         let stream_config = config.config();
         let scratch_len = (rate as usize).saturating_mul(channels).div_euclid(10).max(channels);
+        let error_cb = stream_error_callback(Arc::clone(&failed));
         let stream = match sample_format {
-            SampleFormat::F32 => {
-                let error_cb = stream_error_callback(failed.clone());
-                device
-                    .build_output_stream(
-                        stream_config,
-                        move |out: &mut [f32], _| {
-                            runner.fill_f32(out);
-                            for sample in out {
-                                *sample = if sample.is_finite() {
-                                    sample.clamp(-1.0, 1.0)
-                                } else {
-                                    0.0
-                                };
-                            }
-                        },
-                        error_cb,
-                        None,
-                    )
-                    .map_err(|error| AudioError::Device(error.to_string()))?
-            }
-            SampleFormat::I8 => build_converted_stream::<i8>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::U8 => build_converted_stream::<u8>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::I16 => build_converted_stream::<i16>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::U16 => build_converted_stream::<u16>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::I24 => build_converted_stream::<cpal::I24>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::U24 => build_converted_stream::<cpal::U24>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::I32 => build_converted_stream::<i32>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::U32 => build_converted_stream::<u32>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::I64 => build_converted_stream::<i64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::U64 => build_converted_stream::<u64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
-            SampleFormat::F64 => build_converted_stream::<f64>(&device, stream_config, runner, failed.clone(), scratch_len)?,
+            SampleFormat::F32 => device
+                .build_output_stream(
+                    stream_config,
+                    move |out: &mut [f32], _| {
+                        let written = runner.fill_f32(out);
+                        // `out[written..]` is already zero-filled by `OutputMixer::render`.
+                        for sample in &mut out[..written] {
+                            *sample = if sample.is_finite() {
+                                sample.clamp(-1.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                        }
+                    },
+                    error_cb,
+                    None,
+                )
+                .map_err(|error| AudioError::Device(error.to_string()))?,
+            SampleFormat::I8 => build_converted_stream::<i8>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::U8 => build_converted_stream::<u8>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::I16 => build_converted_stream::<i16>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::U16 => build_converted_stream::<u16>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::I24 => build_converted_stream::<cpal::I24>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::U24 => build_converted_stream::<cpal::U24>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::I32 => build_converted_stream::<i32>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::U32 => build_converted_stream::<u32>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::I64 => build_converted_stream::<i64>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::U64 => build_converted_stream::<u64>(&device, stream_config, runner, error_cb, scratch_len)?,
+            SampleFormat::F64 => build_converted_stream::<f64>(&device, stream_config, runner, error_cb, scratch_len)?,
             other => {
                 return Err(AudioError::Device(format!(
                     "不支持的输出采样格式：{other:?}"
@@ -161,7 +160,7 @@ struct StreamRunner {
 }
 
 impl StreamRunner {
-    fn fill_f32(&mut self, out: &mut [f32]) {
+    fn fill_f32(&mut self, out: &mut [f32]) -> usize {
         let flush = self.flush.load(Ordering::Acquire);
         let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
         let playing = self.clock.is_playing()
@@ -199,6 +198,7 @@ impl StreamRunner {
             self.mixer.effects.reset();
             self.flush.store(Flush::Flushed as u8, Ordering::Release);
         }
+        written
     }
 }
 
@@ -279,6 +279,20 @@ fn device_change_limiter() -> &'static RateLimiter {
     LIMITER.get_or_init(|| RateLimiter::new(NON_FATAL_LOG_INTERVAL_NS))
 }
 
+const FATAL_ERROR_MSG: &str = "音频输出错误";
+const UNDERRUN_ERROR_MSG: &str = "音频输出缓冲波动（已保持播放）";
+const DEVICE_CHANGED_ERROR_MSG: &str = "音频输出设备已切换";
+const REALTIME_DENIED_ERROR_MSG: &str = "音频线程实时调度受限";
+
+fn elapsed_ns_since_origin(limiter: &RateLimiter) -> u64 {
+    limiter
+        .origin
+        .elapsed()
+        .as_nanos()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+#[cfg(test)]
 fn handle_stream_error(
     kind: ErrorKind,
     failed: &AtomicBool,
@@ -288,31 +302,21 @@ fn handle_stream_error(
     elapsed_ns: u64,
 ) -> Option<(&'static str, u64)> {
     match classify_stream_error(kind) {
-        ErrorAction::Fatal => {
-            if !failed.swap(true, Ordering::AcqRel) {
-                Some(("音频输出错误", 0))
-            } else {
-                None
-            }
-        }
+        ErrorAction::Fatal => (!failed.swap(true, Ordering::AcqRel)).then_some((FATAL_ERROR_MSG, 0)),
         ErrorAction::Underrun => match underruns.try_emit(elapsed_ns) {
             LogDecision::Emit { suppressed_before } => {
-                Some(("音频输出缓冲波动（已保持播放）", suppressed_before))
+                Some((UNDERRUN_ERROR_MSG, suppressed_before))
             }
             LogDecision::Suppress => None,
         },
         ErrorAction::DeviceChanged => match device_changes.try_emit(elapsed_ns) {
             LogDecision::Emit { suppressed_before } => {
-                Some(("音频输出设备已切换", suppressed_before))
+                Some((DEVICE_CHANGED_ERROR_MSG, suppressed_before))
             }
             LogDecision::Suppress => None,
         },
         ErrorAction::RealtimeDenied => {
-            if !realtime_warned.swap(true, Ordering::AcqRel) {
-                Some(("音频线程实时调度受限", 0))
-            } else {
-                None
-            }
+            (!realtime_warned.swap(true, Ordering::AcqRel)).then_some((REALTIME_DENIED_ERROR_MSG, 0))
         }
     }
 }
@@ -320,28 +324,33 @@ fn handle_stream_error(
 fn stream_error_callback(failed: Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
     let realtime_warned = AtomicBool::new(false);
     move |error: cpal::Error| {
-        let underruns = underrun_limiter();
-        let device_changes = device_change_limiter();
-        let elapsed_ns = match classify_stream_error(error.kind()) {
-            ErrorAction::DeviceChanged => device_changes
-                .origin
-                .elapsed()
-                .as_nanos()
-                .min(u128::from(u64::MAX)) as u64,
-            _ => underruns
-                .origin
-                .elapsed()
-                .as_nanos()
-                .min(u128::from(u64::MAX)) as u64,
+        // Avoid querying `Instant::elapsed()` or initializing limiters for Fatal/RealtimeDenied.
+        let emitted = match classify_stream_error(error.kind()) {
+            ErrorAction::Fatal => {
+                (!failed.swap(true, Ordering::AcqRel)).then_some((FATAL_ERROR_MSG, 0))
+            }
+            ErrorAction::RealtimeDenied => (!realtime_warned.swap(true, Ordering::AcqRel))
+                .then_some((REALTIME_DENIED_ERROR_MSG, 0)),
+            ErrorAction::Underrun => {
+                let limiter = underrun_limiter();
+                match limiter.try_emit(elapsed_ns_since_origin(limiter)) {
+                    LogDecision::Emit { suppressed_before } => {
+                        Some((UNDERRUN_ERROR_MSG, suppressed_before))
+                    }
+                    LogDecision::Suppress => None,
+                }
+            }
+            ErrorAction::DeviceChanged => {
+                let limiter = device_change_limiter();
+                match limiter.try_emit(elapsed_ns_since_origin(limiter)) {
+                    LogDecision::Emit { suppressed_before } => {
+                        Some((DEVICE_CHANGED_ERROR_MSG, suppressed_before))
+                    }
+                    LogDecision::Suppress => None,
+                }
+            }
         };
-        if let Some((prefix, suppressed_before)) = handle_stream_error(
-            error.kind(),
-            &failed,
-            &realtime_warned,
-            underruns,
-            device_changes,
-            elapsed_ns,
-        ) {
+        if let Some((prefix, suppressed_before)) = emitted {
             if suppressed_before > 0 {
                 eprintln!("{prefix}（此前已合并 {suppressed_before} 次）: {error}");
             } else {
@@ -355,7 +364,7 @@ fn build_converted_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     mut runner: StreamRunner,
-    failed: Arc<AtomicBool>,
+    error_cb: impl FnMut(cpal::Error) + Send + 'static,
     initial_capacity: usize,
 ) -> Result<cpal::Stream, AudioError>
 where
@@ -364,15 +373,14 @@ where
     let channels = runner.channels.max(1);
     let scratch_len = (initial_capacity / channels * channels).max(channels);
     let mut scratch = vec![0.0; scratch_len];
-    let error_cb = stream_error_callback(failed);
     device
         .build_output_stream(
             config,
             move |out: &mut [T], _| {
                 for out_chunk in out.chunks_mut(scratch.len()) {
                     let slice = &mut scratch[..out_chunk.len()];
-                    runner.fill_f32(slice);
-                    for (dst, &src) in out_chunk.iter_mut().zip(slice.iter()) {
+                    let written = runner.fill_f32(slice);
+                    for (dst, &src) in out_chunk[..written].iter_mut().zip(slice[..written].iter()) {
                         let sample = if src.is_finite() {
                             src.clamp(-1.0, 1.0)
                         } else {
@@ -380,6 +388,7 @@ where
                         };
                         *dst = T::from_sample(sample);
                     }
+                    out_chunk[written..].fill(T::from_sample(0.0));
                 }
             },
             error_cb,
@@ -427,16 +436,26 @@ impl OutputMixer {
         let written = consumer.pop_slice(&mut output[..limit]);
         self.effects.process(&mut output[..written], effects, 1.0);
         let mut last_gain = self.transport.current() * self.volume.current();
-        let mut frames = output[..written].chunks_exact_mut(channels);
-        for frame in &mut frames {
-            let gain = self.transport.next() * self.volume.next();
-            last_gain = gain;
-            for sample in frame {
-                *sample *= gain;
+        if self.transport.remaining() == 0 && self.volume.remaining() == 0 {
+            if last_gain == 0.0 {
+                output[..written].fill(0.0);
+            } else if last_gain != 1.0 {
+                for sample in &mut output[..written] {
+                    *sample *= last_gain;
+                }
             }
-        }
-        for sample in frames.into_remainder() {
-            *sample *= last_gain;
+        } else {
+            let mut frames = output[..written].chunks_exact_mut(channels);
+            for frame in &mut frames {
+                let gain = self.transport.next() * self.volume.next();
+                last_gain = gain;
+                for sample in frame {
+                    *sample *= gain;
+                }
+            }
+            for sample in frames.into_remainder() {
+                *sample *= last_gain;
+            }
         }
         output[written..].fill(0.0);
         if !playing {

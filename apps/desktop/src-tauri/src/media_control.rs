@@ -3,7 +3,7 @@
 //! souvlaki 在 macOS 上用 NSImage 直接读封面 URL，B 站图床要 Referer，
 //! 所以封面先由我们拉到缓存目录再交给它。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,8 +37,8 @@ impl MediaSession {
         let mut controls = MediaControls::new(config)?;
         let seeks = Arc::new(SeekCoalescer::default());
         controls.attach({
-            let engine = engine.clone();
-            move |event| handle_event_with(event, engine.clone(), &seeks)
+            let engine = Arc::clone(&engine);
+            move |event| handle_event_with(event, &engine, &seeks)
         })?;
         Ok(Self {
             controls,
@@ -53,34 +53,150 @@ impl MediaSession {
             engine,
             cache_dir,
         } = self;
+        let mut applied = AppliedState::default();
         follow_playback(engine, cache_dir, events, |snapshot, cover_url| {
-            apply(&mut controls, snapshot, cover_url);
+            apply(&mut controls, &mut applied, snapshot, cover_url);
         })
         .await;
     }
 }
 
-fn apply(controls: &mut MediaControls, snapshot: Option<&PlayerSnapshot>, cover_url: Option<&str>) {
-    let Some((snapshot, track)) =
-        snapshot.and_then(|snap| snap.track.as_ref().map(|track| (snap, track)))
-    else {
-        let _ = controls.set_playback(MediaPlayback::Stopped);
-        return;
-    };
-    let progress = Some(MediaPosition(Duration::from_millis(snapshot.position_ms)));
-    let playback = match snapshot.phase.as_str() {
-        "playing" => MediaPlayback::Playing { progress },
-        "paused" | "loading" => MediaPlayback::Paused { progress },
-        _ => MediaPlayback::Stopped,
-    };
-    let _ = controls.set_metadata(MediaMetadata {
-        title: Some(&track.title),
-        album: None,
-        artist: Some(&track.artist),
-        cover_url,
-        duration: (snapshot.duration_ms > 0).then(|| Duration::from_millis(snapshot.duration_ms)),
-    });
-    let _ = controls.set_playback(playback);
+#[derive(Default)]
+struct AppliedState {
+    metadata: Option<AppliedMetadata>,
+    playback: Option<AppliedPlayback>,
+}
+
+struct AppliedMetadata {
+    key: String,
+    title: String,
+    artist: String,
+    cover_url: Option<String>,
+    duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppliedPlayback {
+    Stopped,
+    Playing { position_ms: u64 },
+    Paused { position_ms: u64 },
+}
+
+impl AppliedPlayback {
+    fn from_snapshot(snapshot: &PlayerSnapshot) -> Self {
+        match snapshot.phase.as_str() {
+            "playing" => Self::Playing {
+                position_ms: snapshot.position_ms,
+            },
+            "paused" | "loading" => Self::Paused {
+                position_ms: snapshot.position_ms,
+            },
+            _ => Self::Stopped,
+        }
+    }
+
+    fn into_souvlaki(self) -> MediaPlayback {
+        match self {
+            Self::Stopped => MediaPlayback::Stopped,
+            Self::Playing { position_ms } => MediaPlayback::Playing {
+                progress: Some(MediaPosition(Duration::from_millis(position_ms))),
+            },
+            Self::Paused { position_ms } => MediaPlayback::Paused {
+                progress: Some(MediaPosition(Duration::from_millis(position_ms))),
+            },
+        }
+    }
+}
+
+impl AppliedState {
+    /// Returns `(push_metadata, push_playback)` and records the planned state.
+    fn plan(&mut self, snapshot: Option<&PlayerSnapshot>, cover_url: Option<&str>) -> (bool, Option<AppliedPlayback>) {
+        let Some((snapshot, track)) =
+            snapshot.and_then(|snap| snap.track.as_ref().map(|track| (snap, track)))
+        else {
+            self.metadata = None;
+            let next_playback = AppliedPlayback::Stopped;
+            if self.playback == Some(next_playback) {
+                return (false, None);
+            }
+            self.playback = Some(next_playback);
+            return (false, Some(next_playback));
+        };
+
+        let key = track.key.as_opaque();
+        let metadata_changed = match &mut self.metadata {
+            Some(prev)
+                if prev.key == key
+                    && prev.title == track.title
+                    && prev.artist == track.artist
+                    && prev.cover_url.as_deref() == cover_url
+                    && prev.duration_ms == snapshot.duration_ms =>
+            {
+                false
+            }
+            Some(prev) => {
+                prev.key.clear();
+                prev.key.push_str(key);
+                prev.title.clone_from(&track.title);
+                prev.artist.clone_from(&track.artist);
+                match (&mut prev.cover_url, cover_url) {
+                    (Some(dst), Some(src)) => {
+                        dst.clear();
+                        dst.push_str(src);
+                    }
+                    (dst, src) => *dst = src.map(str::to_owned),
+                }
+                prev.duration_ms = snapshot.duration_ms;
+                true
+            }
+            None => {
+                self.metadata = Some(AppliedMetadata {
+                    key: key.to_owned(),
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    cover_url: cover_url.map(str::to_owned),
+                    duration_ms: snapshot.duration_ms,
+                });
+                true
+            }
+        };
+
+        let next_playback = AppliedPlayback::from_snapshot(snapshot);
+        // Re-assert playback after metadata updates in case the OS backend resets it.
+        let playback = if metadata_changed || self.playback != Some(next_playback) {
+            self.playback = Some(next_playback);
+            Some(next_playback)
+        } else {
+            None
+        };
+        (metadata_changed, playback)
+    }
+}
+
+fn apply(
+    controls: &mut MediaControls,
+    applied: &mut AppliedState,
+    snapshot: Option<&PlayerSnapshot>,
+    cover_url: Option<&str>,
+) {
+    let (push_metadata, push_playback) = applied.plan(snapshot, cover_url);
+    if push_metadata {
+        if let Some((snapshot, track)) =
+            snapshot.and_then(|snap| snap.track.as_ref().map(|track| (snap, track)))
+        {
+            let _ = controls.set_metadata(MediaMetadata {
+                title: Some(&track.title),
+                album: None,
+                artist: Some(&track.artist),
+                cover_url,
+                duration: (snapshot.duration_ms > 0)
+                    .then(|| Duration::from_millis(snapshot.duration_ms)),
+            });
+        }
+    }
+    if let Some(playback) = push_playback {
+        let _ = controls.set_playback(playback.into_souvlaki());
+    }
 }
 
 fn cover_file_url(path: &std::path::Path) -> Option<String> {
@@ -102,8 +218,9 @@ async fn follow_playback(
     mut events: Receiver<AppEvent>,
     mut apply: impl FnMut(Option<&PlayerSnapshot>, Option<&str>),
 ) {
+    let cache_dir: Arc<Path> = cache_dir.into();
     let mut snapshot: Option<PlayerSnapshot> = None;
-    let mut cover_source = None;
+    let mut cover_source: Option<Arc<str>> = None;
     let mut cover_url = None;
     let mut covers = JoinSet::new();
     loop {
@@ -121,11 +238,10 @@ async fn follow_playback(
             Some(result) = covers.join_next(), if !covers.is_empty() => {
                 cover_url = result.ok().flatten();
                 if cover_url.is_some() {
-                    if let Some(prev) = snapshot.as_mut() {
+                    if let Some(prev) = snapshot.as_mut().filter(|prev| prev.track.is_some()) {
                         let live = engine.snapshot();
-                        if prev.track.is_some()
-                            && live.track.as_ref().map(|t| &t.key)
-                                == prev.track.as_ref().map(|t| &t.key)
+                        if live.track.as_ref().map(|t| &t.key)
+                            == prev.track.as_ref().map(|t| &t.key)
                             && live.phase == prev.phase
                         {
                             *prev = live;
@@ -140,18 +256,21 @@ async fn follow_playback(
         let next_cover = next
             .as_ref()
             .and_then(|snap| snap.track.as_ref())
-            .and_then(|track| track.cover.as_ref());
-        if cover_source.as_ref() != next_cover {
+            .and_then(|track| track.cover.as_deref());
+        if cover_source.as_deref() != next_cover {
             covers = JoinSet::new();
             cover_url = None;
-            cover_source = next_cover.cloned();
-            if let Some(url) = cover_source.clone() {
-                let engine = engine.clone();
-                let cache_dir = cache_dir.clone();
+            if let Some(url) = next_cover {
+                let url: Arc<str> = Arc::from(url);
+                cover_source = Some(Arc::clone(&url));
+                let engine = Arc::clone(&engine);
+                let cache_dir = Arc::clone(&cache_dir);
                 covers.spawn(async move {
                     let path = engine.cache_cover(&url, &cache_dir).await?;
                     cover_file_url(&path)
                 });
+            } else {
+                cover_source = None;
             }
         }
         snapshot = next;
@@ -381,6 +500,53 @@ mod tests {
             std::fs::remove_dir_all(dir).unwrap();
         });
     }
+    #[test]
+    fn 重复快照跳过无变化的媒体元数据与播放状态推送() {
+        let (engine, dir) = test_engine();
+        engine.queue_append(vec![serde_json::from_value(serde_json::json!({
+            "key": "BVdedup",
+            "title": "曲目甲",
+            "artist": "作者甲",
+            "duration_ms": 120_000,
+        }))
+        .unwrap()]);
+        let mut snap = engine.snapshot();
+        snap.phase = "playing".into();
+        let mut applied = AppliedState::default();
+
+        assert_eq!(
+            applied.plan(Some(&snap), None),
+            (true, Some(AppliedPlayback::Playing { position_ms: 0 }))
+        );
+        // 音量/倍速等非媒体字段变化：元数据与播放态都不应重复推送。
+        snap.volume = 0.25;
+        assert_eq!(applied.plan(Some(&snap), None), (false, None));
+        // 仅暂停或进度变化：跳过元数据推送。
+        snap.phase = "paused".into();
+        assert_eq!(
+            applied.plan(Some(&snap), None),
+            (false, Some(AppliedPlayback::Paused { position_ms: 0 }))
+        );
+        // loading 与 paused 映射到同一系统播放态。
+        snap.phase = "loading".into();
+        assert_eq!(applied.plan(Some(&snap), None), (false, None));
+        // 封面就绪：同时推送元数据与播放态。
+        assert_eq!(
+            applied.plan(Some(&snap), Some("file:///cover.png")),
+            (true, Some(AppliedPlayback::Paused { position_ms: 0 }))
+        );
+        // 停止事件去重，再恢复同一曲目必须重推元数据。
+        assert_eq!(applied.plan(None, None), (false, Some(AppliedPlayback::Stopped)));
+        assert_eq!(applied.plan(None, None), (false, None));
+        snap.phase = "playing".into();
+        assert_eq!(
+            applied.plan(Some(&snap), Some("file:///cover.png")),
+            (true, Some(AppliedPlayback::Playing { position_ms: 0 }))
+        );
+
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[derive(Default)]
@@ -388,8 +554,8 @@ struct SeekCoalescer(std::sync::Mutex<SeekPending>);
 
 #[derive(Default)]
 struct SeekPending {
-    target: Option<(Option<String>, u64)>,
-    in_flight: Option<(Option<String>, u64)>,
+    target: Option<(Option<Arc<str>>, u64)>,
+    in_flight: Option<(Option<Arc<str>>, u64)>,
     running: bool,
 }
 
@@ -414,12 +580,13 @@ impl Drop for WorkerGuard {
 fn handle_event(event: MediaControlEvent, engine: Arc<Engine>) {
     static TEST_SEEKS: std::sync::OnceLock<Arc<SeekCoalescer>> = std::sync::OnceLock::new();
     let seeks = TEST_SEEKS.get_or_init(|| Arc::new(SeekCoalescer::default()));
-    handle_event_with(event, engine, seeks);
+    handle_event_with(event, &engine, seeks);
 }
 
-fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>) {
+fn handle_event_with(event: MediaControlEvent, engine: &Arc<Engine>, seeks: &Arc<SeekCoalescer>) {
     match event {
         MediaControlEvent::Play => {
+            let engine = Arc::clone(engine);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = engine.play_or_load().await {
                     engine.emit_public(AppEvent::Notice { error, op: "播放".into() });
@@ -433,6 +600,7 @@ fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<
             engine.stop();
         }
         MediaControlEvent::Toggle => {
+            let engine = Arc::clone(engine);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = engine.toggle_or_load().await {
                     engine.emit_public(AppEvent::Notice { error, op: "播放".into() });
@@ -440,6 +608,7 @@ fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<
             });
         }
         MediaControlEvent::Next => {
+            let engine = Arc::clone(engine);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = engine.next().await {
                     engine.emit_public(AppEvent::Notice {
@@ -450,6 +619,7 @@ fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<
             });
         }
         MediaControlEvent::Previous => {
+            let engine = Arc::clone(engine);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = engine.prev().await {
                     engine.emit_public(AppEvent::Notice {
@@ -461,13 +631,13 @@ fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<
         }
         MediaControlEvent::SetPosition(MediaPosition(position)) => {
             let ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
-            schedule_seek(engine, seeks, ms);
+            schedule_seek(Arc::clone(engine), seeks, ms);
         }
         MediaControlEvent::Seek(direction) => {
-            seek_by(engine, seeks, direction, Duration::from_secs(5));
+            seek_by(Arc::clone(engine), seeks, direction, Duration::from_secs(5));
         }
         MediaControlEvent::SeekBy(direction, step) => {
-            seek_by(engine, seeks, direction, step);
+            seek_by(Arc::clone(engine), seeks, direction, step);
         }
         _ => {}
     }
@@ -475,20 +645,24 @@ fn handle_event_with(event: MediaControlEvent, engine: Arc<Engine>, seeks: &Arc<
 
 fn seek_by(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, direction: SeekDirection, step: Duration) {
     let step_ms = u64::try_from(step.as_millis()).unwrap_or(u64::MAX);
+    // Snapshot outside `seeks` lock so the coalescer never nests `Engine` locks.
+    let snapshot = engine.snapshot();
+    let current_key: Option<Arc<str>> = snapshot
+        .track
+        .as_ref()
+        .map(|track| Arc::from(track.key.as_opaque()));
     let (target_key, target_ms) = {
         let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
-        let snapshot = engine.snapshot();
-        let current_key = snapshot.track.as_ref().map(|track| track.key.as_opaque().to_owned());
         let base = guard
             .target
             .as_ref()
-            .filter(|(key, _)| *key == current_key)
+            .filter(|(key, _)| key.as_deref() == current_key.as_deref())
             .map(|(_, ms)| *ms)
             .or_else(|| {
                 guard
                     .in_flight
                     .as_ref()
-                    .filter(|(key, _)| *key == current_key)
+                    .filter(|(key, _)| key.as_deref() == current_key.as_deref())
                     .map(|(_, ms)| *ms)
             })
             .unwrap_or(snapshot.position_ms);
@@ -514,9 +688,13 @@ fn seek_by(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, direction: SeekDirec
 }
 
 fn schedule_seek(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, position_ms: u64) {
+    let current_key: Option<Arc<str>> = engine
+        .snapshot()
+        .track
+        .as_ref()
+        .map(|track| Arc::from(track.key.as_opaque()));
     let current_key = {
         let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
-        let current_key = engine.snapshot().track.map(|track| track.key.as_opaque().to_owned());
         if guard.running {
             guard.target = Some((current_key, position_ms));
             return;
@@ -532,7 +710,7 @@ fn schedule_seek(engine: Arc<Engine>, seeks: &Arc<SeekCoalescer>, position_ms: u
 fn spawn_seek_worker(
     engine: Arc<Engine>,
     seeks: Arc<SeekCoalescer>,
-    initial_key: Option<String>,
+    initial_key: Option<Arc<str>>,
     initial_ms: u64,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -542,8 +720,13 @@ fn spawn_seek_worker(
         };
         let mut next = (initial_key, initial_ms);
         loop {
-            let live_key = engine.snapshot().track.map(|track| track.key.as_opaque().to_owned());
-            if live_key == next.0 {
+            let live_matches = engine
+                .snapshot()
+                .track
+                .as_ref()
+                .map(|track| track.key.as_opaque())
+                == next.0.as_deref();
+            if live_matches {
                 if let Err(error) = engine.seek_async(next.1).await {
                     engine.emit_public(AppEvent::Notice {
                         error,
@@ -554,7 +737,7 @@ fn spawn_seek_worker(
             let maybe_next = {
                 let mut guard = seeks.0.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(pending) = guard.target.take() {
-                    guard.in_flight = Some(pending.clone());
+                    guard.in_flight = Some((pending.0.clone(), pending.1));
                     Some(pending)
                 } else {
                     guard.in_flight = None;
