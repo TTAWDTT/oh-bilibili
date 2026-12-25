@@ -9,15 +9,104 @@ import { CardActions, type CardMenuAction } from './CardActions'
 import { CardDanmaku } from './CardDanmaku'
 import { TrackDirectory } from './TrackDirectory'
 import type React from 'react'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toastDone } from '../../app/notice'
 import { useAppStore } from '../../app/appStore'
 import type { Track } from '../../shared/lib/contract'
 import { formatDuration } from '../../shared/lib/format'
-import { Cover } from '../../shared/ui/Cover'
+import { thumbWide } from '../../shared/lib/thumb'
 import { Icon } from '../../shared/ui/Icon'
 import { usePlayerStore } from '../player/playerStore'
 import './cover-shimmer.css'
+
+const MAX_LOADED_COVERS = 800
+const loadedCovers = new Set<string>()
+const ABOVE_FOLD_COUNT = 4
+
+function rememberLoadedCover(url: string): void {
+  if (loadedCovers.has(url)) {
+    loadedCovers.delete(url)
+    loadedCovers.add(url)
+    return
+  }
+  if (loadedCovers.size >= MAX_LOADED_COVERS) {
+    const oldest = loadedCovers.values().next().value
+    if (oldest !== undefined) loadedCovers.delete(oldest)
+  }
+  loadedCovers.add(url)
+}
+
+const GridCover = memo(function GridCover({
+  cover,
+  title,
+  className,
+  width,
+  priority,
+}: {
+  cover: string | null
+  title: string
+  className: string
+  width: number
+  priority: boolean
+}) {
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
+  const src = cover ? (thumbWide(cover, width * 2) ?? cover) : null
+  const broken = src !== null && brokenSrc === src
+  const cached = src !== null && loadedCovers.has(src)
+
+  const initCover = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (!image || !src) return
+      if (image.complete && image.naturalWidth > 0) {
+        rememberLoadedCover(src)
+        delete image.dataset.coverLoading
+      } else if (!loadedCovers.has(src)) {
+        image.dataset.coverLoading = ''
+      } else {
+        delete image.dataset.coverLoading
+      }
+    },
+    [src],
+  )
+
+  if (src && !broken) {
+    return (
+      <img
+        key={src}
+        ref={initCover}
+        src={src}
+        alt=""
+        draggable={false}
+        referrerPolicy="no-referrer"
+        loading={priority || cached ? 'eager' : 'lazy'}
+        fetchPriority={priority ? 'high' : undefined}
+        decoding="async"
+        className={`${className} cover-frame object-cover`}
+        onLoad={(event) => {
+          rememberLoadedCover(src)
+          delete event.currentTarget.dataset.coverLoading
+        }}
+        onError={() => {
+          loadedCovers.delete(src)
+          setBrokenSrc(src)
+        }}
+      />
+    )
+  }
+
+  return (
+    <img
+      src="/assets/cover-fallback.jpg"
+      alt=""
+      draggable={false}
+      aria-hidden
+      decoding="async"
+      data-cover-fallback
+      className={`${className} cover-frame object-cover`}
+      title={title}
+    />
+  )
+})
 
 /** 从标题里认出分辨率与音质角标。B 站自己在封面右上角标这些。 */
 function coverFlags(title: string): string[] {
@@ -42,9 +131,8 @@ function rankTone(rank: number): string {
 }
 
 /** 搜索结果标题高亮：按字面切段，命中片段用 B 站搜索页那个粉，默认的 mark 黄底去掉。 */
-function highlightTitle(title: string, keyword: string | undefined): React.ReactNode {
-  const needle = keyword?.trim().toLowerCase() ?? ''
-  if (needle.length === 0) return title
+function highlightTitle(title: string, needle: string | undefined): React.ReactNode {
+  if (!needle) return title
   const haystack = title.toLowerCase()
   const parts: React.ReactNode[] = []
   let cursor = 0
@@ -120,7 +208,7 @@ type CardProps = {
   pinned: boolean
   ratio: number | null
   noteText: string | null
-  highlight: string | undefined
+  highlightNeedle: string | undefined
   confirming: boolean
   extra: CardMenuAction | undefined
   onOpen: (track: Track) => void
@@ -145,7 +233,7 @@ const TrackCard = memo(function TrackCard({
   pinned,
   ratio,
   noteText,
-  highlight,
+  highlightNeedle,
   confirming,
   extra,
   onOpen,
@@ -156,6 +244,11 @@ const TrackCard = memo(function TrackCard({
   onConfirmCoin,
   onCancelCoin,
 }: CardProps) {
+  const flags = useMemo(() => coverFlags(track.title), [track.title])
+  const titleContent = useMemo(
+    () => highlightTitle(track.title, highlightNeedle),
+    [track.title, highlightNeedle],
+  )
   return (
     <article
       data-track-card
@@ -177,7 +270,13 @@ const TrackCard = memo(function TrackCard({
              之前每张封面套 1px 灰边，一屏几十张全是框线，页面读起来像表格。 */
           className="press-cover cover-shimmer relative block size-full overflow-hidden rounded-[8px]"
         >
-          <Cover cover={track.cover} title={track.title} width={260} className="bili-card-cover h-full w-full" />
+          <GridCover
+            cover={track.cover}
+            title={track.title}
+            width={260}
+            priority={index < ABOVE_FOLD_COUNT}
+            className="bili-card-cover h-full w-full"
+          />
           {ranked ? (
             <span
               className="absolute left-1 top-1 flex h-6 min-w-6 items-center justify-center rounded-[4px] px-1 text-[13px] font-semibold"
@@ -199,9 +298,9 @@ const TrackCard = memo(function TrackCard({
               {track.tname}
             </span>
           ) : null}
-          {coverFlags(track.title).length > 0 ? (
+          {flags.length > 0 ? (
             <span className="absolute right-1 top-1 flex gap-1">
-              {coverFlags(track.title).map((f) => (
+              {flags.map((f) => (
                 <span key={f} className="rounded-[2px] bg-black/65 px-1 text-[10px] leading-[15px] text-white">
                   {f}
                 </span>
@@ -266,7 +365,7 @@ const TrackCard = memo(function TrackCard({
       >
         <button type="button" onClick={() => onOpen(track)} className="line-clamp-2 text-left">
           {active && playing && <Icon name="headphones" size={14} className="mr-1 inline align-text-bottom" />}
-          {highlightTitle(track.title, highlight)}
+          {titleContent}
         </button>
       </h3>
 
@@ -364,8 +463,14 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
 
   // 「听」是整列排队播放：回调里要拿到最新的曲目表，但又不能让回调本身每页都换新，
   // 否则 memo 的卡片会被整片作废。所以曲目表放 ref 里，回调只建一次。
-  const keysRef = useRef<string[]>([])
-  keysRef.current = tracks.map((t) => t.key)
+  const trackKeys = useMemo(() => tracks.map((t) => t.key), [tracks])
+  const keysRef = useRef<string[]>(trackKeys)
+  keysRef.current = trackKeys
+  const highlightNeedle = useMemo(
+    () => highlight?.trim().toLowerCase() || undefined,
+    [highlight],
+  )
+  const visibleTracks = useMemo(() => tracks.slice(0, shown), [tracks, shown])
 
   const onOpen = useCallback(
     (track: Track) =>
@@ -427,7 +532,7 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
         data-shown={shown}
         className="relative grid grid-cols-2 gap-x-3 gap-y-5 pb-6 sm:gap-x-5 sm:gap-y-7 sm:grid-cols-(--card-tracks)"
       >
-        {tracks.slice(0, shown).map((track, index) => {
+        {visibleTracks.map((track, index) => {
           const active = track.key === activeKey
           return (
             <TrackCard
@@ -442,7 +547,7 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
               pinned={track.key === pinnedKey}
               ratio={progress?.(track) ?? null}
               noteText={note?.(track) ?? null}
-              highlight={highlight}
+              highlightNeedle={highlightNeedle}
               confirming={confirming === track.key}
               extra={extraAction?.(track)}
               onOpen={onOpen}

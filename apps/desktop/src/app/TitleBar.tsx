@@ -1,5 +1,5 @@
 import { useShortcutLabel } from '../features/settings/shortcutSettings'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useAppStore } from './appStore'
 import { PERSONAL_NAV } from './personalNavigation'
@@ -30,12 +30,60 @@ const EXTERNAL_SITES: { label: string; icon: IconName; url: string }[] = [
   { label: '赛事', icon: 'eventCup', url: 'https://www.bilibili.com/v/game/match/' },
 ]
 
+const SUGGEST_DEBOUNCE_MS = 180
+const SUGGEST_CACHE_TTL_MS = 60_000
+const SUGGEST_CACHE_MAX = 50
+const suggestCache = new Map<string, { at: number; terms: string[] }>()
+let hotSearchCache: { at: number; items: HotSearchItem[] } | null = null
+let hotSearchPending: Promise<HotSearchItem[]> | null = null
+
+function readSuggestCache(term: string): string[] | null {
+  const entry = suggestCache.get(term)
+  if (!entry) return null
+  if (Date.now() - entry.at > SUGGEST_CACHE_TTL_MS) {
+    suggestCache.delete(term)
+    return null
+  }
+  suggestCache.delete(term)
+  suggestCache.set(term, entry)
+  return entry.terms
+}
+
+function writeSuggestCache(term: string, terms: string[]): void {
+  if (suggestCache.has(term)) suggestCache.delete(term)
+  else if (suggestCache.size >= SUGGEST_CACHE_MAX) {
+    const oldest = suggestCache.keys().next().value
+    if (oldest !== undefined) suggestCache.delete(oldest)
+  }
+  suggestCache.set(term, { at: Date.now(), terms })
+}
+
+function loadHotSearchCached(): Promise<HotSearchItem[]> {
+  if (hotSearchCache && Date.now() - hotSearchCache.at <= SUGGEST_CACHE_TTL_MS) {
+    return Promise.resolve(hotSearchCache.items)
+  }
+  if (hotSearchPending) return hotSearchPending
+  hotSearchPending = ipc
+    .hotSearch()
+    .then((list) => {
+      const sliced = list.slice(0, 10)
+      if (sliced.length > 0) {
+        hotSearchCache = { at: Date.now(), items: sliced }
+      }
+      return sliced
+    })
+    .finally(() => {
+      hotSearchPending = null
+    })
+  return hotSearchPending
+}
+
 /**
  * 顶栏搜索框下面的建议面板。
  *
  * 空输入显示历史与热搜，输入后显示当前词和真实联想词。
  */
-function SearchSuggest({
+const SearchSuggest = memo(function SearchSuggest({
   query,
   local,
   onScope,
@@ -50,11 +98,20 @@ function SearchSuggest({
 }) {
   const history = useSearchHistory((state) => state.items)
   const clear = useSearchHistory((state) => state.clear)
-  const [trending, setTrending] = useState<HotSearchItem[]>([])
-  const [suggestions, setSuggestions] = useState<{ query: string; terms: string[] }>({ query: '', terms: [] })
+  const [trending, setTrending] = useState<HotSearchItem[]>(() =>
+    !local && hotSearchCache && Date.now() - hotSearchCache.at <= SUGGEST_CACHE_TTL_MS
+      ? hotSearchCache.items
+      : [],
+  )
+  const [suggestions, setSuggestions] = useState<{ query: string; terms: string[] }>(() => {
+    const initial = query.trim()
+    const cached = initial && !local ? readSuggestCache(initial) : null
+    return { query: initial, terms: cached ?? [] }
+  })
+  const suggestSeqRef = useRef(0)
   const trimmed = query.trim()
 
-  const moveInPanel = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+  const moveInPanel = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
     const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')]
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
@@ -66,19 +123,33 @@ function SearchSuggest({
     }
     const next = event.key === 'ArrowDown' ? Math.min(index + 1, buttons.length - 1) : Math.max(index - 1, 0)
     buttons[next]?.focus()
-  }
+  }, [onExitUp])
 
   useEffect(() => {
-    setSuggestions({ query: trimmed, terms: [] })
-    if (!trimmed || local) return
+    const seq = ++suggestSeqRef.current
+    if (!trimmed || local) {
+      setSuggestions((prev) => (prev.query === trimmed && prev.terms.length === 0 ? prev : { query: trimmed, terms: [] }))
+      return
+    }
+    const cached = readSuggestCache(trimmed)
+    if (cached !== null) {
+      setSuggestions((prev) =>
+        prev.query === trimmed && prev.terms === cached ? prev : { query: trimmed, terms: cached },
+      )
+      return
+    }
+    setSuggestions((prev) => (prev.query === trimmed && prev.terms.length === 0 ? prev : { query: trimmed, terms: [] }))
     let cancelled = false
     const timeout = window.setTimeout(() => {
       void ipc.searchSuggest(trimmed)
         .then((terms) => {
-          if (!cancelled) setSuggestions({ query: trimmed, terms })
+          writeSuggestCache(trimmed, terms)
+          if (!cancelled && suggestSeqRef.current === seq) {
+            setSuggestions({ query: trimmed, terms })
+          }
         })
         .catch(() => {})
-    }, 220)
+    }, SUGGEST_DEBOUNCE_MS)
     return () => {
       cancelled = true
       window.clearTimeout(timeout)
@@ -88,16 +159,45 @@ function SearchSuggest({
   useEffect(() => {
     if (local) return
     let cancelled = false
-    void ipc
-      .hotSearch()
+    void loadHotSearchCached()
       .then((list) => {
-        if (!cancelled) setTrending(list.slice(0, 10))
+        if (!cancelled) {
+          setTrending((prev) => (prev === list ? prev : list))
+        }
       })
       .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [local])
+
+  const shownTerms = useMemo(
+    () => (!local && suggestions.query === trimmed ? suggestions.terms.slice(0, 8) : []),
+    [local, suggestions, trimmed],
+  )
+  const highlightPattern = useMemo(
+    () => (trimmed ? new RegExp(`(${trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig') : null),
+    [trimmed],
+  )
+  const renderedTerms = useMemo(() => {
+    if (!highlightPattern || shownTerms.length === 0) return null
+    return shownTerms.map((word) => (
+      <button
+        key={word}
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onPick(word)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] hover:bg-[var(--ga0)]"
+      >
+        <Icon name="search" size={14} className="shrink-0 text-[var(--text-3)]" />
+        <span className="truncate">
+          {word.split(highlightPattern).map((part, index) => index % 2 === 1
+            ? <span key={index} className="text-[var(--accent)]">{part}</span>
+            : part)}
+        </span>
+      </button>
+    ))
+  }, [shownTerms, highlightPattern, onPick])
 
   const scopeButton = (
     <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onScope}
@@ -106,8 +206,6 @@ function SearchSuggest({
     </button>
   )
   if (trimmed) {
-    const terms = !local && suggestions.query === trimmed ? suggestions.terms.slice(0, 8) : []
-    const pattern = new RegExp(`(${trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig')
     return (
       <div
         data-search-suggest-panel
@@ -124,22 +222,7 @@ function SearchSuggest({
           <span className="truncate">{local ? '搜索本地资料' : '搜索'} “{trimmed}”</span>
         </button>
         {scopeButton}
-        {terms.map((word) => (
-          <button
-            key={word}
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onPick(word)}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] hover:bg-[var(--ga0)]"
-          >
-            <Icon name="search" size={14} className="shrink-0 text-[var(--text-3)]" />
-            <span className="truncate">
-              {word.split(pattern).map((part, index) => index % 2 === 1
-                ? <span key={index} className="text-[var(--accent)]">{part}</span>
-                : part)}
-            </span>
-          </button>
-        ))}
+        {renderedTerms}
       </div>
     )
   }
@@ -205,7 +288,7 @@ function SearchSuggest({
       ) : null}
     </div>
   )
-}
+})
 
 /**
  * 顶栏。B 站网页端的搜索框就长在这条 header 里——这是它最好认的一处结构。
@@ -222,15 +305,15 @@ export function TitleBar() {
   const goBack = useAppStore((state) => state.goBack)
   const canGoBack = useAppStore((state) => state.history.length > 0)
   const viewing = useAppStore((state) => state.view.kind === 'watch')
-  const auth = useAuthStore((state) => state.auth)
-  const user = auth?.user ?? null
+  const loggedIn = useAuthStore((state) => state.auth?.logged_in ?? false)
+  const user = useAuthStore((state) => state.auth?.user ?? null)
   const messaging = useAppStore((state) => state.view.kind === 'messages')
   const unread = useAppStore((state) => state.messageUnread)
   const setUnread = useAppStore((state) => state.setMessageUnread)
   const currentQuery = useAppStore((state) => state.currentQuery)
   const [text, setText] = useState(currentQuery)
   const local = useAppStore((state) => state.view.kind === 'search' && !!state.view.local)
-  const target = local ? null : parseWatchUrl(text.trim())
+  const target = useMemo(() => (local ? null : parseWatchUrl(text.trim())), [local, text])
   const [opening, setOpening] = useState('')
   const [focused, setFocused] = useState(false)
   const [account, setAccount] = useState<Anchor | null>(null)
@@ -238,6 +321,12 @@ export function TitleBar() {
   const [siteMenu, setSiteMenu] = useState<Anchor | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const openSeq = useRef(0)
+  const textRef = useRef(text)
+  textRef.current = text
+  const localRef = useRef(local)
+  localRef.current = local
+  const currentQueryRef = useRef(currentQuery)
+  currentQueryRef.current = currentQuery
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
   )
@@ -260,11 +349,12 @@ export function TitleBar() {
 
   // 结果页换了搜索词（点历史、点分区、点作者）时，输入框跟着变
   useEffect(() => {
+    textRef.current = currentQuery
     setText(currentQuery)
   }, [currentQuery])
 
   useEffect(() => {
-    if (!auth?.logged_in) {
+    if (!loggedIn) {
       setUnread(null)
       return
     }
@@ -281,14 +371,16 @@ export function TitleBar() {
       cancelled = true
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [auth?.logged_in, auth?.user?.mid, messaging, setUnread])
+  }, [loggedIn, user?.mid, messaging, setUnread])
 
-  const submit = (word = text.trim()): void => {
+  const submit = useCallback((rawWord?: string): void => {
+    const word = (rawWord ?? inputRef.current?.value ?? textRef.current).trim()
     if (!word) return
     const seq = ++openSeq.current
     setFocused(false)
     inputRef.current?.blur()
-    const link = local || word === text.trim() ? target : parseWatchUrl(word)
+    const link = localRef.current ? null : parseWatchUrl(word)
+    textRef.current = word
     setText(word)
     if (!link) {
       setOpening('')
@@ -301,7 +393,8 @@ export function TitleBar() {
       if (link.page !== undefined || link.atMs !== undefined) {
         seekCurrentWatch(link.atMs ?? 0, link.page)
       }
-      setText(currentQuery)
+      textRef.current = currentQueryRef.current
+      setText(currentQueryRef.current)
       return
     }
     setOpening(word)
@@ -315,7 +408,8 @@ export function TitleBar() {
           ...(link.page !== undefined ? { page: link.page } : {}),
           ...(link.atMs !== undefined ? { atMs: link.atMs } : {}),
         })
-        setText(currentQuery)
+        textRef.current = currentQueryRef.current
+        setText(currentQueryRef.current)
       })
       .catch((cause) => {
         if (openSeq.current !== seq) return
@@ -325,7 +419,22 @@ export function TitleBar() {
       .finally(() => {
         if (openSeq.current === seq) setOpening('')
       })
-  }
+  }, [navigate, setQuery])
+
+  const handleSuggestExitUp = useCallback(() => {
+    inputRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const handleSuggestScope = useCallback(() => {
+    const word = (inputRef.current?.value ?? textRef.current).trim()
+    setQuery(word, !localRef.current)
+    if (word) {
+      setFocused(false)
+      inputRef.current?.blur()
+    } else {
+      inputRef.current?.focus()
+    }
+  }, [setQuery])
 
   const openAccount = (button: HTMLButtonElement): void => {
     const rect = button.getBoundingClientRect()
@@ -467,6 +576,7 @@ export function TitleBar() {
             onChange={(e) => {
               openSeq.current += 1
               setOpening('')
+              textRef.current = e.target.value
               setText(e.target.value)
               setFocused(true)
             }}
@@ -490,6 +600,7 @@ export function TitleBar() {
               onClick={() => {
                 openSeq.current += 1
                 setOpening('')
+                textRef.current = ''
                 setText('')
                 inputRef.current?.focus()
               }}
@@ -520,12 +631,8 @@ export function TitleBar() {
             query={text}
             local={local}
             onPick={submit}
-            onExitUp={() => inputRef.current?.focus({ preventScroll: true })}
-            onScope={() => {
-              setQuery(text.trim(), !local)
-              if (text.trim()) { setFocused(false); inputRef.current?.blur() }
-              else inputRef.current?.focus()
-            }}
+            onExitUp={handleSuggestExitUp}
+            onScope={handleSuggestScope}
           />
         ) : null}
       </div>

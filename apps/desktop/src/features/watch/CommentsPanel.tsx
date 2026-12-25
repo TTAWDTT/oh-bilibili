@@ -40,6 +40,14 @@ import { CommentDialogModal } from './CommentDialogModal'
 
 /** 评论排序是用户偏好，切视频、重启后都应该沿用。 */
 const COMMENT_SORT_KEY = 'oh-bilibili:comments:hot'
+const SORT_OPTIONS = [
+  { on: true, label: '最热' },
+  { on: false, label: '最新' },
+] as const
+const TOP_LEVEL_COMMENT_STYLE = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 120px',
+} as const
 
 /**
  * 长评论是否需要「展开」要量一次真实行高。量法会克隆正文并强制布局，
@@ -81,6 +89,120 @@ function saveCommentHot(hot: boolean): void {
 }
 
 type ReplyChanges = ReadonlyMap<string, Comment | null>
+
+const CommentPictures = memo(function CommentPictures({
+  pictures,
+  onPhoto,
+}: {
+  pictures: string[]
+  onPhoto?: ((pictures: string[], index: number) => void) | undefined
+}) {
+  const shown = useMemo(() => pictures.slice(0, 9), [pictures])
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1.5">
+      {shown.map((src, index) => (
+        <button
+          key={`${src}-${index}`}
+          type="button"
+          aria-label={`查看第 ${index + 1} 张评论图片`}
+          onClick={() => onPhoto?.(pictures, index)}
+          className="h-[88px] w-[88px] overflow-hidden rounded-[4px] bg-[var(--panel-alt)]"
+        >
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover"
+          />
+        </button>
+      ))}
+    </div>
+  )
+})
+
+const CommentEmoteGrid = memo(function CommentEmoteGrid({
+  emotes,
+  onPick,
+  onBroken,
+}: {
+  emotes: readonly [string, string][]
+  onPick: (code: string, url: string) => void
+  onBroken: (code: string) => void
+}) {
+  return (
+    <div className="grid max-h-[220px] grid-cols-6 gap-1 overflow-y-auto sm:grid-cols-8">
+      {emotes.map(([code, url]) => (
+        <button
+          key={code}
+          type="button"
+          title={code}
+          aria-label={code}
+          onClick={() => onPick(code, url)}
+          className="flex h-8 items-center justify-center rounded-[4px] hover:bg-[var(--panel-alt)]"
+        >
+          <img
+            src={url}
+            alt={code}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
+            onError={() => onBroken(code)}
+            className="h-6 w-6 object-contain"
+          />
+        </button>
+      ))}
+    </div>
+  )
+})
+
+const RetryCountdown = memo(function RetryCountdown({
+  retryAt,
+  shown,
+  onRetry,
+}: {
+  retryAt: number
+  shown: boolean
+  onRetry: () => void
+}) {
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)))
+  const onRetryRef = useRef(onRetry)
+  onRetryRef.current = onRetry
+
+  useEffect(() => {
+    const sync = (): number => {
+      const next = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000))
+      setSeconds(next)
+      return next
+    }
+    sync()
+    if (!shown) return
+    const timer = window.setInterval(() => {
+      if (Date.now() < retryAt) {
+        sync()
+        return
+      }
+      setSeconds(0)
+      window.clearInterval(timer)
+      onRetryRef.current()
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [retryAt, shown])
+
+  return (
+    <div className="py-6 text-center text-[12px] text-[var(--text-3)]">
+      <p>B 站限流了，{seconds} 秒后自动重试</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="t press mt-2 rounded-[6px] border border-[var(--line)] px-3 py-1 hover:bg-[var(--panel-alt)]"
+      >
+        立即重试
+      </button>
+    </div>
+  )
+})
 
 /** 一条评论，含楼中楼预览。一级评论可以回复。 */
 const CommentRow = memo(function CommentRow({
@@ -124,8 +246,26 @@ const CommentRow = memo(function CommentRow({
   onReadNote?: ((note: { id: string; author: string; text: string; anchors: CommentAnchor[] }) => void) | undefined
 }) {
   const { pages } = useContext(TimeSource)
-  const anchors = findCommentTimes(c.text, pages, trackKey)
-  const validTimes = anchors.filter((anchor) => !anchor.invalid).length
+  const { anchors, validTimes } = useMemo(() => {
+    const nextAnchors = findCommentTimes(c.text, pages, trackKey)
+    let valid = 0
+    for (const anchor of nextAnchors) {
+      if (!anchor.invalid) valid += 1
+    }
+    return { anchors: nextAnchors, validTimes: valid }
+  }, [c.text, pages, trackKey])
+  const bodyContent = useMemo(
+    () => (
+      <CommentText
+        anchors={anchors}
+        text={c.text}
+        emotes={c.emotes}
+        mentions={c.mentions}
+        onSeek={onSeek}
+      />
+    ),
+    [anchors, c.text, c.emotes, c.mentions, onSeek],
+  )
   const [repliesOpen, setRepliesOpen] = useState(false)
   const [loadedReplies, setLoadedReplies] = useState<Comment[]>([])
   const [repliesCursor, setRepliesCursor] = useState<string | null>(null)
@@ -160,6 +300,7 @@ const CommentRow = memo(function CommentRow({
     }
     let cancelled = false
     const measure = (): void => {
+      if (el.clientWidth === 0) return
       // line-clamp 会把 scrollHeight 也裁到可见高度，只能拿同宽克隆量完整高度。
       const clone = el.cloneNode(true) as HTMLElement
       clone.classList.remove('line-clamp-6')
@@ -273,19 +414,24 @@ const CommentRow = memo(function CommentRow({
   }
 
   const replies = repliesOpen ? loadedReplies : c.replies
-  const shownReplies = replyChanges
-    ? [
-        ...replies.filter((reply) => replyChanges.get(reply.id) !== null),
-        ...(depth === 0
-          ? [...replyChanges.values()].filter((reply): reply is Comment =>
-              reply !== null && !replies.some(({ id }) => id === reply.id))
-          : []),
-      ]
-    : replies
+  const shownReplies = useMemo(() => {
+    if (!replyChanges) return replies
+    const existingIds = depth === 0 ? new Set(replies.map((reply) => reply.id)) : null
+    const next = replies.filter((reply) => replyChanges.get(reply.id) !== null)
+    if (existingIds) {
+      for (const reply of replyChanges.values()) {
+        if (reply !== null && !existingIds.has(reply.id)) {
+          next.push(reply)
+        }
+      }
+    }
+    return next
+  }, [replies, replyChanges, depth])
 
   return (
     <li
       data-comment-id={c.id}
+      style={depth === 0 && !replyComposer && !replyComposerFor ? TOP_LEVEL_COMMENT_STYLE : undefined}
       onContextMenu={event => showContextMenu(event, [
         {
           label: '复制评论',
@@ -350,13 +496,7 @@ const CommentRow = memo(function CommentRow({
               expanded ? '' : 'line-clamp-6'
             }`}
           >
-            <CommentText
-              anchors={anchors}
-              text={c.text}
-              emotes={c.emotes}
-              mentions={c.mentions}
-              onSeek={onSeek}
-            />
+            {bodyContent}
           </p>
           {canExpand ? (
             <button
@@ -377,26 +517,7 @@ const CommentRow = memo(function CommentRow({
             </button>
           ) : null}
           {c.pictures?.length ? (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {c.pictures.slice(0, 9).map((src, index) => (
-                <button
-                  key={`${src}-${index}`}
-                  type="button"
-                  aria-label={`查看第 ${index + 1} 张评论图片`}
-                  onClick={() => onPhoto?.(c.pictures, index)}
-                  className="h-[88px] w-[88px] overflow-hidden rounded-[4px] bg-[var(--panel-alt)]"
-                >
-                  <img
-                    src={src}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
-                </button>
-              ))}
-            </div>
+            <CommentPictures pictures={c.pictures} onPhoto={onPhoto} />
           ) : null}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-3)]">
             <span className="num shrink-0">{formatRelative(c.at)}</span>
@@ -600,7 +721,6 @@ export function CommentsPanel({
   const [error, setError] = useState<string | null>(null)
   /** 被 B 站限流时记下重试时刻，到点自己再试一次。 */
   const [retry, setRetry] = useState<{ at: number } | null>(null)
-  const [, setTick] = useState(0)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [replyTo, setReplyTo] = useState<{ id: string; root: string; author: string } | null>(null)
@@ -630,7 +750,14 @@ export function CommentsPanel({
   const [recent, setRecent] = useState<RecentEmote | null>(() => readRecentEmote(me?.mid ?? null))
   const [recentBroken, setRecentBroken] = useState(false)
   const authorHover = useAuthorHover()
-  const visible = onlyUp && ownerMid !== null ? items.filter((c) => c.mid === ownerMid) : items
+  const visible = useMemo(
+    () => (onlyUp && ownerMid !== null ? items.filter((c) => c.mid === ownerMid) : items),
+    [items, onlyUp, ownerMid],
+  )
+  const availableEmotes = useMemo(
+    () => (emotes ? emotes.filter(([code]) => !brokenEmotes.has(code)) : []),
+    [emotes, brokenEmotes],
+  )
   const recentShown =
     recent && recent.mid === (me?.mid ?? 0) && !recentBroken ? recent : null
   const { show: showAuthor, hide: hideAuthor } = authorHover
@@ -693,16 +820,17 @@ export function CommentsPanel({
         if (list.length === 0 || mid <= 0) return
         const saved = readRecentEmote(mid)
         if (!saved) return
-        const hit = list.find(([code]) => code === saved.code)
-        if (!hit) {
+        const emoteMap = new Map(list)
+        const hitUrl = emoteMap.get(saved.code)
+        if (!hitUrl) {
           clearRecentEmote(mid)
           if ((useAuthStore.getState().auth?.user?.mid ?? 0) === mid) setRecent(null)
           return
         }
-        if (hit[1] !== saved.url) {
-          writeRecentEmote(mid, hit[0], hit[1])
+        if (hitUrl !== saved.url) {
+          writeRecentEmote(mid, saved.code, hitUrl)
           if ((useAuthStore.getState().auth?.user?.mid ?? 0) === mid) {
-            setRecent({ mid, code: hit[0], url: hit[1] })
+            setRecent({ mid, code: saved.code, url: hitUrl })
           }
         }
       })
@@ -753,6 +881,11 @@ export function CommentsPanel({
   }
 
   const loadPage = useEffectEvent(load)
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const retryLoad = useCallback(() => {
+    void loadRef.current()
+  }, [])
 
   useEffect(() => {
     contextSeqRef.current += 1
@@ -771,17 +904,6 @@ export function CommentsPanel({
       contextSeqRef.current += 1
     }
   }, [trackKey, hot])
-
-  useEffect(() => {
-    if (!retry || !shown) return
-    const timer = window.setInterval(() => {
-      setTick((n) => n + 1)
-      if (Date.now() < retry.at) return
-      window.clearInterval(timer)
-      void loadPage()
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [retry, shown, trackKey, hot])
 
   const autoLoad = useEffectEvent(() => {
     if (!shown || requestState.current !== 'idle' || cursorRef.current === null) return
@@ -892,6 +1014,7 @@ export function CommentsPanel({
       await ipc.commentDel(trackKey, c.id)
       if (contextSeq !== contextSeqRef.current) return
       setMine((prev) => {
+        if (!prev.has(c.id)) return prev
         const next = new Set(prev)
         next.delete(c.id)
         return next
@@ -930,6 +1053,20 @@ export function CommentsPanel({
     if ((target.root ?? 0) > 0 && (target.dialog ?? 0) > 0) {
       setDialog({ root: String(target.root), anchor: String(target.dialog) })
     }
+  }, [])
+  const closeDialog = useCallback(() => setDialog(null), [])
+  const pickEmote = useCallback((code: string, url: string) => {
+    setDraft((prev) => prev + code)
+    const mid = useAuthStore.getState().auth?.user?.mid ?? 0
+    writeRecentEmote(mid, code, url)
+    if (mid > 0) {
+      setRecent({ mid, code, url })
+      setRecentBroken(false)
+    }
+    inputRef.current?.focus()
+  }, [])
+  const markEmoteBroken = useCallback((code: string) => {
+    setBrokenEmotes((prev) => (prev.has(code) ? prev : new Set(prev).add(code)))
   }, [])
 
   const composer = (reply: { id: string; author: string } | null): ReactNode => (
@@ -1032,40 +1169,11 @@ export function CommentsPanel({
                   </button>
                 </div>
               ) : (
-                <div className="grid max-h-[220px] grid-cols-6 gap-1 overflow-y-auto sm:grid-cols-8">
-                  {emotes
-                    .filter(([code]) => !brokenEmotes.has(code))
-                    .map(([code, url]) => (
-                      <button
-                        key={code}
-                        type="button"
-                        title={code}
-                        aria-label={code}
-                        onClick={() => {
-                          setDraft((draft) => draft + code)
-                          const mid = me?.mid ?? 0
-                          writeRecentEmote(mid, code, url)
-                          if (mid > 0) {
-                            setRecent({ mid, code, url })
-                            setRecentBroken(false)
-                          }
-                          inputRef.current?.focus()
-                        }}
-                        className="flex h-8 items-center justify-center rounded-[4px] hover:bg-[var(--panel-alt)]"
-                      >
-                        <img
-                          src={url}
-                          alt={code}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          onError={() =>
-                            setBrokenEmotes((prev) => new Set(prev).add(code))
-                          }
-                          className="h-6 w-6 object-contain"
-                        />
-                      </button>
-                    ))}
-                </div>
+                <CommentEmoteGrid
+                  emotes={availableEmotes}
+                  onPick={pickEmote}
+                  onBroken={markEmoteBroken}
+                />
               )}
             </div>
           ) : null}
@@ -1107,10 +1215,7 @@ export function CommentsPanel({
               UP主
             </button>
           ) : null}
-          {[
-            { on: true, label: '最热' },
-            { on: false, label: '最新' },
-          ].map((option) => (
+          {SORT_OPTIONS.map((option) => (
             <button
               key={option.label}
               type="button"
@@ -1145,19 +1250,7 @@ export function CommentsPanel({
           </p>
         ) : null}
         {retry ? (
-          <div className="py-6 text-center text-[12px] text-[var(--text-3)]">
-            <p>
-              B 站限流了，
-              {Math.max(0, Math.ceil((retry.at - Date.now()) / 1000))} 秒后自动重试
-            </p>
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="t press mt-2 rounded-[6px] border border-[var(--line)] px-3 py-1 hover:bg-[var(--panel-alt)]"
-            >
-              立即重试
-            </button>
-          </div>
+          <RetryCountdown retryAt={retry.at} shown={shown} onRetry={retryLoad} />
         ) : null}
         {error ? (
           <div className="py-6 text-center text-[12px] text-[var(--text-3)]">
@@ -1229,7 +1322,7 @@ export function CommentsPanel({
         ownerMid={ownerMid}
         root={dialog?.root ?? ''}
         anchor={dialog?.anchor ?? ''}
-        onClose={() => setDialog(null)}
+        onClose={closeDialog}
         onPhoto={openPhoto}
         onSeek={seekToTime}
         onAuthorHover={showAuthorCard}
