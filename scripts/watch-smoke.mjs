@@ -4578,7 +4578,8 @@ async function checkWatchComfort(page) {
   }
   try {
     await page.evaluate(`localStorage.removeItem('bilimusic.danmaku'); location.href = ${JSON.stringify(`${WEB}?mergeDanmaku=1&loggedIn=1`)}`)
-    await waitFor('location.search.includes("mergeDanmaku") && window.shaka?.Player && document.querySelector("[data-track-card]")')
+    await waitFor('location.search.includes("mergeDanmaku") && document.querySelector("[data-track-card]")')
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     // 预览清单没有视频流；用同一张投稿的「听」起播，让真实的预览引擎提供播放时间。
     await page.evaluate(`(() => {
       window.shaka.Player.prototype.load = async function () { window.comfortPlayer = this }
@@ -4669,7 +4670,8 @@ async function checkWatchPartHistory(page) {
   await page.viewport(1320, 900)
   await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?watchHistory=1`)}`)
   const input = `document.querySelector('[aria-label="顶栏搜索"]')`
-  await waitFor(`location.search.includes('watchHistory') && ${input} && window.shaka?.Player`)
+  await waitFor(`location.search.includes('watchHistory') && ${input}`)
+  await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
   await page.evaluate(`(() => {
     const input = ${input}
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '晴天')
@@ -4694,7 +4696,8 @@ async function checkWatchPartHistory(page) {
       localStorage.setItem(${JSON.stringify(`oh-bilibili:watch-pos:${key}:3`)}, '8000')
     })()`)
     await page.evaluate('location.reload()')
-    await waitFor(`${input} && window.shaka?.Player && localStorage.getItem(${JSON.stringify(keys[0])}) === null`)
+    await waitFor(`${input} && localStorage.getItem(${JSON.stringify(keys[0])}) === null`)
+    await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     await page.evaluate(`(() => {
       // 预览 MPD 没有媒体流。按 Shaka 的起播参数定位预览画面。
       window.shaka.Player.prototype.load = async (_source, startTime) => {
