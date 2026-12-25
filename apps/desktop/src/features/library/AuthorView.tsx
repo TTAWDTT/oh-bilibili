@@ -1,5 +1,5 @@
 import { formatCount } from '../../shared/lib/format'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
 import { authorIdentity, useAppStore, type AuthorRoute, type SpaceSection } from '../../app/appStore'
 import { AuthorDynamics } from './AuthorDynamics'
 import { AuthorCatalog } from './AuthorCatalog'
@@ -21,6 +21,14 @@ import { useAuthStore } from '../auth/authStore'
 
 const ORDERS = ['pubdate', 'click', 'stow'] as const
 type Order = (typeof ORDERS)[number]
+const SPACE_TABS = [
+  ['videos', '投稿'],
+  ['dynamics', '动态'],
+  ['masterpieces', '代表作'],
+  ['collections', '合集和系列'],
+  ['catalog', '更多内容'],
+] as const
+type SpaceTabEntry = (typeof SPACE_TABS)[number]
 type Uploads = {
   order: Order
   tracks: Track[]
@@ -40,6 +48,223 @@ type AuthorSession = {
 }
 const authorSessions = new Map<string, AuthorSession>()
 
+const AuthorBanner = memo(function AuthorBanner({
+  banner,
+  smallBanner,
+  onError,
+}: {
+  banner: string
+  smallBanner: string | null
+  onError: (failed: string) => void
+}) {
+  return (
+    <div className="space-cover-strip">
+      <picture>
+        {smallBanner && smallBanner !== banner && <source media="(max-width: 640px)" srcSet={smallBanner} />}
+        <img
+          data-space-banner
+          src={banner}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={(event) => {
+            const failed = event.currentTarget.currentSrc === event.currentTarget.src ? banner : smallBanner
+            if (failed) onError(failed)
+          }}
+          className="space-banner-image"
+        />
+      </picture>
+    </div>
+  )
+})
+
+const AuthorPortrait = memo(function AuthorPortrait({
+  avatar,
+  name,
+  hasBanner,
+  dress,
+  officialIcon,
+  official,
+  officialType,
+}: {
+  avatar: string | null
+  name: string
+  hasBanner: boolean
+  dress: ipc.AuthorCard['dress'] | undefined
+  officialIcon: string | null | undefined
+  official: string | null | undefined
+  officialType: number | null | undefined
+}) {
+  return (
+    <div className="space-portrait" data-on-banner={hasBanner ? '' : undefined}>
+      <Avatar src={avatar} alt={name} size={72} bordered={false} />
+      {dress?.pendant && (
+        <img
+          src={dress.pendant}
+          alt={dress.pendant_name ?? '头像挂件'}
+          referrerPolicy="no-referrer"
+          className="pointer-events-none absolute left-1/2 top-1/2 h-[125%] w-[125%] max-w-none -translate-x-1/2 -translate-y-1/2 object-contain"
+          onError={(event) => { event.currentTarget.hidden = true }}
+        />
+      )}
+      {officialIcon ? (
+        <img src={officialIcon} alt={official || 'B 站认证'} referrerPolicy="no-referrer" className="absolute bottom-0 right-0 h-5 w-5" />
+      ) : officialType != null && (
+        <span
+          title={officialType === 1 ? '机构认证' : '个人认证'}
+          className="absolute bottom-0 right-0 grid h-5 w-5 place-items-center rounded-full border-2 border-[var(--panel)] text-[var(--status-on-fill)]"
+          style={{ backgroundColor: officialType === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
+        >
+          <Icon name="check" size={12} />
+        </span>
+      )}
+    </div>
+  )
+})
+
+const AuthorBio = memo(function AuthorBio({
+  displayName,
+  card,
+  submissionCount,
+}: {
+  displayName: string
+  card: ipc.AuthorCard | null
+  submissionCount: number | null | undefined
+}) {
+  const dress = card?.dress
+  const member = dress?.membership
+  const plate = dress?.nameplate
+  return (
+    <div className="space-bio min-w-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <h2 className="max-w-full break-words text-[22px] leading-tight font-semibold text-[var(--text-1)]" style={{ color: member?.nickname_color ? 'var(--vip)' : undefined }} title={displayName}>
+          {displayName}
+        </h2>
+        {card ? <LevelBadge level={card.level} /> : null}
+        {member && (member.image || member.animated ? (
+          <picture>
+            {member.animated && member.image && <source media="(prefers-reduced-motion: no-preference)" srcSet={member.animated} />}
+            <img src={member.image ?? member.animated ?? undefined} alt={member.label ?? '大会员'} referrerPolicy="no-referrer" className="h-4 w-auto max-w-[76px] object-contain" />
+          </picture>
+        ) : member.label && <span className="text-[12px]">{member.label}</span>)}
+        {plate && (
+          <img src={plate.small ?? plate.image} alt={plate.name} title={plate.name} referrerPolicy="no-referrer" className="h-5 w-auto max-w-12 object-contain" />
+        )}
+      </div>
+      {card?.official && <p className="mt-1 text-[12px] leading-snug text-[var(--text-2)]">{card.official}</p>}
+      {card?.sign ? (
+        <p className="mt-1 line-clamp-2 break-words text-[13px] text-[var(--text-2)]" title={card.sign}>
+          {card.sign}
+        </p>
+      ) : null}
+      <div className="num mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-[var(--text-3)]">
+        {card?.following_count != null && <span><span className="font-medium text-[var(--text-1)]">{formatCount(card.following_count)}</span> 关注</span>}
+        {card?.fans != null && <span><span className="font-medium text-[var(--text-1)]">{formatCount(card.fans)}</span> 粉丝</span>}
+        {submissionCount != null && <span>共 <span className="font-medium text-[var(--text-1)]">{formatCount(submissionCount)}</span> 个投稿</span>}
+        {card?.likes != null && <span><span className="font-medium text-[var(--text-1)]">{formatCount(card.likes)}</span> 获赞</span>}
+      </div>
+    </div>
+  )
+})
+
+const AuthorActions = memo(function AuthorActions({
+  mid,
+  followed,
+  followBusy,
+  followFailed,
+  onFollow,
+  onMessage,
+}: {
+  mid: number
+  followed: boolean | null
+  followBusy: boolean
+  followFailed: boolean
+  onFollow: () => void
+  onMessage: () => void
+}) {
+  return (
+    <div className="space-actions flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        disabled={followed === null || followBusy}
+        onClick={onFollow}
+        aria-live="polite"
+        className={[
+          't press flex h-8 shrink-0 items-center justify-center gap-1 rounded-[6px] px-4 text-[14px]',
+          followFailed
+            ? 'border border-[var(--danger)] text-[var(--danger)] hover:bg-[color-mix(in_oklab,var(--danger)_8%,var(--panel))]'
+            : followed === true
+              ? 'border border-[var(--line)] text-[var(--text-2)] hover:text-[var(--text-1)]'
+              : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
+          followBusy ? 'opacity-70' : '',
+        ].join(' ')}
+      >
+        <Icon name={followFailed ? 'refresh' : followed ? 'check' : 'plus'} size={14} />
+        {followBusy ? '处理中…' : followFailed ? '重试关注' : followed ? '已关注' : '关注'}
+      </button>
+      <button
+        type="button"
+        data-focus-id={`author-dm:${mid}`}
+        onClick={onMessage}
+        className="t press flex h-8 items-center gap-1 rounded-[6px] border border-[var(--line)] px-3 text-[14px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+      >
+        <Icon name="message" size={14} />
+        发消息
+      </button>
+    </div>
+  )
+})
+
+const AuthorTabs = memo(function AuthorTabs({
+  tabs,
+  section,
+  onSelect,
+}: {
+  tabs: readonly SpaceTabEntry[]
+  section: SpaceSection
+  onSelect: (next: SpaceSection) => void
+}) {
+  return (
+    <nav aria-label="空间内容" className="space-tabs">
+      {tabs.map(([id, label]) => (
+        <button type="button" key={id} aria-pressed={section === id} onClick={() => onSelect(id)} className="space-tab">
+          {label}
+        </button>
+      ))}
+    </nav>
+  )
+})
+
+const AuthorMasterpieces = memo(function AuthorMasterpieces({
+  masterpieces,
+  error,
+  loggedIn,
+  onLogin,
+  onRetry,
+}: {
+  masterpieces: Track[] | null
+  error: SpaceFailure | null
+  loggedIn: boolean
+  onLogin: () => void
+  onRetry: () => void
+}) {
+  const activeKey = usePlayerStore((state) => state.snapshot?.track?.key ?? null)
+  const playing = usePlayerStore((state) => state.snapshot?.phase === 'playing')
+  if (error) {
+    return (
+      <EmptyState
+        icon="biliTv"
+        compact
+        title={error.title}
+        detail={error.detail}
+        action={error.canLogin && !loggedIn ? { label: '去登录', onClick: onLogin } : { label: '重试', onClick: onRetry }}
+      />
+    )
+  }
+  if (masterpieces === null) return <BiliLoader label="正在取代表作…" />
+  if (masterpieces.length) return <ContentGrid tracks={masterpieces} activeKey={activeKey} playing={playing} />
+  return <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
+})
+
 /**
  * UP 主页面。
  *
@@ -53,7 +278,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const [session] = useState<AuthorSession>(() => authorSessions.get(authorKey) ?? {
     order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, avatar: null, pinned: null, masterpieces: null,
   })
-  const scrollKey = JSON.stringify({
+  const scrollKey = useMemo(() => JSON.stringify({
     ...view,
     name,
     mid,
@@ -61,21 +286,25 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     section,
     dynamicQuery: undefined,
     dynamicPages: undefined,
-  })
+  }), [view, name, mid, section])
   const scrollRef = useRef<HTMLDivElement>(null)
   const replace = useAppStore((state) => state.replace)
   const [pinned, setPinned] = useState(session.pinned)
   const [masterpieces, setMasterpieces] = useState(session.masterpieces)
   const [masterpieceError, setMasterpieceError] = useState<SpaceFailure | null>(null)
   const [masterpieceAttempt, setMasterpieceAttempt] = useState(0)
-  const [brokenBanners, setBrokenBanners] = useState<string[]>([])
-  const snapshot = usePlayerStore((state) => state.snapshot)
+  const [brokenBanners, setBrokenBanners] = useState<ReadonlySet<string>>(() => new Set())
+  const playingTrackUpMid = usePlayerStore((state) => state.snapshot?.track?.up_mid ?? null)
+  const playingTrackUpAvatar = usePlayerStore((state) => state.snapshot?.track?.up_avatar ?? null)
+  const playingAvatarTrack = useMemo<Track | null>(
+    () => (playingTrackUpAvatar ? { key: '', title: '', artist: '', cover: null, duration_ms: null, up_mid: playingTrackUpMid, up_avatar: playingTrackUpAvatar } : null),
+    [playingTrackUpMid, playingTrackUpAvatar],
+  )
   const navigate = useAppStore((state) => state.navigate)
   const goBack = useAppStore((state) => state.goBack)
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
-  const auth = useAuthStore((state) => state.auth)
-  const me = auth?.user ?? null
-  const loggedIn = Boolean(auth?.logged_in)
+  const accountMid = useAuthStore((state) => state.auth?.user?.mid ?? null)
+  const loggedIn = useAuthStore((state) => Boolean(state.auth?.logged_in))
   /** null 表示还没问到：按钮先禁用，避免把旧作者的状态带过来。 */
   const [followed, setFollowed] = useState<boolean | null>(null)
   /** 关注请求在飞时不重复发；失败留在按钮上重试，不弹全局提示。 */
@@ -105,6 +334,23 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
   const interruptedOrders = useRef(new Set<Order>())
   const tracks = uploads?.tracks ?? null
   const isFallback = uploads?.fallback ?? false
+
+  const uploadsRef = useRef(uploads)
+  const orderRef = useRef(order)
+  const cardRef = useRef(card)
+  const cardFailedRef = useRef(cardFailed)
+  const followedRef = useRef(followed)
+  const followBusyRef = useRef(followBusy)
+  const accountMidRef = useRef(accountMid)
+  useLayoutEffect(() => {
+    uploadsRef.current = uploads
+    orderRef.current = order
+    cardRef.current = card
+    cardFailedRef.current = cardFailed
+    followedRef.current = followed
+    followBusyRef.current = followBusy
+    accountMidRef.current = accountMid
+  }, [uploads, order, card, cardFailed, followed, followBusy, accountMid])
 
   useLayoutEffect(() => {
     session.order = order
@@ -202,30 +448,39 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     return () => {
       cancelled = true
     }
-  }, [mid, me?.mid])
+  }, [mid, accountMid])
 
   /** 关注是真接口：写进你的 B 站关注列表，取关同理。没有 mid 就没有关注按钮。 */
-  const follow = async (): Promise<void> => {
-    if (!mid || followed === null || followBusy) return
+  const follow = useCallback(async (): Promise<void> => {
+    const currentFollowed = followedRef.current
+    if (!mid || currentFollowed === null || followBusyRef.current) return
     const ticket = ++followSeq.current
     const targetMid = mid
-    const accountMid = me?.mid ?? null
-    const next = !followed
+    const actorMid = accountMidRef.current
+    const next = !currentFollowed
+    followBusyRef.current = true
     setFollowBusy(true)
     setFollowFailed(false)
     try {
       await ipc.followSet(targetMid, next)
-      if (!mountedRef.current || followSeq.current !== ticket || useAuthStore.getState().auth?.user?.mid !== (accountMid ?? undefined)) return
+      if (!mountedRef.current || followSeq.current !== ticket || useAuthStore.getState().auth?.user?.mid !== (actorMid ?? undefined)) return
       setFollowed(next)
     } catch {
       if (!mountedRef.current || followSeq.current !== ticket) return
       setFollowFailed(true)
     } finally {
-      if (mountedRef.current && followSeq.current === ticket) setFollowBusy(false)
+      if (mountedRef.current && followSeq.current === ticket) {
+        followBusyRef.current = false
+        setFollowBusy(false)
+      }
     }
-  }
+  }, [mid])
 
-  const fetchNextPage = async (current: Uploads, epoch: number): Promise<void> => {
+  const handleFollow = useCallback(() => {
+    void follow()
+  }, [follow])
+
+  const fetchNextPage = useCallback(async (current: Uploads, epoch: number): Promise<void> => {
     if (!mid || current.fallback || current.tracks.length >= current.total || loadingRef.current) return
     loadingRef.current = true
     loadingOrderRef.current = current.order
@@ -256,7 +511,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         setLoadingMore(false)
       }
     }
-  }
+  }, [mid, session])
 
   useLayoutEffect(() => {
     const epoch = ++loadEpoch.current
@@ -281,14 +536,15 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
       })
     }
     return () => { loadEpoch.current += 1 }
-  }, [name, mid, order, session, uploadsAttempt])
+  }, [name, mid, order, session, uploadsAttempt, fetchNextPage])
 
-  const retryUploads = (): void => {
-    session.uploads.delete(order)
-    setUploads((current) => (current?.order === order ? null : current))
+  const retryUploads = useCallback((): void => {
+    const currentOrder = orderRef.current
+    session.uploads.delete(currentOrder)
+    setUploads((current) => (current?.order === currentOrder ? null : current))
     setUploadsAttempt((n) => n + 1)
-    if (mid && (!card?.face || cardFailed)) setCardAttempt((n) => n + 1)
-  }
+    if (mid && (!cardRef.current?.face || cardFailedRef.current)) setCardAttempt((n) => n + 1)
+  }, [mid, session])
 
   useEffect(() => useAuthStore.subscribe((state, previous) => {
     if (!state.auth?.logged_in || state.auth === previous.auth || previous.auth?.logged_in) return
@@ -304,12 +560,13 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     }
   }), [mid, order, session, uploads?.spaceError?.canLogin, loadMoreError?.canLogin, masterpieceError?.canLogin, card?.face, cardFailed])
 
-  const loadMore = async (): Promise<void> => {
-    if (!uploads || uploads.order !== order) return
-    await fetchNextPage(uploads, loadEpoch.current)
-  }
+  const loadMore = useCallback(async (): Promise<void> => {
+    const current = uploadsRef.current
+    if (!current || current.order !== orderRef.current) return
+    await fetchNextPage(current, loadEpoch.current)
+  }, [fetchNextPage])
 
-  const avatar = resolveAuthorAvatar({
+  const avatar = useMemo(() => resolveAuthorAvatar({
     mid,
     cardFace: card?.face ?? null,
     sessionAvatar: session.avatar,
@@ -317,25 +574,64 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     tracks,
     pinned,
     masterpieces,
-    playingTrack: snapshot?.track ?? null,
-  })
+    playingTrack: playingAvatarTrack,
+  }), [mid, card?.face, session.avatar, view.avatar, tracks, pinned, masterpieces, playingAvatarTrack])
   useLayoutEffect(() => {
     if (avatar) session.avatar = avatar
   }, [avatar, session])
-  const dress = card?.dress
-  const member = dress?.membership
-  const plate = dress?.nameplate
-  const smallBanner = card?.banner_small && !brokenBanners.includes(card.banner_small) ? card.banner_small : null
-  const banner = card?.banner && !brokenBanners.includes(card.banner) ? card.banner : smallBanner
-  const isSelf = mid != null && me?.mid === mid
+
+  const smallBanner = card?.banner_small && !brokenBanners.has(card.banner_small) ? card.banner_small : null
+  const banner = card?.banner && !brokenBanners.has(card.banner) ? card.banner : smallBanner
+  const displayName = card?.name || name
+  const isSelf = mid != null && accountMid === mid
   const submissionCount = uploads && !isFallback ? uploads.total : card?.videos
-  const show = (next: SpaceSection) => {
+  const hasMasterpieces = Boolean(masterpieces?.length)
+  const visibleTabs = useMemo(
+    () => SPACE_TABS.filter(([id]) => id !== 'masterpieces' || hasMasterpieces || section === id),
+    [hasMasterpieces, section],
+  )
+  const canSort = useMemo(() => {
+    if (tracks?.length) return true
+    for (const entry of session.uploads.values()) {
+      if (entry.tracks.length > 0) return true
+    }
+    return false
+  }, [tracks, uploads, session])
+
+  const handleBannerError = useCallback((failed: string) => {
+    setBrokenBanners((prev) => {
+      if (prev.has(failed)) return prev
+      const next = new Set(prev)
+      next.add(failed)
+      return next
+    })
+  }, [])
+
+  const openAuth = useCallback(() => setAuthOpen(true), [setAuthOpen])
+  const retryMasterpieces = useCallback(() => {
+    setMasterpieceError(null)
+    setMasterpieceAttempt((n) => n + 1)
+  }, [])
+
+  const show = useCallback((next: SpaceSection) => {
     if (view.shelf || view.catalogChild) {
       goBack()
       if (next === section) return
     }
     replace({ kind: 'author', name, mid: mid ?? null, section: next })
-  }
+  }, [view.shelf, view.catalogChild, goBack, section, replace, name, mid])
+
+  const handleMessage = useCallback(() => {
+    if (!mid) return
+    navigate({
+      kind: 'messages', tab: 'direct', peer: { mid, name: displayName, avatar: avatar ?? '' },
+      ...(accountMid != null ? { accountMid } : {}),
+    }, undefined, `author-dm:${mid}`)
+  }, [mid, navigate, displayName, avatar, accountMid])
+
+  const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    session.scroll.set(scrollKey, event.currentTarget.scrollTop)
+  }, [session, scrollKey])
 
   const showProfile = !!mid && section === 'videos' && !view.videoQuery
 
@@ -344,109 +640,33 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
       ref={scrollRef}
       id="scroll-main"
       className="author-space min-h-0 flex-1 overflow-y-auto"
-      onScroll={(event) => { session.scroll.set(scrollKey, event.currentTarget.scrollTop) }}
+      onScroll={handleScroll}
     >
       <header data-up-mid={mid == null ? undefined : String(mid)} className="space-masthead">
-        {banner && (
-          <div className="space-cover-strip">
-            <picture>
-              {smallBanner && smallBanner !== banner && <source media="(max-width: 640px)" srcSet={smallBanner} />}
-              <img data-space-banner src={banner} alt="" referrerPolicy="no-referrer"
-                onError={(event) => {
-                  const failed = event.currentTarget.currentSrc === event.currentTarget.src ? banner : smallBanner
-                  if (failed) setBrokenBanners((previous) => [...previous, failed])
-                }}
-                className="space-banner-image" />
-            </picture>
-          </div>
-        )}
+        {banner && <AuthorBanner banner={banner} smallBanner={smallBanner} onError={handleBannerError} />}
         <div className="space-inner space-identity">
-          <div className="space-portrait" data-on-banner={banner ? '' : undefined}>
-            <Avatar src={avatar} alt={name} size={72} bordered={false} />
-            {dress?.pendant && <img src={dress.pendant} alt={dress.pendant_name ?? '头像挂件'} referrerPolicy="no-referrer"
-              className="pointer-events-none absolute left-1/2 top-1/2 h-[125%] w-[125%] max-w-none -translate-x-1/2 -translate-y-1/2 object-contain"
-              onError={(event) => { event.currentTarget.hidden = true }} />}
-            {profile.value?.official_icon ? <img src={profile.value.official_icon} alt={card?.official || 'B 站认证'}
-              referrerPolicy="no-referrer" className="absolute bottom-0 right-0 h-5 w-5" /> : card?.official_type != null && <span title={card.official_type === 1 ? '机构认证' : '个人认证'}
-              className="absolute bottom-0 right-0 grid h-5 w-5 place-items-center rounded-full border-2 border-[var(--panel)] text-[var(--status-on-fill)]"
-              style={{ backgroundColor: card.official_type === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}>
-              <Icon name="check" size={12} />
-            </span>}
-          </div>
-          <div className="space-bio min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <h2 className="max-w-full break-words text-[22px] leading-tight font-semibold text-[var(--text-1)]" style={{ color: member?.nickname_color ? 'var(--vip)' : undefined }} title={card?.name || name}>
-                {card?.name || name}
-              </h2>
-              {card ? <LevelBadge level={card.level} /> : null}
-              {member && (member.image || member.animated ? <picture>
-                {member.animated && member.image && <source media="(prefers-reduced-motion: no-preference)" srcSet={member.animated} />}
-                <img src={member.image ?? member.animated ?? undefined} alt={member.label ?? '大会员'} referrerPolicy="no-referrer"
-                  className="h-4 w-auto max-w-[76px] object-contain" />
-              </picture> : member.label && <span className="text-[12px]">{member.label}</span>)}
-              {plate && <img src={plate.small ?? plate.image} alt={plate.name} title={plate.name} referrerPolicy="no-referrer"
-                className="h-5 w-auto max-w-12 object-contain" />}
-            </div>
-            {card?.official && <p className="mt-1 text-[12px] leading-snug text-[var(--text-2)]">{card.official}</p>}
-            {card?.sign ? (
-              <p className="mt-1 line-clamp-2 break-words text-[13px] text-[var(--text-2)]" title={card.sign}>
-                {card.sign}
-              </p>
-            ) : null}
-            <div className="num mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-[var(--text-3)]">
-              {card?.following_count != null && <span><span className="font-medium text-[var(--text-1)]">{formatCount(card.following_count)}</span> 关注</span>}
-              {card?.fans != null && <span><span className="font-medium text-[var(--text-1)]">{formatCount(card.fans)}</span> 粉丝</span>}
-              {submissionCount != null && <span>共 <span className="font-medium text-[var(--text-1)]">{formatCount(submissionCount)}</span> 个投稿</span>}
-              {card?.likes != null && <span><span className="font-medium text-[var(--text-1)]">{formatCount(card.likes)}</span> 获赞</span>}
-            </div>
-          </div>
+          <AuthorPortrait
+            avatar={avatar}
+            name={name}
+            hasBanner={Boolean(banner)}
+            dress={card?.dress}
+            officialIcon={profile.value?.official_icon}
+            official={card?.official}
+            officialType={card?.official_type}
+          />
+          <AuthorBio displayName={displayName} card={card} submissionCount={submissionCount} />
           {!isSelf && mid ? (
-            <div className="space-actions flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={followed === null || followBusy}
-                onClick={() => void follow()}
-                aria-live="polite"
-                className={[
-                  't press flex h-8 shrink-0 items-center justify-center gap-1 rounded-[6px] px-4 text-[14px]',
-                  followFailed
-                    ? 'border border-[var(--danger)] text-[var(--danger)] hover:bg-[color-mix(in_oklab,var(--danger)_8%,var(--panel))]'
-                    : followed === true
-                      ? 'border border-[var(--line)] text-[var(--text-2)] hover:text-[var(--text-1)]'
-                      : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
-                  followBusy ? 'opacity-70' : '',
-                ].join(' ')}
-              >
-                <Icon name={followFailed ? 'refresh' : followed ? 'check' : 'plus'} size={14} />
-                {followBusy ? '处理中…' : followFailed ? '重试关注' : followed ? '已关注' : '关注'}
-              </button>
-              <button
-                type="button"
-                data-focus-id={`author-dm:${mid}`}
-                onClick={() => navigate({
-                  kind: 'messages', tab: 'direct', peer: { mid, name: card?.name || name, avatar: avatar ?? '' },
-                  ...(me ? { accountMid: me.mid } : {}),
-                }, undefined, `author-dm:${mid}`)}
-                className="t press flex h-8 items-center gap-1 rounded-[6px] border border-[var(--line)] px-3 text-[14px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              >
-                <Icon name="message" size={14} />
-                发消息
-              </button>
-            </div>
+            <AuthorActions
+              mid={mid}
+              followed={followed}
+              followBusy={followBusy}
+              followFailed={followFailed}
+              onFollow={handleFollow}
+              onMessage={handleMessage}
+            />
           ) : null}
         </div>
-        {mid && (
-          <nav aria-label="空间内容" className="space-tabs">
-            {([['videos', '投稿'], ['dynamics', '动态'], ['masterpieces', '代表作'], ['collections', '合集和系列'], ['catalog', '更多内容']] as const)
-              .filter(([id]) => id !== 'masterpieces' || !!masterpieces?.length || section === id)
-              .map(([id, label]) => (
-                <button type="button" key={id} aria-pressed={section === id} onClick={() => show(id)}
-                  className="space-tab">
-                  {label}
-                </button>
-              ))}
-          </nav>
-        )}
+        {mid && <AuthorTabs tabs={visibleTabs} section={section} onSelect={show} />}
       </header>
 
       <div className={`space-inner space-body${showProfile ? ' with-profile' : ''}`}>
@@ -459,21 +679,19 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
           ) : mid && section === 'collections' ? (
             <AuthorCollections key={`${mid}-${view.shelf?.kind}-${view.shelf?.id}-${view.shelfPage ?? 1}`} view={view} mid={mid} />
           ) : section === 'masterpieces' ? (
-            masterpieceError ? (
-              <EmptyState icon="biliTv" compact title={masterpieceError.title} detail={masterpieceError.detail} action={
-                masterpieceError.canLogin && !loggedIn
-                  ? { label: '去登录', onClick: () => setAuthOpen(true) }
-                  : { label: '重试', onClick: () => { setMasterpieceError(null); setMasterpieceAttempt(n => n + 1) } }
-              } />
-            ) : masterpieces === null ? <BiliLoader label="正在取代表作…" /> : masterpieces.length ? (
-              <ContentGrid tracks={masterpieces} activeKey={snapshot?.track?.key ?? null} playing={snapshot?.phase === 'playing'} />
-            ) : <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
+            <AuthorMasterpieces
+              masterpieces={masterpieces}
+              error={masterpieceError}
+              loggedIn={loggedIn}
+              onLogin={openAuth}
+              onRetry={retryMasterpieces}
+            />
           ) : (
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}
-              canSort={Boolean(tracks?.length || [...session.uploads.values()].some((entry) => entry.tracks.length > 0))}
+              canSort={canSort}
               switchingOrder={uploads !== null && uploads.order !== order}
               isFallback={isFallback} spaceError={uploads?.spaceError ?? null} loadingMore={loadingMore} loadMoreError={loadMoreError} onNeedMore={loadMore}
-              onRetry={retryUploads} onLogin={() => setAuthOpen(true)} />
+              onRetry={retryUploads} onLogin={openAuth} />
           )}
         </div>
       </div>

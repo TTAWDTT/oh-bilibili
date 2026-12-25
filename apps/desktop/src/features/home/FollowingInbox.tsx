@@ -1,5 +1,5 @@
 import { Select } from '../../shared/ui/Select'
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import type { InboxFilters } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { useAuthStore } from '../auth/authStore'
@@ -16,6 +16,10 @@ import { usePlayerStore } from '../player/playerStore'
 const initialFilters: InboxFilters = { unread: false, duration: '', category: '', season: '' }
 const button = 't min-h-8 rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2.5 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50'
 const active = 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+const POST_ROW_STYLE: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 72px',
+}
 const MAX_TAG_CACHE = 200
 const TAG_FLUSH_MS = 60
 const tagsByKey = new Map<string, ipc.InboxTags>()
@@ -41,6 +45,96 @@ function loadReadPosts(storageKey: string, legacyStorageKey: string): Set<string
   }
 }
 
+type InboxPostRowProps = {
+  item: ipc.DynamicItem
+  isRead: boolean
+  isSelected: boolean
+  selecting: boolean
+  busy: boolean
+  onToggleSelect: (bvid: string) => void
+  onOpen: (item: ipc.DynamicItem, event: MouseEvent<HTMLButtonElement>) => void
+  onMarkRead: (item: ipc.DynamicItem) => void
+  onAddLater: (item: ipc.DynamicItem) => void
+  onAddQueue: (item: ipc.DynamicItem) => void
+}
+
+const InboxPostRow = memo(function InboxPostRow({
+  item,
+  isRead,
+  isSelected,
+  selecting,
+  busy,
+  onToggleSelect,
+  onOpen,
+  onMarkRead,
+  onAddLater,
+  onAddQueue,
+}: InboxPostRowProps) {
+  return (
+    <div data-dynamic-id={item.id} style={POST_ROW_STYLE} className="group/post flex items-center gap-2 py-2">
+      {selecting && (
+        <input
+          type="checkbox"
+          aria-label={'选择 ' + item.title}
+          checked={isSelected}
+          disabled={busy}
+          onChange={() => onToggleSelect(item.bvid)}
+        />
+      )}
+      <button
+        type="button"
+        data-dynamic-open="video"
+        className="group flex min-w-0 flex-1 items-center gap-3 text-left"
+        onClick={(event) => onOpen(item, event)}
+      >
+        <Cover cover={item.cover} title={item.title} width={96} className="aspect-video w-[84px] shrink-0 rounded-[4px] sm:w-[108px]" />
+        <span className="min-w-0">
+          <span className="line-clamp-2 text-[14px] leading-5 text-[var(--text-1)] group-hover:text-[var(--accent)]">
+            {!isRead && <span aria-label="未看" className="mr-1.5 inline-block size-1.5 align-middle rounded-full bg-[var(--accent)]" />}
+            {item.title}
+          </span>
+          <span className="mt-1 block truncate text-[12px] text-[var(--text-3)]">{item.pub_time} · {formatDuration(item.duration_ms)}</span>
+        </span>
+      </button>
+      {!selecting && (
+        <div className="flex gap-0.5 opacity-100 sm:opacity-0 sm:group-hover/post:opacity-100 sm:group-focus-within/post:opacity-100">
+          {!isRead && (
+            <button
+              type="button"
+              aria-label="标为已看"
+              title="标为已看"
+              className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]"
+              onClick={() => onMarkRead(item)}
+            >
+              <Icon name="check" size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="稍后再看"
+            title="稍后再看"
+            className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]"
+            disabled={busy}
+            onClick={() => onAddLater(item)}
+          >
+            <Icon name="clock" size={16} />
+          </button>
+          <button
+            type="button"
+            aria-label="加入听视频队列"
+            title="加入听视频队列"
+            className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]"
+            disabled={busy}
+            onClick={() => onAddQueue(item)}
+          >
+            <Icon name="queue" size={16} />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+})
+
 export function FollowingInbox({ account, items, restored, onOpen }: {
   account: number | null
   items: ipc.DynamicItem[]
@@ -53,7 +147,7 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
   const [filters, setFilters] = useState(restored ?? initialFilters)
   const [expanded, setExpanded] = useState(Boolean(restored?.category || restored?.season))
   const [selecting, setSelecting] = useState(false)
-  const [selected, setSelected] = useState(new Set<string>())
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
   const [tags, setTags] = useState(() => new Map(tagsByKey))
   const [failed, setFailed] = useState(false)
@@ -63,7 +157,7 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     activeRef.current = true
     return () => { activeRef.current = false }
   }, [])
-  const keys = items.map((item) => item.bvid).join(',')
+  const keys = useMemo(() => items.map((item) => item.bvid).join(','), [items])
 
   useEffect(() => {
     if (!expanded || !keys) return
@@ -128,28 +222,80 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     }
   }, [expanded, keys, attempt])
 
-  const { groups, categories, seasons } = inboxGroups(items, read, filters, tags)
-  const visible = [...groups.values()].flat()
-  const picked = visible.filter((item) => selected.has(item.bvid))
+  const { groups, categories, seasons } = useMemo(
+    () => inboxGroups(items, read, filters, tags),
+    [items, read, filters, tags],
+  )
+  const groupEntries = useMemo(() => [...groups], [groups])
+  const unreadCounts = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const [mid, posts] of groupEntries) {
+      let unread = 0
+      for (const post of posts) {
+        if (!read.has(post.bvid)) unread += 1
+      }
+      counts.set(mid, unread)
+    }
+    return counts
+  }, [groupEntries, read])
+  const visible = useMemo(() => {
+    const all: ipc.DynamicItem[] = []
+    for (const [, posts] of groupEntries) {
+      for (const post of posts) all.push(post)
+    }
+    return all
+  }, [groupEntries])
+  const picked = useMemo(
+    () => visible.filter((item) => selected.has(item.bvid)),
+    [visible, selected],
+  )
   const allPicked = visible.length > 0 && picked.length === visible.length
-  const tagsMissing = items.some((item) => !tags.has(item.bvid))
+  const tagsMissing = useMemo(
+    () => items.some((item) => !tags.has(item.bvid)),
+    [items, tags],
+  )
+  const categoryOptions = useMemo(
+    () => [{ value: '', label: '全部分区' }, ...[...categories].sort().map((label) => ({ value: label, label }))],
+    [categories],
+  )
+  const seasonOptions = useMemo(
+    () => [{ value: '', label: '全部合集' }, { value: 'none', label: '无合集' }, ...[...seasons].map(([id, label]) => ({ value: String(id), label }))],
+    [seasons],
+  )
+
+  const readRef = useRef(read)
+  const storageKeyRef = useRef(storageKey)
+  const visibleRef = useRef(visible)
+  const filtersRef = useRef(filters)
+  const pickedRef = useRef(picked)
+  const onOpenRef = useRef(onOpen)
+  useLayoutEffect(() => {
+    readRef.current = read
+    storageKeyRef.current = storageKey
+    visibleRef.current = visible
+    filtersRef.current = filters
+    pickedRef.current = picked
+    onOpenRef.current = onOpen
+  }, [read, storageKey, visible, filters, picked, onOpen])
 
   function changeFilter(field: keyof InboxFilters, value: string | boolean) {
-    setFilters({ ...filters, [field]: value })
-    setSelected(new Set())
+    setFilters((prev) => ({ ...prev, [field]: value }))
+    setSelected((prev) => (prev.size === 0 ? prev : new Set()))
   }
 
-  function markRead(posts: ipc.DynamicItem[]) {
-    const next = new Set([...read, ...posts.map((item) => item.bvid)])
+  const markRead = useCallback((posts: ipc.DynamicItem[]) => {
+    const next = new Set(readRef.current)
+    for (const post of posts) next.add(post.bvid)
+    readRef.current = next
     setRead(next)
     try {
-      localStorage.setItem(storageKey, JSON.stringify([...next]))
+      localStorage.setItem(storageKeyRef.current, JSON.stringify([...next]))
     } catch (cause) {
       toastFailure('保存已看记录', cause)
     }
-  }
+  }, [])
 
-  async function addPicked(destination: 'queue' | 'later', posts = picked) {
+  const addPicked = useCallback(async (destination: 'queue' | 'later', posts = pickedRef.current) => {
     const actor = useAuthStore.getState().auth?.user?.mid
     const stillActive = () => activeRef.current && useAuthStore.getState().auth?.user?.mid === actor
     setBusy(true)
@@ -172,7 +318,7 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
         }
       }
       if (!stillActive()) return
-      setSelected(new Set())
+      setSelected((prev) => (prev.size === 0 ? prev : new Set()))
       setSelecting(false)
       toastDone(destination === 'queue' ? '已加入听视频队列' : '已加入稍后再看')
     } catch (cause) {
@@ -181,7 +327,33 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     } finally {
       if (activeRef.current) setBusy(false)
     }
-  }
+  }, [])
+
+  const handleToggleSelect = useCallback((bvid: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(bvid)) next.delete(bvid)
+      else next.add(bvid)
+      return next
+    })
+  }, [])
+
+  const handleOpenPost = useCallback((item: ipc.DynamicItem, event: MouseEvent<HTMLButtonElement>) => {
+    markRead([item])
+    onOpenRef.current(item, event, visibleRef.current, filtersRef.current)
+  }, [markRead])
+
+  const handleMarkReadPost = useCallback((item: ipc.DynamicItem) => {
+    markRead([item])
+  }, [markRead])
+
+  const handleAddLater = useCallback((item: ipc.DynamicItem) => {
+    void addPicked('later', [item])
+  }, [addPicked])
+
+  const handleAddQueue = useCallback((item: ipc.DynamicItem) => {
+    void addPicked('queue', [item])
+  }, [addPicked])
 
   return <section aria-label="投稿收件箱" className="min-w-0 space-y-3">
     <div className="rounded-[6px] bg-[var(--panel)] p-3">
@@ -193,13 +365,13 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
             { value: 'medium', label: '10 至 30 分钟' }, { value: 'long', label: '30 分钟及以上' }]} />
         <button type="button" className={button} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>分区与合集</button>
         <button type="button" className={button + ' ml-auto'} aria-pressed={selecting} disabled={busy}
-          onClick={() => { setSelecting(!selecting); setSelected(new Set()) }}>{selecting ? '取消多选' : '多选'}</button>
+          onClick={() => { setSelecting(!selecting); setSelected((prev) => (prev.size === 0 ? prev : new Set())) }}>{selecting ? '取消多选' : '多选'}</button>
       </div>
       {expanded && <div className="mt-2 flex flex-wrap items-center gap-2">
         <Select label="投稿分区" value={filters.category} disabled={busy} onChange={value => changeFilter('category', value)}
-          options={[{ value: '', label: '全部分区' }, ...[...categories].sort().map(label => ({ value: label, label }))]} />
+          options={categoryOptions} />
         <Select label="所属合集" value={filters.season} disabled={busy} onChange={value => changeFilter('season', value)}
-          options={[{ value: '', label: '全部合集' }, { value: 'none', label: '无合集' }, ...[...seasons].map(([id, label]) => ({ value: String(id), label }))]} />
+          options={seasonOptions} />
         {failed ? <button type="button" className={button} onClick={() => setAttempt(attempt + 1)}>重试未取到的资料</button>
           : tagsMissing && <span role="status" className="text-[12px] text-[var(--text-3)]">正在读取投稿资料…</span>}
       </div>}
@@ -210,43 +382,35 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
           {picked.length ? '已选 ' + picked.length : '全选'}
         </label>
         <button type="button" className={button} disabled={!picked.length || busy}
-          onClick={() => { markRead(picked); setSelected(new Set()); setSelecting(false) }}>标为已看</button>
+          onClick={() => { markRead(picked); setSelected((prev) => (prev.size === 0 ? prev : new Set())); setSelecting(false) }}>标为已看</button>
         <button type="button" className={button} disabled={!picked.length || busy} onClick={() => void addPicked('later')}>稍后再看</button>
         <button type="button" className={button} disabled={!picked.length || busy} onClick={() => void addPicked('queue')}>加入听视频队列</button>
       </div>}
     </div>
-    {[...groups].map(([mid, posts]) => <section key={mid} aria-label={posts[0]!.author + '的投稿'} className="rounded-[6px] bg-[var(--panel)] px-3">
-      <header className="flex items-center gap-2 border-b border-[var(--line)] py-2.5">
-        <Avatar src={posts[0]!.face} alt="" size={28} />
-        <h3 className="min-w-0 truncate text-[14px] font-medium">{posts[0]!.author}</h3>
-        <span className="ml-auto shrink-0 text-[12px] text-[var(--text-3)]">{posts.filter((post) => !read.has(post.bvid)).length} 条未看</span>
-      </header>
-      {posts.map((item) => <div key={item.id} data-dynamic-id={item.id} className="group/post flex items-center gap-2 py-2">
-        {selecting && <input type="checkbox" aria-label={'选择 ' + item.title} checked={selected.has(item.bvid)} disabled={busy}
-          onChange={() => {
-            const next = new Set(selected)
-            if (next.has(item.bvid)) next.delete(item.bvid)
-            else next.add(item.bvid)
-            setSelected(next)
-          }} />}
-        <button type="button" data-dynamic-open="video" className="group flex min-w-0 flex-1 items-center gap-3 text-left"
-          onClick={(event) => { markRead([item]); onOpen(item, event, visible, filters) }}>
-          <Cover cover={item.cover} title={item.title} width={96} className="aspect-video w-[84px] shrink-0 rounded-[4px] sm:w-[108px]" />
-          <span className="min-w-0">
-            <span className="line-clamp-2 text-[14px] leading-5 text-[var(--text-1)] group-hover:text-[var(--accent)]">
-              {!read.has(item.bvid) && <span aria-label="未看" className="mr-1.5 inline-block size-1.5 align-middle rounded-full bg-[var(--accent)]" />}
-              {item.title}
-            </span>
-            <span className="mt-1 block truncate text-[12px] text-[var(--text-3)]">{item.pub_time} · {formatDuration(item.duration_ms)}</span>
-          </span>
-        </button>
-        {!selecting && <div className="flex gap-0.5 opacity-100 sm:opacity-0 sm:group-hover/post:opacity-100 sm:group-focus-within/post:opacity-100">
-          {!read.has(item.bvid) && <button type="button" aria-label="标为已看" title="标为已看" className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]" onClick={() => markRead([item])}><Icon name="check" size={16} /></button>}
-          <button type="button" aria-label="稍后再看" title="稍后再看" className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]" disabled={busy} onClick={() => void addPicked('later', [item])}><Icon name="clock" size={16} /></button>
-          <button type="button" aria-label="加入听视频队列" title="加入听视频队列" className="t rounded-[4px] p-1.5 text-[var(--text-3)] hover:bg-[var(--ga1)] hover:text-[var(--accent)]" disabled={busy} onClick={() => void addPicked('queue', [item])}><Icon name="queue" size={16} /></button>
-        </div>}
-      </div>)}
-    </section>)}
+    {groupEntries.map(([mid, posts]) => (
+      <section key={mid} aria-label={posts[0]!.author + '的投稿'} className="rounded-[6px] bg-[var(--panel)] px-3">
+        <header className="flex items-center gap-2 border-b border-[var(--line)] py-2.5">
+          <Avatar src={posts[0]!.face} alt="" size={28} />
+          <h3 className="min-w-0 truncate text-[14px] font-medium">{posts[0]!.author}</h3>
+          <span className="ml-auto shrink-0 text-[12px] text-[var(--text-3)]">{unreadCounts.get(mid) ?? 0} 条未看</span>
+        </header>
+        {posts.map((item) => (
+          <InboxPostRow
+            key={item.id}
+            item={item}
+            isRead={read.has(item.bvid)}
+            isSelected={selected.has(item.bvid)}
+            selecting={selecting}
+            busy={busy}
+            onToggleSelect={handleToggleSelect}
+            onOpen={handleOpenPost}
+            onMarkRead={handleMarkReadPost}
+            onAddLater={handleAddLater}
+            onAddQueue={handleAddQueue}
+          />
+        ))}
+      </section>
+    ))}
     {!visible.length && <p className="rounded-[6px] bg-[var(--panel)] py-8 text-center text-[13px] text-[var(--text-3)]">
       {expanded && tagsMissing && !failed && (filters.season || filters.category) ? '正在筛选投稿…' : '没有符合条件的投稿'}
     </p>}

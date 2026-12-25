@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { DiscoveryRegion } from '../../shared/lib/discoveryRegions'
 import { Icon, type IconName } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
@@ -18,8 +18,19 @@ export function DiscoveryChannelEditor({ open, ...props }: EditorProps & { open:
 
 function ChannelDialog({ catalog, tabs, onSave, onOpenChange }: EditorProps) {
   const [draft, setDraft] = useState(tabs)
-  const available = catalog.filter((region) => !draft.some((tab) => tab.rid === region.rid))
-  function edit(event: MouseEvent<HTMLButtonElement>, next: DiscoveryRegion[], focusRegion: DiscoveryRegion) {
+  const available = useMemo(() => {
+    const chosenRids = new Set(draft.map((tab) => tab.rid))
+    return catalog.filter((region) => !chosenRids.has(region.rid))
+  }, [catalog, draft])
+  const defaultTabs = useMemo(() => defaultDiscoveryTabs(catalog), [catalog])
+  const draftRef = useRef(draft)
+  const availableRef = useRef(available)
+  useLayoutEffect(() => {
+    draftRef.current = draft
+    availableRef.current = available
+  }, [draft, available])
+
+  const edit = useCallback((event: MouseEvent<HTMLButtonElement>, next: DiscoveryRegion[], focusRegion: DiscoveryRegion) => {
     setDraft(next)
     if (event.detail !== 0) return
     const button = event.currentTarget
@@ -28,13 +39,32 @@ function ChannelDialog({ catalog, tabs, onSave, onOpenChange }: EditorProps) {
       if (button.isConnected && !button.disabled) button.focus()
       else document.getElementById(`discovery-toggle-${focusRegion.rid}`)?.focus()
     })
-  }
+  }, [])
 
-  function move(event: MouseEvent<HTMLButtonElement>, index: number, offset: number) {
-    const next = [...draft]
+  const move = useCallback((event: MouseEvent<HTMLButtonElement>, index: number, offset: number) => {
+    const current = draftRef.current
+    const target = current[index]
+    if (!target) return
+    const next = [...current]
     next.splice(index + offset, 0, ...next.splice(index, 1))
-    edit(event, next, draft[index]!)
-  }
+    edit(event, next, target)
+  }, [edit])
+
+  const remove = useCallback((event: MouseEvent<HTMLButtonElement>, index: number) => {
+    const current = draftRef.current
+    const target = current[index]
+    if (!target) return
+    const next = [...current]
+    next.splice(index, 1)
+    edit(event, next, current[index + 1] ?? current[index - 1] ?? target)
+  }, [edit])
+
+  const add = useCallback((event: MouseEvent<HTMLButtonElement>, index: number) => {
+    const currentAvailable = availableRef.current
+    const target = currentAvailable[index]
+    if (!target) return
+    edit(event, [...draftRef.current, target], currentAvailable[index + 1] ?? currentAvailable[index - 1] ?? target)
+  }, [edit])
 
   return (
     <Modal open title="编辑常用" description={null} onClose={() => onOpenChange(false)} width="max-w-[600px]">
@@ -44,19 +74,21 @@ function ChannelDialog({ catalog, tabs, onSave, onOpenChange }: EditorProps) {
             <h3 id="discovery-chosen-heading">常用分区</h3>
             <div className="discovery-editor-heading-actions">
               <button type="button" disabled={draft.length === 0} onClick={(event) => edit(event, [], draft[0]!)}>全部移除</button>
-              <button type="button" onClick={() => setDraft(defaultDiscoveryTabs(catalog))}>恢复默认</button>
+              <button type="button" onClick={() => setDraft(defaultTabs)}>恢复默认</button>
             </div>
           </div>
           {draft.length > 0 ? (
             <ol className="discovery-editor-chosen" aria-labelledby="discovery-chosen-heading">
               {draft.map((region, i) => (
-                <li key={region.rid}>
-                  <span>{region.name}</span>
-                  <RegionAction label={`前移${region.name}`} icon="chevronLeft" disabled={i === 0} onClick={(event) => move(event, i, -1)} />
-                  <RegionAction label={`后移${region.name}`} icon="chevronRight" disabled={i === draft.length - 1} onClick={(event) => move(event, i, 1)} />
-                  <RegionAction label={`移除${region.name}`} icon="close" id={`discovery-toggle-${region.rid}`}
-                    onClick={(event) => edit(event, draft.filter((tab) => tab.rid !== region.rid), draft[i + 1] ?? draft[i - 1] ?? region)} />
-                </li>
+                <ChosenRegionRow
+                  key={region.rid}
+                  region={region}
+                  index={i}
+                  isFirst={i === 0}
+                  isLast={i === draft.length - 1}
+                  onMove={move}
+                  onRemove={remove}
+                />
               ))}
             </ol>
           ) : <p className="discovery-editor-empty">还没有常用分区</p>}
@@ -66,10 +98,7 @@ function ChannelDialog({ catalog, tabs, onSave, onOpenChange }: EditorProps) {
             <h3 id="discovery-available-heading">可添加的分区</h3>
             <div className="discovery-editor-available" role="group" aria-labelledby="discovery-available-heading">
               {available.map((region, i) => (
-                <button type="button" key={region.rid} aria-label={`添加${region.name}`} id={`discovery-toggle-${region.rid}`}
-                  onClick={(event) => edit(event, [...draft, region], available[i + 1] ?? available[i - 1] ?? region)}>
-                  <Icon name="plus" size={13} />{region.name}
-                </button>
+                <AvailableRegionButton key={region.rid} region={region} index={i} onAdd={add} />
               ))}
             </div>
           </section>
@@ -86,7 +115,43 @@ function ChannelDialog({ catalog, tabs, onSave, onOpenChange }: EditorProps) {
   )
 }
 
-function RegionAction({ label, icon, id, disabled, onClick }: {
+const ChosenRegionRow = memo(function ChosenRegionRow({ region, index, isFirst, isLast, onMove, onRemove }: {
+  region: DiscoveryRegion
+  index: number
+  isFirst: boolean
+  isLast: boolean
+  onMove: (event: MouseEvent<HTMLButtonElement>, index: number, offset: number) => void
+  onRemove: (event: MouseEvent<HTMLButtonElement>, index: number) => void
+}) {
+  return (
+    <li>
+      <span>{region.name}</span>
+      <RegionAction label={`前移${region.name}`} icon="chevronLeft" disabled={isFirst} onClick={(event) => onMove(event, index, -1)} />
+      <RegionAction label={`后移${region.name}`} icon="chevronRight" disabled={isLast} onClick={(event) => onMove(event, index, 1)} />
+      <RegionAction label={`移除${region.name}`} icon="close" id={`discovery-toggle-${region.rid}`}
+        onClick={(event) => onRemove(event, index)} />
+    </li>
+  )
+})
+
+const AvailableRegionButton = memo(function AvailableRegionButton({ region, index, onAdd }: {
+  region: DiscoveryRegion
+  index: number
+  onAdd: (event: MouseEvent<HTMLButtonElement>, index: number) => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={`添加${region.name}`}
+      id={`discovery-toggle-${region.rid}`}
+      onClick={(event) => onAdd(event, index)}
+    >
+      <Icon name="plus" size={13} />{region.name}
+    </button>
+  )
+})
+
+const RegionAction = memo(function RegionAction({ label, icon, id, disabled, onClick }: {
   label: string
   icon: IconName
   id?: string
@@ -98,4 +163,4 @@ function RegionAction({ label, icon, id, disabled, onClick }: {
       <Icon name={icon} size={14} />
     </button>
   )
-}
+})

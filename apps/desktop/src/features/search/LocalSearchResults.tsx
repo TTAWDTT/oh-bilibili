@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastFailure } from '../../app/notice'
 import { formatTime } from '../../shared/lib/format'
@@ -9,8 +9,71 @@ import { useAuthStore } from '../auth/authStore'
 import { collectFavTracks } from '../library/favPages'
 import { usePlayerStore } from '../player/playerStore'
 import { savedVideoNotes } from '../watch/videoNoteStore'
-import { searchLocal } from './localSearch'
+import { searchLocal, type LocalHit } from './localSearch'
 import '../tracks/cover-shimmer.css'
+
+const actionButton = 'text-[12px] text-[var(--accent-strong)] hover:underline'
+
+type LocalSearchRowProps = {
+  hit: LocalHit
+  meta: string
+  onOpen: (track: LocalHit['track'], page?: number, atMs?: number) => void
+  onPlayLocal: (key: string) => void
+}
+
+const LocalSearchRow = memo(function LocalSearchRow({ hit, meta, onOpen, onPlayLocal }: LocalSearchRowProps) {
+  const focusId = `local-search:${hit.track.key}`
+  return (
+    <article className="flex min-w-0 gap-3 border-b border-[var(--line)] py-3">
+      <button
+        type="button"
+        className="cover-shimmer self-start overflow-hidden rounded"
+        aria-label={`观看 ${hit.track.title}`}
+        onClick={() => onOpen(hit.track, hit.page ?? undefined, hit.progress ?? undefined)}
+      >
+        <Cover cover={hit.track.cover} title={hit.track.title} width={96} className="aspect-video w-24 object-cover" />
+      </button>
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+        <button
+          type="button"
+          data-focus-id={focusId}
+          className="line-clamp-2 text-left text-[15px] font-medium hover:text-[var(--accent)]"
+          onClick={() => onOpen(hit.track, hit.page ?? undefined, hit.progress ?? undefined)}
+        >
+          {hit.track.title}
+        </button>
+        <div className="text-[12px] text-[var(--text-3)]">{meta}</div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {hit.progress !== null && (
+            <button
+              type="button"
+              className={actionButton}
+              onClick={() => onOpen(hit.track, hit.page ?? undefined, hit.progress ?? undefined)}
+            >
+              看到 {hit.page && hit.page > 1 ? `P${hit.page} ` : ''}{formatTime(hit.progress)}
+            </button>
+          )}
+          {hit.downloaded && (
+            <button type="button" className={actionButton} onClick={() => onPlayLocal(hit.track.key)}>
+              播放下载音频
+            </button>
+          )}
+        </div>
+        {hit.excerpt && <p className="line-clamp-2 break-all text-[13px] text-[var(--text-2)]">{hit.excerpt}</p>}
+        {hit.bookmarks.map((bookmark, i) => (
+          <button
+            key={i}
+            type="button"
+            className={`${actionButton} max-w-full truncate`}
+            onClick={() => onOpen(hit.track, bookmark.page, bookmark.at)}
+          >
+            {bookmark.label}
+          </button>
+        ))}
+      </div>
+    </article>
+  )
+})
 
 async function syncAccount(mid: number): Promise<ipc.SearchGroup[]> {
   const [later, folders] = await Promise.all([ipc.watchLaterList(), ipc.favFolders(true)])
@@ -68,53 +131,52 @@ export function LocalSearchResults({ query }: { query: string }) {
     return () => { active = false }
   }, [mid, refresh])
   const hits = useMemo(() => data ? searchLocal(data.catalog, data.notes, query) : [], [data, query])
-  const playLocal = async (key: string): Promise<void> => {
+  const metaByKey = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const hit of hits) {
+      map.set(hit.track.key, [hit.track.artist, ...hit.sources].filter(Boolean).join('　·　'))
+    }
+    return map
+  }, [hits])
+  const visibleHits = useMemo(() => hits.slice(0, limit), [hits, limit])
+  const openHit = useCallback((track: LocalHit['track'], page?: number, atMs?: number) => {
+    navigate(
+      { kind: 'watch', track, ...(page ? { page } : {}), ...(atMs !== undefined ? { atMs } : {}) },
+      undefined,
+      `local-search:${track.key}`,
+    )
+  }, [navigate])
+  const playLocal = useCallback(async (key: string): Promise<void> => {
     try {
       usePlayerStore.getState().applySnapshot(await ipc.playerPlayLocal(key))
     } catch (cause) {
       toastFailure('播放下载音频', cause)
     }
-  }
-  const button = 'text-[12px] text-[var(--accent-strong)] hover:underline'
+  }, [])
+  const handlePlayLocal = useCallback((key: string) => {
+    void playLocal(key)
+  }, [playLocal])
   return (
     <section data-local-search={limit} aria-label="本地搜索">
       <div className="mb-3 flex flex-wrap items-center gap-3 text-[12px] text-[var(--text-3)]">
         <span>{data ? `${hits.length} 个结果` : ''}</span>
         {failure && <span role="status">{failure}</span>}
-        {(mid || failure) && <button type="button" className={button} disabled={loadingCloud} onClick={() => setRefresh((n) => n + 1)}>
+        {(mid || failure) && <button type="button" className={actionButton} disabled={loadingCloud} onClick={() => setRefresh((n) => n + 1)}>
           {loadingCloud ? '正在同步…' : mid ? '同步收藏与稍后再看' : '重试'}
         </button>}
       </div>
       {!data && !failure && <BiliLoader label="正在读取本地资料…" />}
       {data && !hits.length && <p className="py-12 text-center text-[13px] text-[var(--text-3)]">本地没有找到「{query}」</p>}
-      {hits.slice(0, limit).map((hit) => {
-        const open = (page?: number, atMs?: number) => navigate({ kind: 'watch', track: hit.track, ...(page ? { page } : {}), ...(atMs !== undefined ? { atMs } : {}) }, undefined, `local-search:${hit.track.key}`)
-        return (
-          <article key={hit.track.key} className="flex min-w-0 gap-3 border-b border-[var(--line)] py-3">
-            <button type="button" className="cover-shimmer self-start overflow-hidden rounded" aria-label={`观看 ${hit.track.title}`} onClick={() => open(hit.page ?? undefined, hit.progress ?? undefined)}>
-              <Cover cover={hit.track.cover} title={hit.track.title} width={96} className="aspect-video w-24 object-cover" />
-            </button>
-            <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
-              <button type="button" data-focus-id={`local-search:${hit.track.key}`} className="line-clamp-2 text-left text-[15px] font-medium hover:text-[var(--accent)]"
-                onClick={() => open(hit.page ?? undefined, hit.progress ?? undefined)}>{hit.track.title}</button>
-              <div className="text-[12px] text-[var(--text-3)]">{[hit.track.artist, ...hit.sources].filter(Boolean).join('　·　')}</div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {hit.progress !== null && <button type="button" className={button} onClick={() => open(hit.page ?? undefined, hit.progress ?? undefined)}>
-                  看到 {hit.page && hit.page > 1 ? `P${hit.page} ` : ''}{formatTime(hit.progress)}
-                </button>}
-                {hit.downloaded && <button type="button" className={button} onClick={() => void playLocal(hit.track.key)}>播放下载音频</button>}
-              </div>
-              {hit.excerpt && <p className="line-clamp-2 break-all text-[13px] text-[var(--text-2)]">{hit.excerpt}</p>}
-              {hit.bookmarks.map((bookmark, i) => (
-                <button key={i} type="button" className={`${button} max-w-full truncate`} onClick={() => open(bookmark.page, bookmark.at)}>
-                  {bookmark.label}
-                </button>
-              ))}
-            </div>
-          </article>
-        )
-      })}
-      {hits.length > limit && <button type="button" className={`${button} my-3`} onClick={() => setLimit((n) => n + 30)}>显示更多</button>}
+      {visibleHits.map((hit) => (
+        <LocalSearchRow
+          key={hit.track.key}
+          hit={hit}
+          meta={metaByKey.get(hit.track.key) ?? ''}
+          onOpen={openHit}
+          onPlayLocal={handlePlayLocal}
+        />
+      ))}
+      {hits.length > limit && <button type="button" className={`${actionButton} my-3`} onClick={() => setLimit((n) => n + 30)}>显示更多</button>}
     </section>
   )
 }
