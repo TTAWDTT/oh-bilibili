@@ -1,6 +1,7 @@
 import { isImeComposing } from '../../shared/lib/ime'
 import { PageError } from '../../shared/ui/PageError'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { reportActionError } from '../../shared/lib/actionError'
 import type { DownloadState, DownloadView } from '../../shared/lib/contract'
 import { copyText } from '../../shared/lib/clipboard'
@@ -43,15 +44,209 @@ const FILTER_TABS: readonly { id: DownloadFilter; label: string }[] = [
   { id: 'failed', label: '异常' },
 ]
 
-function matchesDownloadFilter(item: DownloadView, filter: DownloadFilter): boolean {
+const DEFERRED_DOWNLOAD_ROW_STYLE: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 68px',
+}
+
+function matchesDownloadFilter(item: Pick<DownloadView, 'state'>, filter: DownloadFilter): boolean {
   if (filter === 'all') return true
   if (filter === 'done') return item.state === 'done'
   if (filter === 'active') return item.state === 'queued' || item.state === 'running'
   return item.state === 'failed' || item.state === 'missing'
 }
 
+function selectStructureKey(state: { items: DownloadView[] | null }): string | null {
+  const list = state.items
+  if (list === null) return null
+  let key = ''
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i]!
+    key += `${i}\0${item.key.length}:${item.key}\0${item.state}\0${item.path ?? ''}\n`
+  }
+  return key
+}
+
+const DownloadRow = memo(function DownloadRow({
+  itemKey,
+  sizeBytes,
+  onRetry,
+  onCancel,
+  onPlayLocal,
+  onWatch,
+  onRename,
+  onReveal,
+  onAskRemove,
+}: {
+  itemKey: string
+  sizeBytes: number | undefined
+  onRetry: (key: string) => void
+  onCancel: (key: string) => void
+  onPlayLocal: (key: string) => void
+  onWatch: (item: DownloadView) => void
+  onRename: (item: DownloadView) => void
+  onReveal: (key: string) => void
+  onAskRemove: (item: DownloadView) => void
+}) {
+  const item = useDownloadsStore((state) =>
+    Object.prototype.hasOwnProperty.call(state.itemsByKey, itemKey) ? state.itemsByKey[itemKey] : undefined,
+  )
+  if (!item) return null
+  const meta = STATE[item.state]
+  const watchTarget = watchTargetForKey(item.key, item.title)
+  const active = item.state === 'queued' || item.state === 'running'
+
+  return (
+    <div
+      style={DEFERRED_DOWNLOAD_ROW_STYLE}
+      className="group flex flex-col gap-2 border-b border-hairline px-3 py-3 sm:flex-row sm:items-center sm:px-4"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Cover
+          cover={item.cover}
+          title={item.title}
+          className="h-10 w-10 shrink-0 rounded-[4px] border border-[var(--line)]"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-[14px] text-[var(--text-2)] group-hover:text-[var(--text-1)]" title={item.title}>
+              {item.title}
+            </span>
+            <span className={`shrink-0 text-[12px] ${meta.tone}`}>{meta.label}</span>
+          </div>
+          {item.state === 'running' ? (
+            <div role="progressbar" aria-label="下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.progress * 100)}
+              className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--ga2)]">
+              {/* 进度用 scaleX 而不是 width，跑进度时不触发布局 */}
+              <div
+                className="t h-full origin-left"
+                style={{
+                  transform: `scaleX(${item.progress})`,
+                  background: 'var(--accent)',
+                }}
+              />
+            </div>
+          ) : item.path ? (
+            <button
+              type="button"
+              onClick={() => void copyPath(item.path ?? '')}
+              title="复制文件路径"
+              className="t mt-1.5 flex max-w-full items-center gap-1 text-left text-[12px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+            >
+              <Icon name="copy" size={11} className="shrink-0" />
+              <span className="shrink-0">{sizeBytes !== undefined ? fileSize(sizeBytes) : null}</span>
+              <span className="truncate">{item.path}</span>
+            </button>
+          ) : null}
+          {item.error ? (
+            <div
+              className="mt-1.5 line-clamp-2 max-w-full text-[12px] text-[var(--danger)]"
+              title={item.error}
+            >
+              {item.error}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center justify-between gap-2 pl-12 sm:justify-end sm:pl-0">
+        <span className="flex shrink-0 items-center gap-1">
+          {item.state === 'failed' || item.state === 'missing' ? (
+            <button
+              type="button"
+              aria-label={`重试下载 ${item.title}`}
+              title="重试"
+              onClick={() => onRetry(item.key)}
+              className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+            >
+              <Icon name="refresh" size={13} />
+            </button>
+          ) : null}
+          {item.state === 'done' && item.path ? (
+            <button
+              type="button"
+              aria-label={`播放本地音频 ${item.title}`}
+              title="播放本地音频"
+              onClick={() => onPlayLocal(item.key)}
+              className="flex h-7 min-w-7 items-center justify-center gap-1 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--hover)] sm:px-2"
+            >
+              <Icon name="play" size={13} />
+              <span className="hidden text-[12px] sm:inline">本地播放</span>
+            </button>
+          ) : null}
+          {watchTarget ? (
+            <button
+              type="button"
+              aria-label={`看视频 ${item.title}`}
+              title="看视频"
+              onClick={() => onWatch(item)}
+              className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+            >
+              <Icon name="biliTv" size={14} />
+            </button>
+          ) : null}
+          {item.state === 'done' && item.path && <button type="button" aria-label={`文件改名 ${item.title}`} title="文件改名"
+            onClick={() => onRename(item)}
+            className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]">
+            <Icon name="pencil" size={13} /></button>}
+          {item.state === 'done' ? (
+            <button
+              type="button"
+              aria-label={`在文件夹中显示 ${item.title}`}
+              title="在文件夹中显示"
+              onClick={() => onReveal(item.key)}
+              className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
+            >
+              <Icon name="folder" size={13} />
+            </button>
+          ) : null}
+          {active ? (
+            <button
+              type="button"
+              aria-label={`取消下载 ${item.title}`}
+              title="取消下载"
+              onClick={() => onCancel(item.key)}
+              className="flex h-7 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2 text-[12px] text-[var(--text-2)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
+            >
+              <Icon name="close" size={12} />
+              取消
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={
+                item.state === 'done' && item.path
+                  ? `删除本地音频 ${item.title}`
+                  : `移除下载记录 ${item.title}`
+              }
+              title={item.state === 'done' && item.path ? '删除本地音频' : '移除下载记录'}
+              onClick={() => onAskRemove(item)}
+              className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+            >
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </span>
+        <span className="flex w-10 shrink-0 justify-end sm:w-16">
+          {item.state === 'done' ? (
+            <span className="text-[var(--ok)]">
+              <Icon name="check" size={16} />
+            </span>
+          ) : item.state === 'failed' || item.state === 'missing' ? (
+            <span className="text-[var(--danger)]">
+              <Icon name="alert" size={16} />
+            </span>
+          ) : (
+            <span className="num font-mono text-[12px] text-[var(--text-2)]">{Math.round(item.progress * 100)}%</span>
+          )}
+        </span>
+      </div>
+    </div>
+  )
+})
+
 export function DownloadsView() {
-  const items = useDownloadsStore((state) => state.items)
+  // 只在列表结构（增删、顺序、状态或路径）变化时重渲外层，隔离高频 progress tick。
+  const structureKey = useDownloadsStore(selectStructureKey)
   const error = useDownloadsStore((state) => state.error)
   const load = useDownloadsStore((state) => state.load)
   const retry = useDownloadsStore((state) => state.retry)
@@ -67,9 +262,16 @@ export function DownloadsView() {
   const [sort, setSort] = useState('added')
   const [renaming, setRenaming] = useState<DownloadView | null>(null)
   const [filename, setFilename] = useState('')
+  const structuralItems = useMemo(
+    () => (structureKey === null ? null : useDownloadsStore.getState().items),
+    [structureKey],
+  )
   const spaceKey = useMemo(
-    () => items === null ? null : items.map((item) => `${item.key}:${item.state}:${item.path ?? ''}`).join('|'),
-    [items],
+    () =>
+      structuralItems === null
+        ? null
+        : structuralItems.map((item) => `${item.key}:${item.state}:${item.path ?? ''}`).join('|'),
+    [structuralItems],
   )
   useEffect(() => {
     let closed = false
@@ -79,23 +281,57 @@ export function DownloadsView() {
     }
     return () => { closed = true }
   }, [spaceKey, spaceNonce])
-  const ordered = items && space && sort !== 'added' ? [...items].sort((a, b) =>
-    ((space.sizes[b.key] ?? 0) - (space.sizes[a.key] ?? 0)) * (sort === 'large' ? 1 : -1)) : items
-  const counts: Record<DownloadFilter, number> = {
-    all: items?.length ?? 0,
-    done: items?.filter((item) => item.state === 'done').length ?? 0,
-    active: items?.filter((item) => item.state === 'queued' || item.state === 'running').length ?? 0,
-    failed: items?.filter((item) => item.state === 'failed' || item.state === 'missing').length ?? 0,
-  }
-  const visible = ordered ? ordered.filter((item) => matchesDownloadFilter(item, filter)) : null
-  const playable = (ordered ?? []).filter((item) => item.state === 'done' && item.path)
-  const failedItems = (items ?? []).filter((item) => item.state === 'failed' || item.state === 'missing')
+  const ordered = useMemo(() => {
+    if (!structuralItems || !space || sort === 'added') return structuralItems
+    const dir = sort === 'large' ? 1 : -1
+    return [...structuralItems].sort(
+      (a, b) => ((space.sizes[b.key] ?? 0) - (space.sizes[a.key] ?? 0)) * dir,
+    )
+  }, [structuralItems, space, sort])
+  const { counts, failedKeys } = useMemo(() => {
+    const nextCounts: Record<DownloadFilter, number> = {
+      all: structuralItems?.length ?? 0,
+      done: 0,
+      active: 0,
+      failed: 0,
+    }
+    const failed: string[] = []
+    if (structuralItems) {
+      for (const item of structuralItems) {
+        if (item.state === 'done') nextCounts.done += 1
+        else if (item.state === 'queued' || item.state === 'running') nextCounts.active += 1
+        else {
+          nextCounts.failed += 1
+          failed.push(item.key)
+        }
+      }
+    }
+    return { counts: nextCounts, failedKeys: failed }
+  }, [structuralItems])
+  const visibleKeys = useMemo(() => {
+    if (!ordered) return null
+    const keys: string[] = []
+    for (const item of ordered) {
+      if (matchesDownloadFilter(item, filter)) keys.push(item.key)
+    }
+    return keys
+  }, [ordered, filter])
+  const playableKeys = useMemo(() => {
+    if (!ordered) return []
+    const keys: string[] = []
+    for (const item of ordered) {
+      if (item.state === 'done' && item.path) keys.push(item.key)
+    }
+    return keys
+  }, [ordered])
+  const playableKeysRef = useRef(playableKeys)
+  playableKeysRef.current = playableKeys
 
   const retryAllFailed = async (): Promise<void> => {
-    if (retryingAll || failedItems.length === 0) return
+    if (retryingAll || failedKeys.length === 0) return
     setRetryingAll(true)
     try {
-      await useDownloadsStore.getState().retryMany(failedItems.map((item) => item.key))
+      await useDownloadsStore.getState().retryMany(failedKeys)
     } finally {
       setRetryingAll(false)
     }
@@ -122,26 +358,23 @@ export function DownloadsView() {
     void useDownloadsStore.getState().load()
   }, [])
 
-  const playLocal = async (key: string): Promise<void> => {
-    const playable = (ordered ?? items ?? []).filter((item) => item.state === 'done' && item.path)
-    const index = playable.findIndex((item) => item.key === key)
+  const playLocal = useCallback(async (key: string): Promise<void> => {
+    const keys = playableKeysRef.current
+    const index = keys.indexOf(key)
     if (index < 0) return
-    const ok = await usePlayerStore.getState().playLocalContext(
-      playable.map((item) => item.key),
-      index,
-    )
+    const ok = await usePlayerStore.getState().playLocalContext(keys, index)
     if (!ok) await useDownloadsStore.getState().load()
-  }
+  }, [])
 
-  const reveal = async (key: string): Promise<void> => {
+  const reveal = useCallback(async (key: string): Promise<void> => {
     try {
       await ipc.downloadReveal(key)
     } catch (e) {
       reportActionError('打开位置', e)
     }
-  }
+  }, [])
 
-  const removeRecord = async (key: string): Promise<void> => {
+  const removeRecord = useCallback(async (key: string): Promise<void> => {
     try {
       await ipc.downloadRemoveRecord(key)
       await useDownloadsStore.getState().load()
@@ -149,9 +382,9 @@ export function DownloadsView() {
     } catch (e) {
       reportActionError('移除下载记录', e)
     }
-  }
+  }, [])
 
-  const deleteAudio = async (key: string): Promise<void> => {
+  const deleteAudio = useCallback(async (key: string): Promise<void> => {
     try {
       await ipc.downloadDeleteAudio(key)
       await useDownloadsStore.getState().load()
@@ -159,16 +392,54 @@ export function DownloadsView() {
     } catch (e) {
       reportActionError('删除本地音频', e)
     }
-  }
+  }, [])
 
   /** 会删磁盘文件的条目先确认；文件和记录都要走的操作不能一键发生。 */
-  const askRemove = (item: DownloadView): void => {
+  const askRemove = useCallback((item: DownloadView): void => {
     if (item.state === 'done' && item.path) {
       setDeleting(item)
       return
     }
     void removeRecord(item.key)
-  }
+  }, [removeRecord])
+
+  const handleRetry = useCallback((key: string): void => {
+    void retry(key)
+  }, [retry])
+
+  const handleCancel = useCallback((key: string): void => {
+    void cancel(key)
+  }, [cancel])
+
+  const handlePlayLocal = useCallback((key: string): void => {
+    void playLocal(key)
+  }, [playLocal])
+
+  const handleReveal = useCallback((key: string): void => {
+    void reveal(key)
+  }, [reveal])
+
+  const handleWatch = useCallback((item: DownloadView): void => {
+    const watchTarget = watchTargetForKey(item.key, item.title)
+    if (!watchTarget) return
+    navigate({
+      kind: 'watch',
+      track: {
+        key: watchTarget.bvid,
+        title: watchTarget.title,
+        artist: '',
+        cover: item.cover,
+        duration_ms: null,
+      },
+      ...(watchTarget.page !== undefined ? { page: watchTarget.page } : {}),
+    })
+  }, [navigate])
+
+  const handleRename = useCallback((item: DownloadView): void => {
+    if (!item.path) return
+    setRenaming(item)
+    setFilename(item.path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, ''))
+  }, [])
 
   const confirmRemove = async (): Promise<void> => {
     const item = deleting
@@ -179,7 +450,7 @@ export function DownloadsView() {
 
   return (
     <div className="flex h-full flex-col">
-      {error && !!items?.length && <PageError inline error={error} title="下载列表没取到" retry={load} />}
+      {error && !!structuralItems?.length && <PageError inline error={error} title="下载列表没取到" retry={load} />}
       <div
         id="scroll-main"
         className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
@@ -187,17 +458,17 @@ export function DownloadsView() {
         <PageTitle
           action={
             <div className="flex flex-wrap items-center gap-2">
-              {playable.length > 0 ? (
+              {playableKeys.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => void playLocal(playable[0]!.key)}
+                  onClick={() => void playLocal(playableKeys[0]!)}
                   className="t press flex h-8 items-center gap-1.5 rounded-[4px] bg-[var(--accent-fill)] px-3 text-[13px] font-medium text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]"
                 >
                   <Icon name="play" size={13} />
                   播放全部
                 </button>
               ) : null}
-              {failedItems.length > 0 ? (
+              {failedKeys.length > 0 ? (
                 <button
                   type="button"
                   disabled={retryingAll}
@@ -236,11 +507,11 @@ export function DownloadsView() {
             }}
           />
         )}
-        {error && !items?.length ? (
+        {error && !structuralItems?.length ? (
           <PageError error={error} title="下载列表没取到" retry={load} />
-        ) : items === null ? (
+        ) : structuralItems === null ? (
           <BiliLoader compact label="正在取下载…" />
-        ) : items.length === 0 ? (
+        ) : structuralItems.length === 0 ? (
           <div className="pt-6">
             <EmptyState
               mascot="coin"
@@ -273,7 +544,7 @@ export function DownloadsView() {
                 )
               })}
             </div>
-            {visible && visible.length === 0 ? (
+            {visibleKeys && visibleKeys.length === 0 ? (
               <div className="flex items-center gap-3 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-4 py-6 text-[13px] text-[var(--text-3)]">
                 这个分类下没有下载记录。
                 <button
@@ -290,166 +561,20 @@ export function DownloadsView() {
               <span className="flex-1">曲目</span>
               <span className="w-10 text-right sm:w-16">进度</span>
             </div>
-            {visible?.map((item) => {
-              const meta = STATE[item.state]
-              const watchTarget = watchTargetForKey(item.key, item.title)
-              const active = item.state === 'queued' || item.state === 'running'
-              return (
-                <div key={item.key} className="group flex flex-col gap-2 border-b border-hairline px-3 py-3 sm:flex-row sm:items-center sm:px-4">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Cover
-                    cover={item.cover}
-                    title={item.title}
-                    className="h-10 w-10 shrink-0 rounded-[4px] border border-[var(--line)]"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-[14px] text-[var(--text-2)] group-hover:text-[var(--text-1)]" title={item.title}>
-                        {item.title}
-                      </span>
-                      <span className={`shrink-0 text-[12px] ${meta.tone}`}>{meta.label}</span>
-                    </div>
-                    {item.state === 'running' ? (
-                      <div role="progressbar" aria-label="下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.progress * 100)}
-                        className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--ga2)]">
-                        {/* 进度用 scaleX 而不是 width，跑进度时不触发布局 */}
-                        <div
-                          className="t h-full origin-left"
-                          style={{
-                            transform: `scaleX(${item.progress})`,
-                            background: 'var(--accent)',
-                          }}
-                        />
-                      </div>
-                    ) : item.path ? (
-                      <button
-                        type="button"
-                        onClick={() => void copyPath(item.path ?? '')}
-                        title="复制文件路径"
-                        className="t mt-1.5 flex max-w-full items-center gap-1 text-left text-[12px] text-[var(--text-2)] hover:text-[var(--text-1)]"
-                      >
-                        <Icon name="copy" size={11} className="shrink-0" />
-                        <span className="shrink-0">{space?.sizes[item.key] !== undefined ? fileSize(space.sizes[item.key]!) : null}</span>
-                        <span className="truncate">{item.path}</span>
-                      </button>
-                    ) : null}
-                    {item.error ? (
-                      <div
-                        className="mt-1.5 line-clamp-2 max-w-full text-[12px] text-[var(--danger)]"
-                        title={item.error}
-                      >
-                        {item.error}
-                      </div>
-                    ) : null}
-                  </div>
-                  </div>
-                  <div className="flex shrink-0 items-center justify-between gap-2 pl-12 sm:justify-end sm:pl-0">
-                  <span className="flex shrink-0 items-center gap-1">
-                    {item.state === 'failed' || item.state === 'missing' ? (
-                      <button
-                        type="button"
-                        aria-label={`重试下载 ${item.title}`}
-                        title="重试"
-                        onClick={() => void retry(item.key)}
-                        className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
-                      >
-                        <Icon name="refresh" size={13} />
-                      </button>
-                    ) : null}
-                    {item.state === 'done' && item.path ? (
-                      <button
-                        type="button"
-                        aria-label={`播放本地音频 ${item.title}`}
-                        title="播放本地音频"
-                        onClick={() => void playLocal(item.key)}
-                        className="flex h-7 min-w-7 items-center justify-center gap-1 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:bg-[var(--hover)] sm:px-2"
-                      >
-                        <Icon name="play" size={13} />
-                        <span className="hidden text-[12px] sm:inline">本地播放</span>
-                      </button>
-                    ) : null}
-                    {watchTarget ? (
-                      <button
-                        type="button"
-                        aria-label={`看视频 ${item.title}`}
-                        title="看视频"
-                        onClick={() =>
-                          navigate({
-                            kind: 'watch',
-                            track: {
-                              key: watchTarget.bvid,
-                              title: watchTarget.title,
-                              artist: '',
-                              cover: item.cover,
-                              duration_ms: null,
-                            },
-                            ...(watchTarget.page !== undefined ? { page: watchTarget.page } : {}),
-                          })
-                        }
-                        className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
-                      >
-                        <Icon name="biliTv" size={14} />
-                      </button>
-                    ) : null}
-                    {item.state === 'done' && item.path && <button type="button" aria-label={`文件改名 ${item.title}`} title="文件改名"
-                      onClick={() => { setRenaming(item); setFilename(item.path!.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '')) }}
-                      className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]">
-                      <Icon name="pencil" size={13} /></button>}
-                    {item.state === 'done' ? (
-                      <button
-                        type="button"
-                        aria-label={`在文件夹中显示 ${item.title}`}
-                        title="在文件夹中显示"
-                        onClick={() => void reveal(item.key)}
-                        className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
-                      >
-                        <Icon name="folder" size={13} />
-                      </button>
-                    ) : null}
-                    {active ? (
-                      <button
-                        type="button"
-                        aria-label={`取消下载 ${item.title}`}
-                        title="取消下载"
-                        onClick={() => void cancel(item.key)}
-                        className="flex h-7 items-center gap-1 rounded-[4px] border border-[var(--line)] px-2 text-[12px] text-[var(--text-2)] hover:border-[var(--danger)] hover:text-[var(--danger)]"
-                      >
-                        <Icon name="close" size={12} />
-                        取消
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={
-                          item.state === 'done' && item.path
-                            ? `删除本地音频 ${item.title}`
-                            : `移除下载记录 ${item.title}`
-                        }
-                        title={item.state === 'done' && item.path ? '删除本地音频' : '移除下载记录'}
-                        onClick={() => askRemove(item)}
-                        className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
-                      >
-                        <Icon name="close" size={12} />
-                      </button>
-                    )}
-                  </span>
-                  <span className="flex w-10 shrink-0 justify-end sm:w-16">
-                    {item.state === 'done' ? (
-                      <span className="text-[var(--ok)]">
-                        <Icon name="check" size={16} />
-                      </span>
-                    ) : item.state === 'failed' || item.state === 'missing' ? (
-                      <span className="text-[var(--danger)]">
-                        <Icon name="alert" size={16} />
-                      </span>
-                    ) : (
-                      <span className="num font-mono text-[12px] text-[var(--text-2)]">{Math.round(item.progress * 100)}%</span>
-                    )}
-                  </span>
-                  </div>
-                </div>
-              )
-            })}
+            {visibleKeys?.map((key) => (
+              <DownloadRow
+                key={key}
+                itemKey={key}
+                sizeBytes={space?.sizes[key]}
+                onRetry={handleRetry}
+                onCancel={handleCancel}
+                onPlayLocal={handlePlayLocal}
+                onWatch={handleWatch}
+                onRename={handleRename}
+                onReveal={handleReveal}
+                onAskRemove={askRemove}
+              />
+            ))}
             </>
             )}
           </>

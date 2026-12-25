@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { MouseEvent, ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
+import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import { useAppStore } from '../../app/appStore'
 import type { DynamicReturn } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
@@ -263,15 +263,31 @@ function ForwardByline({ item, onAuthor }: { item: ipc.DynamicItem; onAuthor: Op
   ) : <span className="pointer-events-auto inline-flex min-w-0 items-center gap-1.5 text-[12px]">{byline}</span>
 }
 
-function ForwardContent({ item, expandedBodies, onOpen, onAuthor }: {
+const EMPTY_EXPANDED: readonly string[] = []
+const EMPTY_EXPANDED_SET: ReadonlySet<string> = new Set()
+const DEFERRED_CARD_STYLE: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 260px',
+}
+
+function isBodyExpanded(
+  expandedBodies: readonly string[],
+  expandedBodySet: ReadonlySet<string> | undefined,
+  id: string,
+): boolean {
+  return expandedBodySet ? expandedBodySet.has(id) : expandedBodies.includes(id)
+}
+
+function ForwardContent({ item, expandedBodies, expandedBodySet, onOpen, onAuthor }: {
   item: ipc.DynamicItem
   expandedBodies: readonly string[]
+  expandedBodySet?: ReadonlySet<string> | undefined
   onOpen: OpenDynamicItem
   onAuthor: OpenDynamicItem
 }) {
   const pathId = `${item.id}/path`
-  const [expanded, setExpanded] = useState(expandedBodies.includes(pathId))
-  const body = (id: string): DynamicBody => ({ id, initiallyExpanded: expandedBodies.includes(id) })
+  const [expanded, setExpanded] = useState(() => isBodyExpanded(expandedBodies, expandedBodySet, pathId))
+  const body = (id: string): DynamicBody => ({ id, initiallyExpanded: isBodyExpanded(expandedBodies, expandedBodySet, id) })
   const path = []
   let original = item.orig
   while (original?.kind === 'forward') {
@@ -354,20 +370,25 @@ function AuthorDecoration({ card }: { card: NonNullable<ipc.DynamicItem['decorat
   </a> : <span title={card.name} className={className}>{art}</span>
 }
 
-export function DynamicCard({
+export const DynamicCard = memo(function DynamicCard({
   item,
-  expandedBodies,
+  expandedBodies = EMPTY_EXPANDED,
+  expandedBodySet,
+  deferLayout = false,
   onOpen,
   onAuthor,
   onExternal,
 }: {
   item: ipc.DynamicItem
-  expandedBodies: readonly string[]
+  expandedBodies?: readonly string[]
+  expandedBodySet?: ReadonlySet<string> | undefined
+  deferLayout?: boolean
   onOpen: OpenDynamicItem
   onAuthor: OpenDynamicItem
   onExternal: () => void
 }) {
-  const body = { id: item.id, initiallyExpanded: expandedBodies.includes(item.id) }
+  const initiallyExpanded = isBodyExpanded(expandedBodies, expandedBodySet, item.id)
+  const body = useMemo(() => ({ id: item.id, initiallyExpanded }), [item.id, initiallyExpanded])
   const kindLabel =
     item.kind === 'video'
       ? '投稿了视频'
@@ -384,6 +405,7 @@ export function DynamicCard({
       data-dynamic-id={item.id}
       data-focus-id={`dynamic:${item.id}`}
       tabIndex={-1}
+      style={deferLayout ? DEFERRED_CARD_STYLE : undefined}
       className="group rounded-[6px] bg-[var(--panel)] px-4 py-[18px] md:px-5"
     >
       <div className="flex items-start gap-3">
@@ -448,7 +470,13 @@ export function DynamicCard({
 
       <div className="mt-3 sm:ml-[60px]">
         {item.kind === 'forward' ? (
-          <ForwardContent item={item} expandedBodies={expandedBodies} onOpen={onOpen} onAuthor={onAuthor} />
+          <ForwardContent
+            item={item}
+            expandedBodies={expandedBodies}
+            expandedBodySet={expandedBodySet}
+            onOpen={onOpen}
+            onAuthor={onAuthor}
+          />
         ) : (
           <DynamicContent item={item} body={body} onOpen={(event) => onOpen(item, event)} />
         )}
@@ -470,7 +498,7 @@ export function DynamicCard({
       </footer>
     </article>
   )
-}
+})
 
 function dynamicUrl(item: ipc.DynamicItem) {
   if (item.kind === 'video' && item.bvid) return `https://www.bilibili.com/video/${item.bvid}`
@@ -479,17 +507,74 @@ function dynamicUrl(item: ipc.DynamicItem) {
   return `https://www.bilibili.com/opus/${item.id}`
 }
 
-export function FeedCard({ item, expandedBodies = [], position }: {
-  item: ipc.DynamicItem; expandedBodies?: readonly string[]; position?: (event: DynamicOpenEvent) => DynamicReturn | undefined
+function openSite(opened: ipc.DynamicItem): void {
+  void ipc.openExternal(dynamicUrl(opened)).catch(cause => toastFailure('打开链接', cause))
+}
+
+export const FeedCard = memo(function FeedCard({
+  item,
+  expandedBodies = EMPTY_EXPANDED,
+  expandedBodySet = EMPTY_EXPANDED_SET,
+  position,
+  index,
+  onCapturePosition,
+  deferLayout = false,
+}: {
+  item: ipc.DynamicItem
+  expandedBodies?: readonly string[]
+  expandedBodySet?: ReadonlySet<string>
+  position?: (event: DynamicOpenEvent) => DynamicReturn | undefined
+  index?: number
+  onCapturePosition?: (event: DynamicOpenEvent, index: number) => DynamicReturn | undefined
+  deferLayout?: boolean
 }) {
   const navigate = useAppStore((state) => state.navigate)
-  const openSite = (opened: ipc.DynamicItem) =>
-    void ipc.openExternal(dynamicUrl(opened)).catch(cause => toastFailure('打开链接', cause))
-  return <CardPosition.Provider value={position}><DynamicCard item={item} expandedBodies={expandedBodies}
-    onOpen={(opened, event) => {
-      if (opened.kind !== 'video' || !opened.bvid) return openSite(opened)
-      navigate({ kind: 'watch', track: trackFromPost(opened) }, position?.(event), position ? undefined : `dynamic:${item.id}`)
-    }}
-    onAuthor={(opened, event) => navigate({ kind: 'author', name: opened.author, mid: opened.mid }, position?.(event), position ? undefined : `dynamic:${item.id}`)}
-    onExternal={() => openSite(item)} /></CardPosition.Provider>
-}
+  const hasPosition = Boolean(position || (onCapturePosition && index !== undefined))
+  const resolvedPosition = useCallback(
+    (event: DynamicOpenEvent): DynamicReturn | undefined => {
+      if (onCapturePosition && index !== undefined) return onCapturePosition(event, index)
+      return position?.(event)
+    },
+    [onCapturePosition, index, position],
+  )
+  const cardPosition = hasPosition ? resolvedPosition : undefined
+  const onOpen = useCallback(
+    (opened: ipc.DynamicItem, event: DynamicOpenEvent) => {
+      if (opened.kind !== 'video' || !opened.bvid) {
+        openSite(opened)
+        return
+      }
+      navigate(
+        { kind: 'watch', track: trackFromPost(opened) },
+        cardPosition?.(event),
+        cardPosition ? undefined : `dynamic:${item.id}`,
+      )
+    },
+    [navigate, cardPosition, item.id],
+  )
+  const onAuthor = useCallback(
+    (opened: ipc.DynamicItem, event: DynamicOpenEvent) => {
+      navigate(
+        { kind: 'author', name: opened.author, mid: opened.mid },
+        cardPosition?.(event),
+        cardPosition ? undefined : `dynamic:${item.id}`,
+      )
+    },
+    [navigate, cardPosition, item.id],
+  )
+  const onExternal = useCallback(() => openSite(item), [item])
+
+  return (
+    <CardPosition.Provider value={cardPosition}>
+      <DynamicCard
+        item={item}
+        expandedBodies={expandedBodies}
+        expandedBodySet={expandedBodySet}
+        deferLayout={deferLayout}
+        onOpen={onOpen}
+        onAuthor={onAuthor}
+        onExternal={onExternal}
+      />
+    </CardPosition.Provider>
+  )
+})
