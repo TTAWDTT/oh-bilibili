@@ -1,6 +1,6 @@
 import { useShortcutLabel } from '../settings/shortcutSettings'
 import { TimeMark } from '../../shared/ui/TimeMark'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WatchView as WatchData } from '../../shared/lib/contract'
@@ -31,6 +31,11 @@ import './watch-reactions.css'
 
 const TRIPLE_START_MS = 180
 const TRIPLE_CHARGE_MS = 550
+const EMPTY_BOOKMARKS: ReturnType<typeof parseBookmarks> = []
+const EMPTY_SOURCES: ReturnType<typeof parseSources> = []
+const ACTION_BASE = 'bili-icon-btn t press inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px]'
+const ACTION_ON = `${ACTION_BASE} text-[var(--accent)]`
+const ACTION_OFF = `${ACTION_BASE} text-[var(--text-2)] hover:bg-[var(--ga0)] hover:text-[var(--text-1)]`
 
 function ReactionGlyph({
   kind, holding, burst, children,
@@ -210,7 +215,13 @@ export function WatchInfo({
   const liked = useReactionStore((st) => st.liked[track.key] ?? false)
   const faved = useReactionStore((st) => st.faved[track.key] ?? false)
   const coins = useReactionStore((st) => st.coins[track.key] ?? 0)
-  const cid = data.pages.find((page) => page.no === data.current_page)?.cid ?? data.pages[0]?.cid ?? 0
+  const cid = useMemo(
+    () => data.pages.find((page) => page.no === data.current_page)?.cid ?? data.pages[0]?.cid ?? 0,
+    [data.pages, data.current_page],
+  )
+  const onSeekRef = useRef(onSeek)
+  onSeekRef.current = onSeek
+  const handleSeek = useCallback((ms: number) => onSeekRef.current(ms), [])
 
   const [saved, setSaved] = useState(false)
   /** 视频标签。公开接口，取不到就不显示这一行。 */
@@ -219,7 +230,14 @@ export function WatchInfo({
   const [descOpen, setDescOpen] = useState(() => descOpenMemory.get(track.key) ?? false)
   const [descCanExpand, setDescCanExpand] = useState(false)
   const descRef = useRef<HTMLParagraphElement | null>(null)
-  const sources = parseSources(data.desc, data.key)
+  const sources = useMemo(
+    () => (data.desc ? parseSources(data.desc, data.key) : EMPTY_SOURCES),
+    [data.desc, data.key],
+  )
+  const renderedDesc = useMemo(
+    () => (data.desc ? descriptionNodes(data.desc, handleSeek) : null),
+    [data.desc, handleSeek],
+  )
 
   // 换了稿件才重置；从出处返回同一稿时沿用这次会话里记下的展开状态。
   useEffect(() => {
@@ -229,20 +247,31 @@ export function WatchInfo({
   useEffect(() => {
     const el = descRef.current
     if (!el) return
+    let lastWidth = -1
     const measure = (): void => {
-      const clone = el.cloneNode(true) as HTMLElement
-      clone.classList.remove('line-clamp-2')
-      clone.style.position = 'absolute'
-      clone.style.visibility = 'hidden'
-      clone.style.left = '-9999px'
-      clone.style.top = '0'
-      clone.style.width = `${el.clientWidth}px`
-      clone.style.display = 'block'
-      clone.style.webkitLineClamp = 'unset'
-      document.body.appendChild(clone)
-      const full = clone.scrollHeight
-      clone.remove()
-      // 收着的时候 el 只剩两行；展开之后要拿全文高度和两行比，按钮才不会消失。
+      const width = el.clientWidth
+      if (width === lastWidth) return
+      lastWidth = width
+      if (!descOpen && el.scrollHeight > el.clientHeight + 1) {
+        setDescCanExpand(true)
+        return
+      }
+      // 展开时元素本身已是全文高度；仅在收起且浏览器未报溢出时退回克隆测量。
+      let full = el.scrollHeight
+      if (!descOpen) {
+        const clone = el.cloneNode(true) as HTMLElement
+        clone.classList.remove('line-clamp-2')
+        clone.style.position = 'absolute'
+        clone.style.visibility = 'hidden'
+        clone.style.left = '-9999px'
+        clone.style.top = '0'
+        clone.style.width = `${width}px`
+        clone.style.display = 'block'
+        clone.style.webkitLineClamp = 'unset'
+        document.body.appendChild(clone)
+        full = clone.scrollHeight
+        clone.remove()
+      }
       const twoLines = (Number.parseFloat(getComputedStyle(el).lineHeight) || 20) * 2
       setDescCanExpand(full > twoLines + 1)
     }
@@ -270,12 +299,13 @@ export function WatchInfo({
   const noteRef = useRef<HTMLTextAreaElement | null>(null)
   const downloadKey = currentPage > 1 ? `${track.key}_p${currentPage}` : track.key
   const downloadPending = useDownloadsStore((state) => state.pending.has(downloadKey))
-  const download = useDownloadsStore((state) =>
-    state.items?.find((entry) => entry.key === downloadKey),
+  // 仅订阅状态字段，避免下载进度 tick 让整个信息区跟着重渲染。
+  const downloadState = useDownloadsStore((state) =>
+    state.items?.find((entry) => entry.key === downloadKey)?.state,
   )
   const enqueueDownload = useDownloadsStore((state) => state.enqueue)
-  const downloading = downloadPending || download?.state === 'queued' || download?.state === 'running'
-  const downloaded = download?.state === 'done'
+  const downloading = downloadPending || downloadState === 'queued' || downloadState === 'running'
+  const downloaded = downloadState === 'done'
   const [coinPick, setCoinPick] = useState(1)
   const [alsoLike, setAlsoLike] = useState(true)
   const [holding, setHolding] = useState(false)
@@ -411,7 +441,10 @@ export function WatchInfo({
     setHolding(false)
   }
 
-  const noteTimes = parseBookmarks(noteDraft, null, data.pages.length, data.pages.length)
+  const noteTimes = useMemo(
+    () => (noteOpen ? parseBookmarks(noteDraft, null, data.pages.length, data.pages.length) : EMPTY_BOOKMARKS),
+    [noteOpen, noteDraft, data.pages.length],
+  )
   const openNote = (): void => {
     useVideoNoteStore.getState().load(track.key)
     setNoteDraft(useVideoNoteStore.getState().notes[track.key] ?? '')
@@ -450,13 +483,7 @@ export function WatchInfo({
    * 操作项。B 站网页版的工具栏没有边框：图标 + 数字平铺一排，悬停才给一层浅底。
    * 做成胶囊会让这一行看起来像一排按钮，而 B 站把它当成视频信息的附注。
    */
-  const action = (on: boolean): string =>
-    [
-      'bili-icon-btn t press inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px]',
-      on
-        ? 'text-[var(--accent)]'
-        : 'text-[var(--text-2)] hover:bg-[var(--ga0)] hover:text-[var(--text-1)]',
-    ].join(' ')
+  const action = (on: boolean): string => (on ? ACTION_ON : ACTION_OFF)
 
   return (
     <div className="watch-details">
@@ -760,7 +787,7 @@ export function WatchInfo({
               descOpen ? '' : 'line-clamp-2'
             }`}
           >
-            {descriptionNodes(data.desc, onSeek)}
+            {renderedDesc}
           </p>
           {/* 长简介按 B 站收两行；短简介不需要那个按钮。 */}
           {descCanExpand ? (
@@ -781,7 +808,7 @@ export function WatchInfo({
       ) : null}
 
       {data.owner_mid ? (
-        <SummaryCard trackKey={track.key} cid={cid} upMid={data.owner_mid} onSeek={onSeek} />
+        <SummaryCard trackKey={track.key} cid={cid} upMid={data.owner_mid} onSeek={handleSeek} />
       ) : null}
 
       {tags.length > 0 ? (

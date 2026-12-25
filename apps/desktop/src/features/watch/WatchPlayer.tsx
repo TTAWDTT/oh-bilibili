@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone, toastFailure } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
 import { isImeComposing } from '../../shared/lib/ime'
 import * as ipc from '../../shared/lib/ipc'
 import type { QualityOption, Track, WatchView as WatchData } from '../../shared/lib/contract'
-import { formatCount, formatTime } from '../../shared/lib/format'
+import { clamp, formatCount, formatTime } from '../../shared/lib/format'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { copyText } from '../../shared/lib/clipboard'
 import { watchUrl } from './watchUrl'
@@ -85,6 +85,104 @@ const LEGACY_QUALITY_KEYS: Record<string, string> = {
 }
 
 const SUBTITLE_TOOL_ITEM = 't press px-3 py-1 text-left text-[12px] text-white/85 hover:bg-white/10'
+const MIRROR_STYLE: React.CSSProperties = { transform: 'scaleX(-1)' }
+const EMPTY_HEAT_MAP = new Map<number, number>()
+const EMPTY_CHAPTERS: Chapter[] = []
+
+function isSortedByAt(items: readonly { at: number }[]): boolean {
+  for (let i = 1; i < items.length; i += 1) {
+    if (items[i]!.at < items[i - 1]!.at) return false
+  }
+  return true
+}
+
+/** 升序列表里二分找最后一个 at <= ms 的下标；没有则返回 -1。 */
+function findChapterIndexAt(sorted: readonly { at: number }[], ms: number): number {
+  let lo = 0
+  let hi = sorted.length - 1
+  let hit = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (sorted[mid]!.at <= ms) {
+      hit = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return hit
+}
+
+function findChapterAt(sorted: readonly Chapter[], ms: number): Chapter | null {
+  const index = findChapterIndexAt(sorted, ms)
+  return index >= 0 ? sorted[index]! : null
+}
+
+/** 升序列表里二分找最后一个 at < limit 的下标；没有则返回 -1。 */
+function findLastAtBefore(sorted: readonly { at: number }[], limit: number): number {
+  let lo = 0
+  let hi = sorted.length - 1
+  let hit = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (sorted[mid]!.at < limit) {
+      hit = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return hit
+}
+
+/** 升序列表里二分找第一个 at > limit 的下标；没有则返回 -1。 */
+function findFirstAtAfter(sorted: readonly { at: number }[], limit: number): number {
+  let lo = 0
+  let hi = sorted.length - 1
+  let hit = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (sorted[mid]!.at > limit) {
+      hit = mid
+      hi = mid - 1
+    } else {
+      lo = mid + 1
+    }
+  }
+  return hit
+}
+
+/** 第 second 秒对应雪碧图里的哪一张、哪一格。索引是升序的，二分找最后一个不大于它的。 */
+function shotAt(shots: ipc.VideoShots | null, second: number): PreviewTile | null {
+  if (!shots || shots.images.length === 0 || shots.index.length === 0) return null
+  const per = Math.max(1, shots.columns * shots.rows)
+  const total = Math.min(shots.index.length, shots.images.length * per)
+  let lo = 0
+  let hi = total - 1
+  let best = 0
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if ((shots.index[mid] ?? 0) <= second) {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  const cell = best % per
+  return {
+    image: shots.images[Math.floor(best / per)] ?? '',
+    col: cell % Math.max(1, shots.columns),
+    row: Math.floor(cell / Math.max(1, shots.columns)),
+  }
+}
+
+const MemoDanmakuField = memo(DanmakuField)
+const MemoDanmakuBeats = memo(DanmakuBeats)
+const MemoWatchSeekPreview = memo(WatchSeekPreview)
+const MemoPlaybackDiagnostics = memo(PlaybackDiagnostics)
+const MemoWatchEndOverlay = memo(WatchEndOverlay)
+const MemoWatchDanmakuTools = memo(WatchDanmakuTools)
 
 function readQualityStorage(key: string): string | null {
   try {
@@ -222,6 +320,8 @@ function DanmakuComposer({
   )
 }
 
+const MemoDanmakuComposer = memo(DanmakuComposer)
+
 /** 冒烟脚本读的播放器状态；只在 dev 构建挂到 window 上。 */
 type WatchProbe = {
   state: () => {
@@ -357,8 +457,9 @@ export function WatchPlayer({
   /** 播到结尾就掀开三连面板。 */
   const [finished, setFinished] = useState(false)
   /** 仅开发页：`?forceEnded=1` 直接把结束卡拉起来，用来验自动连播与取消。 */
-  const forceEnded =
-    import.meta.env.DEV && new URLSearchParams(window.location.search).has('forceEnded')
+  const [forceEnded] = useState(
+    () => import.meta.env.DEV && new URLSearchParams(window.location.search).has('forceEnded'),
+  )
   const ended = !switchingPart && (finished || forceEnded)
   /** 「已为你定位」提示里显示的位置；null 表示这条不该续播或用户已经撤销。 */
   const [resumeNotice, setResumeNotice] = useState<number | null>(null)
@@ -383,13 +484,31 @@ export function WatchPlayer({
   const setAuthOpen = useAppStore((state) => state.setAuthOpen)
   const onNextRef = useRef(onNext)
   onNextRef.current = onNext
-  const advance = (): void => {
+  const advance = useCallback((): void => {
     if (nextFired.current) return
     nextFired.current = true
     onNextRef.current()
-  }
+  }, [])
   const onReplayRef = useRef(onReplay)
   onReplayRef.current = onReplay
+  const onLikeRef = useRef(onLike)
+  onLikeRef.current = onLike
+  const onCoinRef = useRef(onCoin)
+  onCoinRef.current = onCoin
+  const onFavRef = useRef(onFav)
+  onFavRef.current = onFav
+  const handleReplay = useCallback(() => onReplayRef.current(), [])
+  const handleEndLike = useCallback(() => onLikeRef.current(), [])
+  const handleEndCoin = useCallback(() => onCoinRef.current(), [])
+  const handleEndFav = useCallback(() => onFavRef.current(), [])
+  const handleCancelCountdown = useCallback(() => setCountdownCancelled(true), [])
+  const handleCountdownHover = useCallback((hovered: boolean) => {
+    countdownHovered.current = hovered
+    setCountdownHover(hovered)
+  }, [])
+  const openAuthModal = useCallback(() => setAuthOpen(true), [setAuthOpen])
+  const openDiagnostics = useCallback(() => setStatsOn(true), [])
+  const closeDiagnostics = useCallback(() => setStatsOn(false), [])
 
   const speed = usePlayerStore((state) => state.snapshot?.speed ?? 1)
   const setSpeed = usePlayerStore((state) => state.setSpeed)
@@ -454,15 +573,23 @@ export function WatchPlayer({
     }
   }, [menu])
 
-  const finishMenuSelection = (): void => {
+  const closeMenu = useCallback((): void => {
+    setMenu(null)
+  }, [])
+
+  const finishMenuSelection = useCallback((): void => {
     setMenu(null)
     menuButton.current?.focus({ preventScroll: true })
-  }
+  }, [])
 
-  const toggleMenu = (next: PlayerMenu, button: HTMLButtonElement): void => {
+  const toggleMenu = useCallback((next: PlayerMenu, button: HTMLButtonElement): void => {
     menuButton.current = button
     setMenu((current) => current === next ? null : next)
-  }
+  }, [])
+
+  const toggleDanmakuMenu = useCallback((button: HTMLButtonElement): void => {
+    toggleMenu('danmaku', button)
+  }, [toggleMenu])
 
   /** 屏蔽词、屏蔽类型和防刷屏护体只作用于画面与热度，右栏列表仍保留全部。 */
   const visibleDanmaku = useMemo(
@@ -471,10 +598,11 @@ export function WatchPlayer({
   )
 
   /** 引擎可能停在另一条视频上（比如这条没打开），别把别人的时间当成本条。 */
-  const localPlayhead = (): number => {
+  const localPlayhead = useCallback((): number => {
     const snap = usePlayerStore.getState().snapshot
     return snap?.track?.key === track.key ? readPlayhead() : 0
-  }
+  }, [track.key])
+  const getPlayhead = useCallback((): number => Math.round(localPlayhead()), [localPlayhead])
 
   const poke = (): void => {
     setControls(true)
@@ -645,7 +773,11 @@ export function WatchPlayer({
   }
 
   /** 当前这一 P 的 cid：弹幕、字幕、预览图都按它取。 */
-  const cid = data.pages.find((p) => p.no === data.current_page)?.cid
+  const currentPageEntry = useMemo(
+    () => data.pages.find((p) => p.no === data.current_page),
+    [data.pages, data.current_page],
+  )
+  const cid = currentPageEntry?.cid
   const partRequest = useRef(0)
   useLayoutEffect(() => {
     return () => {
@@ -672,6 +804,11 @@ export function WatchPlayer({
       if (part === partRequest.current) setSending(false)
     }
   }
+  const sendDanmakuRef = useRef<() => void>(() => {})
+  sendDanmakuRef.current = () => {
+    void sendDanmaku()
+  }
+  const handleSendDanmaku = useCallback(() => sendDanmakuRef.current(), [])
 
   // 画面跟随引擎：引擎在放就放，引擎暂停就停，偏差超了拉回来。
   // 只看引擎的状态，不看视频自己的 play/pause，避免两个真值打架。
@@ -981,18 +1118,13 @@ export function WatchPlayer({
     saveQualityAuto(true)
   }
 
-  /** 章节优先用 UP 主设的，没设过再看简介里有没有时间戳。 */
-  const chapters = chapterMeta.length > 0 ? chapterMeta : chaptersFrom(data.desc)
-
-  /** 某个时刻落在哪一章。章节按时间升序，取最后一个不超过它的。 */
-  const chapterAt = (ms: number): { at: number; title: string } | null => {
-    let hit: { at: number; title: string } | null = null
-    for (const chapter of chapters) {
-      if (chapter.at > ms) break
-      hit = chapter
+  /** 章节优先用 UP 主设的，没设过再看简介里有没有时间戳；保证升序供二分查找和 [ / ] 共用。 */
+  const chapters = useMemo(() => {
+    if (chapterMeta.length > 0) {
+      return isSortedByAt(chapterMeta) ? chapterMeta : [...chapterMeta].sort((a, b) => a.at - b.at)
     }
-    return hit
-  }
+    return data.desc ? chaptersFrom(data.desc) : EMPTY_CHAPTERS
+  }, [chapterMeta, data.desc])
 
   /** 正在拖动进度条时指针所在的百分比；null 表示没在拖。 */
   const [scrub, setScrub] = useState<number | null>(null)
@@ -1037,7 +1169,7 @@ export function WatchPlayer({
     cinema,
     osFullscreen,
     frameRef,
-    closeMenu: () => setMenu(null),
+    closeMenu,
     finishMenuSelection,
   })
   useEffect(() => {
@@ -1129,9 +1261,13 @@ export function WatchPlayer({
     const at = timeline.timeAt(ratio)
     let distance = Math.min(1500, 6 * timeline.span / box.width)
     let nearest = ratio
-    for (const chapter of chapters) {
+    const idx = findChapterIndexAt(chapters, at)
+    // chapters 已按时间升序，最近的可视章节只可能是 at 左侧或右侧相邻项。
+    for (let i = idx; i <= idx + 1; i += 1) {
+      const chapter = chapters[i]
+      if (!chapter || chapter.at < timeline.start || chapter.at > timeline.end) continue
       const gap = Math.abs(chapter.at - at)
-      if (chapter.at >= timeline.start && chapter.at <= timeline.end && gap <= distance) {
+      if (gap <= distance) {
         nearest = timeline.ratioAt(chapter.at)
         distance = gap
       }
@@ -1140,7 +1276,7 @@ export function WatchPlayer({
   }
   const shownTime = scrub === null ? now : scrub * duration
   const shownPercent = timeline.ratioAt(shownTime) * 100
-  const shownChapter = chapterAt(shownTime)?.title
+  const shownChapter = findChapterAt(chapters, shownTime)?.title
 
   // 冒烟脚本读的探针。无头预览取不到流，播放时钟始终是 0，seek 之后
   // 500ms 就被它覆盖回去，只能让播放器自己报出收过的落点。
@@ -1155,17 +1291,28 @@ export function WatchPlayer({
     }
   }, [now, duration, scrub, playing, ready, error])
 
-  const pageTitle = data.pages.find((page) => page.no === currentPage)?.title ?? ''
+  const pageTitle = useMemo(
+    () => (currentPage === data.current_page
+      ? currentPageEntry?.title
+      : data.pages.find((page) => page.no === currentPage)?.title) ?? '',
+    [currentPage, data.current_page, currentPageEntry, data.pages],
+  )
+  const activeQualityLabel = useMemo(
+    () => (activeId === null ? undefined : data.qualities.find((q) => q.id === activeId)?.label),
+    [data.qualities, activeId],
+  )
 
   /** 进度条悬停预览。整条视频的雪碧图只在第一次悬停时取，平时不发请求。 */
   const [shots, setShots] = useState<ipc.VideoShots | null>(null)
   const shotsAsked = useRef(false)
   const [hoverAt, setHoverAt] = useState<number | null>(null)
+  const [timelineHovered, setTimelineHovered] = useState(false)
   // 预览图按 P 分，换 P 要重新要；否则悬停显示的是上一集的时间轴。
   useLayoutEffect(() => {
     shotsAsked.current = false
     setShots(null)
     setHoverAt(null)
+    setTimelineHovered(false)
     setScrub(null)
     setSending(false)
   }, [cid, track.key])
@@ -1182,6 +1329,43 @@ export function WatchPlayer({
   const [helpOpen, setHelpOpen] = useState(false)
   const shortcutBindings = useShortcutSettings()
   const playKey = bindingLabel(shortcutBindings.playPause, isMacOS)
+  const shortcutRows = useMemo(
+    () => [
+      [bindingLabel(shortcutBindings.playPause, isMacOS), '播放 / 暂停'],
+      ['长按画面', '临时 2 倍速，松手恢复'],
+      ['画面滚轮', '调整音量'],
+      [
+        `${bindingLabel(shortcutBindings.seekBack, isMacOS)} / ${bindingLabel(shortcutBindings.seekForward, isMacOS)}`,
+        '后退 / 前进 5 秒',
+      ],
+      ['[ / ]', '上一 / 下一章节或高能'],
+      [
+        `${bindingLabel(shortcutBindings.volumeDown, isMacOS)} / ${bindingLabel(shortcutBindings.volumeUp, isMacOS)}`,
+        '音量 ±5%',
+      ],
+      [bindingLabel(shortcutBindings.mute, isMacOS), '静音'],
+      [bindingLabel(shortcutBindings.danmaku, isMacOS), '弹幕开 / 关'],
+      [bindingLabel(shortcutBindings.fullscreen, isMacOS), '全屏 / 退出'],
+      [bindingLabel(shortcutBindings.webFullscreen, isMacOS), '网页全屏 / 退出'],
+      [bindingLabel(shortcutBindings.favorite, isMacOS), '收藏'],
+      [bindingLabel(shortcutBindings.bookmark, isMacOS), '记下当前时间'],
+      [bindingLabel(shortcutBindings.search, isMacOS), '聚焦搜索框'],
+      ['/', '搜索字幕'],
+      ['Esc', '退出全屏或收起右栏'],
+      ['右键', '截图 / 快捷键'],
+    ].map(([key, action]) => (
+      <div
+        key={action}
+        className="flex items-center justify-between gap-4 border-t border-hairline py-2 first:border-t-0"
+      >
+        <dt className="num shrink-0 rounded-[3px] border border-hairline bg-[var(--panel-raised)] px-1.5 py-0.5 text-[11px] text-[var(--text-2)]">
+          {key}
+        </dt>
+        <dd className="text-right text-[var(--text-1)]">{action}</dd>
+      </div>
+    )),
+    [shortcutBindings],
+  )
 const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 
   /** 镜像画面只翻转视频元素，弹幕和字幕保持正向。 */
@@ -1253,6 +1437,17 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
       recover(data.on_backup)
     }
   }
+  const diagActionsRef = useRef({
+    onSwitch: () => {},
+    onLower: () => {},
+    onReload: () => {},
+  })
+  diagActionsRef.current.onSwitch = () => recover(!data.on_backup)
+  diagActionsRef.current.onLower = lower
+  diagActionsRef.current.onReload = () => recover(data.on_backup)
+  const handleDiagSwitch = useCallback(() => diagActionsRef.current.onSwitch(), [])
+  const handleDiagLower = useCallback(() => diagActionsRef.current.onLower(), [])
+  const handleDiagReload = useCallback(() => diagActionsRef.current.onReload(), [])
 
   const copyWatchLink = (): void => {
     closeShotMenu(true)
@@ -1320,41 +1515,27 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
       })
   }
 
-  /** 第 second 秒对应雪碧图里的哪一张、哪一格。索引是升序的，二分找最后一个不大于它的。 */
-  const shotAt = (second: number): PreviewTile | null => {
-    if (!shots || shots.images.length === 0 || shots.index.length === 0) return null
-    const per = Math.max(1, shots.columns * shots.rows)
-    const total = Math.min(shots.index.length, shots.images.length * per)
-    let lo = 0
-    let hi = total - 1
-    let best = 0
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      if ((shots.index[mid] ?? 0) <= second) {
-        best = mid
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-    const cell = best % per
-    return {
-      image: shots.images[Math.floor(best / per)] ?? '',
-      col: cell % Math.max(1, shots.columns),
-      row: Math.floor(cell / Math.max(1, shots.columns)),
-    }
-  }
-
+  const isHovering = hoverAt !== null
   const heatBySecond = useMemo(() => {
+    if (!danmakuOn || !(timelineHovered || isHovering)) return EMPTY_HEAT_MAP
     const counts = new Map<number, number>()
     for (const line of visibleDanmaku) {
       const second = Math.floor(line.at / 1000)
       counts.set(second, (counts.get(second) ?? 0) + 1)
     }
     return counts
-  }, [visibleDanmaku])
+  }, [danmakuOn, timelineHovered, isHovering, visibleDanmaku])
   const previewTime = timeline.timeAt(hoverAt ?? 0)
-  const previewTile = hoverAt === null ? null : shotAt(Math.floor(previewTime / 1000))
+  const previewSecond = isHovering ? Math.floor(previewTime / 1000) : 0
+  const previewTile = useMemo(
+    () => (isHovering ? shotAt(shots, previewSecond) : null),
+    [isHovering, shots, previewSecond],
+  )
+  const previewChapter = useMemo(
+    () => (isHovering ? findChapterAt(chapters, previewTime)?.title : undefined),
+    [isHovering, chapters, previewTime],
+  )
+  const previewHeat = danmakuOn && isHovering ? heatBySecond.get(previewSecond) : undefined
   const fullPeaks = useMemo(
     () => (cultureEnabled && danmakuOn && duration > 0 && visibleDanmaku.length > 0
       ? detectHighEnergyPeaks(visibleDanmaku, 0, duration)
@@ -1369,15 +1550,43 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         : []),
     [timeline.zoomed, fullPeaks, cultureEnabled, danmakuOn, timeline.start, timeline.span, visibleDanmaku],
   )
+  const visibleChapters = useMemo(
+    () => chapters.filter((chapter) => chapter.at >= timeline.start && chapter.at <= timeline.end),
+    [chapters, timeline.start, timeline.end],
+  )
+  const peakMarkers = useMemo(() => {
+    const span = Math.max(1, timeline.span)
+    return timelinePeaks.map((peak) => (
+      <span
+        key={`peak-${peak.bucketIndex}-${peak.atMs}`}
+        data-watch-peak
+        aria-hidden="true"
+        title={formatPeakBadge(peak)}
+        className="watch-seek-peak"
+        style={{ left: `${clamp((peak.atMs - timeline.start) / span, 0, 1) * 100}%` }}
+      />
+    ))
+  }, [timelinePeaks, timeline.start, timeline.span])
+  const chapterMarkers = useMemo(() => {
+    const span = Math.max(1, timeline.span)
+    return visibleChapters.map((chapter) => (
+      <span
+        key={chapter.at}
+        role="img"
+        aria-label={chapter.title || formatTime(chapter.at)}
+        title={chapter.title || formatTime(chapter.at)}
+        className="watch-seek-chapter"
+        style={{ left: `${clamp((chapter.at - timeline.start) / span, 0, 1) * 100}%` }}
+      />
+    ))
+  }, [visibleChapters, timeline.start, timeline.span])
   const jumpTargets = useMemo(() => {
     if (chapters.length > 0) {
-      return [...chapters]
-        .sort((a, b) => a.at - b.at)
-        .map((chapter) => ({
-          at: chapter.at,
-          label: chapter.title.trim(),
-          kind: 'chapter' as const,
-        }))
+      return chapters.map((chapter) => ({
+        at: chapter.at,
+        label: chapter.title.trim(),
+        kind: 'chapter' as const,
+      }))
     }
     if (cultureEnabled && fullPeaks.length > 0) {
       return fullPeaks.map((peak) => ({
@@ -1403,6 +1612,9 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
       }
     })
   }
+  const replayPeakRef = useRef(replayPeak)
+  replayPeakRef.current = replayPeak
+  const handleReplayPeak = useCallback((atMs: number) => replayPeakRef.current(atMs), [])
   const jumpByBracketRef = useRef<(key: '[' | ']') => boolean>(() => false)
   jumpByBracketRef.current = (key) => {
     if (
@@ -1425,17 +1637,10 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
     if (overlayOpen) return false
     const at = pendingSeek.current ? lastSeek.current ?? now : localPlayhead()
     const isPrev = key === '['
-    let target: (typeof jumpTargets)[number] | undefined
-    if (isPrev) {
-      for (let i = jumpTargets.length - 1; i >= 0; i -= 1) {
-        if (jumpTargets[i]!.at < at - 1500) {
-          target = jumpTargets[i]
-          break
-        }
-      }
-    } else {
-      target = jumpTargets.find((item) => item.at > at + 500)
-    }
+    const targetIndex = isPrev
+      ? findLastAtBefore(jumpTargets, at - 1500)
+      : findFirstAtAfter(jumpTargets, at + 500)
+    const target = targetIndex >= 0 ? jumpTargets[targetIndex] : undefined
     if (!target) return false
     const stamp = formatTime(target.at)
     const shortTitle = target.label.length > 16 ? `${target.label.slice(0, 15)}…` : target.label
@@ -1497,11 +1702,11 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
   }, [])
 
   const danmakuTools = (
-    <WatchDanmakuTools
+    <MemoWatchDanmakuTools
       cinema={cinema}
       open={menu === 'danmaku'}
-      onToggle={(button) => toggleMenu('danmaku', button)}
-      onClose={() => setMenu(null)}
+      onToggle={toggleDanmakuMenu}
+      onClose={closeMenu}
       draftMode={draftMode}
       setDraftMode={setDraftMode}
     />
@@ -1565,21 +1770,21 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         muted
         playsInline
         className="h-full w-full cursor-pointer object-contain"
-        style={mirror ? { transform: 'scaleX(-1)' } : undefined}
+        style={mirror ? MIRROR_STYLE : undefined}
         aria-label="视频画面"
       />
       {firstFrameMs === null && !error && <WatchPoster cover={track.cover} />}
       <canvas ref={previousFrame} hidden aria-hidden className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-        style={mirror ? { transform: 'scaleX(-1)' } : undefined} />
+        style={mirror ? MIRROR_STYLE : undefined} />
       {feedback && <div role="status" className="watch-feedback">
         <Icon name={feedback.icon} size={20} />
         <span>{feedback.text}</span>
         {feedback.volume !== undefined && <span className="watch-feedback-volume" aria-hidden><i style={{ width: `${feedback.volume * 100}%` }} /></span>}
       </div>}
-      <DanmakuField
+      <MemoDanmakuField
         items={visibleDanmaku}
         subtitle={protectSubtitle ? subtitleBounds : null}
-        position={() => Math.round(localPlayhead())}
+        position={getPlayhead}
         playing={playing}
         enabled={danmakuOn}
         opacity={danmakuOpacity}
@@ -1645,27 +1850,24 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
 
       {/* 播完的结束卡：B 站先给「即将播放」，三连与重播退到下一层。 */}
       {ended && (!error || forceEnded) ? (
-        <WatchEndOverlay
+        <MemoWatchEndOverlay
           nextUp={nextUp}
           nextTitle={nextTitle}
           autoplay={autoplay}
           onAutoplayChange={setAutoplay}
           countdown={countdown}
-          onHoverChange={(hovered) => {
-            countdownHovered.current = hovered
-            setCountdownHover(hovered)
-          }}
-          onCancelCountdown={() => setCountdownCancelled(true)}
+          onHoverChange={handleCountdownHover}
+          onCancelCountdown={handleCancelCountdown}
           onAdvance={advance}
-          onReplay={onReplay}
+          onReplay={handleReplay}
           topPeak={topPeak}
-          onReplayPeak={replayPeak}
+          onReplayPeak={handleReplayPeak}
           liked={liked}
           coins={coins}
           faved={faved}
-          onLike={onLike}
-          onCoin={onCoin}
-          onFav={onFav}
+          onLike={handleEndLike}
+          onCoin={handleEndCoin}
+          onFav={handleEndFav}
         />
       ) : null}
 
@@ -1852,14 +2054,14 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         </div>
       ) : null}
       {(!ended || statsOn) && (
-        <PlaybackDiagnostics videoRef={videoRef} source={data.manifest_url} open={statsOn}
-          playing={playing} onOpen={() => setStatsOn(true)}
-          quality={`${qualityAuto ? '自动画质' : data.qualities.find((q) => q.id === activeId)?.label ?? '手动画质'} · ${data.on_backup ? '备用线路' : '主线路'}`}
+        <MemoPlaybackDiagnostics videoRef={videoRef} source={data.manifest_url} open={statsOn}
+          playing={playing} onOpen={openDiagnostics}
+          quality={`${qualityAuto ? '自动画质' : activeQualityLabel ?? '手动画质'} · ${data.on_backup ? '备用线路' : '主线路'}`}
           buffering={buffering} waitingForAudio={audioLoading} localAudio={!!localAudio} loading={!ready}
           firstFrameMs={firstFrameMs} seekMs={seekMs}
           recovering={recovering} error={error} canSwitch={data.has_backup} lowerQuality={lowerQuality?.label}
-          onSwitch={() => recover(!data.on_backup)} onLower={lower} onReload={() => recover(data.on_backup)}
-          onClose={() => setStatsOn(false)} />
+          onSwitch={handleDiagSwitch} onLower={handleDiagLower} onReload={handleDiagReload}
+          onClose={closeDiagnostics} />
       )}
       <Modal
         open={helpOpen}
@@ -1868,42 +2070,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         onClose={() => setHelpOpen(false)}
         width="max-w-[420px]"
       >
-        <dl className="text-[13px]">
-          {[
-            [bindingLabel(shortcutBindings.playPause, isMacOS), '播放 / 暂停'],
-            ['长按画面', '临时 2 倍速，松手恢复'],
-            ['画面滚轮', '调整音量'],
-            [
-              `${bindingLabel(shortcutBindings.seekBack, isMacOS)} / ${bindingLabel(shortcutBindings.seekForward, isMacOS)}`,
-              '后退 / 前进 5 秒',
-            ],
-            ['[ / ]', '上一 / 下一章节或高能'],
-            [
-              `${bindingLabel(shortcutBindings.volumeDown, isMacOS)} / ${bindingLabel(shortcutBindings.volumeUp, isMacOS)}`,
-              '音量 ±5%',
-            ],
-            [bindingLabel(shortcutBindings.mute, isMacOS), '静音'],
-            [bindingLabel(shortcutBindings.danmaku, isMacOS), '弹幕开 / 关'],
-            [bindingLabel(shortcutBindings.fullscreen, isMacOS), '全屏 / 退出'],
-            [bindingLabel(shortcutBindings.webFullscreen, isMacOS), '网页全屏 / 退出'],
-            [bindingLabel(shortcutBindings.favorite, isMacOS), '收藏'],
-            [bindingLabel(shortcutBindings.bookmark, isMacOS), '记下当前时间'],
-            [bindingLabel(shortcutBindings.search, isMacOS), '聚焦搜索框'],
-            ['/', '搜索字幕'],
-            ['Esc', '退出全屏或收起右栏'],
-            ['右键', '截图 / 快捷键'],
-          ].map(([key, action]) => (
-            <div
-              key={action}
-              className="flex items-center justify-between gap-4 border-t border-hairline py-2 first:border-t-0"
-            >
-              <dt className="num shrink-0 rounded-[3px] border border-hairline bg-[var(--panel-raised)] px-1.5 py-0.5 text-[11px] text-[var(--text-2)]">
-                {key}
-              </dt>
-              <dd className="text-right text-[var(--text-1)]">{action}</dd>
-            </div>
-          ))}
-        </dl>
+        <dl className="text-[13px]">{shortcutRows}</dl>
       </Modal>
       <SubtitleSearchModal
         open={subSearchOpen}
@@ -1928,19 +2095,13 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         {/* 热度条和进度条各占一层：热度在上、进度条在下，热度不能溢出进度条自己的盒，
             WebKit 不会把命中区给溢出的绝对定位子元素。 */}
         <div ref={timeline.timelineRef} className="watch-timeline relative">
-          <DanmakuBeats
+          <MemoDanmakuBeats
             items={visibleDanmaku}
             startMs={timeline.start}
             durationMs={timeline.span}
             enabled={danmakuOn}
             resetKey={data.current_page}
-            onSeek={(ms) => {
-              if (!duration) return
-              const paused = usePlayerStore.getState().snapshot?.phase === 'paused'
-              void seekTo(ms / duration).then((applied) => {
-                if (applied && paused && usePlayerStore.getState().snapshot?.phase === 'paused') togglePlay()
-              })
-            }}
+            onSeek={jumpToDanmaku}
           />
         <div
           role="slider"
@@ -1970,6 +2131,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             dragged.current = false
             const ratio = pointerRatio(event.clientX, box, false)
             setScrub(timeline.timeAt(ratio) / duration)
+            setTimelineHovered(true)
             setHoverAt(ratio)
             askShots()
           }}
@@ -2014,11 +2176,15 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             if (event.key.startsWith('Arrow')) announceStep(Math.round(target * duration - at))
             seekTo(target)
           }}
-          onMouseEnter={askShots}
+          onMouseEnter={() => {
+            setTimelineHovered(true)
+            askShots()
+          }}
           onPointerMove={(event) => {
             if (!duration) return
             const box = event.currentTarget.getBoundingClientRect()
             const ratio = pointerRatio(event.clientX, box, scrub !== null)
+            if (!timelineHovered) setTimelineHovered(true)
             setHoverAt(ratio)
             setScrub(current => current === null ? null : timeline.timeAt(ratio) / duration)
           }}
@@ -2031,12 +2197,12 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
               data-has-peak={hoverPeak ? 'true' : undefined}
               style={{ left: `clamp(var(--preview-half), ${hoverAt * 100}%, calc(100% - var(--preview-half)))` }}
             >
-              <WatchSeekPreview
+              <MemoWatchSeekPreview
                 key={previewTile?.image ?? ''}
                 ratio={hoverAt}
                 time={previewTime}
-                heat={danmakuOn ? heatBySecond.get(Math.floor(previewTime / 1000)) : undefined}
-                chapter={chapterAt(previewTime)?.title}
+                heat={previewHeat}
+                chapter={previewChapter}
                 tile={previewTile}
                 sheet={shots}
               />
@@ -2053,26 +2219,8 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           <span className="watch-seek-rail">
             <span className="watch-seek-fill" style={{ width: `${shownPercent}%` }} />
           </span>
-          {timelinePeaks.map((peak) => (
-            <span
-              key={`peak-${peak.bucketIndex}-${peak.atMs}`}
-              data-watch-peak
-              aria-hidden="true"
-              title={formatPeakBadge(peak)}
-              className="watch-seek-peak"
-              style={{ left: `${timeline.ratioAt(peak.atMs) * 100}%` }}
-            />
-          ))}
-          {chapters.filter((chapter) => chapter.at >= timeline.start && chapter.at <= timeline.end).map((chapter) => (
-            <span
-              key={chapter.at}
-              role="img"
-              aria-label={chapter.title || formatTime(chapter.at)}
-              title={chapter.title || formatTime(chapter.at)}
-              className="watch-seek-chapter"
-              style={{ left: `${timeline.ratioAt(chapter.at) * 100}%` }}
-            />
-          ))}
+          {peakMarkers}
+          {chapterMarkers}
           <span className="watch-seek-thumb" style={{ left: `${shownPercent}%` }} />
         </div>
         </div>
@@ -2101,13 +2249,13 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           {cinema ? (
             <div className="watch-cinema-discussion flex items-center gap-2">
               {danmakuTools}
-              <DanmakuComposer
+              <MemoDanmakuComposer
                 tone="dark"
                 signedIn={signedIn}
-                onLogin={() => setAuthOpen(true)}
+                onLogin={openAuthModal}
                 value={draft}
                 onChange={setDraft}
-                onSend={() => void sendDanmaku()}
+                onSend={handleSendDanmaku}
                 sending={sending}
                 inputClass="flex-1 lg:w-[150px] lg:flex-none"
               />
@@ -2278,7 +2426,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
                 aria-expanded={menu === 'quality'}
                 className="t press flex h-7 items-center rounded-[4px] px-2 text-[12px] hover:bg-white/15"
               >
-                {qualityAuto ? '自动' : (data.qualities.find((q) => q.id === activeId)?.label ?? '画质')}
+                {qualityAuto ? '自动' : (activeQualityLabel ?? '画质')}
               </button>
               {menu === 'quality' ? (
                 <div
@@ -2421,7 +2569,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
                       <summary className="watch-compact-summary">
                         <span>画质</span>
                         <span className="text-white/60">
-                          {qualityAuto ? '自动' : (data.qualities.find((q) => q.id === activeId)?.label ?? '画质')}
+                          {qualityAuto ? '自动' : (activeQualityLabel ?? '画质')}
                         </span>
                       </summary>
                       <div className="flex flex-wrap gap-1 px-2.5 pb-1.5 pt-0.5">
@@ -2533,13 +2681,13 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
           </span>
         ) : null}
         <div className="watch-composer flex min-w-0 flex-1 items-center gap-1">
-          <DanmakuComposer
+          <MemoDanmakuComposer
             tone="light"
             signedIn={signedIn}
-            onLogin={() => setAuthOpen(true)}
+            onLogin={openAuthModal}
             value={draft}
             onChange={setDraft}
-            onSend={() => void sendDanmaku()}
+            onSend={handleSendDanmaku}
             sending={sending}
             inputClass="flex-1"
           />
