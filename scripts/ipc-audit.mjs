@@ -280,103 +280,167 @@ export function stripJsComments(src) {
   return out
 }
 
+function isIdentStart(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36
+}
+
+function isIdentPart(c) {
+  return isIdentStart(c) || (c >= 48 && c <= 57)
+}
+
+function isDigit(c) {
+  return c >= 48 && c <= 57
+}
+
+function isNumberPart(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 46
+}
+
+function isAsciiAlpha(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+function isSpaceCode(src, idx) {
+  const c = src.charCodeAt(idx)
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || (c >= 128 && /\s/.test(src[idx]))
+}
+
 /** 将已去注释 JS/TS 中的字符串、模板文本段与正则字面量内部替换为空格（保持等长），避免误扫括号、逗号或伪 args 访问。 */
 function maskJsLiterals(src) {
-  let out = ''
+  const parts = []
+  let copyFrom = 0
   let i = 0
   let expectRegex = true
   const templateBraceDepths = []
 
+  const flushTo = (end) => {
+    if (end > copyFrom) parts.push(src.slice(copyFrom, end))
+  }
+
+  const maskRun = (start, end) => {
+    let seg = start
+    while (seg < end) {
+      const nl = src.indexOf('\n', seg)
+      if (nl < 0 || nl >= end) {
+        parts.push(' '.repeat(end - seg))
+        return
+      }
+      if (nl > seg) parts.push(' '.repeat(nl - seg))
+      parts.push('\n')
+      seg = nl + 1
+    }
+  }
+
   const maskTemplateChunk = () => {
+    let blankFrom = i
     while (i < src.length) {
       const ch = src[i]
       if (ch === '\\' && i + 1 < src.length) {
-        out += '  '
+        maskRun(blankFrom, i)
+        parts.push('  ')
         i += 2
+        blankFrom = i
         continue
       }
       if (ch === '`') {
-        out += '`'
+        maskRun(blankFrom, i)
+        copyFrom = i
         i += 1
         expectRegex = false
         return
       }
       if (ch === '$' && src[i + 1] === '{') {
-        out += '${'
+        maskRun(blankFrom, i)
+        copyFrom = i
         i += 2
         templateBraceDepths.push(0)
         expectRegex = true
         return
       }
-      out += ch === '\n' ? '\n' : ' '
       i += 1
     }
+    maskRun(blankFrom, i)
+    copyFrom = i
   }
 
   while (i < src.length) {
     const ch = src[i]
     if (ch === "'" || ch === '"') {
       const q = ch
-      out += q
+      flushTo(i + 1)
       i += 1
+      let blankFrom = i
       while (i < src.length) {
         if (src[i] === '\\' && i + 1 < src.length) {
-          out += '  '
+          maskRun(blankFrom, i)
+          parts.push('  ')
           i += 2
+          blankFrom = i
           continue
         }
         if (src[i] === q) {
-          out += q
+          maskRun(blankFrom, i)
+          copyFrom = i
           i += 1
+          blankFrom = i
           break
         }
-        out += src[i] === '\n' ? '\n' : ' '
         i += 1
+      }
+      if (i > blankFrom) {
+        maskRun(blankFrom, i)
+        copyFrom = i
       }
       expectRegex = false
       continue
     }
     if (ch === '`') {
-      out += '`'
+      flushTo(i + 1)
       i += 1
       maskTemplateChunk()
       continue
     }
     if (ch === '/' && expectRegex) {
-      out += '/'
+      flushTo(i + 1)
       i += 1
+      let blankFrom = i
       let inClass = false
       while (i < src.length) {
         const c = src[i]
         if (c === '\\' && i + 1 < src.length) {
-          out += '  '
+          maskRun(blankFrom, i)
+          parts.push('  ')
           i += 2
+          blankFrom = i
           continue
         }
         if (c === '[') inClass = true
         else if (c === ']') inClass = false
         else if (c === '/' && !inClass) {
-          out += '/'
+          maskRun(blankFrom, i)
+          copyFrom = i
           i += 1
-          while (i < src.length && /[a-z]/i.test(src[i])) {
-            out += src[i]
-            i += 1
-          }
+          while (i < src.length && isAsciiAlpha(src.charCodeAt(i))) i += 1
+          blankFrom = i
           break
         } else if (c === '\n') {
-          out += '\n'
+          maskRun(blankFrom, i)
+          copyFrom = i
           i += 1
+          blankFrom = i
           break
         }
-        out += ' '
         i += 1
+      }
+      if (i > blankFrom) {
+        maskRun(blankFrom, i)
+        copyFrom = i
       }
       expectRegex = false
       continue
     }
     if (ch === '{') {
       if (templateBraceDepths.length > 0) templateBraceDepths[templateBraceDepths.length - 1] += 1
-      out += ch
       i += 1
       expectRegex = true
       continue
@@ -386,56 +450,51 @@ function maskJsLiterals(src) {
         const top = templateBraceDepths[templateBraceDepths.length - 1]
         if (top === 0) {
           templateBraceDepths.pop()
-          out += ch
+          flushTo(i + 1)
           i += 1
           maskTemplateChunk()
           continue
         }
         templateBraceDepths[templateBraceDepths.length - 1] = top - 1
       }
-      out += ch
       i += 1
       expectRegex = true
       continue
     }
-    if (/[A-Za-z_$]/.test(ch)) {
+    const code = ch.charCodeAt(0)
+    if (isIdentStart(code)) {
       let j = i + 1
-      while (j < src.length && /[A-Za-z0-9_$]/.test(src[j])) j += 1
-      const word = src.slice(i, j)
-      out += word
+      while (j < src.length && isIdentPart(src.charCodeAt(j))) j += 1
+      expectRegex = REGEX_PREV_KEYWORDS.has(src.slice(i, j))
       i = j
-      expectRegex = REGEX_PREV_KEYWORDS.has(word)
       continue
     }
-    if (/[0-9]/.test(ch)) {
+    if (isDigit(code)) {
       let j = i + 1
-      while (j < src.length && /[0-9A-Za-z_.]/.test(src[j])) j += 1
-      out += src.slice(i, j)
+      while (j < src.length && isNumberPart(src.charCodeAt(j))) j += 1
       i = j
       expectRegex = false
       continue
     }
-    if (/\s/.test(ch)) {
-      out += ch
+    if (isSpaceCode(src, i)) {
       i += 1
       continue
     }
     if (ch === ')' || ch === ']') {
-      out += ch
       i += 1
       expectRegex = false
       continue
     }
-    out += ch
     i += 1
     expectRegex = true
   }
-  return out
+  flushTo(src.length)
+  return parts.join('')
 }
 
 /** 按顶层分隔符切分片段，跳过括号、字符串内部；仅在明确开启时追踪 `<...>` 泛型深度或 Rust 生命周期。 */
-function splitTopLevel(src, sep = ',', { rustMode = false, trackAngles = false } = {}) {
-  const scanSrc = rustMode ? src : maskJsLiterals(src)
+function splitTopLevel(src, sep = ',', { rustMode = false, trackAngles = false, maskedSrc = null } = {}) {
+  const scanSrc = rustMode ? src : (maskedSrc ?? maskJsLiterals(src))
   const parts = []
   let start = 0
   let paren = 0
@@ -504,8 +563,8 @@ const TAURI_INJECTED_TYPE_RE = /^(?:&\s*)?(?:(?:tauri(?:::[a-z_]+)*::)?(?:State|
 /**
  * 解析 lib.rs 中所有 `#[tauri::command]` 函数的 IPC 参数契约（含 `rename_all` 规则与 `Option<...>` 可选性）。
  */
-export function extractRustCommandParams(rawLibSrc) {
-  const src = stripRustComments(rawLibSrc)
+export function extractRustCommandParams(rawLibSrc, { alreadyStripped = false } = {}) {
+  const src = alreadyStripped ? rawLibSrc : stripRustComments(rawLibSrc)
   const commands = new Map()
   const attrRe = /#\[tauri::command\b/g
   let m
@@ -659,6 +718,7 @@ function parseObjectLiteralKeys(objSrc) {
  */
 export function extractIpcCalls(rawIpcSrc) {
   const src = stripJsComments(rawIpcSrc)
+  const masked = maskJsLiterals(src)
   const called = new Set()
   const calls = new Map()
   let i = 0
@@ -730,7 +790,7 @@ export function extractIpcCalls(rawIpcSrc) {
         }
         if (ok && src[k] === '(') {
           const openParen = k
-          const closeParen = findMatchingDelim(src, openParen, '(', ')')
+          const closeParen = findMatchingDelim(masked, openParen, '(', ')', { alreadyMasked: true })
           k += 1
           while (k < src.length && /\s/.test(src[k])) k += 1
           const q = src[k]
@@ -742,7 +802,9 @@ export function extractIpcCalls(rawIpcSrc) {
               if (/^[a-z0-9_]+$/.test(name)) {
                 called.add(name)
                 if (closeParen > end) {
-                  const argList = splitTopLevel(src.slice(openParen + 1, closeParen), ',')
+                  const argList = splitTopLevel(src.slice(openParen + 1, closeParen), ',', {
+                    maskedSrc: masked.slice(openParen + 1, closeParen),
+                  })
                   const secondArg = (argList[1] ?? '').trim()
                   let parsed
                   if (!secondArg || secondArg === 'undefined') {
@@ -786,8 +848,8 @@ export function extractCalledCommands(rawIpcSrc) {
 /**
  * 提取 mock.ts / mockPlayer.ts 中每个 `case 'cmd':` 分支实际读取的 `args` 字段名。
  */
-export function extractMockArgReads(rawMockSrc) {
-  const src = stripJsComments(rawMockSrc)
+export function extractMockArgReads(rawMockSrc, { alreadyStripped = false } = {}) {
+  const src = alreadyStripped ? rawMockSrc : stripJsComments(rawMockSrc)
   const masked = maskJsLiterals(src)
   const reads = new Map()
   const switchRe = /\bswitch\s*\(/g
@@ -870,7 +932,11 @@ export function extractMockArgReads(rawMockSrc) {
               const after = maskedSlice.slice(closeBrace + 1)
               if (/^\s*=\s*args(?![A-Za-z0-9_$.\[])/.test(after)) {
                 const inside = slice.slice(openBrace + 1, closeBrace)
-                for (const part of splitTopLevel(inside, ',', { rustMode: false, trackAngles: false })) {
+                for (const part of splitTopLevel(inside, ',', {
+                  rustMode: false,
+                  trackAngles: false,
+                  maskedSrc: maskedSlice.slice(openBrace + 1, closeBrace),
+                })) {
                   const km = part.trim().match(/^([A-Za-z_$][A-Za-z0-9_$]*)/)
                   if (km) keys.add(km[1])
                 }
@@ -1050,7 +1116,7 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
 
   const cleanLib = stripRustComments(libSrc)
   const registered = parseRegisteredHandlers(cleanLib)
-  const commandParams = extractRustCommandParams(libSrc)
+  const commandParams = extractRustCommandParams(cleanLib, { alreadyStripped: true })
   if (!registered) {
     errors.push('找不到 generate_handler! 列表：lib.rs 结构变了？')
     return {
@@ -1072,10 +1138,11 @@ export function auditIpc({ ipcSrc, libSrc, mockSrc, mockPlayerSrc, contractSrc, 
   const mocked = new Set()
   const mockReads = new Map()
   for (const src of [mockSrc, mockPlayerSrc]) {
-    for (const m of stripJsComments(src).matchAll(/\bcase\s+['"]([a-z0-9_]+)['"]\s*:/g)) {
+    const cleanMock = stripJsComments(src)
+    for (const m of cleanMock.matchAll(/\bcase\s+['"]([a-z0-9_]+)['"]\s*:/g)) {
       mocked.add(m[1])
     }
-    for (const [cmd, keys] of extractMockArgReads(src)) {
+    for (const [cmd, keys] of extractMockArgReads(cleanMock, { alreadyStripped: true })) {
       const merged = mockReads.get(cmd) ?? new Set()
       for (const k of keys) merged.add(k)
       mockReads.set(cmd, merged)
