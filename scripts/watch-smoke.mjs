@@ -25,7 +25,81 @@ const profileOnly = process.argv.includes('--profile-only')
 const followingOnly = process.argv.includes('--following-only')
 const PORT = Number(process.env.SMOKE_CDP_PORT || (DYNAMIC_RETURN ? 9324 : 9224))
 
+function parseCoreShard(argv) {
+  const raw = argv.find((arg) => arg.startsWith('--core-shard='))
+  if (!raw) return null
+  const match = /^--core-shard=(\d+)\/(\d+)$/.exec(raw)
+  if (!match) {
+    throw new Error(`无效的 --core-shard 参数：${raw}（应为 k/n，例如 --core-shard=1/4）`)
+  }
+  const index = Number(match[1])
+  const total = Number(match[2])
+  if (!Number.isInteger(index) || !Number.isInteger(total) || total < 1 || index < 1 || index > total) {
+    throw new Error(`无效的 --core-shard 范围：${raw}（要求 1 <= k <= n）`)
+  }
+  return { index, total }
+}
+
+function selectCoreShard(units, shard) {
+  if (!shard || shard.total === 1) return units
+  const buckets = Array.from({ length: shard.total }, () => ({ load: 0, items: [] }))
+  const ordered = units
+    .map((unit, order) => ({ unit, order }))
+    .sort((a, b) => (b.unit.weight - a.unit.weight) || (a.order - b.order))
+  for (const entry of ordered) {
+    let best = buckets[0]
+    for (let i = 1; i < buckets.length; i += 1) {
+      if (buckets[i].load < best.load) best = buckets[i]
+    }
+    best.items.push(entry)
+    best.load += entry.unit.weight
+  }
+  return buckets[shard.index - 1].items
+    .sort((a, b) => a.order - b.order)
+    .map((entry) => entry.unit)
+}
+
+const coreShard = parseCoreShard(process.argv)
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function pollUntil(page, expression, timeout = 10000, interval = 50) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if ((await page.evaluate(`(async () => Boolean(await (${expression})))()`)) === true) return true
+    await sleep(interval)
+  }
+  return false
+}
+
+async function pollValue(page, expression, timeout = 10000, interval = 50) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const value = await page.evaluate(expression)
+    if (value) return value
+    await sleep(interval)
+  }
+  return null
+}
+
+async function navigateAndWait(page, url, readyExpr = `!!document.querySelector('[data-home-recommend]')`, timeout = 12000) {
+  const href = new URL(url).href
+  const token = `${Date.now()}-${Math.random()}`
+  await page.evaluate(`window.__smokeNavToken = ${JSON.stringify(token)}; location.href = ${JSON.stringify(href)}`)
+  return pollUntil(
+    page,
+    `window.__smokeNavToken !== ${JSON.stringify(token)} && location.href === ${JSON.stringify(href)} && Boolean(${readyExpr})`,
+    timeout,
+    50,
+  )
+}
+
+async function clickAt(page, x, y, settleMs = 0) {
+  await page.mouseEvent({ type: 'mouseMoved', x, y })
+  await page.mouseEvent({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+  await page.mouseEvent({ type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 })
+  if (settleMs > 0) await sleep(settleMs)
+}
 
 async function waitWithTimeout(promise, ms) {
   let timer = null
@@ -166,8 +240,8 @@ async function connect() {
 
   try {
     let version = null
-    for (let i = 0; i < 40 && !version; i += 1) {
-      await sleep(250)
+    for (let i = 0; i < 200 && !version; i += 1) {
+      await sleep(50)
       try {
         version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()
       } catch {
@@ -336,22 +410,14 @@ async function checkListErrors(page) {
     { label: '关注', title: '关注列表没取到', entry: '造梦阿瑄' },
   ]
   const dialog = `!!document.querySelector('[role="dialog"][aria-label="扫码登录"]')`
-  const waitFor = async (expression, timeout = 3000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(100)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 8000) => pollUntil(page, expression, timeout, 50)
   const startErrors = page.runtimeErrors.length
   for (const kind of ['retryable', 'needs_login', 'input']) {
     for (const { label, title, entry } of lists) {
       const url = new URL(WEB)
       url.searchParams.set('listError', kind)
       url.searchParams.set('list', label)
-      await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
-      await waitFor(`location.href === ${JSON.stringify(url.href)} && !!document.querySelector('nav[aria-label="主导航"]')`)
+      await navigateAndWait(page, url.href, `!!document.querySelector('nav[aria-label="主导航"]')`, 12_000)
       const active = `(() => {
         const button = document.querySelector('nav[aria-label="主导航"] button[aria-current="page"]')
         return (button?.getAttribute('aria-label') || button?.textContent.trim()) === ${JSON.stringify(label)}
@@ -362,6 +428,10 @@ async function checkListErrors(page) {
       const recovered = `${active} && !(${error}) && !document.querySelector('[role="dialog"]') && document.querySelector('main #scroll-main')?.innerText.includes(${JSON.stringify(entry)})`
       const clicked = await page.clickExactText(label)
       const failed = clicked && await waitFor(`${active} && ${error}`)
+      if (!failed) {
+        const diag = await page.evaluate(`({ url: location.href, h2: document.querySelector('main h2')?.textContent?.trim(), active: document.querySelector('nav[aria-label="主导航"] button[aria-current="page"]')?.textContent?.trim(), btns: ${buttons} })`)
+        console.log('list-errors debug:', JSON.stringify({ kind, label, clicked, diag }))
+      }
       if (kind === 'retryable') {
         check(`${label}超时显示原地重试`, failed && await page.evaluate(
           `${detail('连不上 B 站，检查一下网络。')} && ${buttons} === '重试' && !(${dialog})`,
@@ -394,16 +464,21 @@ async function checkListErrors(page) {
 async function checkLibraryPartial(page) {
   const url = new URL(WEB)
   url.searchParams.set('libraryPartial', '1')
-  await page.evaluate(`location.href = ${JSON.stringify(url)}`)
-  let opened = false
-  for (let i = 0; i < 40 && !opened; i += 1) {
-    await sleep(250)
-    opened = await page.clickText('曲库')
-  }
+  const loaded = await navigateAndWait(
+    page,
+    url.href,
+    `[...document.querySelectorAll('button,[role="button"]')].some((node) => ((node.getAttribute('aria-label') || '') + node.textContent || '').includes('曲库'))`,
+  )
+  const opened = loaded && await page.clickText('曲库')
   check('打开曲库', opened)
-  await sleep(600)
 
   const card = (name) => `document.querySelector('#scroll-main button [title="${name}"]')?.closest('button')`
+  await pollUntil(
+    page,
+    `[${card('深夜循环')}, ${card('翻唱现场')}, ${card('纯音乐与白噪音')}].every((b) => b && /(?:\\d+ 首|曲目数未取到|空歌单)/.test(b.innerText))`,
+    8000,
+    50,
+  )
   const labels = await page.evaluate(`[
     ${card('深夜循环')},
     ${card('翻唱现场')},
@@ -420,14 +495,14 @@ async function checkLibraryPartial(page) {
     retry?.click()
     return !!retry
   })()`)
-  await sleep(600)
+  await pollUntil(page, `${card('翻唱现场')}?.innerText.split('\\n').at(-1) === '4 首'`, 8000, 50)
   const reads = await page.evaluate(`performance.getEntriesByName('library_tracks').map((entry) => entry.detail)`)
   check(`重试只读取翻唱现场一次（实际：${JSON.stringify(reads)}）`, retried && reads.length === 1 && reads[0] === 2)
   const recovered = await page.evaluate(`${card('翻唱现场')}?.innerText.split('\\n').at(-1)`)
   check('重试成功后显示 4 首', recovered === '4 首')
 
   await page.evaluate(`${card('深夜循环')}?.click()`)
-  await sleep(600)
+  await pollUntil(page, `document.querySelectorAll('#scroll-main [data-row="track"]').length === 5`, 8000, 50)
   const tracks = await page.evaluate(`[...document.querySelectorAll('#scroll-main [data-row="track"]')].map((row) => row.innerText)`)
   check('打开深夜循环后显示 5 首歌', tracks.length === 5 && tracks[0].includes('晴天'))
   check(`曲库没有控制台错误或未处理异常（${page.errors.length} 条）`, page.errors.length === 0)
@@ -435,17 +510,30 @@ async function checkLibraryPartial(page) {
 
 async function checkLibraryShelf(page) {
   await page.viewport(1320, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(5000)
+  await navigateAndWait(
+    page,
+    WEB,
+    `[...document.querySelectorAll('button')].some((button) => (button.textContent || '').trim() === '曲库')`,
+  )
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '曲库')
     hit?.click()
   })()`)
-  let ready = false
-  for (let i = 0; i < 30 && !ready; i += 1) {
-    await sleep(200)
-    ready = await page.evaluate(`document.querySelectorAll('[data-playlist-name]').length === 6`)
-  }
+  const ready = await pollUntil(
+    page,
+    `(() => {
+      const cards = [...document.querySelectorAll('[data-playlist-name]')]
+      if (cards.length !== 6) return false
+      return cards.every((card) => {
+        const text = card.innerText || ''
+        if (!/\\d+ 首|空歌单/.test(text)) return false
+        if (text.includes('空歌单')) return true
+        return Number(card.querySelector('[data-cover-count]')?.dataset.coverCount ?? 0) > 0
+      })
+    })()`,
+    8000,
+    50,
+  )
   const read = () =>
     page.evaluate(`[...document.querySelectorAll('[data-playlist-name]')].map((card) => {
       const sleeve = card.querySelector('[data-cover-count]')
@@ -506,7 +594,12 @@ async function checkLibraryShelf(page) {
   })()`)
   if (firstCenter) {
     await page.mouseEvent({ type: 'mouseMoved', x: firstCenter[0], y: firstCenter[1] })
-    await sleep(250)
+    await pollUntil(
+      page,
+      `getComputedStyle(document.querySelector('[data-playlist-name="深夜循环"] button[aria-label^="播放歌单"]')).opacity === '1'`,
+      2000,
+      50,
+    )
   }
   const hoveredPlay = await page.evaluate(
     `getComputedStyle(document.querySelector('[data-playlist-name="深夜循环"] button[aria-label^="播放歌单"]')).opacity`,
@@ -525,11 +618,7 @@ async function checkLibraryShelf(page) {
     play?.click()
     return !!play
   })()`)
-  let playerReady = false
-  for (let i = 0; i < 20 && !playerReady; i += 1) {
-    await sleep(250)
-    playerReady = await page.evaluate(`!!document.querySelector('button[aria-label="打开播放舞台"]')`)
-  }
+  const playerReady = await pollUntil(page, `!!document.querySelector('button[aria-label="打开播放舞台"]')`, 6000, 50)
   check('播放全部从封套开始组队列', started && playerReady)
 
   const openedDetail = await page.evaluate(`(() => {
@@ -537,11 +626,15 @@ async function checkLibraryShelf(page) {
     title?.closest('button')?.click()
     return !!title
   })()`)
-  let detailReady = false
-  for (let i = 0; i < 20 && !detailReady; i += 1) {
-    await sleep(200)
-    detailReady = await page.evaluate(`document.querySelectorAll('#scroll-main [data-cover-count]').length === 1`)
-  }
+  const detailReady = await pollUntil(
+    page,
+    `(() => {
+      const sleeves = document.querySelectorAll('#scroll-main [data-cover-count]')
+      return sleeves.length === 1 && Number(sleeves[0].dataset.coverCount) > 0
+    })()`,
+    6000,
+    50,
+  )
   const detail = await page.evaluate(`(() => {
     const sleeve = document.querySelector('#scroll-main [data-cover-count]')
     return {
@@ -557,34 +650,39 @@ async function checkLibraryShelf(page) {
   await page.viewport(380, 800)
   const brokenUrl = new URL(WEB)
   brokenUrl.searchParams.set('libraryBrokenCover', '1')
-  await page.evaluate(`location.href = ${JSON.stringify(brokenUrl.href)}`)
-  await sleep(5000)
+  await navigateAndWait(
+    page,
+    brokenUrl.href,
+    `[...document.querySelectorAll('button')].some((button) => (button.textContent || '').trim() === '曲库')`,
+  )
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '曲库')
     hit?.click()
   })()`)
-  let narrowReady = false
-  for (let i = 0; i < 30 && !narrowReady; i += 1) {
-    await sleep(200)
-    narrowReady = await page.evaluate(`(() => {
+  const narrowReady = await pollUntil(
+    page,
+    `(() => {
       const cards = [...document.querySelectorAll('[data-playlist-name]')]
       if (cards.length !== 6) return false
       return cards.every((card) => {
         const play = card.querySelector('button[aria-label^="播放歌单"]')
         return !!play && (play.disabled || getComputedStyle(play).opacity === '1')
       })
-    })()`)
-  }
+    })()`,
+    8000,
+    50,
+  )
   const narrow = await read()
-  let fallbackReady = false
-  for (let i = 0; i < 20 && !fallbackReady; i += 1) {
-    await sleep(200)
-    fallbackReady = await page.evaluate(`(() => {
+  const fallbackReady = await pollUntil(
+    page,
+    `(() => {
       const card = document.querySelector('[data-playlist-name="单曲循环 · 今晚只听这一首"]')
       return card?.querySelector('[data-cover-count]')?.dataset.coverCount === '0' &&
         !!card.querySelector('[data-playlist-fallback]')
-    })()`)
-  }
+    })()`,
+    6000,
+    50,
+  )
   const narrowOverflow = await page.evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth`)
   const narrowOk =
     narrowReady &&
@@ -603,11 +701,7 @@ async function checkLibraryShelf(page) {
     title?.closest('button')?.click()
     return !!title
   })()`)
-  let longDetailReady = false
-  for (let i = 0; i < 20 && !longDetailReady; i += 1) {
-    await sleep(200)
-    longDetailReady = await page.evaluate(`document.querySelectorAll('#scroll-main h2').length > 0`)
-  }
+  const longDetailReady = await pollUntil(page, `document.querySelectorAll('#scroll-main h2').length > 0`, 6000, 50)
   const longDetail = await page.evaluate(`(() => {
     const title = document.querySelector('#scroll-main h2')
     const box = title?.getBoundingClientRect()
@@ -670,32 +764,21 @@ async function checkStageMoments(page) {
 
 async function checkStageLyrics(page) {
   await page.viewport(1320, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(6000)
+  await navigateAndWait(page, WEB, `!!document.querySelector('button[aria-label^="听 "]')`)
   const listen = await page.evaluate(`(() => {
     const hit = document.querySelector('button[aria-label^="听 "]')
     hit?.click()
     return !!hit
   })()`)
-  let stageReady = false
-  for (let i = 0; i < 20 && !stageReady; i += 1) {
-    await sleep(200)
-    stageReady = await page.evaluate(`!!document.querySelector('button[aria-label="打开播放舞台"]')`)
-  }
+  const stageReady = await pollUntil(page, `!!document.querySelector('button[aria-label="打开播放舞台"]')`, 6000, 50)
   await page.evaluate(`(() => {
     if (document.querySelector('.rail-slot')?.dataset.open === 'false') {
       document.querySelector('button[aria-label="歌词栏"]')?.click()
     }
   })()`)
-  await sleep(250)
+  await pollUntil(page, `document.querySelector('.rail-slot')?.dataset.open === 'true'`, 2000, 50)
   await page.evaluate(`document.querySelector('button[aria-label="打开播放舞台"]')?.click()`)
-  let lyricsReady = false
-  for (let i = 0; i < 30 && !lyricsReady; i += 1) {
-    await sleep(200)
-    lyricsReady = await page.evaluate(
-      `!!document.querySelector('[data-stage-lyrics] button[data-current]')`,
-    )
-  }
+  const lyricsReady = await pollUntil(page, `!!document.querySelector('[data-stage-lyrics] button[data-current]')`, 8000, 50)
   check(
     '在线曲目的听歌舞台可以直接看当前视频',
     await page.evaluate(`[...document.querySelectorAll('.stage button')].some(button => button.textContent.trim() === '看视频')`),
@@ -706,7 +789,7 @@ async function checkStageLyrics(page) {
   }))()`)
   await page.keyEvent({ type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
   await page.keyEvent({ type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 })
-  await sleep(100)
+  await pollUntil(page, `document.activeElement?.getAttribute('aria-label') !== '退出舞台'`, 1000, 40)
   const tabFocusInside = await page.evaluate(
     `!!document.querySelector('.stage')?.contains(document.activeElement)`,
   )
@@ -732,7 +815,7 @@ async function checkStageLyrics(page) {
   await page.mouseEvent({ type: 'mouseMoved', x: volume.left, y: volume.y, button: 'left', buttons: 1 })
   check('舞台拖动音量时读数随手势到 0%', await page.evaluate(`${volumePanel}.querySelector('[data-volume-value]').innerText === '0%'`))
   await page.mouseEvent({ type: 'mouseReleased', x: volume.left, y: volume.y, button: 'left', buttons: 0, clickCount: 1 })
-  await sleep(250)
+  await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
   check('松开音量滑杆继续听同一首', volume.title === await page.evaluate(`document.querySelector('.stage h2').innerText`))
 
   const stage = await page.evaluate(`(() => {
@@ -780,7 +863,12 @@ async function checkStageLyrics(page) {
     windowsVirtualKeyCode: 32,
     nativeVirtualKeyCode: 32,
   })
-  await sleep(250)
+  await pollUntil(
+    page,
+    `(document.querySelector('.stage button[aria-label="暂停"], .stage button[aria-label="播放"]')?.getAttribute('aria-label') ?? '') !== ${JSON.stringify(playLabelBefore)}`,
+    2000,
+    50,
+  )
   const playLabelAfter = await page.evaluate(
     `document.querySelector('.stage button[aria-label="暂停"], .stage button[aria-label="播放"]')?.getAttribute('aria-label') ?? ''`,
   )
@@ -800,6 +888,12 @@ async function checkStageLyrics(page) {
     windowsVirtualKeyCode: 32,
     nativeVirtualKeyCode: 32,
   })
+  await pollUntil(
+    page,
+    `(document.querySelector('.stage button[aria-label="暂停"], .stage button[aria-label="播放"]')?.getAttribute('aria-label') ?? '') === ${JSON.stringify(playLabelBefore)}`,
+    2000,
+    50,
+  )
   const progressBeforeShortcut = await page.evaluate(
     `document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuenow') ?? ''`,
   )
@@ -817,7 +911,12 @@ async function checkStageLyrics(page) {
     windowsVirtualKeyCode: 39,
     nativeVirtualKeyCode: 39,
   })
-  await sleep(250)
+  await pollUntil(
+    page,
+    `(document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuenow') ?? '') !== ${JSON.stringify(progressBeforeShortcut)}`,
+    2000,
+    50,
+  )
   const progressAfterShortcut = await page.evaluate(
     `document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuenow') ?? ''`,
   )
@@ -828,7 +927,12 @@ async function checkStageLyrics(page) {
       progressAfterShortcut !== progressBeforeShortcut,
   )
   await page.emulateMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }])
-  await sleep(150)
+  await pollUntil(
+    page,
+    `getComputedStyle(document.querySelector('.stage-vinyl') ?? document.body).animationName === 'none'`,
+    2000,
+    40,
+  )
   const reducedMotion = await page.evaluate(`(() => {
     const disc = document.querySelector('.stage-vinyl')
     return {
@@ -844,15 +948,13 @@ async function checkStageLyrics(page) {
     hit?.click()
     return !!hit
   })()`)
-  await sleep(250)
-  const relatedOpen = await page.evaluate(`!!document.querySelector('[data-stage-related]')`)
+  const relatedOpen = await pollUntil(page, `!!document.querySelector('[data-stage-related]')`, 2000, 50)
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('.stage button')]
       .find((button) => (button.textContent || '').trim() === '相关推荐')
     hit?.click()
   })()`)
-  await sleep(200)
-  const relatedClosed = await page.evaluate(`!document.querySelector('[data-stage-related]')`)
+  const relatedClosed = await pollUntil(page, `!document.querySelector('[data-stage-related]')`, 2000, 50)
   check('相关推荐从舞台收进可展开入口', related && relatedOpen && relatedClosed)
 
   const scrollBox = await page.evaluate(`(() => {
@@ -874,7 +976,12 @@ async function checkStageLyrics(page) {
       deltaY: -240,
     })
   }
-  await sleep(300)
+  await pollUntil(
+    page,
+    `[...document.querySelectorAll('.stage button')].some((button) => (button.textContent || '').trim() === '回到当前句')`,
+    2000,
+    50,
+  )
   await page.evaluate(`document.querySelector('[data-stage-lyric-scroll]')?.focus()`)
   await page.keyEvent({
     type: 'keyDown',
@@ -890,7 +997,7 @@ async function checkStageLyrics(page) {
     windowsVirtualKeyCode: 38,
     nativeVirtualKeyCode: 38,
   })
-  await sleep(200)
+  await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
   const afterBrowsing = await page.evaluate(`(() => ({
     scrollTop: document.querySelector('[data-stage-lyric-scroll]')?.scrollTop ?? -1,
     volume: document.querySelector('[aria-label="音量"]')?.getAttribute('aria-valuenow') ?? '',
@@ -906,7 +1013,7 @@ async function checkStageLyrics(page) {
       .find((button) => (button.textContent || '').trim() === '相关推荐')
     hit?.click()
   })()`)
-  await sleep(250)
+  await pollUntil(page, `!!document.querySelector('[data-stage-related]')`, 2000, 50)
   const relatedKept = await page.evaluate(`(() => ({
     open: !!document.querySelector('[data-stage-related]'),
     lyricHidden: (document.querySelector('[data-stage-lyric-scroll]')?.clientHeight ?? -1) === 0,
@@ -916,7 +1023,7 @@ async function checkStageLyrics(page) {
       .find((button) => (button.textContent || '').trim() === '相关推荐')
     hit?.click()
   })()`)
-  await sleep(250)
+  await pollUntil(page, `!document.querySelector('[data-stage-related]') && (document.querySelector('[data-stage-lyric-scroll]')?.clientHeight ?? 0) > 0`, 2000, 50)
   const restoredBrowsing = await page.evaluate(`(() => ({
     scrollTop: document.querySelector('[data-stage-lyric-scroll]')?.scrollTop ?? -1,
     returnVisible: [...document.querySelectorAll('.stage button')].some(
@@ -934,14 +1041,14 @@ async function checkStageLyrics(page) {
     `document.querySelector('button[data-current]')?.textContent?.trim() ?? ''`,
   )
   let pausedForReturn = false
-  for (let i = 0; i < 3 && !pausedForReturn; i += 1) {
+  for (let i = 0; i < 6 && !pausedForReturn; i += 1) {
     pausedForReturn = await page.evaluate(`(() => {
       const play = document.querySelector('.stage button[aria-label="播放"]')
       if (play) return true
       document.querySelector('.stage button[aria-label="暂停"]')?.click()
       return false
     })()`)
-    await sleep(200)
+    if (!pausedForReturn) await pollUntil(page, `!!document.querySelector('.stage button[aria-label="播放"]')`, 400, 50)
   }
   const progressBeforeReturn = await page.evaluate(
     `document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuenow') ?? ''`,
@@ -952,9 +1059,11 @@ async function checkStageLyrics(page) {
     hit?.click()
     return !!hit
   })()`)
-  await sleep(350)
-  const following = await page.evaluate(
+  const following = await pollUntil(
+    page,
     `![...document.querySelectorAll('.stage button')].some((button) => (button.textContent || '').trim() === '回到当前句')`,
+    2000,
+    50,
   )
   const progressAfterReturn = await page.evaluate(
     `document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuenow') ?? ''`,
@@ -985,13 +1094,12 @@ async function checkStageLyrics(page) {
     target.click()
     return text
   })()`)
-  let seekedReady = false
-  for (let i = 0; i < 20 && !seekedReady; i += 1) {
-    await sleep(150)
-    seekedReady = await page.evaluate(
-      `document.querySelector('button[data-current]')?.textContent?.trim() === ${JSON.stringify(seeked)}`,
-    )
-  }
+  const seekedReady = await pollUntil(
+    page,
+    `document.querySelector('button[data-current]')?.textContent?.trim() === ${JSON.stringify(seeked)}`,
+    4000,
+    50,
+  )
   check(
     '点击带时间的歌词会跳播',
     seeked && seekedReady,
@@ -1000,7 +1108,7 @@ async function checkStageLyrics(page) {
   await page.evaluate(
     `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`,
   )
-  await sleep(300)
+  await pollUntil(page, `!document.querySelector('.stage')`, 3000, 50)
   const escaped = await page.evaluate(`(() => ({
     stage: !!document.querySelector('.stage'),
     rail: document.querySelector('.rail-slot')?.dataset.open,
@@ -1013,15 +1121,14 @@ async function checkStageLyrics(page) {
       escaped.focus === '打开播放舞台',
   )
   await page.evaluate(`document.querySelector('button[aria-label="打开播放舞台"]')?.click()`)
-  await sleep(300)
+  await pollUntil(page, `!!document.querySelector('.stage')`, 3000, 50)
   await page.viewport(1320, 560)
-  await sleep(400)
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('.stage button')]
       .find((button) => (button.textContent || '').trim() === '相关推荐')
     hit?.click()
   })()`)
-  await sleep(250)
+  await pollUntil(page, `!!document.querySelector('[data-stage-related]')`, 2000, 50)
   const shortStage = await page.evaluate(`(() => {
     const pane = document.querySelector('.stage-lyrics-pane')?.getBoundingClientRect()
     const pause = document.querySelector('.stage button[aria-label="暂停"], .stage button[aria-label="播放"]')?.getBoundingClientRect()
@@ -1047,9 +1154,9 @@ async function checkStageLyrics(page) {
       .find((button) => (button.textContent || '').trim() === '相关推荐')
     hit?.click()
   })()`)
-  await sleep(200)
+  await pollUntil(page, `!document.querySelector('[data-stage-related]')`, 2000, 50)
   await page.viewport(380, 560)
-  await sleep(500)
+  await pollUntil(page, `!!document.querySelector('[data-stage-lyric-scroll]') && getComputedStyle(document.querySelector('.stage .grid')).gridTemplateColumns.trim().split(/\\s+/).length === 1`, 3000, 50)
   const narrow = await page.evaluate(`(() => {
     const lyrics = document.querySelector('[data-stage-lyric-scroll]')
     const box = lyrics?.getBoundingClientRect()
@@ -1089,7 +1196,12 @@ async function checkStageLyrics(page) {
     windowsVirtualKeyCode: 40,
     nativeVirtualKeyCode: 40,
   })
-  await sleep(200)
+  await pollUntil(
+    page,
+    `(document.querySelector('[data-stage-lyric-scroll]')?.scrollTop ?? 0) !== ${narrowBefore.scrollTop}`,
+    2000,
+    50,
+  )
   const narrowAfter = await page.evaluate(`(() => ({
     scrollTop: document.querySelector('[data-stage-lyric-scroll]')?.scrollTop ?? 0,
     volume: document.querySelector('[aria-label="音量"]')?.getAttribute('aria-valuenow') ?? '',
@@ -1115,31 +1227,25 @@ async function checkStageLyrics(page) {
     last.click()
     return text
   })()`)
-  let autoFollowed = false
-  for (let i = 0; i < 20 && !autoFollowed; i += 1) {
-    await sleep(120)
-    autoFollowed = await page.evaluate(`(() => {
+  const autoFollowed = await pollUntil(
+    page,
+    `(() => {
       const scroller = document.querySelector('[data-stage-lyric-scroll]')
       return document.querySelector('button[data-current]')?.textContent?.trim() === ${JSON.stringify(lastText)} &&
         (scroller?.scrollTop ?? 0) > ${autoBefore}
-    })()`)
-  }
+    })()`,
+    4000,
+    50,
+  )
   check('当前句变化会自动滚到歌词视口', Boolean(lastText) && autoFollowed)
   await page.viewport(1320, 900)
   await page.evaluate(`document.querySelector('button[aria-label="退出舞台"]')?.click()`)
-  await sleep(200)
+  await pollUntil(page, `!document.querySelector('.stage')`, 2000, 50)
   await page.emulateMedia([])
 }
 
 async function checkStageMorph(page) {
-  const waitFor = async (expression, timeout = 3000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(100)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 3000) => pollUntil(page, expression, timeout, 50)
   const read = () =>
     page.evaluate(`(() => {
       const stage = document.querySelector('.stage')
@@ -1377,8 +1483,7 @@ async function checkStageMorph(page) {
     const url = new URL(WEB)
     if (search) url.search = search
     await page.viewport(1320, 900)
-    await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
-    await sleep(5500)
+    await navigateAndWait(page, url.href, `!!document.querySelector('button[aria-label^="听 "]')`)
     const clicked = await page.evaluate(`(() => {
       const hit = document.querySelector('button[aria-label^="听 "]')
       hit?.click()
@@ -1458,7 +1563,7 @@ async function checkStageMorph(page) {
     const bar = document.querySelector('[data-stage-origin]')?.closest('section')
     bar?.querySelector('button[aria-label="暂停"]')?.click()
   })()`)
-  await sleep(300)
+  await waitFor(`!!document.querySelector('[data-stage-origin]')?.closest('section')?.querySelector('button[aria-label="播放"]')`, 2000)
   const pausedBefore = await read()
   const originFocused = await page.evaluate(`(() => {
     const origin = document.querySelector('[data-stage-origin]')
@@ -1484,7 +1589,6 @@ async function checkStageMorph(page) {
   )
 
   await page.viewport(380, 720)
-  await sleep(400)
   const narrowOpening = await openAndSample()
   await waitFor(`!!document.querySelector('.stage') && !document.querySelector('[data-stage-flyer]')`, 3000)
   const narrowSettled = await read()
@@ -1492,7 +1596,6 @@ async function checkStageMorph(page) {
   await waitFor(`!document.querySelector('.stage')`, 3000)
   const narrowClosed = await read()
   await page.viewport(1320, 900)
-  await sleep(400)
   check(
     '窄窗展开和收起也共用同一张封面',
     narrowOpening &&
@@ -1582,7 +1685,6 @@ async function checkStageMorph(page) {
   await pressEscape()
   await waitFor(`!document.querySelector('.stage')`, 3000)
   await page.viewport(1320, 900)
-  await sleep(200)
   const afterResize = await read()
   check('缩放后收起仍回到可操作的播放条', !afterResize.stage && afterResize.originHittable)
   if (afterResize.stage || !afterResize.originHittable) {
@@ -1706,15 +1808,12 @@ async function checkHeroAllocation(page) {
   const url = new URL(WEB)
   url.searchParams.set('heroAllocation', '1')
   await page.viewport(1024, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
-  let ready = false
-  for (let i = 0; i < 40 && !ready; i += 1) {
-    await sleep(250)
-    ready = await page.evaluate(
-      `document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]').length === 6 &&
-       document.querySelectorAll('[data-home-feed] [data-track-card]').length >= 5`,
-    )
-  }
+  const ready = await navigateAndWait(
+    page,
+    url.href,
+    `document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]').length === 6 &&
+     document.querySelectorAll('[data-home-feed] [data-track-card]').length >= 5`,
+  )
   const read = () =>
     page.evaluate(`(() => {
       const carousel = [...document.querySelectorAll('[aria-label="推荐轮播"] img[data-track-title]')]
@@ -1727,10 +1826,10 @@ async function checkHeroAllocation(page) {
     })()`)
   const wide = await read()
   await page.viewport(1023, 900)
-  await sleep(500)
+  await pollUntil(page, `document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]').length === 2`, 2000, 50)
   const narrow = await read()
   await page.viewport(1024, 900)
-  await sleep(500)
+  await pollUntil(page, `document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]').length === 6`, 2000, 50)
   const restored = await read()
   const initialTitles = Array.from({ length: 16 }, (_, index) => `首页分配 ${index + 1}`)
   const placedOnce = (expected, titles) =>
@@ -1752,17 +1851,16 @@ async function checkHeroAllocation(page) {
     hit?.click()
     return !!hit
   })()`)
-  let refreshedReady = false
-  for (let i = 0; i < 20 && !refreshedReady; i += 1) {
-    await sleep(200)
-    refreshedReady = await page.evaluate(
-      `[...document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]')].some((card) =>
-        card.textContent.includes('首页分配 12'))`,
-    )
-  }
+  const refreshedReady = await pollUntil(
+    page,
+    `[...document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]')].some((card) =>
+      card.textContent.includes('首页分配 12'))`,
+    6000,
+    50,
+  )
   const refreshed = await read()
   await page.viewport(1023, 900)
-  await sleep(500)
+  await pollUntil(page, `document.querySelectorAll('[data-home-hero-grid] [data-focus-id^="herocard:"]').length === 2`, 2000, 50)
   const refreshedNarrow = await read()
   const refreshedTitles = [
     ...Array.from({ length: 6 }, (_, index) => `换一换 ${index + 1}`),
@@ -2110,6 +2208,12 @@ async function checkSidebarMotion(page) {
   await page.emulateMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }])
   try {
     const nav = `document.querySelector('nav[aria-label="主导航"]')`
+    await pollUntil(
+      page,
+      `matchMedia('(prefers-reduced-motion: reduce)').matches && !(${nav}?.getAnimations().some((a) => a.playState === 'running'))`,
+      2000,
+      30,
+    )
     await page.evaluate(`${nav}.querySelector('[aria-label="展开侧边栏"]')?.click()`)
     const reduced = await sampleSidebarMotion(page, cover)
     check('减少动态效果时侧栏与推荐封面均直接切换宽度', reduced.expanded === 'false' &&
@@ -2125,20 +2229,19 @@ async function checkSidebarMotion(page) {
 /** 导航约定：歌单详情仍在曲库下，观看页返回把焦点还给进来的那张卡。 */
 async function checkNavConventions(page) {
   await page.viewport(1320, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(4000)
+  await navigateAndWait(page, WEB, `!!document.querySelector('[data-home-hero-grid] > :last-child .aspect-video')`)
   await checkSidebarMotion(page)
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('nav[aria-label="主导航"] button')]
       .find((button) => (button.textContent || '').trim() === '曲库')
     hit?.click()
   })()`)
-  await sleep(1200)
+  await pollUntil(page, `!!document.querySelector('#scroll-main button [title="深夜循环"]')`, 8000, 50)
   await page.evaluate(`(() => {
     const title = document.querySelector('#scroll-main button [title="深夜循环"]')
     title?.closest('button')?.click()
   })()`)
-  await sleep(1000)
+  await pollUntil(page, `(document.querySelector('h1')?.textContent || '').includes('深夜循环')`, 8000, 50)
   const playlistNav = await page.evaluate(`(() => {
     const button = [...document.querySelectorAll('nav[aria-label="主导航"] button')]
       .find((item) => (item.textContent || '').trim() === '曲库')
@@ -2150,8 +2253,7 @@ async function checkNavConventions(page) {
   })()`)
   check('歌单详情里左栏仍停在曲库', playlistNav.current === 'page' && playlistNav.inPlaylist)
 
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(4000)
+  await navigateAndWait(page, WEB, `!!document.querySelector('[data-track-card] button[aria-label^="观看"]')`)
   const opened = await page.evaluate(`(async () => {
     const card = document.querySelector('[data-track-card]')
     const button = card?.querySelector('button[aria-label^="观看"]')
@@ -2165,11 +2267,7 @@ async function checkNavConventions(page) {
     } while (performance.now() < deadline)
     return null
   })()`)
-  let watching = false
-  for (let i = 0; i < 20 && !watching; i += 1) {
-    await sleep(300)
-    watching = await page.evaluate(`!!document.querySelector('video')`)
-  }
+  const watching = await pollUntil(page, `!!document.querySelector('video')`, 8000, 50)
   const watchShell = await page.evaluate(`(() => {
     const nav = document.querySelector('nav[aria-label="主导航"]')
     const hit = nav?.querySelector('[aria-current="page"]')
@@ -2193,7 +2291,7 @@ async function checkNavConventions(page) {
 
   await page.evaluate(`document.querySelector('nav[aria-label="主导航"] [aria-label="收起侧边栏"]').click()`)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
-  await sleep(1500)
+  await pollUntil(page, `!!document.activeElement?.closest?.('[data-track-card]')`, 6000, 50)
   const back = await page.evaluate(`(() => {
     const active = document.activeElement
     const card = active?.closest?.('[data-track-card]')
@@ -2240,13 +2338,7 @@ async function checkRanking(page) {
   const url = new URL(WEB)
   url.searchParams.set('slowRanking', '1')
   await openRankingTab(page, url)
-  const waitForRows = async () => {
-    for (let i = 0; i < 30; i += 1) {
-      if (await page.evaluate(`document.querySelectorAll('[data-rank-row]').length >= 9`)) return true
-      await sleep(300)
-    }
-    return false
-  }
+  const waitForRows = () => pollUntil(page, `document.querySelectorAll('[data-rank-row]').length >= 9`, 9000, 50)
   const ready = await waitForRows()
   const wide = await page.evaluate(`(() => {
     const rows = [...document.querySelectorAll('[data-rank-row]')]
@@ -2293,7 +2385,6 @@ async function checkRanking(page) {
   const midWidths = []
   for (const width of [768, 900]) {
     await page.viewport(width, 820)
-    await sleep(500)
     midWidths.push(
       await page.evaluate(`(() => {
         const row = document.querySelector('[data-rank-row]')
@@ -2317,21 +2408,17 @@ async function checkRanking(page) {
     if (title) title.textContent = ${JSON.stringify(originalTitle)}
   })()`)
   await page.viewport(1440, 900)
-  await sleep(400)
 
   await page.evaluate(`document.getElementById('scroll-main').scrollTop = 400`)
-  await sleep(300)
+  await page.evaluate('new Promise(resolve => requestAnimationFrame(resolve))')
   await page.evaluate(`(() => {
     const row = document.querySelectorAll('[data-rank-row]')[4]
     row?.querySelector('button')?.click()
   })()`)
-  let watching = false
-  for (let i = 0; i < 20 && !watching; i += 1) {
-    await sleep(300)
-    watching = await page.evaluate(`!!document.querySelector('video')`)
-  }
+  const watching = await pollUntil(page, `!!document.querySelector('video')`, 8000, 50)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
   await waitForRows()
+  await pollUntil(page, `Math.round(document.getElementById('scroll-main')?.scrollTop ?? -1) === 400`, 3000, 50)
   const back = await page.evaluate(`(() => {
     const box = document.getElementById('scroll-main')
     const part = document.querySelector('#scroll-main [aria-pressed="true"]')?.textContent?.trim() ?? ''
@@ -2343,7 +2430,7 @@ async function checkRanking(page) {
   )
 
   await page.viewport(380, 820)
-  await sleep(700)
+  await pollUntil(page, `(() => { const row = document.querySelector('[data-rank-row]'); return row && getComputedStyle(row.lastElementChild).display === 'none' })()`, 2000, 50)
   const narrow = await page.evaluate(`(() => {
     const row = document.querySelector('[data-rank-row]')
     const box = document.getElementById('scroll-main')
@@ -2365,14 +2452,7 @@ async function checkChannelNav(page) {
   const KINDS = ['popular', 'ranking', 'weekly', 'precious']
   const nav = 'nav[aria-label="主导航"]'
   const tabs = 'nav[aria-label="热门频道"]'
-  const waitFor = async (expression, timeout = 6000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(100)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 6000) => pollUntil(page, expression, timeout, 50)
   const clickPopular = (scope) =>
     page.evaluate(`(() => {
       const hit = document.querySelector(${JSON.stringify(scope + ' button[aria-label="热门"]')})
@@ -2429,7 +2509,7 @@ async function checkChannelNav(page) {
   check('图标侧栏仍保留热门入口', rail && (await sidebarEntries()).join() === '热门')
   check('图标侧栏打开热门后可以切换四个频道', await clickPopular(nav) && await verifyTabs())
   await page.evaluate(`document.querySelector('nav[aria-label="主导航"] button[aria-label="展开侧边栏"]')?.click()`)
-  await sleep(300)
+  await waitFor(`document.querySelector(${JSON.stringify(nav)})?.getBoundingClientRect().width >= 200`, 3000)
 
   await page.viewport(380, 820)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
@@ -2478,11 +2558,7 @@ async function checkChannelNav(page) {
     hit?.click()
     return !!hit
   })()`)
-  let rankingVideo = false
-  for (let i = 0; i < 24 && !rankingVideo; i += 1) {
-    await sleep(250)
-    rankingVideo = await page.evaluate(`!!document.querySelector('video')`)
-  }
+  const rankingVideo = await pollUntil(page, `!!document.querySelector('video')`, 6000, 50)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
   const rankingBack = await waitFor(`(() => {
     const page = document.querySelector('[data-hot-page="ranking"]')
@@ -2509,7 +2585,6 @@ async function checkChannelNav(page) {
   if (rankParts.groups !== 1 || rankParts.pressed !== 13 || rankParts.trueCount !== 1) console.log(rankParts)
 
   await page.viewport(768, 820)
-  await sleep(500)
   const overflow = await page.evaluate(`(() => {
     const row = document.querySelector('[data-hot-page="ranking"] [role="group"]')
     const buttons = [...(row?.querySelectorAll('button') ?? [])]
@@ -2547,7 +2622,6 @@ async function checkChannelNav(page) {
   )
 
   await page.viewport(1440, 900)
-  await sleep(300)
   await clickTab('每周必看')
   await waitFor(`document.querySelector('[data-hot-page]')?.dataset.hotPage === 'weekly'`)
   await waitFor(`!!document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')`, 8000)
@@ -2609,7 +2683,7 @@ async function checkChannelNav(page) {
     await clickAt(triggerBox)
     mouseOpened = await waitFor(`!!document.querySelector('[role="listbox"]')`, 2000)
     await clickAt(triggerBox)
-    await sleep(250)
+    await waitFor(`!document.querySelector('[role="listbox"]')`, 2000)
   }
   const mouseClosed = await page.evaluate(`!document.querySelector('[role="listbox"]')`)
   check('鼠标点触发按钮可以展开和收起期数下拉', mouseOpened && mouseClosed)
@@ -2638,10 +2712,11 @@ async function checkChannelNav(page) {
   )
 
   await page.evaluate(`document.querySelector('[data-hot-page="weekly"] button[aria-label="上一期"]')?.focus()`)
+  await waitFor(`(() => { const b = document.querySelector('[data-hot-page="weekly"] button[aria-label="上一期"]'); return b && !b.disabled && document.activeElement === b })()`, 4000)
   await page.pressSpace()
-  await sleep(700)
+  await waitFor(`document.querySelector('[data-weekly-issue]')?.dataset.weeklyIssue === '397' && !document.querySelector('[data-hot-page="weekly"] button[aria-label="上一期"]')?.disabled`, 6000)
   await page.pressSpace()
-  await sleep(700)
+  await waitFor(`document.querySelector('[data-weekly-issue]')?.dataset.weeklyIssue === '396' && document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')?.textContent.trim() === '第396期'`, 6000)
   const afterKeys = await page.evaluate(`(() => ({
     label: document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')?.textContent.trim() ?? '',
     issue: document.querySelector('[data-weekly-issue]')?.dataset.weeklyIssue ?? '',
@@ -2696,10 +2771,11 @@ async function checkChannelNav(page) {
     hit?.focus()
     return !!hit
   })()`)
+  await waitFor(`(() => { const b = document.querySelector('[data-hot-page="weekly"] button[aria-label="下一期"]'); return b && !b.disabled && document.activeElement === b })()`, 4000)
   await page.pressSpace()
-  await sleep(700)
+  await waitFor(`document.querySelector('[data-weekly-issue]')?.dataset.weeklyIssue === '393' && !document.querySelector('[data-hot-page="weekly"] button[aria-label="下一期"]')?.disabled`, 6000)
   await page.pressSpace()
-  await sleep(700)
+  await waitFor(`document.querySelector('[data-weekly-issue]')?.dataset.weeklyIssue === '394' && document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')?.textContent.trim() === '第394期'`, 6000)
   const afterNext = await page.evaluate(`(() => ({
     label: document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')?.textContent.trim() ?? '',
     issue: document.querySelector('[data-weekly-issue]')?.dataset.weeklyIssue ?? '',
@@ -2715,7 +2791,7 @@ async function checkChannelNav(page) {
   const tab = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 }
   await page.keyEvent({ type: 'keyDown', ...tab })
   await page.keyEvent({ type: 'keyUp', ...tab })
-  await sleep(300)
+  await waitFor(`!document.querySelector('[role="listbox"]')`, 2000)
   const afterTab = await page.evaluate(`({
     list: !!document.querySelector('[role="listbox"]'),
     role: document.activeElement?.getAttribute('role') ?? '',
@@ -2727,7 +2803,7 @@ async function checkChannelNav(page) {
   const esc = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }
   await page.keyEvent({ type: 'keyDown', ...esc })
   await page.keyEvent({ type: 'keyUp', ...esc })
-  await sleep(300)
+  await waitFor(`!document.querySelector('[role="listbox"]')`, 2000)
   const afterEsc = await page.evaluate(`(() => ({
     list: !!document.querySelector('[role="listbox"]'),
     focus: document.activeElement?.getAttribute('aria-haspopup') ?? '',
@@ -2741,17 +2817,13 @@ async function checkChannelNav(page) {
     card.click()
     return focusId
   })()`)
-  let weeklyVideo = false
-  for (let i = 0; i < 60 && !weeklyVideo; i += 1) {
-    await sleep(250)
-    weeklyVideo = await page.evaluate(`!!document.querySelector('video')`)
-  }
+  const weeklyVideo = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
   const weeklyBack = await waitFor(`(() => {
     const label = document.querySelector('[data-hot-page="weekly"] [aria-haspopup="listbox"]')?.textContent.trim()
     return label === '第394期' && !!document.querySelector('[data-weekly-issue="394"]')
   })()`, 12000)
-  await sleep(600)
+  await waitFor(`document.activeElement?.dataset?.focusId === ${JSON.stringify(weeklyOpened)}`, 3000)
   const weeklyFocus = await page.evaluate(`document.activeElement?.dataset?.focusId ?? ''`)
   check(
     '从每周作品返回仍在这一期，焦点回到入口卡',
@@ -2810,14 +2882,17 @@ async function checkChannelNav(page) {
 /** 右栏只服务「听」的页面：在发现页开始播放不该自动拉出一栏歌词。 */
 async function checkRailScope(page) {
   await page.viewport(1320, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(4500)
+  await navigateAndWait(
+    page,
+    WEB,
+    `[...document.querySelectorAll('button')].some((button) => (button.getAttribute('aria-label') || '').startsWith('听 '))`,
+  )
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('button')]
       .find((button) => (button.getAttribute('aria-label') || '').startsWith('听 '))
     hit?.click()
   })()`)
-  await sleep(1200)
+  await pollUntil(page, `!!document.querySelector('button[aria-label="暂停"]')`, 6000, 50)
   const home = await page.evaluate(`(() => {
     const slot = document.querySelector('.rail-slot')
     return {
@@ -2833,7 +2908,12 @@ async function checkRailScope(page) {
     const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '曲库') : null
     hit?.click()
   })()`)
-  await sleep(1500)
+  await pollUntil(
+    page,
+    `(() => { const slot = document.querySelector('.rail-slot'); return slot?.getAttribute('data-open') === 'true' && Math.round(slot.getBoundingClientRect().width) > 200 })()`,
+    4000,
+    50,
+  )
   const library = await page.evaluate(`(() => {
     const slot = document.querySelector('.rail-slot')
     return {
@@ -2848,7 +2928,12 @@ async function checkRailScope(page) {
     const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '发现') : null
     hit?.click()
   })()`)
-  await sleep(1200)
+  await pollUntil(
+    page,
+    `(() => { const slot = document.querySelector('.rail-slot'); return slot?.getAttribute('data-open') !== 'true' && Math.round(slot?.getBoundingClientRect().width ?? 0) <= 1 })()`,
+    4000,
+    50,
+  )
   const backHome = await page.evaluate(`(() => {
     const slot = document.querySelector('.rail-slot')
     return {
@@ -2869,11 +2954,11 @@ async function checkAuthorSpace(page) {
   const keys = () => page.evaluate(`Array.from(${scroll}.querySelectorAll('[data-track-card]'), card => card.dataset.key)`)
   const loadAll = async () => {
     let current = []
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    for (let attempt = 0; attempt < 240; attempt += 1) {
       current = await keys()
       if (current.length === 125) break
       await page.evaluate(`${scroll}.scrollTop = ${scroll}.scrollHeight`)
-      await sleep(300)
+      await sleep(60)
     }
     return current
   }
@@ -2984,21 +3069,12 @@ async function checkAuthorSpace(page) {
  * 关注目录：全量索引、跨页搜索、关系筛选、失败续查、换账号、作品返回与窄窗。
  */
 async function checkFollowingDirectory(page) {
-  const waitFor = async (expression, timeout = 6000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(120)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 6000) => pollUntil(page, expression, timeout, 50)
   const openFollowing = async (params = {}) => {
     const url = new URL(WEB)
     url.searchParams.set('loggedIn', '1')
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
-    await page.evaluate(`location.href = ${JSON.stringify(url.href)}`)
-    await sleep(900)
-    await waitFor(`!!document.querySelector('nav[aria-label="主导航"]')`, 10000)
+    await navigateAndWait(page, url.href, `!!document.querySelector('nav[aria-label="主导航"]')`, 12000)
     const clicked = await page.evaluate(`(() => {
       const nav = document.querySelector('nav[aria-label="主导航"]')
       const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '关注') : null
@@ -3017,7 +3093,7 @@ async function checkFollowingDirectory(page) {
       input.dispatchEvent(new Event('input', { bubbles: true }))
       return true
     })()`)
-    await sleep(700)
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(resolve))')
     return ok
   }
   const setFilter = async (value) => {
@@ -3026,7 +3102,7 @@ async function checkFollowingDirectory(page) {
       hit?.click()
       return !!hit
     })()`)
-    await sleep(500)
+    await waitFor(`document.querySelector('[data-following-filter=${JSON.stringify(value)}]')?.getAttribute('aria-pressed') === 'true'`, 2000)
     return ok
   }
   const rows = () =>
@@ -3186,21 +3262,20 @@ async function checkFollowingDirectory(page) {
   await setInput('关注作者')
   await waitFor(`document.querySelectorAll('[data-following-author]').length > 100`)
   await page.evaluate(`document.getElementById('scroll-main').scrollTop = 500`)
-  await sleep(250)
+  await page.evaluate('new Promise(resolve => requestAnimationFrame(resolve))')
   const beforeWork = await page.evaluate(`Math.round(document.getElementById('scroll-main')?.scrollTop ?? 0)`)
   await page.evaluate(`document.querySelector('[data-following-author="5011"]')?.click()`)
   await waitFor(
     `document.querySelector('[data-following-preview]')?.dataset.authorMid === '5011' && document.querySelectorAll('[data-following-work]').length > 0`,
   )
   await page.evaluate(`document.querySelector('[data-following-work]')?.click()`)
-  await waitFor(`!!document.querySelector('button[aria-label="返回"]')`, 10000)
-  await sleep(800)
+  await waitFor(`!!document.querySelector('button[aria-label="返回"]') && !!document.querySelector('video')`, 10000)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
   const workBack = await waitFor(
     `document.querySelector('[data-following-preview]')?.dataset.authorMid === '5011'`,
     10000,
   )
-  await sleep(800)
+  await waitFor(`(document.activeElement?.getAttribute('data-focus-id') ?? '').startsWith('following-work:')`, 4000)
   const afterWork = await page.evaluate(`(() => ({
     query: document.querySelector('[data-following-search]')?.value ?? '',
     relation: document.querySelector('[data-following-filter="all"]')?.getAttribute('aria-pressed'),
@@ -3239,13 +3314,12 @@ async function checkFollowingDirectory(page) {
   )
 
   await page.viewport(390, 760)
-  await sleep(700)
   const narrowInitial = await page.evaluate(`(() => ({
     preview: document.querySelector('[data-following-preview]')?.dataset.authorMid ?? '',
     back: !!document.querySelector('[data-following-back]'),
   }))()`)
   await page.evaluate(`document.querySelector('[data-following-back]')?.click()`)
-  await sleep(500)
+  await waitFor(`[...document.querySelectorAll('[data-following-author]')].some((b) => b.getClientRects().length > 0) && !document.querySelector('[data-following-preview]')`, 3000)
   const narrowList = await page.evaluate(`(() => ({
     list: [...document.querySelectorAll('[data-following-author]')].some((b) => b.getClientRects().length > 0),
     preview: !!document.querySelector('[data-following-preview]'),
@@ -3271,14 +3345,13 @@ async function checkFollowingDirectory(page) {
     narrowOpen && !narrowDetail.list && narrowDetail.back && narrowDetail.space && narrowDetail.overflow <= 0,
   )
   await page.evaluate(`document.querySelector('[data-following-work]')?.click()`)
-  await waitFor(`!!document.querySelector('button[aria-label="返回"]')`, 10000)
-  await sleep(800)
+  await waitFor(`!!document.querySelector('button[aria-label="返回"]') && !!document.querySelector('video')`, 10000)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
   const narrowBack = await waitFor(
     `document.querySelector('[data-following-preview]')?.dataset.authorMid === '5011'`,
     10000,
   )
-  await sleep(800)
+  await waitFor(`(document.activeElement?.getAttribute('data-focus-id') ?? '').startsWith('following-work:')`, 4000)
   const narrowRestored = await page.evaluate(`(() => ({
     query: document.querySelector('[data-following-search]')?.value ?? '',
     mid: document.querySelector('[data-following-preview]')?.dataset.authorMid ?? '',
@@ -3296,17 +3369,15 @@ async function checkFollowingDirectory(page) {
     await waitFor(`document.querySelector('header[data-up-mid]')?.dataset.upMid === '5011'`, 10000),
   )
 
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1`)}`)
-  await sleep(1200)
-  await waitFor(`!!document.querySelector('nav[aria-label="主要导航"]')`, 10000)
+  await navigateAndWait(page, `${WEB}?loggedIn=1`, `!!document.querySelector('nav[aria-label="主要导航"]')`, 12000)
   const toMine = await page.clickExactText('我的')
-  await sleep(600)
+  await waitFor(`!!document.querySelector('[data-profile-account]')`, 6000)
   const toFollowing = toMine && await page.clickExactText('关注')
   const freshNarrow = toFollowing && await waitFor(
     `document.querySelector('[data-following-directory]')?.dataset.followingLoaded === '320'`,
     20000,
   )
-  await sleep(300)
+  await page.evaluate('new Promise(resolve => requestAnimationFrame(resolve))')
   const freshNarrowState = await page.evaluate(`(() => ({
     list: [...document.querySelectorAll('[data-following-author]')].some((b) => b.getClientRects().length > 0),
     preview: !!document.querySelector('[data-following-preview]'),
@@ -3416,7 +3487,7 @@ async function checkFollowingDirectory(page) {
   const openedAccount = await page.evaluate(
     `(() => { const hit = document.querySelector('button[aria-label="账号菜单"]'); hit?.click(); return !!hit })()`,
   )
-  await sleep(300)
+  await waitFor(`[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '退出登录')`, 3000)
   const logout = openedAccount && await page.clickExactText('退出登录')
   const loggedOut = logout && await waitFor(
     `document.querySelector('main h2')?.textContent?.trim() === '关注列表没取到'`,
@@ -3469,24 +3540,27 @@ async function checkFollowingDirectory(page) {
 
 async function checkShellBreakpoints(page) {
   await page.viewport(768, 800)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(5000)
+  await navigateAndWait(
+    page,
+    WEB,
+    `[...document.querySelectorAll('button')].some((button) => (button.textContent || '').trim() === '曲库')`,
+  )
   await page.evaluate(`(() => {
     const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '曲库')
     hit?.click()
   })()`)
-  await sleep(800)
+  await pollUntil(page, `!!document.querySelector('#scroll-main button [title="深夜循环"]')`, 8000, 50)
   await page.evaluate(`(() => {
     const title = document.querySelector('#scroll-main button [title="深夜循环"]')
     title?.closest('button')?.click()
   })()`)
-  await sleep(700)
+  await pollUntil(page, `!!document.querySelector('#scroll-main button[aria-label="播放 晴天"]')`, 8000, 50)
   const played = await page.evaluate(`(() => {
     const row = document.querySelector('#scroll-main button[aria-label="播放 晴天"]')
     row?.click()
     return !!row
   })()`)
-  await sleep(800)
+  await pollUntil(page, `!!document.querySelector('button[aria-label="歌词栏"]')`, 8000, 50)
   const measure = () =>
     page.evaluate(`(() => {
       const width = (selector) => document.querySelector(selector)?.getBoundingClientRect().width ?? 0
@@ -3503,35 +3577,35 @@ async function checkShellBreakpoints(page) {
     })()`)
   const middle = await measure()
   await page.evaluate(`document.querySelector('button[aria-label="歌词栏"]')?.click()`)
-  await sleep(400)
+  await pollUntil(page, `(document.querySelector('[role="dialog"][aria-label="播放详情"] aside[aria-label="播放右栏"]')?.getBoundingClientRect().width ?? 0) >= 760`, 3000, 50)
   const middleOpen = await measure()
   await page.evaluate(
     `document.querySelector('[role="dialog"][aria-label="播放详情"] button[aria-label="关闭详情"]')?.click()`,
   )
-  await sleep(300)
+  await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="播放详情"]')`, 3000, 50)
   await page.viewport(820, 800)
-  await sleep(500)
+  await pollUntil(page, `(document.querySelector('#main-content')?.getBoundingClientRect().width ?? 0) >= 560 && (document.querySelector('#scroll-main [data-row="track"] button.min-w-0.flex-1')?.getBoundingClientRect().width ?? 0) >= 220`, 3000, 50)
   const narrowerMiddle = await measure()
   await page.evaluate(`document.querySelector('button[aria-label="歌词栏"]')?.click()`)
-  await sleep(400)
+  await pollUntil(page, `(document.querySelector('[role="dialog"][aria-label="播放详情"] aside[aria-label="播放右栏"]')?.getBoundingClientRect().width ?? 0) >= 800`, 3000, 50)
   const narrowerOpen = await measure()
   await page.evaluate(
     `document.querySelector('[role="dialog"][aria-label="播放详情"] button[aria-label="关闭详情"]')?.click()`,
   )
-  await sleep(300)
+  await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="播放详情"]')`, 3000, 50)
   await page.viewport(1024, 800)
-  await sleep(500)
+  await pollUntil(page, `(document.querySelector('#main-content')?.getBoundingClientRect().width ?? 0) >= 760`, 3000, 50)
   const wideMiddle = await measure()
   await page.viewport(767, 800)
-  await sleep(500)
+  await pollUntil(page, `(document.querySelector('nav[aria-label="主要导航"]')?.getBoundingClientRect().width ?? 0) >= 760 && (document.querySelector('nav[aria-label="主导航"]')?.getBoundingClientRect().width ?? 0) === 0`, 3000, 50)
   const narrow = await measure()
   await page.viewport(1280, 800)
-  await sleep(500)
+  await pollUntil(page, `(document.querySelector('nav[aria-label="主导航"]')?.getBoundingClientRect().width ?? 0) > 0`, 3000, 50)
   await page.evaluate(`document.querySelector('button[aria-label="歌词栏"]')?.click()`)
-  await sleep(500)
+  await pollUntil(page, `Math.round(document.querySelector('.rail-slot')?.getBoundingClientRect().width ?? 0) === 320 && (document.querySelector('#main-content')?.getBoundingClientRect().width ?? Infinity) < ${wideMiddle.main}`, 4000, 50)
   const wide = await measure()
   await page.viewport(1024, 800)
-  await sleep(500)
+  await pollUntil(page, `Math.round(document.querySelector('.rail-slot')?.getBoundingClientRect().width ?? -1) === 0 && (document.querySelector('#main-content')?.getBoundingClientRect().width ?? 0) >= 760`, 4000, 50)
   const shrunk = await measure()
   check(
     '768 到 1279 收起右栏，播放列表保持可读',
@@ -3740,14 +3814,7 @@ async function dynamicReturn(page) {
 
 /** 顶栏只留一个「哔哩哔哩网站」菜单；站内导航交给左栏或窄窗的同一个菜单。 */
 async function checkTopbarSites(page) {
-  const waitFor = async (expression, timeout = 6000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(100)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 6000) => pollUntil(page, expression, timeout, 50)
   const openMenu = async () => {
     const clicked = await page.evaluate(`(() => {
       const hit = document.querySelector('[data-site-menu-trigger]')
@@ -3879,17 +3946,9 @@ async function checkTopbarSites(page) {
 
 /** 直播分页：第二页不能重复第一页的 room_id，列表里也不该出现重复 key。 */
 async function checkLiveRooms(page) {
-  const waitFor = async (expression, timeout = 8000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(120)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 8000) => pollUntil(page, expression, timeout, 50)
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1`)}`)
-  await sleep(2200)
+  await navigateAndWait(page, `${WEB}?loggedIn=1`, `!!document.querySelector('nav[aria-label="主导航"] button')`)
   const opened = await page.evaluate(`(() => {
     const nav = document.querySelector('nav[aria-label="主导航"]')
     const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '直播') : null
@@ -3925,14 +3984,7 @@ async function checkLiveRooms(page) {
 }
 
 async function checkTriple(page) {
-  const waitFor = async (expression, timeout = 8000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(120)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 8000) => pollUntil(page, expression, timeout, 50)
   await page.viewport(1440, 900)
   const resetWatch = async (query = '') => {
     await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1${query}`)}`)
@@ -4222,14 +4274,7 @@ async function checkPopularPaging(page) {
 
 /** 真正空的曲库用完整 2233 空态和新建入口；窄窗不横向溢出。 */
 async function checkLibraryEmpty(page) {
-  const waitFor = async (expression, timeout = 8000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(120)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 8000) => pollUntil(page, expression, timeout, 50)
   const state = () =>
     page.evaluate(`(() => {
       const button = [...document.querySelectorAll('#scroll-main button')]
@@ -4243,13 +4288,12 @@ async function checkLibraryEmpty(page) {
     })()`)
 
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&libraryEmpty=1`)}`)
-  await sleep(2200)
-  let opened = false
-  for (let i = 0; i < 30 && !opened; i += 1) {
-    await sleep(200)
-    opened = await page.clickText('曲库')
-  }
+  const wideLoaded = await navigateAndWait(
+    page,
+    `${WEB}?loggedIn=1&libraryEmpty=1`,
+    `[...document.querySelectorAll('button,[role="button"]')].some((node) => ((node.getAttribute('aria-label') || '') + node.textContent || '').includes('曲库'))`,
+  )
+  const opened = wideLoaded && await page.clickText('曲库')
   const emptyReady = opened && await waitFor(`document.body.innerText.includes('还没有歌单')`)
   const wide = await state()
   const modalOpened = emptyReady && await page.evaluate(`(() => {
@@ -4261,11 +4305,10 @@ async function checkLibraryEmpty(page) {
   const inputReady = modalOpened && await waitFor(`!!document.querySelector('input[placeholder="给歌单起个名字"]')`)
   await page.keyEvent({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
   await page.keyEvent({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await sleep(200)
+  await waitFor(`!document.querySelector('input[placeholder="给歌单起个名字"]')`, 2000)
 
   await page.viewport(380, 820)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1&libraryEmpty=1`)}`)
-  await sleep(2200)
+  await navigateAndWait(page, `${WEB}?loggedIn=1&libraryEmpty=1`, `!!document.querySelector('nav[aria-label="主要导航"] button')`)
   const narrowOpened = await page.evaluate(`(() => {
     const nav = document.querySelector('nav[aria-label="主要导航"]')
     const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '曲库') : null
@@ -4291,14 +4334,7 @@ async function checkLibraryEmpty(page) {
 
 /** 「我的」是个人中心，设置是次级页；宽窄窗都能回到原层级。 */
 async function checkProfileSettings(page) {
-  const waitFor = async (expression, timeout = 8000) => {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      if (await page.evaluate(expression)) return true
-      await sleep(120)
-    }
-    return false
-  }
+  const waitFor = (expression, timeout = 8000) => pollUntil(page, expression, timeout, 50)
   const profileState = () =>
     page.evaluate(`(() => ({
       account: !!document.querySelector('[data-profile-account]'),
@@ -4338,8 +4374,7 @@ async function checkProfileSettings(page) {
   }
 
   await page.viewport(380, 820)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1`)}`)
-  await sleep(2200)
+  await navigateAndWait(page, `${WEB}?loggedIn=1`, `!!document.querySelector('nav[aria-label="主要导航"] button')`)
   const mineOpened = await openMine()
   const profile = await profileState()
   check(
@@ -4392,8 +4427,7 @@ async function checkProfileSettings(page) {
   check('从收藏夹返回仍在个人中心', favsReady && backFromFavs)
   if (!favsReady || !backFromFavs) console.log({ step: 'back-favs', favsReady, backFromFavs })
 
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(1800)
+  await navigateAndWait(page, WEB, `!!document.querySelector('nav[aria-label="主要导航"] button')`)
   const unloggedOpened = await openMine()
   const unlogged = await page.evaluate(`document.body.innerText.includes('未登录') && document.body.innerText.includes('扫码登录')`)
   const authOpened = unloggedOpened && await page.evaluate(`(() => {
@@ -4401,15 +4435,15 @@ async function checkProfileSettings(page) {
     hit?.click()
     return !!hit
   })()`)
+  await waitFor(`!!document.querySelector('[role="dialog"]')`, 3000)
   await page.keyEvent({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
   await page.keyEvent({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await sleep(300)
+  await waitFor(`!document.querySelector('[role="dialog"]')`, 3000)
   const stillProfile = await page.evaluate(`!!document.querySelector('[data-profile-account]')`)
   check('未登录个人中心可打开登录，取消后仍在原页', unloggedOpened && unlogged && authOpened && stillProfile)
 
   await page.viewport(1440, 900)
-  await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?loggedIn=1`)}`)
-  await sleep(1800)
+  await navigateAndWait(page, `${WEB}?loggedIn=1`, `!!document.querySelector('nav[aria-label="主导航"] button')`)
   const desktopProfile = await page.evaluate(`(() => {
     const nav = document.querySelector('nav[aria-label="主导航"]')
     const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '个人中心') : null
@@ -5002,36 +5036,43 @@ async function main() {
       await dynamicReturn(page)
       return
     }
-    await checkLibraryPartial(page)
-    if (libraryPartialOnly) return
-    await checkWatchLink(page)
-    await checkCommentPauseIntent(page)
-    await checkLibraryShelf(page)
-    await checkStageLyrics(page)
-    await checkStageMoments(page)
-    await checkStageMorph(page)
-    await checkHeroAllocation(page)
-    await checkAuthorSpace(page)
-    await checkTopbarSites(page)
-    await checkLiveRooms(page)
-    await checkTriple(page)
-    await checkFollowingDirectory(page)
-    await checkDiscoveryFeed(page)
-    await checkHistoryParts(page)
-    await checkWatchComfort(page)
-    await checkWatchPartHistory(page)
-    await checkNavConventions(page)
-    await checkRanking(page)
-    await checkRankingSkeleton(page)
-    await checkPopularPaging(page)
-    await checkLibraryEmpty(page)
-    await checkProfileSettings(page)
-    await checkFavoriteFolders(page)
-    await checkChannelNav(page)
-    await checkRailScope(page)
-    await checkShellBreakpoints(page)
-    await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-    await sleep(6000)
+    if (libraryPartialOnly) {
+      await checkLibraryPartial(page)
+      return
+    }
+    const coreUnits = [
+      { id: 'library-partial', weight: 2, run: () => checkLibraryPartial(page) },
+      { id: 'watch-link', weight: 3, run: () => checkWatchLink(page) },
+      { id: 'comment-pause', weight: 3, run: () => checkCommentPauseIntent(page) },
+      { id: 'library-shelf', weight: 4, run: () => checkLibraryShelf(page) },
+      { id: 'stage-lyrics', weight: 3, run: () => checkStageLyrics(page) },
+      { id: 'stage-moments', weight: 2, run: () => checkStageMoments(page) },
+      { id: 'stage-morph', weight: 13, run: () => checkStageMorph(page) },
+      { id: 'hero-allocation', weight: 2, run: () => checkHeroAllocation(page) },
+      { id: 'author-space', weight: 14, run: () => checkAuthorSpace(page) },
+      { id: 'topbar-sites', weight: 3, run: () => checkTopbarSites(page) },
+      { id: 'live-rooms', weight: 2, run: () => checkLiveRooms(page) },
+      { id: 'triple', weight: 15, run: () => checkTriple(page) },
+      { id: 'following-directory', weight: 23, run: () => checkFollowingDirectory(page) },
+      { id: 'discovery-feed', weight: 10, run: () => checkDiscoveryFeed(page) },
+      { id: 'history-parts', weight: 4, run: () => checkHistoryParts(page) },
+      { id: 'watch-comfort', weight: 10, run: () => checkWatchComfort(page) },
+      { id: 'watch-part-history', weight: 5, run: () => checkWatchPartHistory(page) },
+      { id: 'nav-conventions', weight: 7, run: () => checkNavConventions(page) },
+      { id: 'ranking', weight: 4, run: () => checkRanking(page) },
+      { id: 'ranking-skeleton', weight: 3, run: () => checkRankingSkeleton(page) },
+      { id: 'popular-paging', weight: 3, run: () => checkPopularPaging(page) },
+      { id: 'library-empty', weight: 3, run: () => checkLibraryEmpty(page) },
+      { id: 'profile-settings', weight: 9, run: () => checkProfileSettings(page) },
+      { id: 'favorite-folders', weight: 2, run: () => checkFavoriteFolders(page) },
+      { id: 'channel-nav', weight: 8, run: () => checkChannelNav(page) },
+      { id: 'rail-scope', weight: 2, run: () => checkRailScope(page) },
+      { id: 'shell-breakpoints', weight: 3, run: () => checkShellBreakpoints(page) },
+      {
+        id: 'inline-home-and-watch',
+        weight: 11,
+        run: async () => {
+    await navigateAndWait(page, WEB, `!!document.querySelector('.safe-top button') && !!document.querySelector('[data-home-hero-grid] > div')`)
 
     const readBarButton = (label) => page.evaluate(`(() => {
       const element = [...document.querySelectorAll('.safe-top button')].find(
@@ -5122,7 +5163,7 @@ async function main() {
       const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '设置')
       hit?.click()
     })()`)
-    await sleep(700)
+    await pollUntil(page, `[...document.querySelectorAll('section')].some((node) => node.querySelector('h2')?.textContent === '播放')`, 6000, 50)
     const playbackDividersMatch = await page.evaluate(`(() => {
       const section = [...document.querySelectorAll('section')]
         .find((node) => node.querySelector('h2')?.textContent === '播放')
@@ -5141,11 +5182,11 @@ async function main() {
       const hit = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').trim() === '发现')
       hit?.click()
     })()`)
-    await sleep(1000)
+    await pollUntil(page, `!!document.querySelector('[data-track-card]')`, 6000, 50)
 
     // 首页卡片：hover 只露出听、稍后再看和更多；低频动作收进更多。
     await page.evaluate(`document.querySelector('[data-track-card]')?.scrollIntoView({ block: 'center' })`)
-    await sleep(500)
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     const cardBox = await page.evaluate(`(() => {
       const card = document.querySelector('[data-track-card]')
       const more = card?.querySelector('button[aria-label="更多"]')?.getBoundingClientRect()
@@ -5160,7 +5201,7 @@ async function main() {
       }
     })()`)
     await page.mouseEvent({ type: 'mouseMoved', x: cardBox.x, y: cardBox.y })
-    await sleep(350)
+    await pollUntil(page, `getComputedStyle(document.querySelector('[data-track-card] [data-card-actions]')).opacity === '1'`, 2000, 50)
     const hoveredCard = await page.evaluate(`(() => {
       const row = document.querySelector('[data-track-card] [data-card-actions]')
       if (!row) return null
@@ -5177,13 +5218,8 @@ async function main() {
         hoveredCard.labels.includes('更多'),
     )
     check('每张卡只有一个稍后再看', cardBox.later === 1 && hoveredCard?.labels.length === 3)
-    const clickAt = async (x, y) => {
-      await page.mouseEvent({ type: 'mouseMoved', x, y })
-      await page.mouseEvent({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
-      await page.mouseEvent({ type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 })
-      await sleep(300)
-    }
-    await clickAt(cardBox.moreX, cardBox.moreY)
+    await clickAt(page, cardBox.moreX, cardBox.moreY)
+    await pollUntil(page, `!!document.querySelector('[data-track-card] [role="menu"]')`, 2000, 50)
     const menuItems = await page.evaluate(`(() => {
       const menu = document.querySelector('[data-track-card] [role="menu"]')
       return menu ? [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.getAttribute('aria-label') || (b.textContent || '').trim()) : null
@@ -5196,7 +5232,8 @@ async function main() {
         menuItems.includes('收藏') &&
         menuItems.includes('下载'),
     )
-    await clickAt(cardBox.moreX, cardBox.moreY)
+    await clickAt(page, cardBox.moreX, cardBox.moreY)
+    await pollUntil(page, `!document.querySelector('[data-track-card] [role="menu"]')`, 2000, 50)
     check('再点更多收起菜单', !(await page.evaluate(`!!document.querySelector('[data-track-card] [role="menu"]')`)))
     const focusedMore = await page.evaluate(`(() => {
       const button = document.querySelector('[data-track-card] button[aria-label="更多"]')
@@ -5205,10 +5242,9 @@ async function main() {
     })()`)
     check('键盘能聚焦更多', focusedMore === '更多')
     await page.evaluate(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`)
-    await sleep(300)
-    check('键盘 Enter 打开更多', await page.evaluate(`!!document.querySelector('[data-track-card] [role="menu"]')`))
+    check('键盘 Enter 打开更多', await pollUntil(page, `!!document.querySelector('[data-track-card] [role="menu"]')`, 2000, 50))
     await page.evaluate(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('[data-track-card] [role="menu"]')`, 2000, 50)
     const keyboardClosed = await page.evaluate(`(() => ({
       menu: !!document.querySelector('[data-track-card] [role="menu"]'),
       focused: document.activeElement?.getAttribute('aria-label'),
@@ -5218,12 +5254,12 @@ async function main() {
     // 焦点离开菜单和触发器时也要收起，不能两张卡的菜单同时挂着。
     await page.evaluate(`document.querySelectorAll('[data-track-card] button[aria-label="更多"]')[0]?.focus()`)
     await page.evaluate(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`)
-    await sleep(200)
+    await pollUntil(page, `document.querySelectorAll('[data-track-card] [role="menu"]').length === 1`, 2000, 50)
     await page.evaluate(`document.querySelectorAll('[data-track-card] button[aria-label="更多"]')[1]?.focus()`)
-    await sleep(200)
+    await pollUntil(page, `document.querySelectorAll('[data-track-card] [role="menu"]').length === 0`, 2000, 50)
     const afterBlur = await page.evaluate(`document.querySelectorAll('[data-track-card] [role="menu"]').length`)
     await page.evaluate(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`)
-    await sleep(200)
+    await pollUntil(page, `document.querySelectorAll('[data-track-card] [role="menu"]').length === 1`, 2000, 50)
     const afterSecond = await page.evaluate(`(() => {
       const menus = [...document.querySelectorAll('[data-track-card] [role="menu"]')]
       return {
@@ -5234,7 +5270,7 @@ async function main() {
     check('焦点移到第二张卡后第一张菜单收起', afterBlur === 0)
     check('第二张卡只开一个菜单', afterSecond.count === 1 && afterSecond.second)
     await page.evaluate(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
-    await sleep(200)
+    await pollUntil(page, `document.querySelectorAll('[data-track-card] [role="menu"]').length === 0`, 2000, 50)
     check(
       '第二张卡 Esc 关闭并回到触发按钮',
       (await page.evaluate(`document.querySelectorAll('[data-track-card] [role="menu"]').length`)) === 0 &&
@@ -5247,23 +5283,17 @@ async function main() {
       if (card) card.click()
     })()`)
     // 页面是异步取数再挂播放器，固定 sleep 会抖：轮询到 video 出现为止。
-    let hasVideo = false
-    for (let i = 0; i < 30 && !hasVideo; i += 1) {
-      await sleep(500)
-      hasVideo = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const hasVideo = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
 
     check('进入观看页（有 video 元素）', hasVideo)
 
     check('点「分享」', await page.clickText('分享'))
-    await sleep(700)
-    check('分享面板出现', await page.evaluate(`/复制链接|二维码|嵌入代码/.test(document.body.innerText)`))
+    check('分享面板出现', await pollUntil(page, `/复制链接|二维码|嵌入代码/.test(document.body.innerText)`, 4000, 50))
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`)
-    await sleep(400)
+    await pollUntil(page, `!/复制链接|二维码|嵌入代码/.test(document.body.innerText)`, 2000, 50)
 
     check('点「弹幕列表」', await page.clickText('弹幕列表'))
-    await sleep(800)
-    check('弹幕列表展开到多行', (await page.evaluate(`document.querySelectorAll('[aria-label="按时间排列的弹幕"] button').length`)) > 3)
+    check('弹幕列表展开到多行', await pollUntil(page, `document.querySelectorAll('[aria-label="按时间排列的弹幕"] button').length > 3`, 6000, 50))
 
     const layout = await page.evaluate(`(() => {
       const doc = document.scrollingElement
@@ -5298,7 +5328,7 @@ async function main() {
         clickCount: 1,
       })
       await page.mouseEvent({ type: 'mouseMoved', x: at(0.7), y: slider.y, button: 'left', buttons: 1 })
-      await sleep(150)
+      await pollUntil(page, `Math.abs((window.__ohBilibiliWatch?.state()?.scrub ?? -1) - 0.7) < 0.02`, 2000, 40)
       const during = await page.evaluate(`window.__ohBilibiliWatch?.state() ?? null`)
       check('拖动时进度跟手但不落位', !!during && Math.abs((during.scrub ?? -1) - 0.7) < 0.02)
       const displayed = await page.evaluate(`(() => {
@@ -5318,7 +5348,7 @@ async function main() {
         buttons: 0,
         clickCount: 1,
       })
-      await sleep(150)
+      await pollUntil(page, `window.__ohBilibiliWatch?.state()?.scrub === null && window.__ohBilibiliWatch?.state()?.lastSeek !== null`, 2000, 40)
       const after = await page.evaluate(`window.__ohBilibiliWatch?.state() ?? null`)
       const want = during ? during.duration * 0.7 : 0
       check(
@@ -5363,7 +5393,7 @@ async function main() {
         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
         return true
       })()`)
-      await sleep(150)
+      await pollUntil(page, `(window.__ohBilibiliWatch?.state()?.lastSeek ?? 0) > 0`, 2000, 40)
       const keyAfter = await page.evaluate(`window.__ohBilibiliWatch?.state()?.lastSeek ?? null`)
       check(
         '进度条键盘 End 能落位',
@@ -5386,7 +5416,7 @@ async function main() {
 
     for (const width of [768, 980]) {
       await page.viewport(width, 860)
-      await sleep(700)
+      await pollUntil(page, `!document.querySelector('[data-watch-rail]')`, 2000, 50)
       const fit = await controlFit(page)
       check(`${width} 宽控制条没有被裁切`, !!fit && fit.overflow <= 1 && fit.outside === 0)
       check(`${width} 宽不出双栏`, !!fit && !fit.rail)
@@ -5464,10 +5494,8 @@ async function main() {
     }
 
     await page.viewport(700, 860)
-    await sleep(600)
     for (const width of [380, 420]) {
       await page.viewport(width, 560)
-      await sleep(600)
       const fit = await controlFit(page)
       check(`${width} 宽控制条没有被裁切`, !!fit && fit.overflow <= 1 && fit.outside === 0)
       check(`${width} 宽保留总时长、音量和全屏`, fit?.totalTime && fit.volume && fit.full)
@@ -5483,7 +5511,6 @@ async function main() {
       check(`${width} 宽全屏可聚焦且在画面内`, focused)
     }
     await page.viewport(700, 860)
-    await sleep(600)
     check('700 宽没有横向溢出', (await page.evaluate(`document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth`)) === 0)
     const speedAt700 = await page.evaluate(`(() => {
       const btn = document.querySelector('button[aria-label^="播放倍速"]')
@@ -5496,11 +5523,13 @@ async function main() {
     check('700 宽保留总时长、音量和播放设置', fit700?.totalTime && fit700.volume && fit700.settings)
     if (speedAt700?.visible) {
       await page.evaluate(`document.querySelector('button[aria-label^="播放倍速"]')?.click()`)
-      await sleep(200)
       check(
         '窄屏倍速菜单可打开',
-        await page.evaluate(
+        await pollUntil(
+          page,
           `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '1.5x')`,
+          2000,
+          50,
         ),
       )
       await page.evaluate(`document.querySelector('button[aria-label^="播放倍速"]')?.click()`)
@@ -5518,11 +5547,10 @@ async function main() {
       ),
     )
     await page.viewport(1320, 900)
-    await sleep(400)
 
     // 网页全屏：W 进去要有明确的退出入口，画面不能被拉变形，弹幕输入还在。
     await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }))`)
-    await sleep(1200)
+    await pollUntil(page, `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('退出网页全屏'))`, 4000, 50)
     const cinema = await page.evaluate(`(() => {
       const exit = [...document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('退出网页全屏'))
       const video = document.querySelector('video')
@@ -5536,36 +5564,31 @@ async function main() {
     check('网页全屏画面等比（contain）', cinema.fit === 'contain')
     check('网页全屏保留弹幕输入', cinema.composer)
     await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }))`)
-    await sleep(800)
-    check('再按 W 退出网页全屏', !(await page.evaluate(`document.body.innerText.includes('退出网页全屏')`)))
+    check('再按 W 退出网页全屏', await pollUntil(page, `!document.body.innerText.includes('退出网页全屏')`, 3000, 50))
 
     // 双击画面这条**不能**在这里测：web 预览拿不到真实清单，播放器上盖着
     // 一层取流失败的浮层，双击打不到 <video>。它只在真机 app 里成立
     // （已验证：双击进/出网页全屏，播放状态不受影响）。
 
     check('点「弹幕设置」', await page.clickText('弹幕设置'))
-    await sleep(600)
-    check('弹幕设置面板出现', await page.evaluate(`/显示区域|不透明度/.test(document.body.innerText)`))
+    check('弹幕设置面板出现', await pollUntil(page, `/显示区域|不透明度/.test(document.body.innerText)`, 4000, 50))
     const redClicked = await page.evaluate(`(() => {
       const hit = document.querySelector('button[aria-label="弹幕颜色 红"]')
       if (!hit) return false
       hit.click()
       return true
     })()`)
-    await sleep(200)
+    await pollUntil(page, `(() => { try { return JSON.parse(localStorage.getItem('bilimusic.danmaku') || '{}').sendColor === 16646914 } catch { return false } })()`, 2000, 40)
     const redStored = await page.evaluate(`(() => {
       try { return JSON.parse(localStorage.getItem('bilimusic.danmaku') || '{}').sendColor } catch { return null }
     })()`)
     check('弹幕颜色写入偏好', redClicked && redStored === 16646914)
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`)
-    await sleep(400)
+    await pollUntil(page, `!/显示区域|不透明度/.test(document.body.innerText)`, 2000, 50)
 
     // 评论是异步取的，等它先出几条再切筛选。
-    let before = 0
-    for (let i = 0; i < 20 && before === 0; i += 1) {
-      await sleep(400)
-      before = await page.evaluate(`document.querySelectorAll('[data-comment-id]').length`)
-    }
+    await pollUntil(page, `document.querySelectorAll('[data-comment-id]').length > 0`, 8000, 50)
+    const before = await page.evaluate(`document.querySelectorAll('[data-comment-id]').length`)
     check('评论列表渲染出多条', before > 0)
     check(
       '空格后的评论提及可点击',
@@ -5580,7 +5603,13 @@ async function main() {
       )) >= 88,
     )
     check('点「UP主」筛选', await page.clickExactText('UP主'))
-    await sleep(1200)
+    await pollUntil(
+      page,
+      `[...document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'UP主')?.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('[data-comment-id]').length <= ${before}`,
+      4000,
+      50,
+    )
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     const filtered = await page.evaluate(`({
       count: document.querySelectorAll('[data-comment-id]').length,
       pressed: (() => {
@@ -5591,42 +5620,42 @@ async function main() {
     check('筛选已生效且不会变多', filtered.pressed === 'true' && filtered.count <= before)
 
     // 弹幕颜色偏好跨页面重载沿用。
-    await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-    await sleep(5000)
+    await navigateAndWait(page, WEB, `!!document.querySelector('button[aria-label^="观看"]')`)
     await page.evaluate(`(() => {
       const card = [...document.querySelectorAll('button')].find((b) =>
         (b.getAttribute('aria-label') || '').startsWith('观看'))
       if (card) card.click()
     })()`)
-    let hasVideoAgain = false
-    for (let i = 0; i < 30 && !hasVideoAgain; i += 1) {
-      await sleep(500)
-      hasVideoAgain = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const hasVideoAgain = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
     check('再次进入观看页', hasVideoAgain)
     check('点「弹幕设置」重开', await page.clickText('弹幕设置'))
-    await sleep(600)
     check(
       '重载后弹幕颜色仍是红色',
-      (await page.evaluate(
-        `document.querySelector('button[aria-label="弹幕颜色 红"]')?.getAttribute('aria-pressed')`,
-      )) === 'true',
+      await pollUntil(
+        page,
+        `document.querySelector('button[aria-label="弹幕颜色 红"]')?.getAttribute('aria-pressed') === 'true'`,
+        4000,
+        50,
+      ),
     )
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`)
-    await sleep(400)
-
+    await pollUntil(page, `!document.querySelector('button[aria-label="弹幕颜色 红"]')`, 2000, 50)
+        },
+      },
+      {
+        id: 'inline-end-card',
+        weight: 1,
+        run: async () => {
     // 结束卡：?forceEnded=1 让播放器直接落到播完状态。
-    await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?forceEnded=1`)}`)
-    await sleep(5000)
+    await navigateAndWait(page, `${WEB}?forceEnded=1`, `!!document.querySelector('button[aria-label^="观看"]')`)
     await page.evaluate(`(() => {
       const card = [...document.querySelectorAll('button')].find((b) =>
         (b.getAttribute('aria-label') || '').startsWith('观看'))
       if (card) card.click()
     })()`)
-    let endCard = null
-    for (let i = 0; i < 20 && !endCard; i += 1) {
-      await sleep(400)
-      endCard = await page.evaluate(`(() => {
+    const endCard = await pollValue(
+      page,
+      `(() => {
         const label = [...document.querySelectorAll('span')].find((el) => el.textContent === '即将播放')
         if (!label) return null
         const card = label.parentElement?.parentElement?.querySelector('button')
@@ -5635,15 +5664,21 @@ async function main() {
           cover: !!card?.querySelector('img'),
           autoplay: !!document.querySelector('[role="switch"][aria-label="自动连播"]'),
         }
-      })()`)
-    }
+      })()`,
+      8000,
+      50,
+    )
     check('结束卡给出即将播放的下一集', !!endCard && endCard.cover && endCard.text.length > 0)
     check('结束卡保留自动连播开关', !!endCard?.autoplay)
-
+        },
+      },
+      {
+        id: 'inline-search',
+        weight: 3,
+        run: async () => {
     // 搜索入口只在顶栏：点开有联想 panel，提交后进结果页；侧栏不再有独立搜索页。
     await page.viewport(640, 560)
-    await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-    await sleep(5000)
+    await navigateAndWait(page, WEB, `!!document.querySelector('input[aria-label="顶栏搜索"]')`)
     check(
       '侧边栏不再有独立搜索入口',
       !(await page.evaluate(
@@ -5656,8 +5691,7 @@ async function main() {
       input.focus()
       return true
     })()`)
-    await sleep(400)
-    check('点顶栏搜索框出现联想面板', await page.evaluate(`!!document.querySelector('[data-search-suggest-panel]')`))
+    check('点顶栏搜索框出现联想面板', await pollUntil(page, `!!document.querySelector('[data-search-suggest-panel]')`, 3000, 50))
     await page.evaluate(`(() => {
       const input = document.querySelector('input[aria-label="顶栏搜索"]')
       if (!input) return false
@@ -5666,21 +5700,22 @@ async function main() {
       input.dispatchEvent(new Event('input', { bubbles: true }))
       return true
     })()`)
-    await sleep(300)
+    await pollUntil(page, `document.querySelector('input[aria-label="顶栏搜索"]')?.value === '晴天'`, 2000, 40)
     const submitted = await page.evaluate(`(() => {
       const form = document.querySelector('input[aria-label="顶栏搜索"]')?.closest('form')
       if (!form) return false
       form.requestSubmit()
       return true
     })()`)
-    let searched = false
-    for (let i = 0; i < 20 && !searched; i += 1) {
-      await sleep(400)
-      searched = await page.evaluate(`(() => {
+    const searched = await pollUntil(
+      page,
+      `(() => {
         const dialog = document.querySelector('[data-search-results]')
         return !!dialog && dialog.querySelectorAll('[data-track-card]').length > 0
-      })()`)
-    }
+      })()`,
+      8000,
+      50,
+    )
     check('顶栏搜索提交后出结果', submitted && searched)
     const singleResult = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
@@ -5691,13 +5726,9 @@ async function main() {
       dialog.querySelector('button[aria-label^="观看"]')?.click()
       return { scrollTop, count }
     })()`)
-    let searchVideo = false
-    for (let i = 0; i < 30 && !searchVideo; i += 1) {
-      await sleep(500)
-      searchVideo = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const searchVideo = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
     await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
-    await sleep(900)
+    await pollUntil(page, `!!document.querySelector('[data-search-results]') && !!document.activeElement?.closest?.('[data-track-card]')`, 6000, 50)
     const returned = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
       const input = document.querySelector('input[aria-label="顶栏搜索"]')
@@ -5724,30 +5755,25 @@ async function main() {
       button.click()
       return true
     })()`)
-    let reopenedVideo = false
-    for (let i = 0; i < 30 && !reopenedVideo; i += 1) {
-      await sleep(500)
-      reopenedVideo = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const reopenedVideo = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
     const inputFocused = await page.evaluate(`(() => {
       const input = document.querySelector('input[aria-label="顶栏搜索"]')
       if (!input) return false
       input.focus()
       return true
     })()`)
-    await sleep(500)
-    const suggestBeforeEsc = await page.evaluate(`!!document.querySelector('[data-search-suggest-panel]')`)
+    const suggestBeforeEsc = await pollUntil(page, `!!document.querySelector('[data-search-suggest-panel]')`, 3000, 50)
     const escSent = await page.evaluate(`(() => {
       const input = document.querySelector('input[aria-label="顶栏搜索"]')
       if (!input) return false
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       return true
     })()`)
-    await sleep(400)
+    await pollUntil(page, `!document.querySelector('[data-search-suggest-panel]')`, 2000, 50)
     const suggestAfterEsc = await page.evaluate(`!!document.querySelector('[data-search-suggest-panel]')`)
-    check('Esc 收起顶栏搜索联想', reopenedVideo && inputFocused && suggestBeforeEsc && escSent && !suggestAfterEsc)
+    check('Esc 收起顶栏搜索联想', reopenedResult && reopenedVideo && inputFocused && suggestBeforeEsc && escSent && !suggestAfterEsc)
     await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
-    await sleep(900)
+    await pollUntil(page, `!!document.querySelector('[data-search-results]') && !!document.activeElement?.closest?.('[data-track-card]')`, 6000, 50)
     const secondReturn = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
       const input = document.querySelector('input[aria-label="顶栏搜索"]')
@@ -5770,11 +5796,7 @@ async function main() {
       input.dispatchEvent(new Event('input', { bubbles: true }))
       input.closest('form')?.requestSubmit()
     })()`)
-    let resultCount = 0
-    for (let i = 0; i < 20 && resultCount < 5; i += 1) {
-      await sleep(400)
-      resultCount = await page.evaluate(`document.querySelectorAll('[data-search-results] [data-track-card]').length`)
-    }
+    await pollUntil(page, `document.querySelectorAll('[data-search-results] [data-track-card]').length >= 5`, 8000, 50)
 
     const filters = ['音乐', '最多播放', '10 分钟以下']
     await page.evaluate(`document.querySelector('button[aria-controls="search-video-filters"][aria-expanded="false"]')?.click()`)
@@ -5787,7 +5809,16 @@ async function main() {
         return !!button
       })
     })()`)
-    await sleep(1200)
+    await pollUntil(
+      page,
+      `(() => {
+        const dialog = document.querySelector('[data-search-results]')
+        const pressed = [...(dialog?.querySelectorAll('button[aria-pressed="true"]') ?? [])].map((b) => b.textContent.trim())
+        return ${JSON.stringify(filters)}.every((f) => pressed.includes(f)) && dialog.querySelectorAll('[data-track-card]').length === 5
+      })()`,
+      6000,
+      50,
+    )
     const manyResults = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
       const cards = dialog?.querySelectorAll('[data-track-card]')
@@ -5802,13 +5833,14 @@ async function main() {
       }
     })()`)
     await page.pressSpace()
-    let keyboardOpened = false
-    for (let i = 0; i < 30 && !keyboardOpened; i += 1) {
-      await sleep(500)
-      keyboardOpened = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const keyboardOpened = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
     await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
-    await sleep(900)
+    await pollUntil(
+      page,
+      `!!document.querySelector('[data-search-results]') && document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(manyResults?.focused ?? '')} && document.querySelector('[data-search-results]')?.scrollTop === ${manyResults?.scrollTop ?? -1}`,
+      6000,
+      50,
+    )
     const returnedMany = await page.evaluate(`(() => {
       const dialog = document.querySelector('[data-search-results]')
       const pressed = [...(dialog?.querySelectorAll('button[aria-pressed="true"]') ?? [])]
@@ -5851,20 +5883,20 @@ async function main() {
       await page.evaluate(`!document.querySelector('[data-search-results]') && !!document.querySelector('[data-home-recommend]')`),
     )
     await page.viewport(1320, 900)
-
+        },
+      },
+      {
+        id: 'inline-multi-p',
+        weight: 2,
+        run: async () => {
     // 多 P 预览：分享链接和嵌入代码必须指向当前 P。
-    await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?multiP=1`)}`)
-    await sleep(5000)
+    await navigateAndWait(page, `${WEB}?multiP=1`, `!!document.querySelector('button[aria-label^="观看"]')`)
     await page.evaluate(`(() => {
       const card = [...document.querySelectorAll('button')].find((b) =>
         (b.getAttribute('aria-label') || '').startsWith('观看'))
       if (card) card.click()
     })()`)
-    let multiVideo = false
-    for (let i = 0; i < 30 && !multiVideo; i += 1) {
-      await sleep(500)
-      multiVideo = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const multiVideo = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
     const switchedP2 = await page.evaluate(`(() => {
       const panel = [...document.querySelectorAll('[data-watch-pages]')].find((el) => el.getClientRects().length > 0)
       const p2 = [...(panel?.querySelectorAll('ol li button') ?? [])].find((b) =>
@@ -5873,15 +5905,22 @@ async function main() {
       p2.click()
       return true
     })()`)
-    await sleep(1600)
+    await pollUntil(
+      page,
+      `(() => {
+        const panel = [...document.querySelectorAll('[data-watch-pages]')].find((el) => el.getClientRects().length > 0)
+        const active = panel?.querySelector('ol li button[aria-pressed="true"]')
+        return (active?.textContent || '').includes('第二 P · 预览')
+      })()`,
+      6000,
+      50,
+    )
     check('多 P 预览切到 P2', multiVideo && switchedP2)
     await page.viewport(380, 560)
-    await sleep(600)
     const multiFit380 = await controlFit(page)
     check('380 宽多 P 控制条没有被裁切', !!multiFit380 && multiFit380.overflow <= 1 && multiFit380.outside === 0)
     check('380 宽多 P 保留全屏', !!multiFit380?.full)
     await page.viewport(1320, 900)
-    await sleep(400)
     await page.evaluate(`(() => {
       window.__copied = ''
       Object.defineProperty(navigator, 'clipboard', {
@@ -5891,7 +5930,12 @@ async function main() {
       return true
     })()`)
     await page.clickText('分享')
-    await sleep(700)
+    await pollUntil(
+      page,
+      `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '获取视频分享链接')`,
+      4000,
+      50,
+    )
     const shareLinkClicked = await page.evaluate(`(() => {
       const hit = [...document.querySelectorAll('button')].find((b) =>
         (b.textContent || '').trim() === '获取视频分享链接')
@@ -5899,7 +5943,7 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await sleep(200)
+    await pollUntil(page, `window.__copied.length > 0`, 2000, 40)
     const shareLinkParams = await page.evaluate(`(() => {
       try { return { p: new URL(window.__copied).searchParams.get('p') } } catch { return null }
     })()`)
@@ -5911,9 +5955,8 @@ async function main() {
       input.click()
       return true
     })()`)
-    await sleep(150)
     check('点「嵌入代码」', await page.clickExactText('嵌入代码'))
-    await sleep(200)
+    await pollUntil(page, `!!document.querySelector('textarea[readonly]')?.value`, 2000, 40)
     const embedParams = await page.evaluate(`(() => {
       const value = document.querySelector('textarea[readonly]')?.value ?? ''
       const src = value.split('src="')[1]?.split('"')[0] ?? ''
@@ -5929,14 +5972,15 @@ async function main() {
       !(await page.evaluate(`!!document.querySelector('input[aria-label="找分集"]')`)),
     )
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
-    await sleep(400)
+    await pollUntil(page, `!document.querySelector('textarea[readonly]')`, 2000, 50)
+    await page.evaluate(`window.__copied = ''`)
     const titleLinkCopied = await page.evaluate(`(() => {
       const hit = document.querySelector('button[title="复制 BV 号与链接"]')
       if (!hit) return false
       hit.click()
       return true
     })()`)
-    await sleep(200)
+    await pollUntil(page, `window.__copied.length > 0`, 2000, 40)
     const titleLinkParams = await page.evaluate(`(() => {
       try { return { p: new URL(window.__copied).searchParams.get('p') } } catch { return null }
     })()`)
@@ -5954,10 +5998,10 @@ async function main() {
       }))
       return true
     })()`)
-    await sleep(300)
-    const contextMenuOpen = await page.evaluate(`!!document.querySelector('[data-shot-menu]')`)
+    const contextMenuOpen = await pollUntil(page, `!!document.querySelector('[data-shot-menu]')`, 2000, 50)
+    await page.evaluate(`window.__copied = ''`)
     const rightLinkClicked = await page.clickExactText('复制视频网址')
-    await sleep(200)
+    await pollUntil(page, `window.__copied.length > 0`, 2000, 40)
     const rightLinkParams = await page.evaluate(`(() => {
       try { return { p: new URL(window.__copied).searchParams.get('p') } } catch { return null }
     })()`)
@@ -5973,32 +6017,42 @@ async function main() {
       first.click()
       return true
     })()`)
-    await sleep(1600)
+    await pollUntil(
+      page,
+      `(() => {
+        const panel = [...document.querySelectorAll('[data-watch-pages]')].find((el) => el.getClientRects().length > 0)
+        const first = panel?.querySelector('ol li button')
+        return first?.getAttribute('aria-pressed') === 'true'
+      })()`,
+      6000,
+      50,
+    )
+    await page.evaluate(`window.__copied = ''`)
     const p1Copied = await page.evaluate(`(() => {
       const hit = document.querySelector('button[title="复制 BV 号与链接"]')
       if (!hit) return false
       hit.click()
       return true
     })()`)
-    await sleep(200)
+    await pollUntil(page, `window.__copied.length > 0`, 2000, 40)
     const p1Url = await page.evaluate(`(() => {
       try { const url = new URL(window.__copied); return { path: url.pathname, p: url.searchParams.get('p') } } catch { return null }
     })()`)
     check('P1 复制保持不带 p', switchedP1 && p1Copied && p1Url !== null && p1Url.p === null && p1Url.path.startsWith('/video/'))
-
+        },
+      },
+      {
+        id: 'inline-many-pages',
+        weight: 3,
+        run: async () => {
     // 长分 P 预览：找分集只筛选列表，选中才切 P，清空后完整列表和当前项都回来。
-    await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?manyPages=1`)}`)
-    await sleep(5000)
+    await navigateAndWait(page, `${WEB}?manyPages=1`, `!!document.querySelector('button[aria-label^="观看"]')`)
     await page.evaluate(`(() => {
       const card = [...document.querySelectorAll('button')].find((b) =>
         (b.getAttribute('aria-label') || '').startsWith('观看'))
       if (card) card.click()
     })()`)
-    let manyVideo = false
-    for (let i = 0; i < 30 && !manyVideo; i += 1) {
-      await sleep(500)
-      manyVideo = await page.evaluate(`!!document.querySelector('video')`)
-    }
+    const manyVideo = await pollUntil(page, `!!document.querySelector('video')`, 15000, 50)
     const visiblePanel = `[...document.querySelectorAll('[data-watch-pages]')].find((el) => el.getClientRects().length > 0)`
     const pageRows = `(() => {
       const panel = ${visiblePanel}
@@ -6022,7 +6076,7 @@ async function main() {
     const beforeFilter = await page.evaluate(pageRows)
     check('长分 P 选集出现找分集', manyVideo && beforeFilter.count === 80)
     check('找分集输入框可用', await typeIntoFilter('P62'))
-    await sleep(300)
+    await pollUntil(page, `(${visiblePanel})?.querySelectorAll('ol li').length === 1`, 3000, 50)
     const byNumber = await page.evaluate(pageRows)
     check(
       '输入 P62 只筛选不切换',
@@ -6031,21 +6085,18 @@ async function main() {
         byNumber.header === beforeFilter.header,
     )
     await typeIntoFilter('现场')
-    await sleep(300)
+    await pollUntil(page, `(${visiblePanel})?.querySelector('ol')?.textContent?.includes('晴天 · 现场版')`, 3000, 50)
     const byTitle = await page.evaluate(pageRows)
     check('输入标题片段只留下匹配集', byTitle.count === 1 && byTitle.text.includes('晴天 · 现场版'))
     await typeIntoFilter('P62')
     const matchingPart = `${visiblePanel}?.querySelector('ol button[title="晴天 · 现场版"]')`
     await watchUiWait(page)(matchingPart)
     await page.evaluate(`${matchingPart}.click()`)
-    let picked = await page.evaluate(pageRows)
-    for (let i = 0; i < 80 && !picked.header.includes('P62/80'); i += 1) {
-      await sleep(100)
-      picked = await page.evaluate(pageRows)
-    }
+    await pollUntil(page, `(${visiblePanel})?.querySelector('h3')?.parentElement?.textContent?.includes('P62/80')`, 8000, 50)
+    const picked = await page.evaluate(pageRows)
     check('选中筛选结果才切到 P62', picked.header.includes('P62/80'))
     await page.evaluate(`${visiblePanel}?.querySelector('button[aria-label="清除筛选"]')?.click()`)
-    await sleep(300)
+    await pollUntil(page, `(${visiblePanel})?.querySelectorAll('ol li').length === 80`, 3000, 50)
     const cleared = await page.evaluate(pageRows)
     check(
       '清除筛选恢复 80 集并保留当前项标记',
@@ -6054,7 +6105,6 @@ async function main() {
 
     // 目录：右栏首位、行内进度、当前集定位，以及中等窗口的同一个面板。
     await page.viewport(1320, 900)
-    await sleep(500)
     const railDirectory = await page.evaluate(`(() => {
       const rail = document.querySelector('[data-watch-rail]')
       const panel = [...document.querySelectorAll('[data-watch-pages]')].find((el) => el.getClientRects().length > 0)
@@ -6086,7 +6136,6 @@ async function main() {
     check('章节标题标明是本集内的时间点', railDirectory.chapters.includes('本集章节'))
 
     await page.viewport(1000, 900)
-    await sleep(600)
     const pagePicker = `[...document.querySelectorAll('#scroll-main button[aria-haspopup="dialog"]')]
       .find(button => button.textContent.trim().startsWith('选集 ·'))`
     const pickerEntry = await page.evaluate(`(() => {
@@ -6095,7 +6144,8 @@ async function main() {
     })()`)
     check('中等窗口在播放器下方保留选集入口', !!pickerEntry && pickerEntry.includes('选集 · P62/80'))
     await page.evaluate(`${pagePicker}?.click()`)
-    await sleep(500)
+    await pollUntil(page, `!!document.querySelector('[role="dialog"][aria-label="选集"] [data-watch-pages] li button[aria-pressed="true"]')`, 4000, 50)
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     const sheet = await page.evaluate(`(() => {
       const dialog = document.querySelector('[role="dialog"][aria-label="选集"]')
       const panel = dialog?.querySelector('[data-watch-pages]')
@@ -6133,24 +6183,21 @@ async function main() {
         }
       })()`)
     await page.viewport(380, 560)
-    await sleep(400)
     const fits380 = await dialogFits()
     check(
       '380×560 选集弹窗完整落在视口内，关闭键可见',
       fits380.top !== null && fits380.top >= 0 && fits380.bottom <= fits380.height && fits380.closeTop >= 0,
     )
     await page.viewport(900, 700)
-    await sleep(400)
     const fits700 = await dialogFits()
     check(
       '900×700 选集弹窗完整落在视口内，关闭键可见',
       fits700.top !== null && fits700.top >= 0 && fits700.bottom <= fits700.height && fits700.closeTop >= 0,
     )
     await page.viewport(1000, 900)
-    await sleep(400)
     await page.keyEvent({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
     await page.keyEvent({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
-    await sleep(400)
+    await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="选集"]')`, 3000, 50)
     const afterEsc = await page.evaluate(`({
       dialog: !!document.querySelector('[role="dialog"][aria-label="选集"]'),
       focused: document.activeElement === ${pagePicker},
@@ -6158,7 +6205,7 @@ async function main() {
     check('关掉选集面板后焦点回到触发按钮', !afterEsc.dialog && afterEsc.focused)
 
     await page.evaluate(`${pagePicker}?.click()`)
-    await sleep(400)
+    await pollUntil(page, `!!document.querySelector('[role="dialog"][aria-label="选集"] [data-watch-pages] ol li button')`, 3000, 50)
     const switchedInSheet = await page.evaluate(`(() => {
       const dialog = document.querySelector('[role="dialog"][aria-label="选集"]')
       const first = dialog?.querySelector('[data-watch-pages] ol li button')
@@ -6166,7 +6213,12 @@ async function main() {
       first.click()
       return true
     })()`)
-    await sleep(1500)
+    await pollUntil(
+      page,
+      `!document.querySelector('[role="dialog"][aria-label="选集"]') && (${pagePicker}?.textContent ?? '').includes('P1/80')`,
+      6000,
+      50,
+    )
     const afterSheetSwitch = await page.evaluate(`(() => ({
       dialog: !!document.querySelector('[role="dialog"][aria-label="选集"]'),
       trigger: ${pagePicker}?.textContent?.trim() ?? '',
@@ -6176,17 +6228,25 @@ async function main() {
       switchedInSheet && !afterSheetSwitch.dialog && afterSheetSwitch.trigger.includes('P1/80'),
     )
     await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
-    await sleep(1200)
+    await pollUntil(
+      page,
+      `!document.querySelector('video') && [...document.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') || '').startsWith('观看'))`,
+      6000,
+      50,
+    )
     const backToList = await page.evaluate(`({
       list: [...document.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') || '').startsWith('观看')),
       watch: !!document.querySelector('video'),
     })`)
     check('连续换集后一次返回回到入口列表', backToList.list && !backToList.watch)
-
-
+        },
+      },
+      {
+        id: 'inline-history',
+        weight: 4,
+        run: async () => {
     // 历史：按日排列的播放日志。时刻来自 played_at，进度来自 position_ms。
-    await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?historyLong=1`)}`)
-    await sleep(5000)
+    await navigateAndWait(page, `${WEB}?historyLong=1`, `!!document.querySelector('nav[aria-label="主导航"]')`)
     const openedHistory = await page.evaluate(`(() => {
       const nav = document.querySelector('nav[aria-label="主导航"]')
       const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '历史') : null
@@ -6194,11 +6254,7 @@ async function main() {
       hit.click()
       return true
     })()`)
-    let historyReady = false
-    for (let i = 0; i < 20 && !historyReady; i += 1) {
-      await sleep(400)
-      historyReady = await page.evaluate(`document.querySelectorAll('[data-history-row]').length > 0`)
-    }
+    const historyReady = await pollUntil(page, `document.querySelectorAll('[data-history-row]').length > 0`, 8000, 50)
     const authorContrast = await page.evaluate(`(() => {
       const author = [...document.querySelectorAll('#scroll-main [data-history-row] span')]
         .find((element) => element.textContent?.trim() === '周杰伦')
@@ -6301,7 +6357,12 @@ async function main() {
       button?.click()
       return !!button
     })()`)
-    await sleep(1400)
+    await pollUntil(
+      page,
+      `document.querySelector('[data-history-row][aria-current="true"] [data-history-progress]')?.textContent?.trim()?.startsWith('播至')`,
+      6000,
+      50,
+    )
     const liveHistory = await page.evaluate(`(() => {
       const row = document.querySelector('[data-history-row][aria-current="true"]')
       return {
@@ -6314,11 +6375,7 @@ async function main() {
       startedFromHistory && liveHistory.active && liveHistory.label.startsWith('播至'),
     )
     await page.clickExactText('加载更早记录')
-    let loadedAll = false
-    for (let i = 0; i < 20 && !loadedAll; i += 1) {
-      await sleep(300)
-      loadedAll = await page.evaluate(`document.querySelectorAll('[data-history-row]').length === 100`)
-    }
+    const loadedAll = await pollUntil(page, `document.querySelectorAll('[data-history-row]').length === 100`, 6000, 50)
     const afterLoad = await page.evaluate(`(() => {
       const text = document.body.innerText
       const heads = [...document.querySelectorAll('h2')].map((h) => (h.textContent || '').trim())
@@ -6357,7 +6414,12 @@ async function main() {
       hit.click()
       return row.dataset.positionMs
     })()`)
-    await sleep(900)
+    await pollUntil(
+      page,
+      `(() => { const n = Number(document.querySelector('[aria-label="播放进度"]')?.getAttribute('aria-valuenow')); return n >= 40 && n <= 60 })()`,
+      4000,
+      50,
+    )
     const resumeState = await page.evaluate(`(() => {
       const slider = document.querySelector('[aria-label="播放进度"]')
       const bar = document.querySelector('[data-player-bar]')
@@ -6372,7 +6434,7 @@ async function main() {
     )
     // 后面的搜索与队列用例不假设有声音在放，验完就停掉。
     await page.evaluate(`document.querySelector('button[aria-label="暂停"]')?.click()`)
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('button[aria-label="暂停"]')`, 2000, 50)
 
     // 删除单条：只删掉 2024 那一组唯一一行，日期标题不能残留成空组。
     // 菜单：打开后焦点落在唯一一项上，Esc 关闭并把焦点还给触发按钮。
@@ -6380,14 +6442,14 @@ async function main() {
       const row = document.querySelectorAll('[data-history-row]')[0]
       row?.querySelector('button[aria-haspopup="dialog"]')?.click()
     })()`)
-    await sleep(300)
+    await pollUntil(page, `!!document.querySelector('[role="dialog"][aria-label="历史记录操作"]')`, 2000, 50)
     const menuFocus = await page.evaluate(`({
       dialog: !!document.querySelector('[role="dialog"][aria-label="历史记录操作"]'),
       focused: document.activeElement?.textContent?.trim() ?? '',
     })`)
     await page.keyEvent({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
     await page.keyEvent({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="历史记录操作"]')`, 2000, 50)
     const menuClosed = await page.evaluate(`({
       dialog: !!document.querySelector('[role="dialog"][aria-label="历史记录操作"]'),
       focused: document.activeElement?.getAttribute('aria-label') ?? '',
@@ -6406,9 +6468,11 @@ async function main() {
       more.click()
       return true
     })()`)
-    await sleep(300)
-    const menuOpen = await page.evaluate(
+    const menuOpen = await pollUntil(
+      page,
       `!!document.querySelector('[role="dialog"][aria-label="历史记录操作"]')`,
+      2000,
+      50,
     )
     const clickedDelete = await page.evaluate(`(() => {
       const item = [
@@ -6419,10 +6483,9 @@ async function main() {
       item.click()
       return true
     })()`)
-    let afterDelete = null
-    for (let i = 0; i < 20 && !afterDelete; i += 1) {
-      await sleep(200)
-      afterDelete = await page.evaluate(`(() => {
+    const afterDelete = await pollValue(
+      page,
+      `(() => {
         const rows = [...document.querySelectorAll('[data-history-row]')]
         if (rows.length !== 99) return null
         const sections = [...document.querySelectorAll('#scroll-main section')]
@@ -6432,12 +6495,20 @@ async function main() {
           left2024: (document.body.innerText || '').includes('2024 年 4 月 10 日'),
           left2024Row: rows.some((row) => (row.textContent || '').includes('跨年同日 · 2024')),
         }
-      })()`)
-    }
+      })()`,
+      4000,
+      50,
+    )
     check(
       '删除日期组最后一条后不残留空日期组',
       deleted && menuOpen && clickedDelete && afterDelete &&
         afterDelete.rows === 99 && afterDelete.emptyGroups === 0 && !afterDelete.left2024 && !afterDelete.left2024Row,
+    )
+    await pollUntil(
+      page,
+      `document.activeElement?.closest?.('[data-history-row]')?.dataset.key === 'BV1Mk4y11000-cross-2025'`,
+      2000,
+      50,
     )
     const focusAfterDelete = await page.evaluate(
       `document.activeElement?.closest?.('[data-history-row]')?.dataset.key ?? null`,
@@ -6457,7 +6528,7 @@ async function main() {
       row.querySelector('button[data-history-play]')?.focus()
       return { key: row.dataset.key, scrollTop: Math.round(box.scrollTop) }
     })()`)
-    await sleep(200)
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(resolve))')
     const leftHistory = await page.evaluate(`(() => {
       const nav = document.querySelector('nav[aria-label="主导航"]')
       const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '发现') : null
@@ -6465,7 +6536,7 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await sleep(1200)
+    await pollUntil(page, `!!document.querySelector('[data-home-recommend]')`, 6000, 50)
     const backToHistory = await page.evaluate(`(() => {
       const nav = document.querySelector('nav[aria-label="主导航"]')
       const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '历史') : null
@@ -6473,7 +6544,12 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await sleep(800)
+    await pollUntil(
+      page,
+      `document.querySelectorAll('[data-history-row]').length === 99 && document.activeElement?.closest?.('[data-history-row]')?.dataset.key === ${JSON.stringify(parked?.key ?? '')}`,
+      6000,
+      50,
+    )
     const restored = await page.evaluate(`(() => {
       const box = document.getElementById('scroll-main')
       const active = document.activeElement
@@ -6497,7 +6573,6 @@ async function main() {
 
     // 窄窗：时间收在标题上方，进度落在作者下方，页面不横向溢出。
     await page.viewport(380, 820)
-    await sleep(600)
     const narrow = await page.evaluate(`(() => {
       const row = document.querySelector('[data-history-row]')
       if (!row) return null
@@ -6529,19 +6604,17 @@ async function main() {
     check('窄窗历史行不横向溢出', narrow && narrow.overflow <= 0)
 
     await page.viewport(1320, 900)
-    await sleep(300)
 
     // 清空之后离开再回来：不能把会话里那份旧列表又端上来。
     await page.clickExactText('清空历史')
-    await sleep(200)
+    await pollUntil(page, `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '清空')`, 2000, 50)
     await page.clickExactText('清空')
-    let historyCleared = false
-    for (let i = 0; i < 20 && !historyCleared; i += 1) {
-      await sleep(200)
-      historyCleared = await page.evaluate(
-        `document.querySelectorAll('[data-history-row]').length === 0 && document.body.innerText.includes('还没有播放记录')`,
-      )
-    }
+    const historyCleared = await pollUntil(
+      page,
+      `document.querySelectorAll('[data-history-row]').length === 0 && document.body.innerText.includes('还没有播放记录')`,
+      4000,
+      50,
+    )
     await page.evaluate(`(() => {
       const nav = document.querySelector('nav[aria-label="主导航"]')
       const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '发现') : null
@@ -6549,7 +6622,7 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await sleep(900)
+    await pollUntil(page, `!!document.querySelector('[data-home-recommend]')`, 6000, 50)
     await page.evaluate(`(() => {
       const nav = document.querySelector('nav[aria-label="主导航"]')
       const hit = nav ? [...nav.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '历史') : null
@@ -6557,7 +6630,7 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await sleep(900)
+    await pollUntil(page, `document.body.innerText.includes('还没有播放记录') && (document.activeElement?.hasAttribute('data-history-empty') ?? false)`, 6000, 50)
     const afterClearReturn = await page.evaluate(`({
       rows: document.querySelectorAll('[data-history-row]').length,
       empty: document.body.innerText.includes('还没有播放记录'),
@@ -6569,33 +6642,30 @@ async function main() {
       `清空历史后离开再回来不会复用旧列表，焦点落在空态 ${JSON.stringify(afterClearReturn)}`,
       historyCleared && afterClearReturn.rows === 0 && afterClearReturn.empty && afterClearReturn.focused,
     )
-
+        },
+      },
+      {
+        id: 'inline-return-and-overlap',
+        weight: 5,
+        run: async () => {
   // 返回后用户立刻滚动：自动校正不能把位置抢回去。
-  await page.viewport(1320, 900)
-  await sleep(200)
-  await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-  await sleep(4500)
+  await navigateAndWait(page, WEB, `!!document.querySelector('[data-track-card]')`)
   const deep = await page.evaluate(`(() => {
     const cards = [...document.querySelectorAll('[data-track-card]')]
     const card = cards.at(-1)
     card?.querySelector('button[aria-label^="观看"]')?.click()
     return !!card
   })()`)
-  let deepVideo = false
-  for (let i = 0; i < 20 && !deepVideo; i += 1) {
-    await sleep(300)
-    deepVideo = await page.evaluate(`!!document.querySelector('video')`)
-  }
+  const deepVideo = await pollUntil(page, `!!document.querySelector('video')`, 8000, 50)
   await page.evaluate(`document.querySelector('button[aria-label="返回"]')?.click()`)
   // FocusRestore 先等目标稳定再聚焦，聚焦后的校正才由滚轮取消；
   // 先等焦点真正落回卡片，再模拟用户滚动，别跟这段时序抢跑。
-  let focusRestored = false
-  for (let i = 0; i < 50 && !focusRestored; i += 1) {
-    await sleep(100)
-    focusRestored = await page.evaluate(
-      `document.activeElement?.getAttribute('data-focus-id')?.startsWith('card:') === true`,
-    )
-  }
+  const focusRestored = await pollUntil(
+    page,
+    `document.activeElement?.getAttribute('data-focus-id')?.startsWith('card:') === true`,
+    5000,
+    50,
+  )
   await page.mouseEvent({ type: 'mouseWheel', x: 660, y: 450, deltaX: 0, deltaY: -200 })
   await sleep(100)
   await page.evaluate(`document.getElementById('scroll-main').scrollTop = 0`)
@@ -6619,16 +6689,18 @@ async function main() {
       input.closest('form')?.requestSubmit()
       return true
     })()`)
-    let overlapUsers = []
-    for (let i = 0; i < 20 && overlapUsers.length !== 2; i += 1) {
-      await sleep(300)
-      overlapUsers = await page.evaluate(
-        `[...document.querySelectorAll('[data-user-mid]')].map((el) => Number(el.dataset.userMid))`,
-      )
-    }
+    await pollUntil(page, `document.querySelectorAll('[data-user-mid]').length === 2`, 6000, 50)
+    const overlapUsers = await page.evaluate(
+      `[...document.querySelectorAll('[data-user-mid]')].map((el) => Number(el.dataset.userMid))`,
+    )
     check('重叠分页首屏有两条 UP 主', overlapUsers.join(',') === '101,102')
     await page.clickExactText('UP 主')
-    await sleep(200)
+    await pollUntil(
+      page,
+      `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '更多 UP 主' && !b.disabled)`,
+      4000,
+      50,
+    )
     const clickMoreUsers = () =>
       page.evaluate(`(() => {
         const hit = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '更多 UP 主')
@@ -6641,24 +6713,35 @@ async function main() {
         `[...document.querySelectorAll('[data-user-mid]')].map((el) => Number(el.dataset.userMid))`,
       )
     await clickMoreUsers()
-    for (let i = 0; i < 20 && (await readUserMids()).length !== 3; i += 1) await sleep(200)
+    await pollUntil(page, `document.querySelectorAll('[data-user-mid]').length === 3`, 4000, 50)
     check('重叠页按 mid 去重并追加新 UP 主', (await readUserMids()).join(',') === '101,102,103')
     await clickMoreUsers()
-    await sleep(500)
+    await pollUntil(
+      page,
+      `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '更多 UP 主' && !b.disabled)`,
+      3000,
+      50,
+    )
     check('整页重叠不卡住页码', (await readUserMids()).join(',') === '101,102,103')
     let usersEnded = false
     for (let i = 0; i < 8 && !usersEnded; i += 1) {
       await clickMoreUsers()
-      await sleep(400)
-      usersEnded = await page.evaluate(
+      usersEnded = await pollUntil(
+        page,
         `![...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '更多 UP 主')`,
+        600,
+        50,
       )
     }
     check('翻到空页后收起「更多 UP 主」', usersEnded)
-
+        },
+      },
+      {
+        id: 'inline-shortcuts',
+        weight: 3,
+        run: async () => {
     // 快捷键：空格要留给聚焦的按钮，Ctrl+K 不能穿过模态去聚焦背景搜索框。
-    await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-    await sleep(5000)
+    await navigateAndWait(page, WEB, `!!document.querySelector('button[aria-label^="听 "]')`)
     const playLabel = () =>
       page.evaluate(
         `document.querySelector('button[aria-label="播放"],button[aria-label="暂停"]')?.getAttribute('aria-label') ?? null`,
@@ -6669,11 +6752,8 @@ async function main() {
       hit.click()
       return true
     })()`)
-    let playBefore = null
-    for (let i = 0; i < 20 && !playBefore; i += 1) {
-      await sleep(300)
-      playBefore = await playLabel()
-    }
+    await pollUntil(page, `!!document.querySelector('button[aria-label="播放"],button[aria-label="暂停"]')`, 6000, 50)
+    const playBefore = await playLabel()
     check('点「听」后播放条出现', listenStarted && playBefore !== null)
 
     const readTransportDirection = (scope) =>
@@ -6705,7 +6785,7 @@ async function main() {
       hit?.click()
       return !!hit
     })()`)
-    await sleep(500)
+    await pollUntil(page, `!!document.querySelector('.stage button[aria-label="上一首"]')`, 3000, 50)
     const stageDirection = await readTransportDirection(`document.querySelector('.stage')`)
     check(
       '底栏和舞台的上一首、下一首图标方向一致',
@@ -6719,13 +6799,13 @@ async function main() {
         ),
     )
     await page.evaluate(`document.querySelector('button[aria-label="退出舞台"]')?.click()`)
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('.stage')`, 3000, 50)
 
     await page.viewport(380, 560)
     await page.evaluate(
       `document.querySelector('[role="dialog"][aria-label="播放详情"] button[aria-label="关闭详情"]')?.click()`,
     )
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="播放详情"]')`, 2000, 50)
     const narrowPlayer = await page.evaluate(`(() => {
       const bar = document.querySelector('button[aria-label="打开播放舞台"]')?.closest('section')
       const title = bar?.querySelector('.bili-marquee')
@@ -6767,8 +6847,8 @@ async function main() {
       nativeVirtualKeyCode: 13,
     })
     let narrowQueueOpened = null
-    for (let i = 0; i < 20; i += 1) {
-      await sleep(100)
+    for (let i = 0; i < 40; i += 1) {
+      await sleep(50)
       narrowQueueOpened = await page.evaluate(`(() => {
         const dialog = document.querySelector('[role="dialog"][aria-label="播放详情"]')
         return {
@@ -6794,25 +6874,28 @@ async function main() {
     await page.evaluate(
       `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`,
     )
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="播放详情"]')`, 2000, 50)
     const queueClosedByKey = await page.evaluate(`(() => ({
       closed: !document.querySelector('[role="dialog"][aria-label="播放详情"]'),
       focusReturned: document.activeElement === document.querySelector('button[aria-label="播放队列"]'),
     }))()`)
-    await clickAt(narrowPlayer.queueCenter[0], narrowPlayer.queueCenter[1])
-    const queueOpenedByMouse = await page.evaluate(
+    await clickAt(page, narrowPlayer.queueCenter[0], narrowPlayer.queueCenter[1])
+    const queueOpenedByMouse = await pollUntil(
+      page,
       `!!document.querySelector('[role="dialog"][aria-label="播放详情"]')`,
+      2000,
+      50,
     )
     await page.evaluate(
       `document.querySelector('[role="dialog"][aria-label="播放详情"] button[aria-label="关闭详情"]')?.click()`,
     )
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('[role="dialog"][aria-label="播放详情"]')`, 2000, 50)
     const openedNarrowStage = await page.evaluate(`(() => {
       const hit = document.querySelector('button[aria-label="打开播放舞台"]')
       hit?.click()
       return !!hit
     })()`)
-    await sleep(400)
+    await pollUntil(page, `!!document.querySelector('.stage')`, 3000, 50)
     const narrowStageControls = await page.evaluate(`(() => {
       const visible = (label) => {
         const button = document.querySelector('.stage button[aria-label="' + label + '"]')
@@ -6823,7 +6906,7 @@ async function main() {
         : false
     })()`)
     await page.evaluate(`document.querySelector('button[aria-label="退出舞台"]')?.click()`)
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('.stage')`, 3000, 50)
     const narrowResult = {
       layout:
         narrowPlayer &&
@@ -6859,11 +6942,13 @@ async function main() {
         document.querySelector('button[aria-label="歌词栏"]')?.click()
       }
     })()`)
-    await sleep(300)
+    await pollUntil(page, `document.querySelector('.rail-slot')?.dataset.open !== 'false'`, 2000, 50)
     await page.evaluate(`document.querySelector('button[aria-label="播放队列"]')?.click()`)
-    await sleep(300)
-    const desktopQueueOpened = await page.evaluate(
+    const desktopQueueOpened = await pollUntil(
+      page,
       `document.querySelector('.rail-slot')?.dataset.open === 'true'`,
+      2000,
+      50,
     )
     const desktopFocusKept = await page.evaluate(`(() => {
       const stageButton = document.querySelector('button[aria-label="打开播放舞台"]')
@@ -6871,7 +6956,7 @@ async function main() {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       return document.activeElement === stageButton
     })()`)
-    await sleep(300)
+    await pollUntil(page, `document.querySelector('.rail-slot')?.dataset.open === 'false'`, 2000, 50)
     check(
       '桌面关闭队列不抢走播放舞台的焦点',
       desktopQueueOpened &&
@@ -6883,7 +6968,7 @@ async function main() {
     )
     if (!desktopQueueOpened || !desktopFocusKept) console.log(JSON.stringify({ desktopQueueOpened, desktopFocusKept }))
     await page.evaluate(`document.querySelector('button[aria-label="歌词栏"]')?.click()`)
-    await sleep(300)
+    await pollUntil(page, `document.querySelector('.rail-slot')?.dataset.open === 'true'`, 2000, 50)
 
     const loginFocused = await page.evaluate(`(() => {
       const hit = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '登录')
@@ -6892,14 +6977,13 @@ async function main() {
       return document.activeElement === hit
     })()`)
     await page.pressSpace()
-    await sleep(600)
-    check(
-      '聚焦按钮时空格走原生激活（登录弹窗打开）',
-      loginFocused &&
-        (await page.evaluate(
-          `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((el) => el.getClientRects().length > 0)`,
-        )),
+    const modalOpened = await pollUntil(
+      page,
+      `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((el) => el.getClientRects().length > 0 && el.contains(document.activeElement))`,
+      3000,
+      50,
     )
+    check('聚焦按钮时空格走原生激活（登录弹窗打开）', loginFocused && modalOpened)
     check('聚焦按钮时空格不触发播放/暂停', (await playLabel()) === playBefore)
 
     const modalKey = await page.evaluate(`(() => {
@@ -6916,21 +7000,22 @@ async function main() {
     await page.evaluate(
       `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`,
     )
-    await sleep(500)
     check(
       'Esc 关闭登录弹窗',
-      !(await page.evaluate(
-        `[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((el) => el.getClientRects().length > 0)`,
-      )),
+      await pollUntil(
+        page,
+        `![...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((el) => el.getClientRects().length > 0)`,
+        3000,
+        50,
+      ),
     )
 
     await page.evaluate(
       `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true }))`,
     )
-    await sleep(300)
     check(
       '关闭弹窗后 Ctrl+K 恢复聚焦顶栏搜索',
-      await page.evaluate(`document.activeElement?.getAttribute('aria-label') === '顶栏搜索'`),
+      await pollUntil(page, `document.activeElement?.getAttribute('aria-label') === '顶栏搜索'`, 2000, 50),
     )
 
     const blankFocused = await page.evaluate(`(() => {
@@ -6942,26 +7027,35 @@ async function main() {
     })()`)
     const beforeBlank = await playLabel()
     await page.pressSpace()
-    await sleep(400)
-    check('焦点在页面空白时空格控制播放', blankFocused && (await playLabel()) !== beforeBlank)
-
+    const toggledBySpace = await pollUntil(
+      page,
+      `(document.querySelector('button[aria-label="播放"],button[aria-label="暂停"]')?.getAttribute('aria-label') ?? null) !== ${JSON.stringify(beforeBlank)}`,
+      2000,
+      50,
+    )
+    check('焦点在页面空白时空格控制播放', blankFocused && toggledBySpace)
+        },
+      },
+      {
+        id: 'inline-queue',
+        weight: 2,
+        run: async () => {
     // 播放队列：清空仍是一次点击，随后给出带数量的撤销。
-    await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
-    await sleep(5000)
+    await navigateAndWait(page, WEB, `!!document.querySelector('button[aria-label^="听 "]')`)
     const startedListen = await page.evaluate(`(() => {
       const hit = document.querySelector('button[aria-label^="听 "]')
       if (!hit) return false
       hit.click()
       return true
     })()`)
-    await sleep(2500)
+    await pollUntil(page, `!!document.querySelector('button[aria-label="播放队列"]:not([disabled])')`, 8000, 50)
     const openedQueue = await page.evaluate(`(() => {
       const queue = document.querySelector('button[aria-label="播放队列"]:not([disabled])')
       if (!queue) return false
       queue.click()
       return true
     })()`)
-    await sleep(500)
+    await pollUntil(page, `/接下来 · (\\d+) 首/.test(document.querySelector('[aria-label="播放右栏"]')?.textContent || '')`, 4000, 50)
     const queueBefore = await page.evaluate(`(() => {
       const rail = document.querySelector('[aria-label="播放右栏"]')
       const text = rail?.textContent || ''
@@ -6975,7 +7069,7 @@ async function main() {
       const clear = [...(rail?.querySelectorAll('button') ?? [])].find((b) => (b.textContent || '').trim() === '清空')
       clear?.click()
     })()`)
-    await sleep(500)
+    await pollUntil(page, `!!document.querySelector('[data-queue-undo]')`, 3000, 50)
     const afterClear = await page.evaluate(`(() => {
       const strip = document.querySelector('[data-queue-undo]')
       const rail = document.querySelector('[aria-label="播放右栏"]')
@@ -6994,19 +7088,23 @@ async function main() {
       const tab = [...(rail?.querySelectorAll('button') ?? [])].find((b) => (b.textContent || '').trim() === '歌词')
       tab?.click()
     })()`)
-    await sleep(400)
+    await pollUntil(page, `!document.querySelector('[data-queue-undo]')`, 2000, 50)
     await page.evaluate(`(() => {
       const rail = document.querySelector('[aria-label="播放右栏"]')
       const tab = [...(rail?.querySelectorAll('button') ?? [])].find((b) => (b.textContent || '').trim().startsWith('队列'))
       tab?.click()
     })()`)
-    await sleep(400)
     check(
       '切到歌词再回来撤销仍在',
-      (await page.evaluate(`document.querySelector('[data-queue-undo]')?.textContent?.trim() ?? ''`)).includes('撤销'),
+      await pollUntil(page, `(document.querySelector('[data-queue-undo]')?.textContent?.trim() ?? '').includes('撤销')`, 3000, 50),
     )
     await page.evaluate(`document.querySelector('[data-queue-undo] button')?.click()`)
-    await sleep(800)
+    await pollUntil(
+      page,
+      `document.querySelectorAll('[aria-label="播放右栏"] [role="button"][title="拖动可以调整顺序"]').length === ${queueBefore.count}`,
+      4000,
+      50,
+    )
     const afterUndo = await page.evaluate(`(() => {
       const rail = document.querySelector('[aria-label="播放右栏"]')
       const rows = rail ? [...rail.querySelectorAll('[role="button"][title="拖动可以调整顺序"]')] : []
@@ -7034,7 +7132,12 @@ async function main() {
       }
     })()`)
     await page.pressSpace()
-    await sleep(800)
+    await pollUntil(
+      page,
+      `document.querySelectorAll('[aria-label="播放右栏"] [data-queue-remove]').length === ${(beforeRemove?.count ?? 0) - 1} && document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(beforeRemove?.next ?? '')}`,
+      4000,
+      50,
+    )
     const afterRemove = await page.evaluate(`(() => {
       const rail = document.querySelector('[aria-label="播放右栏"]')
       const rows = [...(rail?.querySelectorAll('[data-queue-remove]') ?? [])]
@@ -7052,16 +7155,20 @@ async function main() {
         afterRemove.current === beforeRemove.current &&
         afterRemove.focus === beforeRemove.next,
     )
-
+        },
+      },
+      {
+        id: 'inline-slow-home',
+        weight: 20,
+        run: async () => {
     // 首页慢请求：8 秒只提示慢，10 秒成功仍要展示；重试后旧响应按请求 id 丢弃。
-    await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?slowHome=1`)}`)
-    let homeSlow = false
-    for (let i = 0; i < 40 && !homeSlow; i += 1) {
-      await sleep(300)
-      homeSlow = await page.evaluate(
-        `!!document.querySelector('[data-home-slow]') && document.body.innerText.includes('加载较慢')`,
-      )
-    }
+    await navigateAndWait(page, `${WEB}?slowHome=1`, `!!document.querySelector('#scroll-main')`)
+    const homeSlow = await pollUntil(
+      page,
+      `!!document.querySelector('[data-home-slow]') && document.body.innerText.includes('加载较慢')`,
+      12000,
+      100,
+    )
     check(
       '慢推荐 8 秒显示加载较慢与重试',
       homeSlow && !(await page.evaluate(`document.body.innerText.includes('连不上 B 站')`)),
@@ -7072,7 +7179,7 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await sleep(300)
+    await pollUntil(page, `!document.querySelector('[data-home-slow]') && document.body.innerText.includes('正在取推荐')`, 2000, 50)
     const afterRetry = await page.evaluate(`({
       slow: !!document.querySelector('[data-home-slow]'),
       recommend: !!document.querySelector('[data-home-recommend]'),
@@ -7086,32 +7193,52 @@ async function main() {
       loading: document.body.innerText.includes('正在取推荐'),
     })`)
     check('旧请求成功后不回填已作废的尝试', !staleResult.recommend && !staleResult.slow && staleResult.loading)
-    let secondSlow = false
-    for (let i = 0; i < 40 && !secondSlow; i += 1) {
-      await sleep(300)
-      secondSlow = await page.evaluate(`!!document.querySelector('[data-home-slow]')`)
-    }
+    const secondSlow = await pollUntil(page, `!!document.querySelector('[data-home-slow]')`, 12000, 100)
     check('新尝试到 8 秒仍会提示较慢', secondSlow)
-    let homeRecovered = false
-    for (let i = 0; i < 40 && !homeRecovered; i += 1) {
-      await sleep(300)
-      homeRecovered = await page.evaluate(`(() => {
-        return !!document.querySelector('[data-home-recommend]') && !document.querySelector('[data-home-slow]') && !document.body.innerText.includes('连不上 B 站')
-      })()`)
-    }
+    const homeRecovered = await pollUntil(
+      page,
+      `!!document.querySelector('[data-home-recommend]') && !document.querySelector('[data-home-slow]') && !document.body.innerText.includes('连不上 B 站')`,
+      12000,
+      100,
+    )
     check('10 秒成功仍展示推荐', homeRecovered)
-
+        },
+      },
+      {
+        id: 'inline-fail-home',
+        weight: 1,
+        run: async () => {
     // 请求级失败（真实断网最终走到的路径）：应立刻报错，不要等到 8 秒慢提示。
-    await page.evaluate(`location.href = ${JSON.stringify(`${WEB}?failHome=1`)}`)
-    await sleep(1200)
+    await navigateAndWait(
+      page,
+      `${WEB}?failHome=1`,
+      `document.body.innerText.includes('连不上 B 站，检查一下网络。')`,
+      3000,
+    )
     const failedHome = await page.evaluate(`({
       error: document.body.innerText.includes('连不上 B 站，检查一下网络。'),
       slow: !!document.querySelector('[data-home-slow]'),
       retry: [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '重试'),
     })`)
     check('请求失败立即报错且不显示加载较慢', failedHome.error && !failedHome.slow && failedHome.retry)
-
-    await checkListErrors(page)
+        },
+      },
+      { id: 'list-errors', weight: 25, run: () => checkListErrors(page) },
+    ]
+    const selectedUnits = selectCoreShard(coreUnits, coreShard)
+    const shardLabel = coreShard ? `core-shard ${coreShard.index}/${coreShard.total}` : 'watch-core'
+    console.log(`${shardLabel}: running ${selectedUnits.length}/${coreUnits.length} units [${selectedUnits.map((u) => u.id).join(', ')}]`)
+    for (const unit of selectedUnits) {
+      await page.viewport(1320, 900)
+      await page.emulateMedia([])
+      const unitStart = Date.now()
+      const beforeChecks = checks.length
+      await unit.run()
+      const elapsed = ((Date.now() - unitStart) / 1000).toFixed(2)
+      console.log(`  [${unit.id}] ${checks.length - beforeChecks} checks in ${elapsed}s`)
+    }
+    const passed = checks.filter((c) => c.ok).length
+    console.log(`${shardLabel}: ${passed}/${checks.length} checks passed`)
   } finally {
     await page.close()
     if (checks.length === 0) {
