@@ -9,20 +9,45 @@ use super::Engine;
 use crate::wire::{SyncOutcome, WireError};
 
 const MAX_RELATION_STATE_BATCH: usize = 50;
+const RELATION_STATE_CONCURRENCY: usize = 4;
 
 fn prepare_relation_batch(keys: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    keys.into_iter()
-        .filter(|k| seen.insert(k.clone()))
-        .take(MAX_RELATION_STATE_BATCH)
-        .collect()
+    let cap = keys.len().min(MAX_RELATION_STATE_BATCH);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::with_capacity(cap);
+    let mut keep = Vec::with_capacity(cap);
+    for (idx, key) in keys.iter().enumerate() {
+        if seen.insert(key.as_str()) {
+            keep.push(idx);
+            if keep.len() == MAX_RELATION_STATE_BATCH {
+                break;
+            }
+        }
+    }
+    drop(seen);
+    let mut out = Vec::with_capacity(keep.len());
+    let mut next = keep.into_iter();
+    let Some(mut target) = next.next() else {
+        return out;
+    };
+    for (idx, key) in keys.into_iter().enumerate() {
+        if idx == target {
+            out.push(key);
+            match next.next() {
+                Some(n) => target = n,
+                None => break,
+            }
+        }
+    }
+    out
 }
 
 impl Engine {
     fn account_mid(&self) -> Option<u64> {
-        self.source
-            .local_account_mid()
-            .or_else(|| self.source.nav().mid)
+        // `local_account_mid` already checks `nav().mid` before cookie fallback.
+        self.source.local_account_mid()
     }
 
     fn record_pending_reaction(
@@ -81,18 +106,111 @@ impl Engine {
         &self,
         keys: Vec<String>,
     ) -> Result<Vec<(String, bool, bool, u32)>, WireError> {
-        let mut out = Vec::new();
-        for key in prepare_relation_batch(keys) {
-            let track_key = TrackKey::from_provider(key.clone());
-            match self.source.relation_state(&track_key).await {
-                Ok((liked, faved, coin)) => out.push((key, liked, faved, coin)),
-                // 未登录时整批都不会成功，直接返回错误让界面提示登录
-                Err(bilimusic_bili::error::BiliError::NeedsLogin(m)) => {
-                    return Err(WireError::needs_login(m))
+        let batch = prepare_relation_batch(keys);
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(batch.len());
+        let mut iter = batch.into_iter();
+        let first = iter.next().expect("non-empty batch");
+        let first_key = TrackKey::from_provider(first);
+        match self.source.relation_state(&first_key).await {
+            Ok((liked, faved, coin)) => {
+                out.push((first_key.as_opaque().to_owned(), liked, faved, coin));
+            }
+            // 未登录时整批都不会成功，直接返回错误让界面提示登录
+            Err(bilimusic_bili::error::BiliError::NeedsLogin(m)) => {
+                return Err(WireError::needs_login(m));
+            }
+            // 单条失败跳过，不拖垮整批，但记录日志便于排查
+            Err(err) => {
+                eprintln!("读取互动状态失败（{}）：{err}", first_key.as_opaque());
+            }
+        }
+        let remaining = iter.len();
+        if remaining == 0 {
+            return Ok(out);
+        }
+
+        // 首条已确认未触发 NeedsLogin，后续条目使用有限并发流水线隐藏 RTT；
+        // 底层客户端仍按 400ms 闸门串行发车，任一条 NeedsLogin 会立即取消剩余请求。
+        let mut rest = iter.enumerate();
+        let mut active: Vec<
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = (
+                                usize,
+                                TrackKey,
+                                Result<(bool, bool, u32), bilimusic_bili::error::BiliError>,
+                            ),
+                        > + Send
+                        + '_,
+                >,
+            >,
+        > = Vec::with_capacity(RELATION_STATE_CONCURRENCY.min(remaining));
+        let mut completed: Vec<
+            Option<(
+                TrackKey,
+                Result<(bool, bool, u32), bilimusic_bili::error::BiliError>,
+            )>,
+        > = (0..remaining).map(|_| None).collect();
+
+        let source = &self.source;
+        let spawn_next =
+            |idx: usize, key: String| {
+                Box::pin(async move {
+                    let track_key = TrackKey::from_provider(key);
+                    let res = source.relation_state(&track_key).await;
+                    (idx, track_key, res)
+                })
+            };
+        for _ in 0..RELATION_STATE_CONCURRENCY.min(remaining) {
+            if let Some((idx, key)) = rest.next() {
+                active.push(spawn_next(idx, key));
+            }
+        }
+
+        let login_err = std::future::poll_fn(|cx| {
+            let mut i = 0;
+            while i < active.len() {
+                match active[i].as_mut().poll(cx) {
+                    std::task::Poll::Ready((idx, track_key, res)) => {
+                        if let Err(bilimusic_bili::error::BiliError::NeedsLogin(m)) = res {
+                            return std::task::Poll::Ready(Some(WireError::needs_login(m)));
+                        }
+                        completed[idx] = Some((track_key, res));
+                        if let Some((next_idx, next_key)) = rest.next() {
+                            active[i] = spawn_next(next_idx, next_key);
+                            // 新加入的 future 尚未注册 waker，继续在本次循环里 poll。
+                        } else {
+                            let _ = active.swap_remove(i);
+                        }
+                    }
+                    std::task::Poll::Pending => {
+                        i += 1;
+                    }
                 }
-                // 单条失败跳过，不拖垮整批，但记录日志便于排查
+            }
+            if active.is_empty() {
+                std::task::Poll::Ready(None)
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+
+        if let Some(err) = login_err {
+            return Err(err);
+        }
+
+        for (track_key, res) in completed.into_iter().flatten() {
+            match res {
+                Ok((liked, faved, coin)) => {
+                    out.push((track_key.as_opaque().to_owned(), liked, faved, coin));
+                }
                 Err(err) => {
-                    eprintln!("读取互动状态失败（{key}）：{err}");
+                    eprintln!("读取互动状态失败（{}）：{err}", track_key.as_opaque());
                 }
             }
         }
@@ -407,6 +525,8 @@ mod sync_state_tests {
 
     #[test]
     fn relation_states_去重并限制单批上限() {
+        assert!(super::prepare_relation_batch(Vec::new()).is_empty());
+
         let mut keys = Vec::new();
         keys.push("BV0".to_string());
         keys.push("BV0".to_string());
@@ -419,5 +539,14 @@ mod sync_state_tests {
         assert_eq!(batch.last().map(String::as_str), Some("BV49"));
         let unique: std::collections::HashSet<_> = batch.iter().collect();
         assert_eq!(unique.len(), super::MAX_RELATION_STATE_BATCH);
+
+        let mut dup_heavy = vec!["BVa".to_string(); 100];
+        dup_heavy.push("BVb".to_string());
+        dup_heavy.push("BVa".to_string());
+        dup_heavy.push("BVc".to_string());
+        assert_eq!(
+            super::prepare_relation_batch(dup_heavy),
+            vec!["BVa".to_string(), "BVb".to_string(), "BVc".to_string()]
+        );
     }
 }
