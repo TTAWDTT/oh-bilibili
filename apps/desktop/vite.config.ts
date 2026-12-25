@@ -26,18 +26,20 @@ export default defineConfig({
             },
             {
               name: 'foundation',
-              test: /src\/shared\/lib\/(contract|discoveryRegions|errors|format|playhead|realCovers|runtime|theme|thumb)\.ts$/,
+              test: /src[\\/]shared[\\/]lib[\\/](contract|discoveryRegions|errors|format|playhead|runtime|theme|thumb)\.ts$/,
               priority: 35,
             },
             {
-              name: 'mock',
-              test: /src\/shared\/lib\/mock/,
-              priority: 30,
+              name: 'core',
+              test: /src[\\/](shared[\\/](?!lib[\\/](mock|realCovers))|app[\\/](?!App\.tsx))/,
+              priority: 25,
             },
             {
-              name: 'core',
-              test: /src\/(shared|app\/(?!App\.tsx))/,
-              priority: 25,
+              // 合并首屏静态共享碎片，减少 modulepreload 与零碎 CSS 请求；mock 与懒加载路由保持按需拆分。
+              name: 'app',
+              tags: ['$initial'],
+              test: /src[\\/](?!shared[\\/]lib[\\/](mock|realCovers))/,
+              priority: 10,
             },
           ],
         },

@@ -21,6 +21,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 thiserror = "2"
 
+[profile.test]
+# 测试仅保留行号表，保留 panic 文件与行号并显著缩小测试产物与 CI 缓存体积。
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = true
