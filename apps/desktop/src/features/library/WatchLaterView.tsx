@@ -1,6 +1,7 @@
 import { Select } from '../../shared/ui/Select'
 import { PageError } from '../../shared/ui/PageError'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WatchProgress, WireError } from '../../shared/lib/contract'
@@ -23,8 +24,13 @@ import { useAuthStore } from '../auth/authStore'
 import { Modal } from '../../shared/ui/Modal'
 import { WatchLaterGroupPicker } from './WatchLaterGroupPicker'
 import { hasFinishedLater, loadLaterGroups, saveLaterGroups } from './watchLaterGroups'
+import { useVirtualWindow } from '../../shared/ui/useVirtualWindow'
 
 type Bucket = 'all' | 'short' | 'mid' | 'long' | 'unknown'
+
+/** 超过此行数切窗口化；100 行以内一次性渲染以减少包装层。 */
+const VIRTUAL_THRESHOLD = 100
+const WATCH_LATER_ROW_HEIGHT = 120
 
 const BUCKETS: { id: Bucket; label: string }[] = [
   { id: 'all', label: '全部' },
@@ -172,7 +178,8 @@ function WatchLaterList({ account }: { account: number | undefined }) {
   }
 
   const moveSelected = (name: string | null): void => {
-    const stripped = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !selected.includes(key)) }))
+    const selectedSet = new Set(selected)
+    const stripped = groups.map((entry) => ({ ...entry, keys: entry.keys.filter((key) => !selectedSet.has(key)) }))
     if (name !== null) {
       const target = stripped.find((entry) => entry.name === name)
       if (target) target.keys.push(...selected)
@@ -238,11 +245,99 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     }
   }, [attempt])
 
+  const needle = query.trim().toLowerCase()
+  const { counts, visible } = useMemo(() => {
+    const emptyCounts: Record<Bucket, number> = { all: 0, short: 0, mid: 0, long: 0, unknown: 0 }
+    if (!tracks || tracks.length === 0) {
+      return { counts: emptyCounts, visible: [] as ipc.WatchLaterEntry[] }
+    }
+    const members = group ? new Set(groups.find((entry) => entry.name === group)?.keys) : null
+    const inGroup = members ? tracks.filter((track) => members.has(track.key)) : tracks
+    const matched = needle
+      ? inGroup.filter(
+          (track) =>
+            track.title.toLowerCase().includes(needle) || track.artist.toLowerCase().includes(needle),
+        )
+      : inGroup
+    const nextCounts: Record<Bucket, number> = { all: matched.length, short: 0, mid: 0, long: 0, unknown: 0 }
+    for (const track of matched) nextCounts[bucketOf(track)] += 1
+    const nextVisible = bucket === 'all'
+      ? [...matched]
+      : matched.filter((track) => bucketOf(track) === bucket)
+    if (sort === 'up') nextVisible.sort((a, b) => a.artist.localeCompare(b.artist, 'zh-CN'))
+    if (sort === 'short' || sort === 'long') nextVisible.sort((a, b) => {
+      if (!a.duration_ms) return b.duration_ms ? 1 : 0
+      if (!b.duration_ms) return -1
+      return sort === 'short' ? a.duration_ms - b.duration_ms : b.duration_ms - a.duration_ms
+    })
+    return { counts: nextCounts, visible: nextVisible }
+  }, [bucket, group, groups, needle, sort, tracks])
+
+  const finished = useMemo(
+    () => visible.filter((track) => completed.has(track.key)).map((track) => track.key),
+    [completed, visible],
+  )
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const allSelected = visible.length > 0 && selected.length === visible.length
+
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const removeRef = useRef(remove)
+  removeRef.current = remove
+
+  const virtualized = visible.length > VIRTUAL_THRESHOLD
+  const getItemKey = useCallback((index: number) => visible[index]?.key ?? index, [visible])
+  const virtual = useVirtualWindow({
+    count: visible.length,
+    enabled: virtualized,
+    scrollRef,
+    itemHeight: WATCH_LATER_ROW_HEIGHT,
+    getItemKey,
+    overscan: 6,
+    offsetKey: `${managing}:${group}:${groups.length}:${bucket}:${needle}:${counts.unknown > 0}`,
+  })
+
+  const startAt = useCallback((index: number, focusId: string): void => {
+    const list = visibleRef.current
+    const track = list[index]
+    if (!track) return
+    if (useLoopOne.getState().enabled) {
+      toastWarn('单曲循环开着', '连续观看不会自动跳到下一条')
+    }
+    startWatchSession(list, index)
+    navigate({ kind: 'watch', track }, undefined, focusId)
+  }, [navigate])
+
+  const handleToggle = useCallback((key: string): void => {
+    setSelected((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key])
+  }, [])
+
+  const handleOpen = useCallback((track: Track): void => {
+    navigate({ kind: 'watch', track }, undefined, `card:${track.key}`)
+  }, [navigate])
+
+  const handleAuthor = useCallback((track: Track): void => {
+    navigate(
+      { kind: 'author', name: track.artist, mid: track.up_mid ?? null },
+      undefined,
+      `later-author:${track.key}`,
+    )
+  }, [navigate])
+
+  const handleRemoveOne = useCallback((key: string): void => {
+    void removeRef.current([key])
+  }, [])
+
+  const handleStartRow = useCallback((index: number, key: string): void => {
+    startAt(index, `later-start:${key}`)
+  }, [startAt])
+
   useLayoutEffect(() => {
     if (restored.current || !scrollRef.current) return
     restored.current = true
     scrollRef.current.scrollTop = memory.top
-  }, [memory, tracks])
+    virtual.syncFromDom()
+  }, [memory, tracks, virtual.syncFromDom])
 
   if (error) {
     return <PageError title="稍后再看没取到" error={error} retry={retry} />
@@ -261,35 +356,11 @@ function WatchLaterList({ account }: { account: number | undefined }) {
     )
   }
 
-  const members = group ? new Set(groups.find((entry) => entry.name === group)?.keys) : null
-  const inGroup = members ? tracks.filter((track) => members.has(track.key)) : tracks
-  const needle = query.trim().toLowerCase()
-  const matched = needle
-    ? inGroup.filter(
-        (track) =>
-          track.title.toLowerCase().includes(needle) || track.artist.toLowerCase().includes(needle),
-      )
-    : inGroup
-  const counts: Record<Bucket, number> = { all: matched.length, short: 0, mid: 0, long: 0, unknown: 0 }
-  for (const track of matched) counts[bucketOf(track)] += 1
-  const visible = matched.filter((track) => bucket === 'all' || bucketOf(track) === bucket)
-  if (sort === 'up') visible.sort((a, b) => a.artist.localeCompare(b.artist, 'zh-CN'))
-  if (sort === 'short' || sort === 'long') visible.sort((a, b) => {
-    if (!a.duration_ms) return b.duration_ms ? 1 : 0
-    if (!b.duration_ms) return -1
-    return sort === 'short' ? a.duration_ms - b.duration_ms : b.duration_ms - a.duration_ms
-  })
-  const finished = visible.filter((track) => completed.has(track.key)).map((track) => track.key)
-  const allSelected = visible.length > 0 && selected.length === visible.length
-
-  const startAt = (index: number, focusId: string): void => {
-    const track = visible[index]
-    if (!track) return
-    if (useLoopOne.getState().enabled) {
-      toastWarn('单曲循环开着', '连续观看不会自动跳到下一条')
-    }
-    startWatchSession(visible, index)
-    navigate({ kind: 'watch', track }, undefined, focusId)
+  const renderedIndices: number[] = []
+  if (virtualized) {
+    if (virtual.pinnedBefore !== null) renderedIndices.push(virtual.pinnedBefore)
+    for (let i = virtual.startIndex; i < virtual.endIndex; i += 1) renderedIndices.push(i)
+    if (virtual.pinnedAfter !== null) renderedIndices.push(virtual.pinnedAfter)
   }
 
   return (
@@ -298,7 +369,9 @@ function WatchLaterList({ account }: { account: number | undefined }) {
       id="scroll-main"
       className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-6 md:px-8"
       onScroll={(event) => {
-        memory.top = event.currentTarget.scrollTop
+        const top = event.currentTarget.scrollTop
+        memory.top = top
+        virtual.onScroll(top)
       }}
     >
       <PageTitle
@@ -491,38 +564,105 @@ function WatchLaterList({ account }: { account: number | undefined }) {
         </div>
       ) : (
         <div className="overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)]">
-          <div className="divide-y divide-[var(--line)]">
-            {visible.map((track, index) => (
-              <WatchLaterRow
-                key={track.key}
-                track={track}
-                active={track.key === activeKey}
-                completed={completed.has(track.key)}
-                progress={progress[track.key]}
-                checked={managing ? selected.includes(track.key) : null}
-                disabled={busy}
-                onToggle={() => setSelected((current) => current.includes(track.key) ? current.filter((key) => key !== track.key) : [...current, track.key])}
-                onOpen={() => navigate({ kind: 'watch', track }, undefined, `card:${track.key}`)}
-                onAuthor={() =>
-                  navigate(
-                    { kind: 'author', name: track.artist, mid: track.up_mid ?? null },
-                    undefined,
-                    `later-author:${track.key}`,
-                  )
-                }
-                onStart={() => startAt(index, `later-start:${track.key}`)}
-                onRemove={() => void remove([track.key])}
-              />
-            ))}
-          </div>
+          {virtualized ? (
+            <div
+              ref={virtual.listRef}
+              onFocusCapture={virtual.onFocusCapture}
+              onBlurCapture={virtual.onBlurCapture}
+              className="relative"
+              style={{ paddingTop: virtual.offsetTop, paddingBottom: virtual.offsetBottom }}
+            >
+              {renderedIndices.map((index) => {
+                const track = visible[index]
+                if (!track) return null
+                const pinned = index === virtual.pinnedBefore || index === virtual.pinnedAfter
+                return (
+                  <WatchLaterVirtualItem
+                    key={track.key}
+                    index={index}
+                    pinned={pinned}
+                    top={pinned ? virtual.getItemOffset(index) : 0}
+                    bordered={index < visible.length - 1}
+                    measureElement={virtual.measureElement}
+                  >
+                    <WatchLaterRow
+                      track={track}
+                      index={index}
+                      active={track.key === activeKey}
+                      completed={completed.has(track.key)}
+                      progress={progress[track.key]}
+                      checked={managing ? selectedSet.has(track.key) : null}
+                      disabled={busy}
+                      onToggle={handleToggle}
+                      onOpen={handleOpen}
+                      onAuthor={handleAuthor}
+                      onStart={handleStartRow}
+                      onRemove={handleRemoveOne}
+                    />
+                  </WatchLaterVirtualItem>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--line)]">
+              {visible.map((track, index) => (
+                <WatchLaterRow
+                  key={track.key}
+                  track={track}
+                  index={index}
+                  active={track.key === activeKey}
+                  completed={completed.has(track.key)}
+                  progress={progress[track.key]}
+                  checked={managing ? selectedSet.has(track.key) : null}
+                  disabled={busy}
+                  onToggle={handleToggle}
+                  onOpen={handleOpen}
+                  onAuthor={handleAuthor}
+                  onStart={handleStartRow}
+                  onRemove={handleRemoveOne}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
   )
 }
 
-function WatchLaterRow({
+function WatchLaterVirtualItem({
+  index,
+  pinned,
+  top,
+  bordered,
+  measureElement,
+  children,
+}: {
+  index: number
+  pinned: boolean
+  top: number
+  bordered: boolean
+  measureElement: (index: number, node: HTMLElement | null) => void
+  children: ReactNode
+}) {
+  const ref = useCallback((node: HTMLDivElement | null) => {
+    measureElement(index, pinned ? null : node)
+  }, [index, measureElement, pinned])
+  return (
+    <div
+      ref={ref}
+      data-virtual-index={index}
+      className={bordered ? 'border-b border-[var(--line)]' : undefined}
+      style={pinned ? { position: 'absolute', top, left: 0, right: 0 } : undefined}
+    >
+      {children}
+    </div>
+  )
+}
+
+const WatchLaterRow = memo(function WatchLaterRow({
   track,
+  index,
   active,
   onOpen,
   onAuthor,
@@ -533,13 +673,14 @@ function WatchLaterRow({
   progress: WatchProgress | undefined
   checked: boolean | null
   disabled: boolean
-  onToggle: () => void
+  onToggle: (key: string) => void
   track: Track
+  index: number
   active: boolean
-  onOpen: () => void
-  onAuthor: () => void
-  onStart: () => void
-  onRemove: () => void
+  onOpen: (track: Track) => void
+  onAuthor: (track: Track) => void
+  onStart: (index: number, key: string) => void
+  onRemove: (key: string) => void
 }) {
   const resume = watchResume(progress)
   return (
@@ -548,10 +689,10 @@ function WatchLaterRow({
       className="group flex flex-wrap items-start gap-2.5 px-3 py-3 hover:bg-[var(--panel-alt)] sm:flex-nowrap sm:gap-3"
     >
       {checked !== null && <input type="checkbox" aria-label={`选择 ${track.title}`} checked={checked}
-        disabled={disabled} onChange={onToggle} className="self-center" />}
+        disabled={disabled} onChange={() => onToggle(track.key)} className="self-center" />}
       <button
         type="button"
-        onClick={onOpen}
+        onClick={() => onOpen(track)}
         data-focus-id={`card:${track.key}`}
         aria-label={`观看 ${track.title}`}
         className="relative aspect-video w-[116px] shrink-0 overflow-hidden rounded-[6px] bg-[var(--panel-alt)] sm:w-[168px]"
@@ -567,7 +708,7 @@ function WatchLaterRow({
       <div className="min-w-0 flex-1 py-0.5">
         <button
           type="button"
-          onClick={onOpen}
+          onClick={() => onOpen(track)}
           className={[
             'line-clamp-2 text-left text-[15px] font-medium leading-[22px]',
             active ? 'text-[var(--accent)]' : 'text-[var(--text-1)]',
@@ -581,7 +722,7 @@ function WatchLaterRow({
           </span>
           <button
             type="button"
-            onClick={onAuthor}
+            onClick={() => onAuthor(track)}
             data-focus-id={`later-author:${track.key}`}
             className="min-w-0 truncate text-left hover:text-[var(--accent-strong-hover)]"
           >
@@ -601,7 +742,7 @@ function WatchLaterRow({
       <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto sm:self-center">
         <button
           type="button"
-          onClick={onStart}
+          onClick={() => onStart(index, track.key)}
           data-focus-id={`later-start:${track.key}`}
           className="t press rounded-[4px] px-2 py-1 text-[12.5px] text-[var(--text-3)] opacity-0 hover:bg-[var(--panel)] hover:text-[var(--accent)] focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100"
         >
@@ -611,7 +752,7 @@ function WatchLaterRow({
           type="button"
           aria-label={`移除 ${track.title}`}
           title="从稍后再看移除"
-          onClick={onRemove}
+          onClick={() => onRemove(track.key)}
           disabled={disabled}
           className="t press flex h-8 w-8 items-center justify-center rounded-[4px] text-[var(--text-2)] hover:bg-[var(--panel)] hover:text-[var(--danger)]"
         >
@@ -620,4 +761,4 @@ function WatchLaterRow({
       </div>
     </div>
   )
-}
+})
