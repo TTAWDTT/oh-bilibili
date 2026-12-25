@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bilimusic_core::engine::{Engine, OutputRoute};
@@ -76,12 +77,15 @@ impl EndpointEvent {
             return true;
         }
         if self.lost {
+            let matches_current = state.current.is_some() && self.id == state.current;
             if !state.saw_live {
-                if let Some(id) = self.id.clone() {
-                    state.lost_before_initial.push(id);
+                if let Some(id) = self.id {
+                    if !state.lost_before_initial.contains(&id) {
+                        state.lost_before_initial.push(id);
+                    }
                 }
             }
-            if self.id != state.current || state.current.is_none() {
+            if !matches_current {
                 return false;
             }
             state.current = None;
@@ -103,14 +107,15 @@ pub fn watch_output(engine: Arc<Engine>) {
     }
     static ENDPOINTS: OnceLock<mpsc::Sender<EndpointEvent>> = OnceLock::new();
     extern "C" fn notify(id: *const u16, len: usize, lost: bool, initial: bool) {
+        let Some(queue) = ENDPOINTS.get() else {
+            return;
+        };
         let endpoint = if id.is_null() {
             None
         } else {
             Some(unsafe { std::slice::from_raw_parts(id, len + 1) }.to_vec())
         };
-        if let Some(queue) = ENDPOINTS.get() {
-            let _ = queue.send(EndpointEvent { id: endpoint, lost, initial });
-        }
+        let _ = queue.send(EndpointEvent { id: endpoint, lost, initial });
     }
     let (sender, receiver) = mpsc::channel();
     if ENDPOINTS.set(sender).is_err() {
@@ -137,7 +142,12 @@ pub fn watch_output(engine: Arc<Engine>) {
 #[derive(Default)]
 pub struct ListenPower {
     pref_lock: Mutex<()>,
+    enabled: AtomicBool,
+    seen_snapshot: AtomicBool,
     state: Mutex<PowerState>,
+    // Held separately so IOKit power-assertion IPC never runs under `state`.
+    // Lock order: `pref_lock` -> `state` (released) -> `assertion` -> `state`.
+    assertion: Mutex<u32>,
 }
 
 #[derive(Default)]
@@ -145,7 +155,6 @@ struct PowerState {
     enabled: bool,
     seen_snapshot: bool,
     eligible: bool,
-    assertion: u32,
     closing: bool,
 }
 
@@ -158,48 +167,76 @@ impl ListenPower {
         let enabled = engine.listen_awake_preference(None).unwrap_or(false);
         Self {
             pref_lock: Mutex::default(),
+            enabled: AtomicBool::new(enabled),
+            seen_snapshot: AtomicBool::new(false),
             state: Mutex::new(PowerState {
                 enabled,
                 ..PowerState::default()
             }),
+            assertion: Mutex::new(0),
         }
     }
 
     pub fn preference(&self, engine: &Engine, enabled: Option<bool>) -> Result<bool, WireError> {
         let Some(enabled) = enabled else {
-            return Ok(self.state.lock().unwrap_or_else(|error| error.into_inner()).enabled);
+            return Ok(self.enabled.load(Ordering::Acquire));
         };
         let _pref_guard = self.pref_lock.lock().unwrap_or_else(|error| error.into_inner());
         let saved = engine.listen_awake_preference(Some(enabled))?;
-        let seen = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .seen_snapshot;
-        let fallback_snapshot = (!seen).then(|| engine.snapshot());
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.enabled = saved;
-        if !state.seen_snapshot {
-            if let Some(snapshot) = fallback_snapshot {
-                state.eligible = snapshot_eligible(&snapshot);
-                state.seen_snapshot = true;
+        let fallback_snapshot = (!self.seen_snapshot.load(Ordering::Acquire))
+            .then(|| engine.snapshot());
+        let needs_sync = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let prev_active = state.desired_active();
+            state.enabled = saved;
+            self.enabled.store(saved, Ordering::Release);
+            if !state.seen_snapshot {
+                if let Some(snapshot) = fallback_snapshot {
+                    state.eligible = snapshot_eligible(&snapshot);
+                    state.seen_snapshot = true;
+                    self.seen_snapshot.store(true, Ordering::Release);
+                }
             }
+            state.desired_active() != prev_active
+        };
+        if needs_sync {
+            self.sync_assertion();
         }
-        state.apply_current();
-        Ok(state.enabled)
+        Ok(saved)
     }
 
     pub fn update(&self, snapshot: &PlayerSnapshot) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .apply(snapshot);
+        let needs_sync = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let prev_active = state.desired_active();
+            let was_seen = state.seen_snapshot;
+            state.apply(snapshot);
+            if !was_seen {
+                self.seen_snapshot.store(true, Ordering::Release);
+            }
+            state.desired_active() != prev_active
+        };
+        if needs_sync {
+            self.sync_assertion();
+        }
     }
 
     pub fn shutdown(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.closing = true;
-        state.set_active(false);
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.closing = true;
+        }
+        self.sync_assertion();
+    }
+
+    fn sync_assertion(&self) {
+        let mut assertion = self.assertion.lock().unwrap_or_else(|error| error.into_inner());
+        let active = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .desired_active();
+        set_active(&mut assertion, active);
     }
 }
 
@@ -207,27 +244,25 @@ impl PowerState {
     fn apply(&mut self, snapshot: &PlayerSnapshot) {
         self.seen_snapshot = true;
         self.eligible = snapshot_eligible(snapshot);
-        self.apply_current();
     }
 
-    fn apply_current(&mut self) {
-        let active = !self.closing && self.enabled && self.eligible;
-        self.set_active(active);
+    fn desired_active(&self) -> bool {
+        !self.closing && self.enabled && self.eligible
     }
+}
 
-    fn set_active(&mut self, active: bool) {
-        #[cfg(target_os = "macos")]
-        match (active, self.assertion) {
-            (true, 0) => self.assertion = unsafe { listen_awake_create() },
-            (false, id) if id != 0 => {
-                unsafe { listen_awake_release(id) };
-                self.assertion = 0;
-            }
-            _ => {}
+fn set_active(assertion: &mut u32, active: bool) {
+    #[cfg(target_os = "macos")]
+    match (active, *assertion) {
+        (true, 0) => *assertion = unsafe { listen_awake_create() },
+        (false, id) if id != 0 => {
+            unsafe { listen_awake_release(id) };
+            *assertion = 0;
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (active, self.assertion);
+        _ => {}
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (active, assertion);
 }
 
 #[cfg(test)]
@@ -294,7 +329,7 @@ mod tests {
         .update(&mut state));
         assert_eq!(state.current, headphone);
 
-        // 若 initial 对应设备本身在启动瞬间已断开，则忽略该陈旧 initial。
+        // 若 initial 对应设备本身在启动瞬间已断开，则忽略该陈旧 initial，且重复 lost 不膨胀列表。
         let mut lost_initial = EndpointTracker::default();
         assert!(!EndpointEvent {
             id: headphone.clone(),
@@ -302,6 +337,13 @@ mod tests {
             initial: false,
         }
         .update(&mut lost_initial));
+        assert!(!EndpointEvent {
+            id: headphone.clone(),
+            lost: true,
+            initial: false,
+        }
+        .update(&mut lost_initial));
+        assert_eq!(lost_initial.lost_before_initial.len(), 1);
         assert!(!EndpointEvent {
             id: headphone,
             lost: false,
@@ -321,14 +363,17 @@ mod tests {
         let path = dir.join("library.sqlite");
         let engine = Engine::new(&path).unwrap();
         let mut power = PowerState::default();
+        let mut assertion = 0;
         let mut snap = engine.snapshot();
         snap.phase = "playing".into();
         snap.mode = PlayMode::Listen;
         power.apply(&snap);
-        assert_eq!(power.assertion, 0);
+        set_active(&mut assertion, power.desired_active());
+        assert_eq!(assertion, 0);
         power.enabled = true;
         power.apply(&snap);
-        assert_ne!(power.assertion, 0);
+        set_active(&mut assertion, power.desired_active());
+        assert_ne!(assertion, 0);
         let holds_assertion = || {
             let pm = std::process::Command::new("/usr/bin/pmset")
                 .args(["-g", "assertions"])
@@ -345,12 +390,14 @@ mod tests {
         assert!(holds_assertion());
         snap.phase = "paused".into();
         power.apply(&snap);
-        assert_eq!(power.assertion, 0);
+        set_active(&mut assertion, power.desired_active());
+        assert_eq!(assertion, 0);
         assert!(!holds_assertion());
         snap.phase = "playing".into();
         snap.mode = PlayMode::Watch;
         power.apply(&snap);
-        assert_eq!(power.assertion, 0);
+        set_active(&mut assertion, power.desired_active());
+        assert_eq!(assertion, 0);
         let settings = ListenPower::new(&engine);
         assert!(!settings.preference(&engine, None).unwrap());
         settings.preference(&engine, Some(true)).unwrap();
