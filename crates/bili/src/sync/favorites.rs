@@ -105,7 +105,7 @@ impl Client {
         ps: u32,
         min_interval: std::time::Duration,
     ) -> Result<(Vec<serde_json::Value>, bool), BiliError> {
-        let v = self
+        let mut v = self
             .get_json(
                 &self.endpoint(
                     API,
@@ -117,13 +117,17 @@ impl Client {
                 min_interval,
             )
             .await?;
-        let data = &v["data"];
-        let has_more = data["has_more"]
-            .as_bool()
+        let data = v
+            .get_mut("data")
+            .and_then(serde_json::Value::as_object_mut)
             .ok_or_else(|| BiliError::Parse("收藏夹缺少分页状态".into()))?;
-        let medias = match &data["medias"] {
-            serde_json::Value::Array(items) => items.clone(),
-            serde_json::Value::Null if !has_more => Vec::new(),
+        let has_more = data
+            .get("has_more")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| BiliError::Parse("收藏夹缺少分页状态".into()))?;
+        let medias = match data.get_mut("medias") {
+            Some(serde_json::Value::Array(items)) => std::mem::take(items),
+            Some(serde_json::Value::Null) if !has_more => Vec::new(),
             _ => return Err(BiliError::Parse("收藏夹缺少作品列表".into())),
         };
         Ok((medias, has_more))
@@ -345,7 +349,7 @@ impl Client {
 
     /// 批量查关注状态，返回顺序和入参一致。
     ///
-    /// 没关注的 mid 直接不出现在 `data` 里，所以缺项按未关注处理；按 40 个一批分片避免 URL/接口超限。
+    /// 没关注的 mid 直接不出现在 `data` 里，所以缺项按未关注处理；按 40 个一批分片并发发起（仍经 relation_gate 限速）避免串行等待 RTT。
     pub async fn relation_followed_many(
         &self,
         mids: &[u64],
@@ -353,23 +357,34 @@ impl Client {
         if mids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut out = Vec::with_capacity(mids.len());
+        let mut urls = Vec::with_capacity(mids.len().div_ceil(40));
+        let mut buf = [0u8; 20];
         for chunk in mids.chunks(40) {
-            let fids = chunk
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",");
-            let value = self
-                .get_json_relation(
-                    &self.endpoint(API, &format!("/x/relation/relations?fids={fids}")),
-                    std::time::Duration::from_millis(400),
-                )
-                .await?;
+            let mut path = String::with_capacity("/x/relation/relations?fids=".len() + chunk.len() * 12);
+            path.push_str("/x/relation/relations?fids=");
+            for (idx, &mid) in chunk.iter().enumerate() {
+                if idx > 0 {
+                    path.push(',');
+                }
+                path.push_str(fmt_u64(mid, &mut buf));
+            }
+            urls.push(self.endpoint(API, &path));
+        }
+        let interval = std::time::Duration::from_millis(400);
+        let values = try_join_all(
+            urls.iter()
+                .map(|url| self.get_json_relation(url, interval))
+                .collect(),
+        )
+        .await?;
+        let mut out = Vec::with_capacity(mids.len());
+        for (chunk, value) in mids.chunks(40).zip(values) {
             let data = &value["data"];
             for &mid in chunk {
-                let attribute = data[mid.to_string().as_str()]["attribute"]
-                    .as_u64()
+                let attribute = data
+                    .get(fmt_u64(mid, &mut buf))
+                    .and_then(|entry| entry.get("attribute"))
+                    .and_then(serde_json::Value::as_u64)
                     .unwrap_or(0);
                 out.push((mid, attribute & 2 == 2));
             }
@@ -459,6 +474,54 @@ impl Client {
         .await?;
         Ok(())
     }
+}
+
+fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
+async fn try_join_all<F, T, E>(futures: Vec<F>) -> Result<Vec<T>, E>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    use std::task::Poll;
+
+    let mut futs: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    let mut slots: Vec<Option<T>> = (0..futs.len()).map(|_| None).collect();
+    let mut remaining = futs.len();
+    std::future::poll_fn(|cx| {
+        for (fut, slot) in futs.iter_mut().zip(slots.iter_mut()) {
+            if slot.is_some() {
+                continue;
+            }
+            match fut.as_mut().poll(cx) {
+                Poll::Ready(Ok(val)) => {
+                    *slot = Some(val);
+                    remaining -= 1;
+                }
+                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                Poll::Pending => {}
+            }
+        }
+        if remaining == 0 {
+            Poll::Ready(Ok(slots
+                .iter_mut()
+                .filter_map(Option::take)
+                .collect()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

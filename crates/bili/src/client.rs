@@ -57,17 +57,28 @@ struct CooldownState {
     reason: &'static str,
 }
 
-fn cooldown_bucket(url: &str) -> CooldownBucket {
-    let parsed = reqwest::Url::parse(url).ok();
-    let path = parsed
-        .as_ref()
-        .map(reqwest::Url::path)
-        .unwrap_or_else(|| url.split('?').next().unwrap_or(url));
+fn cooldown_bucket_of(parsed: &reqwest::Url) -> CooldownBucket {
+    cooldown_bucket_path(parsed.path())
+}
+
+fn cooldown_bucket_fallback(url: &str) -> CooldownBucket {
+    cooldown_bucket_path(url.split('?').next().unwrap_or(url))
+}
+
+fn cooldown_bucket_path(path: &str) -> CooldownBucket {
     match path.trim_end_matches('/') {
         "/x/space/wbi/arc/search" | "/x/space/arc/search" | "/x/space/wbi/acc/info" => {
             CooldownBucket::Space
         }
         _ => CooldownBucket::Global,
+    }
+}
+
+#[cfg(test)]
+fn cooldown_bucket(url: &str) -> CooldownBucket {
+    match reqwest::Url::parse(url) {
+        Ok(parsed) => cooldown_bucket_of(&parsed),
+        Err(_) => cooldown_bucket_fallback(url),
     }
 }
 
@@ -147,12 +158,101 @@ impl From<CookieFile> for SessionCookies {
     }
 }
 
+#[derive(Clone)]
+enum CachedCookieHeader {
+    Empty,
+    Header(reqwest::header::HeaderValue),
+    Raw(String),
+}
+
+fn build_cookie_header(entries: &HashMap<String, String>) -> CachedCookieHeader {
+    if entries.is_empty() {
+        return CachedCookieHeader::Empty;
+    }
+    let mut pairs: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    pairs.sort_unstable_by(|a, b| {
+        a.0.bytes()
+            .chain(std::iter::once(b'='))
+            .chain(a.1.bytes())
+            .cmp(b.0.bytes().chain(std::iter::once(b'=')).chain(b.1.bytes()))
+    });
+    let capacity = pairs.iter().map(|(k, v)| k.len() + v.len() + 3).sum();
+    let mut header = String::with_capacity(capacity);
+    for (idx, (k, v)) in pairs.iter().enumerate() {
+        if idx > 0 {
+            header.push_str("; ");
+        }
+        header.push_str(k);
+        header.push('=');
+        header.push_str(v);
+    }
+    match reqwest::header::HeaderValue::from_str(&header) {
+        Ok(value) => CachedCookieHeader::Header(value),
+        Err(_) => CachedCookieHeader::Raw(header),
+    }
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct InflightKey {
+    url: String,
+    allow_guest: bool,
+    relation: bool,
+    ignore_cooldown: bool,
+}
+
+type InflightResult = Result<Value, BiliError>;
+type InflightMap = HashMap<InflightKey, tokio::sync::watch::Receiver<Option<InflightResult>>>;
+
+enum InflightSlot {
+    Leader(tokio::sync::watch::Sender<Option<InflightResult>>),
+    Waiter(tokio::sync::watch::Receiver<Option<InflightResult>>),
+}
+
+struct InflightLeaderGuard<'a> {
+    inflight: &'a std::sync::Mutex<InflightMap>,
+    key: InflightKey,
+    tx: Option<tokio::sync::watch::Sender<Option<InflightResult>>>,
+}
+
+impl InflightLeaderGuard<'_> {
+    fn finish(mut self, result: InflightResult) -> InflightResult {
+        let has_waiters = {
+            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&self.key);
+            self.tx
+                .as_ref()
+                .is_some_and(|tx| tx.receiver_count() > 0)
+        };
+        if has_waiters {
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.send(Some(result.clone()));
+            }
+        } else {
+            self.tx.take();
+        }
+        result
+    }
+}
+
+impl Drop for InflightLeaderGuard<'_> {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&self.key);
+        }
+    }
+}
+
 #[derive(Default)]
 struct CookieJar {
     dirty: bool,
     version: u64,
     entries: HashMap<String, String>,
     refresh_token: Option<String>,
+    cached_header: Option<CachedCookieHeader>,
 }
 
 impl CookieJar {
@@ -201,6 +301,8 @@ pub struct Client {
     cooldown: tokio::sync::Mutex<Option<CooldownState>>,
     /// 严格空间接口（如 `x/space/wbi/arc/search`）独立冷却，避免单接口 -412 冻结全站。
     space_cooldown: tokio::sync::Mutex<Option<CooldownState>>,
+    /// 相同只读 GET 的并发去重（singleflight）；仅共享结果给并发等待者，无竞争时不克隆 Value。
+    inflight: std::sync::Mutex<InflightMap>,
     nav: RwLock<NavState>,
     #[cfg(any(test, feature = "test-fixtures"))]
     test_origin: Option<String>,
@@ -219,6 +321,10 @@ impl Client {
             // DNS 被断网/坏解析器拖住时，20 秒的整请求超时到不了；连接阶段单独兜底，
             // 页面才能在几秒内进入自己的错误与重试状态。
             .connect_timeout(Duration::from_secs(5))
+            .pool_max_idle_per_host(16)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 let from_session = attempt.previous().last().is_some_and(session_origin);
                 let renewal = attempt.previous().first().is_some_and(|url| {
@@ -254,6 +360,7 @@ impl Client {
             relation_gate: tokio::sync::Mutex::new(None),
             cooldown: tokio::sync::Mutex::new(None),
             space_cooldown: tokio::sync::Mutex::new(None),
+            inflight: std::sync::Mutex::new(HashMap::new()),
             nav: RwLock::new(NavState::default()),
             #[cfg(any(test, feature = "test-fixtures"))]
             test_origin: None,
@@ -268,18 +375,40 @@ impl Client {
         self.nav.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn cookie_header(&self) -> String {
-        let jar = self.jar.read().unwrap_or_else(|error| error.into_inner());
-        let mut pairs: Vec<String> = jar
-            .entries
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
-        pairs.sort();
-        pairs.join("; ")
+    fn cookie_header(&self) -> CachedCookieHeader {
+        {
+            let jar = self.jar.read().unwrap_or_else(|error| error.into_inner());
+            if let Some(cached) = &jar.cached_header {
+                return cached.clone();
+            }
+        }
+        let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = &jar.cached_header {
+            return cached.clone();
+        }
+        let built = build_cookie_header(&jar.entries);
+        jar.cached_header = Some(built.clone());
+        built
+    }
+
+    fn inspect_url(&self, url: &str) -> (CooldownBucket, bool) {
+        match reqwest::Url::parse(url) {
+            Ok(parsed) => (cooldown_bucket_of(&parsed), self.accepts_cookies(&parsed)),
+            Err(_) => (cooldown_bucket_fallback(url), false),
+        }
     }
 
     fn session_request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+        let accepts = reqwest::Url::parse(url).is_ok_and(|parsed| self.accepts_cookies(&parsed));
+        self.session_request_with_cookies(method, url, accepts)
+    }
+
+    fn session_request_with_cookies(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        accepts_cookies: bool,
+    ) -> reqwest::RequestBuilder {
         let request = self.http.request(method, url);
         #[cfg(any(test, feature = "test-fixtures"))]
         let request = if self.test_origin.is_some() {
@@ -287,10 +416,15 @@ impl Client {
         } else {
             request
         };
-        if reqwest::Url::parse(url).is_ok_and(|url| self.accepts_cookies(&url)) {
-            let cookie = self.cookie_header();
-            if !cookie.is_empty() {
-                return request.header(reqwest::header::COOKIE, cookie);
+        if accepts_cookies {
+            match self.cookie_header() {
+                CachedCookieHeader::Empty => {}
+                CachedCookieHeader::Header(value) => {
+                    return request.header(reqwest::header::COOKIE, value);
+                }
+                CachedCookieHeader::Raw(raw) => {
+                    return request.header(reqwest::header::COOKIE, raw);
+                }
             }
         }
         request
@@ -350,6 +484,7 @@ impl Client {
         let mut jar = self.jar.write().unwrap_or_else(|error| error.into_inner());
         jar.entries.extend(session.cookies);
         jar.refresh_token = session.refresh_token;
+        jar.cached_header = None;
         jar.mark_dirty();
     }
 
@@ -375,6 +510,7 @@ impl Client {
         for (k, v) in pairs {
             jar.entries.insert(k.clone(), v.clone());
         }
+        jar.cached_header = None;
         jar.version = jar.version.wrapping_add(1);
     }
 
@@ -386,8 +522,12 @@ impl Client {
             let keep = ["buvid3", "buvid4", "b_nut", "buvid_fp"];
             let before = jar.entries.len();
             jar.entries.retain(|k, _| keep.contains(&k.as_str()));
+            let entries_changed = jar.entries.len() != before;
+            if entries_changed {
+                jar.cached_header = None;
+            }
             let cleared_token = jar.refresh_token.take().is_some();
-            if jar.entries.len() != before || cleared_token {
+            if entries_changed || cleared_token {
                 jar.mark_dirty();
             }
         }
@@ -460,6 +600,7 @@ impl Client {
         Ok(nav)
     }
 
+    #[cfg(test)]
     fn cached_wbi_keys(&self) -> Option<WbiKeys> {
         self.keys
             .read()
@@ -469,9 +610,23 @@ impl Client {
             .map(|(keys, _)| keys.clone())
     }
 
-    async fn wbi_keys(&self, lane: WbiLane) -> Result<WbiKeys, BiliError> {
-        if let Some(keys) = self.cached_wbi_keys() {
-            return Ok(keys);
+    fn sign_url_cached(&self, base: &str, params: &[(&str, String)]) -> Option<String> {
+        let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        let (keys, at) = guard.as_ref()?;
+        if at.elapsed() >= KEY_TTL {
+            return None;
+        }
+        Some(Self::sign_url(base, params, keys))
+    }
+
+    async fn signed_url_on_lane(
+        &self,
+        lane: WbiLane,
+        base: &str,
+        params: &[(&str, String)],
+    ) -> Result<String, BiliError> {
+        if let Some(url) = self.sign_url_cached(base, params) {
+            return Ok(url);
         }
         if matches!(lane, WbiLane::General) {
             self.wait_cooldown().await?;
@@ -479,23 +634,27 @@ impl Client {
         }
         self.ensure_fingerprint().await?;
         let _refresh = self.nav_refresh.lock().await;
-        if let Some(keys) = self.cached_wbi_keys() {
-            return Ok(keys);
+        if let Some(url) = self.sign_url_cached(base, params) {
+            return Ok(url);
         }
         if matches!(lane, WbiLane::General) {
             self.wait_cooldown().await?;
         }
         self.fetch_nav().await?;
-        self.cached_wbi_keys().ok_or_else(|| BiliError::Api {
-            code: -1,
-            message: "拿不到 wbi 密钥".into(),
-        })
+        self.sign_url_cached(base, params)
+            .ok_or_else(|| BiliError::Api {
+                code: -1,
+                message: "拿不到 wbi 密钥".into(),
+            })
     }
 
     pub(crate) fn endpoint(&self, origin: &str, path: &str) -> String {
         #[cfg(any(test, feature = "test-fixtures"))]
         let origin = self.test_origin.as_deref().unwrap_or(origin);
-        format!("{origin}{path}")
+        let mut url = String::with_capacity(origin.len() + path.len());
+        url.push_str(origin);
+        url.push_str(path);
+        url
     }
 
     pub(crate) fn test_origin(&self) -> Option<&str> {
@@ -593,15 +752,84 @@ impl Client {
         relation: bool,
         ignore_cooldown: bool,
     ) -> Result<Value, BiliError> {
-        let bucket = cooldown_bucket(url);
-        // 冷却只压普通接口。播放链路是主路径：评论区被限流不该顺手把视频也停了，
-        // 真被风控拦下时 classify 仍会重新记一次冷却。
-        if !ignore_cooldown {
-            self.wait_cooldown_for(bucket).await?;
+        let (bucket, accepts_cookies) = self.inspect_url(url);
+        self.get_json_parsed(
+            url,
+            bucket,
+            accepts_cookies,
+            min_interval,
+            allow_guest,
+            relation,
+            ignore_cooldown,
+        )
+        .await
+    }
+
+    async fn get_json_parsed(
+        &self,
+        url: &str,
+        bucket: CooldownBucket,
+        accepts_cookies: bool,
+        min_interval: Duration,
+        allow_guest: bool,
+        relation: bool,
+        ignore_cooldown: bool,
+    ) -> Result<Value, BiliError> {
+        loop {
+            // 冷却只压普通接口。播放链路是主路径：评论区被限流不该顺手把视频也停了，
+            // 真被风控拦下时 classify 仍会重新记一次冷却。
+            if !ignore_cooldown {
+                self.wait_cooldown_for(bucket).await?;
+            }
+            let key = InflightKey {
+                url: url.to_owned(),
+                allow_guest,
+                relation,
+                ignore_cooldown,
+            };
+            let slot = {
+                let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(rx) = map.get(&key) {
+                    InflightSlot::Waiter(rx.clone())
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    map.insert(key.clone(), rx);
+                    InflightSlot::Leader(tx)
+                }
+            };
+            match slot {
+                InflightSlot::Leader(tx) => {
+                    let guard = InflightLeaderGuard {
+                        inflight: &self.inflight,
+                        key,
+                        tx: Some(tx),
+                    };
+                    let result = async {
+                        self.ensure_fingerprint().await?;
+                        self.send_json_parsed(
+                            url,
+                            bucket,
+                            accepts_cookies,
+                            min_interval,
+                            allow_guest,
+                            relation,
+                            ignore_cooldown,
+                        )
+                        .await
+                    }
+                    .await;
+                    return guard.finish(result);
+                }
+                InflightSlot::Waiter(mut rx) => loop {
+                    if let Some(res) = rx.borrow_and_update().clone() {
+                        return res;
+                    }
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                },
+            }
         }
-        self.ensure_fingerprint().await?;
-        self.send_json(url, min_interval, allow_guest, relation, ignore_cooldown)
-            .await
     }
 
     async fn send_json(
@@ -612,7 +840,29 @@ impl Client {
         relation: bool,
         ignore_cooldown: bool,
     ) -> Result<Value, BiliError> {
-        let bucket = cooldown_bucket(url);
+        let (bucket, accepts_cookies) = self.inspect_url(url);
+        self.send_json_parsed(
+            url,
+            bucket,
+            accepts_cookies,
+            min_interval,
+            allow_guest,
+            relation,
+            ignore_cooldown,
+        )
+        .await
+    }
+
+    async fn send_json_parsed(
+        &self,
+        url: &str,
+        bucket: CooldownBucket,
+        accepts_cookies: bool,
+        min_interval: Duration,
+        allow_guest: bool,
+        relation: bool,
+        ignore_cooldown: bool,
+    ) -> Result<Value, BiliError> {
         if relation {
             Client::wait_slot(&self.relation_gate, min_interval).await;
         } else {
@@ -623,11 +873,11 @@ impl Client {
         }
 
         let req = self
-            .session_request(reqwest::Method::GET, url)
-            .header("Referer", REFERER)
-            .header("Origin", "https://www.bilibili.com")
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Accept-Language", "zh-CN,zh;q=0.9");
+            .session_request_with_cookies(reqwest::Method::GET, url, accepts_cookies)
+            .header(reqwest::header::REFERER, REFERER)
+            .header(reqwest::header::ORIGIN, "https://www.bilibili.com")
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9");
         let resp = self.send(req).await?;
         let status = resp.status();
         let retry_after = parse_retry_after(resp.headers());
@@ -760,13 +1010,15 @@ impl Client {
         mut resp: reqwest::Response,
         max_bytes: usize,
     ) -> Result<Vec<u8>, BiliError> {
-        if resp
-            .content_length()
-            .is_some_and(|len| len > max_bytes as u64)
-        {
-            return Err(BiliError::Parse("响应数据超过体积限制".into()));
-        }
-        let mut out = Vec::new();
+        let initial_cap = if let Some(len) = resp.content_length() {
+            if len > max_bytes as u64 {
+                return Err(BiliError::Parse("响应数据超过体积限制".into()));
+            }
+            (len as usize).min(256 * 1024)
+        } else {
+            0
+        };
+        let mut out = Vec::with_capacity(initial_cap);
         while let Some(chunk) = resp
             .chunk()
             .await
@@ -903,8 +1155,8 @@ impl Client {
         self.wait_cooldown().await?;
         let req = self
             .session_request(reqwest::Method::GET, url)
-            .header("Referer", REFERER)
-            .header("User-Agent", UA);
+            .header(reqwest::header::REFERER, REFERER)
+            .header(reqwest::header::USER_AGENT, UA);
         self.send(req).await
     }
 
@@ -923,6 +1175,7 @@ impl Client {
             }
         }
         if changed {
+            jar.cached_header = None;
             jar.mark_dirty();
         }
     }
@@ -1035,6 +1288,7 @@ impl Client {
             return false;
         }
         jar.entries.extend(pending.cookies);
+        jar.cached_header = None;
         jar.refresh_token = Some(pending.new_token);
         if jar.version == pending.prepared_version {
             jar.dirty = false;
@@ -1049,6 +1303,7 @@ impl Client {
             return;
         }
         jar.entries.insert(name.to_string(), value.to_string());
+        jar.cached_header = None;
         jar.mark_dirty();
     }
 
@@ -1102,9 +1357,9 @@ impl Client {
 
         let req = self
             .session_request(reqwest::Method::POST, url)
-            .header("Referer", REFERER)
-            .header("Origin", "https://www.bilibili.com")
-            .header("Accept", "application/json, text/plain, */*");
+            .header(reqwest::header::REFERER, REFERER)
+            .header(reqwest::header::ORIGIN, "https://www.bilibili.com")
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*");
         self.send(body(req)).await
     }
 
@@ -1115,9 +1370,21 @@ impl Client {
         params: Vec<(&str, String)>,
         min_interval: Duration,
     ) -> Result<Value, BiliError> {
-        self.wait_cooldown_for(cooldown_bucket(base)).await?;
-        let url = self.signed_url(base, &params).await?;
-        self.get_json(&url, min_interval).await
+        let (bucket, accepts_cookies) = self.inspect_url(base);
+        self.wait_cooldown_for(bucket).await?;
+        let url = self
+            .signed_url_on_lane(WbiLane::General, base, &params)
+            .await?;
+        self.get_json_parsed(
+            &url,
+            bucket,
+            accepts_cookies,
+            min_interval,
+            false,
+            false,
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn signed_url(
@@ -1125,8 +1392,7 @@ impl Client {
         base: &str,
         params: &[(&str, String)],
     ) -> Result<String, BiliError> {
-        let keys = self.wbi_keys(WbiLane::General).await?;
-        Ok(Self::sign_url(base, params, &keys))
+        self.signed_url_on_lane(WbiLane::General, base, params).await
     }
 
     fn sign_url(base: &str, params: &[(&str, String)], keys: &WbiKeys) -> String {
@@ -1134,7 +1400,12 @@ impl Client {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        format!("{base}?{}", keys.sign(params, wts))
+        let query = keys.sign(params, wts);
+        let mut url = String::with_capacity(base.len() + 1 + query.len());
+        url.push_str(base);
+        url.push('?');
+        url.push_str(&query);
+        url
     }
 
     /// 同上，但走播放专用闸门：换歌不该排在弹幕和相关推荐后面。
@@ -1145,12 +1416,22 @@ impl Client {
         min_interval: Duration,
     ) -> Result<Value, BiliError> {
         self.gate_play(min_interval).await;
-        let keys = self.wbi_keys(WbiLane::Play).await?;
-        let url = Self::sign_url(base, &params, &keys);
+        let url = self
+            .signed_url_on_lane(WbiLane::Play, base, &params)
+            .await?;
+        let (bucket, accepts_cookies) = self.inspect_url(base);
         // 闸门已经过完了，这里用零间隔再走一遍完整流程（含 cookie 吸收），
         // 但不吃别的接口留下的冷却。
-        self.get_json_inner(&url, Duration::ZERO, false, false, true)
-            .await
+        self.get_json_parsed(
+            &url,
+            bucket,
+            accepts_cookies,
+            Duration::ZERO,
+            false,
+            false,
+            true,
+        )
+        .await
     }
 
     async fn set_cooldown_for(
@@ -1340,6 +1621,88 @@ pub(crate) mod http_tests {
     }
 
     #[tokio::test]
+    async fn 并发相同_get_合并为一次请求且领队取消后等待者接管() {
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Client::build(true, None).unwrap();
+        client.test_origin = Some(format!("http://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut request = String::new();
+                    if reader.read_line(&mut request).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let path = request.split_whitespace().nth(1).unwrap_or("");
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        if reader.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    let body = if path == "/slow" {
+                        let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        format!(r#"{{"code":0,"data":{{"hit":{n}}}}}"#)
+                    } else if path == "/cancel" {
+                        let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        format!(r#"{{"code":0,"data":{{"cancel_hit":{n}}}}}"#)
+                    } else {
+                        r#"{"code":0,"data":{}}"#.to_owned()
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = reader.get_mut().write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        client.set_cookie("buvid3", "local-fixture");
+        let slow = client.endpoint(API, "/slow");
+        let started = Instant::now();
+        let (a, b, c) = tokio::join!(
+            client.get_json(&slow, Duration::from_millis(120)),
+            client.get_json(&slow, Duration::from_millis(120)),
+            client.get_json(&slow, Duration::from_millis(120)),
+        );
+        let elapsed = started.elapsed();
+        let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
+        assert_eq!(a["data"]["hit"], 1);
+        assert_eq!(b["data"]["hit"], 1);
+        assert_eq!(c["data"]["hit"], 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "3 个并发相同 GET 应只发 1 次请求");
+        assert!(elapsed < Duration::from_millis(220), "合并请求不应叠加 3 次延迟与闸门：{elapsed:?}");
+
+        let cancel_url = client.endpoint(API, "/cancel");
+        {
+            let mut leader = Some(Box::pin(client.get_json(&cancel_url, Duration::ZERO)));
+            let mut waiter = Box::pin(client.get_json(&cancel_url, Duration::ZERO));
+            poll_fn(|cx| {
+                assert!(leader.as_mut().unwrap().as_mut().poll(cx).is_pending());
+                assert!(waiter.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(leader.take());
+            let res = waiter.await.unwrap();
+            assert!(res["data"]["cancel_hit"].as_u64().is_some());
+        }
+        assert!(client.inflight.lock().unwrap().is_empty(), "完成后 inflight 映射应清空");
+    }
+
+    #[tokio::test]
     async fn 弹幕返回_http_错误而非_html() {
         let client = local_client(|path, _, _| match path {
             "/x/frontend/finger/spi" => (
@@ -1436,6 +1799,30 @@ mod cookie_dirty_tests {
         client.absorb_cookies(&headers);
         assert!(client.cookie_value("SESSDATA").is_none());
         assert!(client.take_cookies_dirty(), "Max-Age=0 删 cookie 应标脏");
+    }
+
+    #[test]
+    fn cookie_头缓存与原始排序完全一致且变更即失效() {
+        let client = Client::new().expect("client");
+        client.import_cookies(&[
+            ("z".into(), "9".into()),
+            ("a".into(), "1".into()),
+            ("a-b".into(), "2".into()),
+        ]);
+        let header_str = |c: &Client| match c.cookie_header() {
+            super::CachedCookieHeader::Header(v) => v.to_str().unwrap().to_owned(),
+            super::CachedCookieHeader::Raw(s) => s,
+            super::CachedCookieHeader::Empty => String::new(),
+        };
+        assert_eq!(header_str(&client), "a-b=2; a=1; z=9");
+        // 再次读取命中缓存，值不变
+        assert_eq!(header_str(&client), "a-b=2; a=1; z=9");
+        // 更新后失效重建
+        client.set_cookie("a", "3");
+        assert_eq!(header_str(&client), "a-b=2; a=3; z=9");
+        // 清空后只剩设备指纹（此处为空）
+        client.clear_cookies();
+        assert_eq!(header_str(&client), "");
     }
 }
 

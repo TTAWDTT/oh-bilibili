@@ -607,23 +607,32 @@ pub(crate) fn track_from_item(m: &serde_json::Value) -> Option<bilimusic_model::
     use bilimusic_model::{Millis, Track, TrackKey};
 
     let bvid = m["bvid"].as_str().filter(|s| !s.is_empty())?;
-    let author = m.get("owner").unwrap_or(&m["author"]);
+    let author = m.get("owner").or_else(|| m.get("author"));
     let duration = m["duration"].as_u64().filter(|d| *d > 0);
     Some(Track {
         key: TrackKey::from_provider(bvid),
         title: m["title"].as_str().unwrap_or_default().to_string(),
-        artist: author["name"].as_str().unwrap_or_default().to_string(),
+        artist: author
+            .and_then(|a| a.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         duration: duration.map(|d| Millis(d.saturating_mul(1000))),
         cover: m
             .get("pic")
-            .unwrap_or(&m["cover"])
-            .as_str()
+            .or_else(|| m.get("cover"))
+            .and_then(serde_json::Value::as_str)
             .and_then(crate::clean_https_url),
         accent: None,
         views: m["stat"]["view"].as_u64(),
         danmaku: m["stat"]["danmaku"].as_u64(),
-        up_avatar: author["face"].as_str().and_then(crate::clean_https_url),
-        up_mid: author["mid"].as_u64(),
+        up_avatar: author
+            .and_then(|a| a.get("face"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::clean_https_url),
+        up_mid: author
+            .and_then(|a| a.get("mid"))
+            .and_then(serde_json::Value::as_u64),
         tname: m["tname"]
             .as_str()
             .filter(|s| !s.is_empty())

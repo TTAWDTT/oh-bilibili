@@ -4,7 +4,7 @@
 //! 因为 B 站改字段而悄悄读到空值。
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::borrow::Cow;
 
 /// 一条评论。嵌套回复只带预览，展开要再请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,252 +79,204 @@ pub struct CommentPage {
     pub has_more: bool,
 }
 
-#[derive(Deserialize)]
-struct RawReply {
-    #[serde(default, deserialize_with = "u64_from_any")]
-    root: u64,
-    #[serde(default, deserialize_with = "u64_from_any")]
-    parent: u64,
-    #[serde(default, deserialize_with = "u64_from_any")]
-    dialog: u64,
-    #[serde(default)]
-    rpid_str: Option<String>,
-    #[serde(default)]
-    rpid: Option<u64>,
-    #[serde(default)]
-    member: Option<RawMember>,
-    #[serde(default)]
-    content: Option<RawContent>,
-    #[serde(default)]
-    like: u32,
-    #[serde(default)]
-    ctime: i64,
-    /// B 站对「没有楼中楼」的评论给的是 null 而不是 []，
-    /// serde 的 default 只在字段缺失时生效，所以这里必须用 Option。
-    #[serde(default)]
-    replies: Option<Vec<RawReply>>,
-    #[serde(default)]
-    rcount: u32,
-    /// UP 主对这条评论的动作（赞/回复）。
-    #[serde(default)]
-    up_action: Option<RawUpAction>,
-    /// 当前用户操作状态：0 无、1 已点赞、2 已点踩。
-    #[serde(default)]
-    action: u32,
-    /// 评论控制信息。IP 属地在 `location` 里。
-    #[serde(default)]
-    reply_control: Option<RawReplyControl>,
+fn u64_field(value: Option<&serde_json::Value>) -> u64 {
+    value
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0)
 }
 
-#[derive(Deserialize)]
-struct RawReplyControl {
-    #[serde(default)]
-    location: Option<String>,
+fn opt_u32_field(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<u32> {
+    match obj.get(key) {
+        None => Some(0),
+        Some(v) => u32::try_from(v.as_u64()?).ok(),
+    }
 }
 
-#[derive(Deserialize)]
-struct RawMember {
-    /// B 站这里给的是字符串（"946974"），按数字解析会把整页评论丢光。
-    #[serde(default, deserialize_with = "u64_from_any")]
-    mid: u64,
-    #[serde(default)]
-    uname: String,
-    #[serde(default)]
-    avatar: String,
-    #[serde(default)]
-    level_info: Option<RawLevel>,
-    #[serde(default)]
-    fans_detail: Option<RawFansDetail>,
-    #[serde(default)]
-    vip: Option<RawVip>,
+fn opt_i64_field(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<i64> {
+    match obj.get(key) {
+        None => Some(0),
+        Some(v) => v.as_i64(),
+    }
 }
 
-#[derive(Deserialize)]
-struct RawVip {
-    #[serde(default, rename = "vipStatus")]
-    vip_status: u32,
-}
+fn parse_reply(value: &serde_json::Value) -> Option<Comment> {
+    let obj = value.as_object()?;
+    let root = u64_field(obj.get("root"));
+    let parent = u64_field(obj.get("parent"));
+    let dialog = u64_field(obj.get("dialog"));
+    let like = opt_u32_field(obj, "like")?;
+    let ctime = opt_i64_field(obj, "ctime")?;
+    let rcount = opt_u32_field(obj, "rcount")?;
+    let action = opt_u32_field(obj, "action")?;
 
-fn u64_from_any<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-        .unwrap_or(0))
-}
-
-#[derive(Deserialize)]
-struct RawLevel {
-    #[serde(default)]
-    current_level: u64,
-}
-
-#[derive(Deserialize)]
-struct RawFansDetail {
-    #[serde(default)]
-    medal_name: String,
-    #[serde(default)]
-    level: u32,
-    #[serde(default)]
-    medal_color: u32,
-    #[serde(default)]
-    medal_color_end: u32,
-    #[serde(default)]
-    medal_color_border: u32,
-    #[serde(default)]
-    medal_color_name: u32,
-    #[serde(default)]
-    medal_color_level: u32,
-    #[serde(default)]
-    medal_level_bg_color: u32,
-}
-
-#[derive(Deserialize)]
-struct RawContent {
-    #[serde(default)]
-    message: String,
-    #[serde(default)]
-    emote: Option<HashMap<String, RawEmote>>,
-    /// 被 @ 的用户。B 站只在真的有提及时给这个数组。
-    #[serde(default)]
-    members: Option<Vec<RawMention>>,
-    #[serde(default)]
-    pictures: Option<Vec<RawPicture>>,
-}
-
-#[derive(Deserialize)]
-struct RawEmote {
-    #[serde(default)]
-    url: String,
-}
-
-#[derive(Deserialize)]
-struct RawMention {
-    #[serde(default, deserialize_with = "u64_from_any")]
-    mid: u64,
-    #[serde(default)]
-    uname: String,
-}
-
-#[derive(Deserialize)]
-struct RawPicture {
-    #[serde(default)]
-    img_src: String,
-}
-
-#[derive(Deserialize)]
-struct RawUpAction {
-    #[serde(default)]
-    like: bool,
-}
-
-fn to_comment(raw: RawReply) -> Comment {
-    let up_liked = raw.up_action.as_ref().map(|a| a.like).unwrap_or(false);
-    let liked = raw.action == 1;
-    let disliked = raw.action == 2;
-    let id = raw
-        .rpid_str
+    let id = obj
+        .get("rpid_str")
+        .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| raw.rpid.map(|n| n.to_string()))
+        .map(str::to_owned)
+        .or_else(|| obj.get("rpid").and_then(|v| v.as_u64()).map(|n| n.to_string()))
         .unwrap_or_default();
-    let avatar = raw
-        .member
-        .as_ref()
-        .map(|m| m.avatar.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let mid = raw.member.as_ref().map(|m| m.mid).unwrap_or(0);
-    let level = raw
-        .member
-        .as_ref()
-        .and_then(|m| m.level_info.as_ref())
-        .map(|l| l.current_level as u8)
-        .unwrap_or(0);
-    let vip = raw
-        .member
-        .as_ref()
-        .and_then(|m| m.vip.as_ref())
-        .map(|v| v.vip_status == 1)
+
+    let member = obj.get("member").and_then(|v| v.as_object());
+    let (mid, author, avatar, level, vip, medal) = if let Some(m) = member {
+        let mid = u64_field(m.get("mid"));
+        let author = m
+            .get("uname")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let avatar = m
+            .get("avatar")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(crate::clean_https_url);
+        let level = m
+            .get("level_info")
+            .and_then(|v| v.get("current_level"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u8;
+        let vip = m
+            .get("vip")
+            .and_then(|v| v.get("vipStatus"))
+            .and_then(|v| v.as_u64())
+            == Some(1);
+        let medal = m
+            .get("fans_detail")
+            .and_then(|v| v.as_object())
+            .and_then(|f| {
+                let name = f.get("medal_name").and_then(|v| v.as_str()).unwrap_or_default();
+                let level = f.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if name.is_empty() || level == 0 {
+                    return None;
+                }
+                Some(CommentMedal {
+                    name: name.to_owned(),
+                    level,
+                    color: f.get("medal_color").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    color_end: f.get("medal_color_end").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    color_border: f.get("medal_color_border").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    color_name: f.get("medal_color_name").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    color_level: f.get("medal_color_level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    level_bg: f.get("medal_level_bg_color").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                })
+            });
+        (mid, author, avatar, level, vip, medal)
+    } else {
+        (0, String::new(), None, 0, false, None)
+    };
+
+    let up_liked = obj
+        .get("up_action")
+        .and_then(|v| v.get("like"))
+        .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let medal = raw
-        .member
-        .as_ref()
-        .and_then(|m| m.fans_detail.as_ref())
-        .filter(|f| !f.medal_name.is_empty() && f.level > 0)
-        .map(|f| CommentMedal {
-            name: f.medal_name.clone(),
-            level: f.level,
-            color: f.medal_color,
-            color_end: f.medal_color_end,
-            color_border: f.medal_color_border,
-            color_name: f.medal_color_name,
-            color_level: f.medal_color_level,
-            level_bg: f.medal_level_bg_color,
-        });
-    let replies = raw
-        .replies
-        .unwrap_or_default()
-        .into_iter()
-        .take(3)
-        .map(to_comment)
-        .collect();
-    let location = raw
-        .reply_control
-        .and_then(|control| control.location)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let (text, emotes, mentions, pictures) = raw
-        .content
-        .map(|c| {
-            let emotes = c
-                .emote
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|(code, e)| crate::clean_https_url(&e.url).map(|url| (code, url)))
-                .collect();
-            let mentions = c
-                .members
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|m| m.mid > 0 && !m.uname.is_empty())
-                .map(|m| (m.uname, m.mid))
-                .collect();
-            let pictures = c
-                .pictures
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|p| crate::clean_https_url(&p.img_src))
-                .collect();
-            (c.message, emotes, mentions, pictures)
-        })
+    let location = obj
+        .get("reply_control")
+        .and_then(|v| v.get("location"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let replies = obj
+        .get("replies")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().take(3).filter_map(parse_reply).collect())
         .unwrap_or_default();
-    Comment {
+
+    let (text, emotes, mentions, pictures) =
+        if let Some(c) = obj.get("content").and_then(|v| v.as_object()) {
+            let text = c
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let emotes = c
+                .get("emote")
+                .and_then(|v| v.as_object())
+                .map(|map| {
+                    let mut out = Vec::with_capacity(map.len());
+                    for (code, item) in map {
+                        if let Some(url) = item
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .and_then(crate::clean_https_url)
+                        {
+                            out.push((code.clone(), url));
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            let mentions = c
+                .get("members")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    let mut out = Vec::with_capacity(list.len());
+                    for item in list {
+                        let mid = u64_field(item.get("mid"));
+                        let Some(uname) = item
+                            .get("uname")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        if mid > 0 {
+                            out.push((uname.to_owned(), mid));
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            let pictures = c
+                .get("pictures")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    let mut out = Vec::with_capacity(list.len());
+                    for item in list {
+                        if let Some(url) = item
+                            .get("img_src")
+                            .and_then(|v| v.as_str())
+                            .and_then(crate::clean_https_url)
+                        {
+                            out.push(url);
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            (text, emotes, mentions, pictures)
+        } else {
+            (String::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+
+    Some(Comment {
         id,
-        root: raw.root,
-        parent: raw.parent,
-        dialog: raw.dialog,
+        root,
+        parent,
+        dialog,
         mid,
-        author: raw.member.map(|m| m.uname).unwrap_or_default(),
-        avatar: avatar.and_then(|a| crate::clean_https_url(&a)),
+        author,
+        avatar,
         text,
         emotes,
         mentions,
         pictures,
         level,
         vip,
-        likes: raw.like,
-        at: raw.ctime,
+        likes: like,
+        at: ctime,
         replies,
-        reply_count: raw.rcount,
+        reply_count: rcount,
         pinned: false,
         up_liked,
-        liked,
-        disliked,
+        liked: action == 1,
+        disliked: action == 2,
         medal,
         location,
-    }
+    })
 }
 
 /// 从 `x/v2/reply/wbi/main` 的响应里取一页评论。
@@ -337,34 +289,44 @@ pub fn cursor_page_from(value: &serde_json::Value, first: bool) -> CommentPage {
     let cursor = &data["cursor"];
     let total = cursor["all_count"].as_u64().unwrap_or(0) as u32;
     let top = &data["upper"]["top"];
-    let pinned_id = top["rpid_str"]
+    let pinned_id: Option<Cow<'_, str>> = top["rpid_str"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .or_else(|| top["rpid"].as_u64().map(|n| n.to_string()));
+        .map(Cow::Borrowed)
+        .or_else(|| top["rpid"].as_u64().map(|n| Cow::Owned(n.to_string())));
     let parse = |r: &serde_json::Value| -> Option<Comment> {
-        let mut c = to_comment(serde_json::from_value::<RawReply>(r.clone()).ok()?);
-        c.pinned = Some(&c.id) == pinned_id.as_ref();
+        let mut c = parse_reply(r)?;
+        c.pinned = pinned_id.as_deref() == Some(c.id.as_str());
         Some(c)
     };
-    let mut items: Vec<Comment> = data["replies"]
-        .as_array()
-        .map(|list| list.iter().filter_map(parse).collect())
-        .unwrap_or_default();
+    let top_list = if first {
+        data["top_replies"].as_array()
+    } else {
+        None
+    };
+    let reply_list = data["replies"].as_array();
+    let mut items = Vec::with_capacity(
+        reply_list.map_or(0, Vec::len) + top_list.map_or(0, Vec::len),
+    );
+    if let Some(list) = reply_list {
+        for raw in list {
+            if let Some(comment) = parse(raw) {
+                items.push(comment);
+            }
+        }
+    }
     // 置顶只在第一页补：调用方知道这次是不是空游标发出去的。
-    if first {
-        if let Some(top) = data["top_replies"].as_array() {
-            for raw in top.iter().rev() {
-                let Some(mut c) = parse(raw) else { continue };
-                c.pinned = true;
-                match items.iter().position(|x| x.id == c.id) {
-                    Some(i) => {
-                        let mut existing = items.remove(i);
-                        existing.pinned = true;
-                        items.insert(0, existing);
-                    }
-                    None => items.insert(0, c),
+    if let Some(top) = top_list {
+        for raw in top.iter().rev() {
+            let Some(mut c) = parse(raw) else { continue };
+            c.pinned = true;
+            match items.iter().position(|x| x.id == c.id) {
+                Some(i) => {
+                    let mut existing = items.remove(i);
+                    existing.pinned = true;
+                    items.insert(0, existing);
                 }
+                None => items.insert(0, c),
             }
         }
     }
@@ -383,16 +345,8 @@ pub fn cursor_page_from(value: &serde_json::Value, first: bool) -> CommentPage {
 }
 
 fn comments_from(list: Option<&Vec<serde_json::Value>>) -> Vec<Comment> {
-    list.map(|list| {
-        list.iter()
-            .filter_map(|r| {
-                serde_json::from_value::<RawReply>(r.clone())
-                    .ok()
-                    .map(to_comment)
-            })
-            .collect()
-    })
-    .unwrap_or_default()
+    list.map(|list| list.iter().filter_map(parse_reply).collect())
+        .unwrap_or_default()
 }
 
 /// 从 `x/v2/reply/detail` 的响应里取一页楼中楼。
@@ -879,5 +833,27 @@ mod tests {
         assert!(page.items.is_empty());
         assert!(page.next.is_none());
         assert!(!page.has_more);
+    }
+
+    #[test]
+    fn 非对象或非法数值字段的单条评论会被跳过而不影响同页其他评论() {
+        let value = serde_json::json!({
+            "code": 0,
+            "data": {
+                "cursor": { "all_count": 4, "is_end": true },
+                "replies": [
+                    "not-an-object",
+                    { "rpid_str": "1", "like": "bad", "member": { "uname": "A" }, "content": { "message": "x" } },
+                    { "rpid_str": "2", "ctime": null, "member": { "uname": "B" }, "content": { "message": "y" } },
+                    { "rpid_str": "3", "like": 9, "member": { "uname": "C", "avatar": "  //i0.hdslb.com/c.jpg  " }, "content": { "message": "ok" }, "reply_control": { "location": "  IP属地：北京  " } }
+                ]
+            }
+        });
+        let page = cursor_page_from(&value, true);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "3");
+        assert_eq!(page.items[0].likes, 9);
+        assert_eq!(page.items[0].avatar.as_deref(), Some("https://i0.hdslb.com/c.jpg"));
+        assert_eq!(page.items[0].location.as_deref(), Some("IP属地：北京"));
     }
 }

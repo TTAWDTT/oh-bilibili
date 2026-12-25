@@ -300,7 +300,11 @@ pub(super) fn dynamic_item(item: &serde_json::Value) -> Option<DynamicItem> {
             } else {
                 // 推荐卡把房间信息塞在 content 字符串里，是嵌了一层的 JSON。
                 let content = major["live_rcmd"]["content"].as_str().unwrap_or_default();
-                let parsed = serde_json::from_str::<serde_json::Value>(content).unwrap_or_default();
+                let parsed = if content.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::from_str::<serde_json::Value>(content).unwrap_or_default()
+                };
                 let info = &parsed["live_play_info"];
                 dynamic.room_id = info["room_id"].as_u64().unwrap_or(0);
                 dynamic.title = info["title"].as_str().unwrap_or_default().to_string();
@@ -332,11 +336,10 @@ fn dynamic_count(value: &serde_json::Value) -> u64 {
 
 /// 直播卡的人群文案：「2172人看过」「1.2万人看过」。
 fn audience_count(text: &str) -> u64 {
-    let digits: String = text
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    let base: f64 = digits.parse().unwrap_or(0.0);
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let base: f64 = text[..end].parse().unwrap_or(0.0);
     let scale = if text.contains('万') { 10_000.0 } else { 1.0 };
     (base * scale) as u64
 }
