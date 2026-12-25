@@ -231,6 +231,11 @@ impl RemoteMedia {
     pub fn build_client() -> Result<reqwest::blocking::Client, String> {
         reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(4))
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(30))
             .no_gzip()
             .redirect(safe_media_redirect_policy())
             .build()
@@ -308,7 +313,7 @@ impl RemoteMedia {
     }
 
     fn open_response(&mut self) -> io::Result<RangeResponse> {
-        let mut req = self.client.get(self.url.clone());
+        let mut req = self.client.get(&self.url);
         for (k, v) in &self.headers {
             req = req.header(k.as_str(), v.as_str());
         }

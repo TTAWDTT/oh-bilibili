@@ -194,21 +194,16 @@ impl Client {
 
     /// 评论表情面板的全部图片表情，并补充经典「2233娘」表情包。
     pub async fn comment_emotes(&self) -> Result<Vec<(String, String)>, BiliError> {
-        let v = self
-            .get_json(
-                &self.endpoint(API, "/x/emote/user/panel/web?business=reply"),
-                std::time::Duration::from_millis(300),
-            )
-            .await?;
-        let mut pairs = emote_pairs(&v);
-        if let Ok(extra) = self
-            .get_json(
-                &self.endpoint(API, "/x/emote/package?business=reply&ids=6"),
-                std::time::Duration::from_millis(300),
-            )
-            .await
-        {
-            pairs.extend(emote_pairs(&extra));
+        let panel_url = self.endpoint(API, "/x/emote/user/panel/web?business=reply");
+        let extra_url = self.endpoint(API, "/x/emote/package?business=reply&ids=6");
+        let interval = std::time::Duration::from_millis(300);
+        let (panel_res, extra_res) = tokio::join!(
+            self.get_json(&panel_url, interval),
+            self.get_json(&extra_url, interval),
+        );
+        let mut pairs = emote_pairs(&panel_res?);
+        if let Ok(extra) = extra_res {
+            extend_emote_pairs(&mut pairs, &extra);
         }
         Ok(pairs)
     }
@@ -232,18 +227,25 @@ impl Client {
         let images = data["image"]
             .as_array()
             .map(|list| {
-                list.iter()
-                    .filter_map(|x| x.as_str().and_then(crate::clean_https_url))
-                    .collect()
+                let mut out = Vec::with_capacity(list.len());
+                for x in list {
+                    if let Some(url) = x.as_str().and_then(crate::clean_https_url) {
+                        out.push(url);
+                    }
+                }
+                out
             })
             .unwrap_or_default();
         let index = data["index"]
             .as_array()
             .map(|list| {
-                list.iter()
-                    .filter_map(|x| x.as_u64())
-                    .map(|n| n as u32)
-                    .collect()
+                let mut out = Vec::with_capacity(list.len());
+                for x in list {
+                    if let Some(n) = x.as_u64() {
+                        out.push(n as u32);
+                    }
+                }
+                out
             })
             .unwrap_or_default();
         Ok(VideoShots {
@@ -326,20 +328,31 @@ impl Client {
     }
 }
 
-fn emote_pairs(value: &serde_json::Value) -> Vec<(String, String)> {
+fn extend_emote_pairs(out: &mut Vec<(String, String)>, value: &serde_json::Value) {
     let Some(packages) = value["data"]["packages"].as_array() else {
-        return Vec::new();
+        return;
     };
-    packages
-        .iter()
-        .filter_map(|package| package["emote"].as_array())
-        .flatten()
-        .filter_map(|emote| {
-            let code = emote["text"].as_str().filter(|text| !text.is_empty())?;
-            let url = emote["url"].as_str().and_then(crate::clean_https_url)?;
-            Some((code.to_string(), url))
-        })
-        .collect()
+    for package in packages {
+        let Some(emotes) = package["emote"].as_array() else {
+            continue;
+        };
+        out.reserve(emotes.len());
+        for emote in emotes {
+            let Some(code) = emote["text"].as_str().filter(|text| !text.is_empty()) else {
+                continue;
+            };
+            let Some(url) = emote["url"].as_str().and_then(crate::clean_https_url) else {
+                continue;
+            };
+            out.push((code.to_string(), url));
+        }
+    }
+}
+
+fn emote_pairs(value: &serde_json::Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    extend_emote_pairs(&mut out, value);
+    out
 }
 
 /// 播放器章节。`view_points[].from` 是秒，`content` 是标题；没设过章节就是空表。
@@ -587,5 +600,61 @@ mod emote_tests {
             BiliError::Api { code: -404, message } => assert_eq!(message, "稿件不存在"),
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn comment_emotes_并发合并且附加包失败不影响主面板() {
+        use crate::client::http_tests::local_client;
+        use std::sync::{Arc, Mutex};
+
+        let hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = hits.clone();
+        let client = local_client(move |path, _, _| {
+            seen.lock().unwrap().push(path.to_owned());
+            match path {
+                "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+                "/x/emote/user/panel/web?business=reply" => (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"packages":[{"emote":[{"text":"[主]","url":"//i0.hdslb.com/main.png"}]}]}}"#.into(),
+                ),
+                "/x/emote/package?business=reply&ids=6" => (
+                    200,
+                    vec![],
+                    r#"{"code":0,"data":{"packages":[{"emote":[{"text":"[2233]","url":"http://i0.hdslb.com/extra.png"}]}]}}"#.into(),
+                ),
+                other => panic!("unexpected path: {other}"),
+            }
+        })
+        .await;
+        let merged = client.comment_emotes().await.unwrap();
+        assert_eq!(
+            merged,
+            vec![
+                ("[主]".to_string(), "https://i0.hdslb.com/main.png".to_string()),
+                ("[2233]".to_string(), "https://i0.hdslb.com/extra.png".to_string()),
+            ]
+        );
+
+        let fallback_client = local_client(|path, _, _| match path {
+            "/x/frontend/finger/spi" => (200, vec![], r#"{"code":0,"data":{"b_3":"g"}}"#.into()),
+            "/x/emote/user/panel/web?business=reply" => (
+                200,
+                vec![],
+                r#"{"code":0,"data":{"packages":[{"emote":[{"text":"[主]","url":"//i0.hdslb.com/main.png"}]}]}}"#.into(),
+            ),
+            "/x/emote/package?business=reply&ids=6" => (
+                200,
+                vec![],
+                r#"{"code":-404,"message":"missing"}"#.into(),
+            ),
+            other => panic!("unexpected path: {other}"),
+        })
+        .await;
+        let only_main = fallback_client.comment_emotes().await.unwrap();
+        assert_eq!(
+            only_main,
+            vec![("[主]".to_string(), "https://i0.hdslb.com/main.png".to_string())]
+        );
     }
 }

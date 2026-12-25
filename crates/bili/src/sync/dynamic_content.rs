@@ -1,6 +1,7 @@
 use super::dynamic_mid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -75,13 +76,13 @@ fn dynamic_web_url(value: &Value) -> Option<String> {
     if raw.is_empty() || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
         return None;
     }
-    let absolute = if let Some(rest) = raw.strip_prefix("//") {
+    let absolute: Cow<'_, str> = if let Some(rest) = raw.strip_prefix("//") {
         if rest.starts_with('/') {
             return None;
         }
-        format!("https://{rest}")
+        Cow::Owned(format!("https://{rest}"))
     } else {
-        raw.to_owned()
+        Cow::Borrowed(raw)
     };
     let mut url = reqwest::Url::parse(&absolute).ok()?;
     if !matches!(url.scheme(), "http" | "https")
@@ -158,17 +159,46 @@ pub(super) fn dynamic_nodes(value: &Value, discussion: &str) -> Vec<DynamicNode>
         .collect()
 }
 
+fn join_non_empty<'a>(items: impl IntoIterator<Item = &'a Value>, sep: &str) -> String {
+    let mut out = String::new();
+    for part in items
+        .into_iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if !out.is_empty() {
+            out.push_str(sep);
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<DynamicAttachment> {
     let card_type = value["type"].as_str()?;
-    let (label, card, details) = match card_type {
-        "ADDITIONAL_TYPE_VOTE" => ("投票", &value["vote"], vec![&value["vote"]["desc"]]),
+    let (label, card, detail) = match card_type {
+        "ADDITIONAL_TYPE_VOTE" => (
+            "投票",
+            &value["vote"],
+            join_non_empty([&value["vote"]["desc"]], " · "),
+        ),
         "ADDITIONAL_TYPE_RESERVE" => {
             let card = &value["reserve"];
-            let mut details = vec![&card["desc1"]["text"], &card["desc2"]["text"]];
-            if card["button"]["uncheck"]["disable"] == 1 {
-                details.push(&card["button"]["uncheck"]["text"]);
-            }
-            ("预约", card, details)
+            let extra = if card["button"]["uncheck"]["disable"] == 1 {
+                Some(&card["button"]["uncheck"]["text"])
+            } else {
+                None
+            };
+            (
+                "预约",
+                card,
+                join_non_empty(
+                    [&card["desc1"]["text"], &card["desc2"]["text"]]
+                        .into_iter()
+                        .chain(extra),
+                    " · ",
+                ),
+            )
         }
         "ADDITIONAL_TYPE_COMMON" => {
             let card = &value["common"];
@@ -178,7 +208,7 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
                     .filter(|s| !s.is_empty())
                     .unwrap_or("相关内容"),
                 card,
-                vec![&card["desc1"], &card["desc2"]],
+                join_non_empty([&card["desc1"], &card["desc2"]], " · "),
             )
         }
         "ADDITIONAL_TYPE_GOODS" => {
@@ -199,22 +229,12 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
                         .filter(|s| !s.is_empty())
                         .unwrap_or("查看商品")
                         .into(),
-                    detail: [&item["price"], &item["brief"]]
-                        .into_iter()
-                        .filter_map(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
+                    detail: join_non_empty([&item["price"], &item["brief"]], " · "),
                     cover: item["cover"].as_str().and_then(crate::clean_https_url),
                     url: dynamic_web_url(&item["jump_url"]).unwrap_or_else(|| discussion.into()),
                     ends_at: None,
                 });
             }
-            let titles = items
-                .iter()
-                .filter_map(|item| item["name"].as_str())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>();
             return Some(DynamicAttachment {
                 label: label.into(),
                 title: if items.is_empty() {
@@ -222,7 +242,7 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
                 } else {
                     format!("{} 件商品", items.len())
                 },
-                detail: titles.join("、"),
+                detail: join_non_empty(items.iter().map(|item| &item["name"]), "、"),
                 cover: items
                     .first()
                     .and_then(|item| item["cover"].as_str().and_then(crate::clean_https_url)),
@@ -232,15 +252,20 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
         }
         "ADDITIONAL_TYPE_UPOWER_LOTTERY" => {
             let card = &value["upower_lottery"];
-            let mut detail: Vec<_> = [&card["hint"], &card["desc"]]
-                .into_iter()
-                .filter(|field| field["visible"] == true)
-                .map(|field| &field["text"])
-                .collect();
             let button = &card["button"];
-            if button["status"] == 2 && button["check"]["disable"] == 1 {
-                detail.push(&button["check"]["text"]);
-            }
+            let extra = if button["status"] == 2 && button["check"]["disable"] == 1 {
+                Some(&button["check"]["text"])
+            } else {
+                None
+            };
+            let detail = join_non_empty(
+                [&card["hint"], &card["desc"]]
+                    .into_iter()
+                    .filter(|field| field["visible"] == true)
+                    .map(|field| &field["text"])
+                    .chain(extra),
+                " · ",
+            );
             ("充电抽奖", card, detail)
         }
         "ADDITIONAL_TYPE_NONE" | "" => return None,
@@ -262,12 +287,7 @@ pub(super) fn dynamic_attachment(value: &Value, discussion: &str) -> Option<Dyna
             .filter(|s| !s.is_empty())
             .unwrap_or("在 B 站查看原动态")
             .into(),
-        detail: details
-            .into_iter()
-            .filter_map(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · "),
+        detail,
         cover: card["cover"].as_str().and_then(crate::clean_https_url),
         url: dynamic_web_url(&card["jump_url"])
             .or_else(|| dynamic_web_url(&card["button"]["jump_url"]))
