@@ -831,26 +831,44 @@ async fn player_replay(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_speed(engine: tauri::State<'_, Arc<Engine>>, speed: f32, import_default: Option<bool>) -> Result<PlayerSnapshot, WireError> {
-    if import_default == Some(true) {
-        engine.import_default_speed(speed)
-    } else {
-        engine.set_speed(speed)
-    }
+async fn player_speed(
+    engine: tauri::State<'_, Arc<Engine>>,
+    speed: f32,
+    import_default: Option<bool>,
+) -> Result<PlayerSnapshot, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        if import_default == Some(true) {
+            engine.import_default_speed(speed)
+        } else {
+            engine.set_speed(speed)
+        }
+    })
+    .await
+    .map_err(|error| WireError::internal(format!("更新播放倍速中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_hold_speed(engine: tauri::State<'_, Arc<Engine>>, held: bool) -> PlayerSnapshot {
-    engine.hold_speed(held)
+async fn player_hold_speed(
+    engine: tauri::State<'_, Arc<Engine>>,
+    held: bool,
+) -> Result<PlayerSnapshot, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.hold_speed(held))
+        .await
+        .map_err(|error| WireError::internal(format!("切换长按倍速中断：{error}")))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_audio_effect(
+async fn player_audio_effect(
     engine: tauri::State<'_, Arc<Engine>>,
     effect: bilimusic_core::wire::AudioEffect,
     enabled: bool,
 ) -> Result<PlayerSnapshot, WireError> {
-    engine.set_audio_effect(effect, enabled)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.set_audio_effect(effect, enabled))
+        .await
+        .map_err(|error| WireError::internal(format!("更新音效设置中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -859,8 +877,14 @@ fn player_volume(engine: tauri::State<'_, Arc<Engine>>, volume: f32) -> PlayerSn
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_repeat(engine: tauri::State<'_, Arc<Engine>>, mode: String) -> PlayerSnapshot {
-    engine.set_repeat(&mode)
+async fn player_repeat(
+    engine: tauri::State<'_, Arc<Engine>>,
+    mode: String,
+) -> Result<PlayerSnapshot, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.set_repeat(&mode))
+        .await
+        .map_err(|error| WireError::internal(format!("更新循环模式中断：{error}")))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -878,8 +902,14 @@ fn player_sleep(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn player_shuffle(engine: tauri::State<'_, Arc<Engine>>, on: bool) -> PlayerSnapshot {
-    engine.set_shuffle(on)
+async fn player_shuffle(
+    engine: tauri::State<'_, Arc<Engine>>,
+    on: bool,
+) -> Result<PlayerSnapshot, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.set_shuffle(on))
+        .await
+        .map_err(|error| WireError::internal(format!("更新随机模式中断：{error}")))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -888,16 +918,25 @@ fn queue_state(engine: tauri::State<'_, Arc<Engine>>) -> QueueView {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn queue_append(engine: tauri::State<'_, Arc<Engine>>, tracks: Vec<Track>) -> QueueView {
-    engine.queue_append(tracks)
+async fn queue_append(
+    engine: tauri::State<'_, Arc<Engine>>,
+    tracks: Vec<Track>,
+) -> Result<QueueView, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.queue_append(tracks))
+        .await
+        .map_err(|error| WireError::internal(format!("加入播放队列中断：{error}")))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn queue_remove(
+async fn queue_remove(
     engine: tauri::State<'_, Arc<Engine>>,
     key: String,
 ) -> Result<QueueView, WireError> {
-    engine.queue_remove(&key)
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.queue_remove(&key))
+        .await
+        .map_err(|error| WireError::internal(format!("移除队列曲目中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1519,8 +1558,14 @@ async fn auth_refresh(engine: tauri::State<'_, Arc<Engine>>) -> Result<AuthSnaps
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn qr_svg(engine: tauri::State<'_, Arc<Engine>>, text: String) -> Result<String, WireError> {
-    engine.qr_svg(&text)
+async fn qr_svg(
+    engine: tauri::State<'_, Arc<Engine>>,
+    text: String,
+) -> Result<String, WireError> {
+    let engine = Arc::clone(engine.inner());
+    tauri::async_runtime::spawn_blocking(move || engine.qr_svg(&text))
+        .await
+        .map_err(|error| WireError::internal(format!("生成二维码中断：{error}")))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2106,33 +2151,78 @@ pub fn run() {
             app.manage(lock_profile(&dir)?);
             let db_path = dir.join("library.sqlite");
 
-            let window = if let Some(config) = isolated_main_window_config {
-                let mut builder =
-                    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
-                // WKWebView（macOS >= 14）不支持 data_directory，改用按数据目录哈希的独立数据仓；
-                // Windows/Linux 直接将 WebView 目录落在 BILIMUSIC_DATA_DIR/webview 下。
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
-                {
-                    builder = builder.data_store_identifier(webview_store_id(&dir));
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-                {
-                    let webview_dir = dir.join("webview");
-                    std::fs::create_dir_all(&webview_dir)?;
-                    builder = builder.data_directory(webview_dir);
-                }
-                builder.build()?
+            let (window, engine) = if let Some(config) = isolated_main_window_config {
+                let (window_res, engine_res) = std::thread::scope(|scope| {
+                    let engine_task = scope.spawn(|| Engine::new(&db_path));
+                    let window_res = (|| -> Result<WebviewWindow, Box<dyn std::error::Error>> {
+                        let mut builder =
+                            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+                        // WKWebView（macOS >= 14）不支持 data_directory，改用按数据目录哈希的独立数据仓；
+                        // Windows/Linux 直接将 WebView 目录落在 BILIMUSIC_DATA_DIR/webview 下。
+                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                        {
+                            builder = builder.data_store_identifier(webview_store_id(&dir));
+                        }
+                        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                        {
+                            let webview_dir = dir.join("webview");
+                            std::fs::create_dir_all(&webview_dir)?;
+                            builder = builder.data_directory(webview_dir);
+                        }
+                        Ok(builder.build()?)
+                    })();
+                    let engine_res = engine_task
+                        .join()
+                        .unwrap_or_else(|_| Err(WireError::internal("初始化播放引擎线程崩溃")));
+                    (window_res, engine_res)
+                });
+                let window = match window_res {
+                    Ok(window) => window,
+                    Err(error) => {
+                        if let Ok(engine) = engine_res {
+                            engine.shutdown();
+                        }
+                        return Err(error);
+                    }
+                };
+                (window, engine_res?)
             } else {
-                app.get_webview_window("main").ok_or("找不到主窗口")?
+                let window = app.get_webview_window("main").ok_or("找不到主窗口")?;
+                let engine = Engine::new(&db_path)?;
+                (window, engine)
             };
             #[cfg(windows)]
             window.set_decorations(false)?;
 
-            let engine = Engine::new(&db_path)?;
-            let preference = engine.theme_preference(None).unwrap_or_else(|error| {
-                eprintln!("读取启动主题失败：{error}");
-                "system".into()
+            #[cfg(any(debug_assertions, feature = "fault-injection"))]
+            mv::apply_env_failures();
+            let (preference, mv_port_res, power) = std::thread::scope(|scope| {
+                let mv_engine = engine.clone();
+                let mv_task = scope.spawn(move || mv::spawn(mv_engine));
+                let staging_engine = engine.clone();
+                let staging_task = scope.spawn(move || staging_engine.clean_download_staging());
+                let power_engine = engine.clone();
+                let power_task = scope.spawn(move || Arc::new(listening_devices::ListenPower::new(&power_engine)));
+                let preference = engine.theme_preference(None).unwrap_or_else(|error| {
+                    eprintln!("读取启动主题失败：{error}");
+                    "system".into()
+                });
+                let _ = staging_task.join();
+                let mv_port_res = mv_task
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("启动 MV 代理线程崩溃")));
+                let power = power_task
+                    .join()
+                    .unwrap_or_else(|_| Arc::new(listening_devices::ListenPower::new(&engine)));
+                (preference, mv_port_res, power)
             });
+            let mv_port = match mv_port_res {
+                Ok(port) => port,
+                Err(error) => {
+                    engine.shutdown();
+                    return Err(format!("MV 代理起不来：{error}").into());
+                }
+            };
             if let Err(error) = apply_window_theme(&window, &preference) {
                 eprintln!("设置启动主题失败：{error}");
             }
@@ -2167,16 +2257,10 @@ pub fn run() {
                     });
                 }
             });
-            engine.clean_download_staging();
-            #[cfg(any(debug_assertions, feature = "fault-injection"))]
-            mv::apply_env_failures();
-            let mv_port = mv::spawn(engine.clone())
-                .map_err(|e| format!("MV 代理起不来：{e}"))?;
             app.manage(MvPort(mv_port));
             app.manage(engine.clone());
             #[cfg(any(target_os = "macos", windows))]
             listening_devices::watch_output(engine.clone());
-            let power = Arc::new(listening_devices::ListenPower::new(&engine));
             app.manage(power.clone());
 
             // 引擎事件 -> 前端事件。全应用只有这一处 emit。

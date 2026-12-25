@@ -3,12 +3,11 @@
 //! 声卡回调在自己的线程上，解码在另一个线程上，中间是一个无锁环形缓冲。
 //! 位置由回调按帧数推进，是全应用唯一的时间真值。
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -84,7 +83,8 @@ enum Cmd {
 /// 音频侧追迹。只在设置 `BILIMUSIC_AUDIO_TRACE` 时打印，
 /// 平时安静；排查「位置不动」这类问题时打开就能看到解码线程为什么停。
 fn trace(message: &str) {
-    if std::env::var_os("BILIMUSIC_AUDIO_TRACE").is_some() {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var_os("BILIMUSIC_AUDIO_TRACE").is_some()) {
         eprintln!("[audio] {message}");
     }
 }
@@ -196,9 +196,25 @@ impl Lifecycle {
     }
 }
 
+#[derive(Clone, Debug)]
+struct EngineHandle {
+    tx: Sender<Cmd>,
+    thread: thread::Thread,
+}
+
+impl EngineHandle {
+    fn send(&self, cmd: Cmd) -> Result<(), std::sync::mpsc::SendError<Cmd>> {
+        let result = self.tx.send(cmd);
+        if result.is_ok() {
+            self.thread.unpark();
+        }
+        result
+    }
+}
+
 pub struct Player {
     connecting: Mutex<()>,
-    output: Mutex<Option<Sender<Cmd>>>,
+    output: Mutex<Option<EngineHandle>>,
     available: Arc<AtomicBool>,
     clock: SharedClock,
     volume_bits: Arc<AtomicU32>,
@@ -239,7 +255,7 @@ impl Player {
         self.reconnect_with(default_output)
     }
 
-    fn lock_output(&self) -> std::sync::MutexGuard<'_, Option<Sender<Cmd>>> {
+    fn lock_output(&self) -> std::sync::MutexGuard<'_, Option<EngineHandle>> {
         self.output.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -247,24 +263,24 @@ impl Player {
         &self,
         device: fn() -> Option<cpal::Device>,
     ) -> Receiver<Result<(), AudioError>> {
-        if let Some(tx) = self.lock_output().as_ref() {
-            return request_output(tx, true, device);
+        if let Some(handle) = self.lock_output().as_ref() {
+            return request_output(handle, true, device);
         }
         let (done, ready) = channel();
         let _ = done.send(Ok(()));
         ready
     }
 
-    fn connect(&self, device: fn() -> Option<cpal::Device>) -> Result<Sender<Cmd>, AudioError> {
+    fn connect(&self, device: fn() -> Option<cpal::Device>) -> Result<EngineHandle, AudioError> {
         let _connecting = self.connecting.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.lock_output().clone();
-        if let Some(tx) = existing {
-            if tx.send(Cmd::Ping).is_err() {
+        if let Some(handle) = existing {
+            if handle.send(Cmd::Ping).is_err() {
                 *self.lock_output() = None;
                 self.available.store(false, Ordering::Release);
             } else if !self.available.load(Ordering::Acquire) {
-                match request_output(&tx, false, device).recv() {
-                    Ok(Ok(())) => return Ok(tx),
+                match request_output(&handle, false, device).recv() {
+                    Ok(Ok(())) => return Ok(handle),
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
                         *self.lock_output() = None;
@@ -272,7 +288,7 @@ impl Player {
                     }
                 }
             } else {
-                return Ok(tx);
+                return Ok(handle);
             }
         }
         let (tx, rx) = channel();
@@ -284,22 +300,26 @@ impl Player {
             lifecycle: self.lifecycle.clone(),
         };
         let available = self.available.clone();
-        std::thread::Builder::new()
+        let join = std::thread::Builder::new()
             .name("bilimusic-audio".into())
             .spawn(move || run_engine(rx, controls, available, device(), ready_tx))
             .map_err(|e| AudioError::Device(e.to_string()))?;
+        let handle = EngineHandle {
+            tx,
+            thread: join.thread().clone(),
+        };
         ready_rx
             .recv()
             .map_err(|e| AudioError::Device(e.to_string()))??;
         let mut output = self.lock_output();
-        *output = Some(tx.clone());
-        let _ = tx.send(Cmd::SetSpeed(self.clock.speed()));
-        Ok(tx)
+        *output = Some(handle.clone());
+        let _ = handle.send(Cmd::SetSpeed(self.clock.speed()));
+        Ok(handle)
     }
 
     fn send(&self, cmd: Cmd) {
-        if let Some(tx) = self.lock_output().as_ref() {
-            let _ = tx.send(cmd);
+        if let Some(handle) = self.lock_output().as_ref() {
+            let _ = handle.send(cmd);
         }
     }
 
@@ -381,20 +401,22 @@ impl Player {
         start: StartPosition,
         device: fn() -> Option<cpal::Device>,
     ) -> Result<(), AudioError> {
-        let tx = self.connect(device)?;
+        let handle = self.connect(device)?;
         self.lifecycle.reset_load();
         self.clock.seek_to_ms(start.initial_clock_ms());
-        tx.send(Cmd::Load {
-            media,
-            measure_duration,
-            start,
-        })
-        .map_err(|_| AudioError::Device("音频线程已退出".into()))
+        handle
+            .send(Cmd::Load {
+                media,
+                measure_duration,
+                start,
+            })
+            .map_err(|_| AudioError::Device("音频线程已退出".into()))
     }
     pub fn load_prepared(&self, audio: PreparedAudio, paused: bool) -> Result<(), AudioError> {
-        let tx = self.connect(default_output)?;
+        let handle = self.connect(default_output)?;
         let (done, ready) = channel();
-        tx.send(Cmd::Replace { audio, paused, done })
+        handle
+            .send(Cmd::Replace { audio, paused, done })
             .map_err(|_| AudioError::Device("音频线程已退出".into()))?;
         ready.recv().map_err(|error| AudioError::Device(error.to_string()))?
     }
@@ -429,8 +451,8 @@ impl Player {
         let speed = PlaybackSpeed::new(speed);
         let mut output = self.lock_output();
         self.clock.set_playback_speed(speed);
-        if let Some(tx) = output.as_ref() {
-            if tx.send(Cmd::SetSpeed(speed)).is_err() {
+        if let Some(handle) = output.as_ref() {
+            if handle.send(Cmd::SetSpeed(speed)).is_err() {
                 *output = None;
                 self.available.store(false, Ordering::Release);
             }
@@ -461,12 +483,12 @@ impl Drop for Player {
 }
 
 fn request_output(
-    tx: &Sender<Cmd>,
+    handle: &EngineHandle,
     rebuild: bool,
     device: fn() -> Option<cpal::Device>,
 ) -> Receiver<Result<(), AudioError>> {
     let (done, ready) = channel();
-    let _ = tx.send(Cmd::Connect {
+    let _ = handle.send(Cmd::Connect {
         rebuild,
         device,
         done,
@@ -493,6 +515,13 @@ impl Session {
     }
 
     fn read_pcm(&mut self) -> symphonia::core::errors::Result<Option<PcmChunk>> {
+        self.read_pcm_into(None)
+    }
+
+    fn read_pcm_into(
+        &mut self,
+        mut reusable: Option<SampleBuffer<f32>>,
+    ) -> symphonia::core::errors::Result<Option<PcmChunk>> {
         loop {
             let packet = match self.next_packet() {
                 Ok(packet) => packet,
@@ -507,11 +536,16 @@ impl Session {
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
                     let spec = *decoded.spec();
-                    let mut samples = SampleBuffer::new(decoded.capacity() as u64, spec);
+                    let channels = spec.channels.count();
+                    let required = decoded.frames().saturating_mul(channels);
+                    let mut samples = match reusable.take() {
+                        Some(buf) if buf.capacity() >= required => buf,
+                        _ => SampleBuffer::new(decoded.capacity() as u64, spec),
+                    };
                     samples.copy_interleaved_ref(decoded);
                     return Ok(Some(PcmChunk {
                         samples,
-                        channels: spec.channels.count(),
+                        channels,
                         sample_rate: spec.rate,
                     }));
                 }
@@ -626,6 +660,14 @@ fn open_format(
 }
 
 fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioError> {
+    open_decoder_with_rewind(media, measure_duration, true)
+}
+
+fn open_decoder_with_rewind(
+    media: Media,
+    measure_duration: bool,
+    rewind_on_open: bool,
+) -> Result<Session, AudioError> {
     let (mut format, index) = open_format(media.into_inner(), measure_duration)?;
     let track = format
         .tracks()
@@ -657,16 +699,19 @@ fn open_decoder(media: Media, measure_duration: bool) -> Result<Session, AudioEr
         .map(|index| index.duration_ms())
         .unwrap_or_else(|| duration_ms_from_frames(frames, time_base));
 
-    // 没有前置 moov 的媒体会读到文件尾来初始化。回卷后才能取首包。
-    let rewind = format.seek(
-        SeekMode::Accurate,
-        SeekTo::Time {
-            time: Time::from(0.0),
-            track_id: Some(track_id),
-        },
-    );
-    if scan_packets {
-        rewind.map_err(|e| AudioError::Open(e.to_string()))?;
+    // 没有前置 moov 的媒体会读到文件尾来初始化。仅在扫过包或即将从 0ms 读非索引媒体时回卷，
+    // 避免带 sidx 索引或即将 seek 到非零位置的打开多做一次无效 seek。
+    if scan_packets || (rewind_on_open && index.is_none()) {
+        let rewind = format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time: Time::from(0.0),
+                track_id: Some(track_id),
+            },
+        );
+        if scan_packets {
+            rewind.map_err(|e| AudioError::Open(e.to_string()))?;
+        }
     }
 
     Ok(Session {
@@ -691,7 +736,7 @@ pub struct PreparedAudio {
 impl PreparedAudio {
     pub fn open(media: Media, position_ms: u64) -> Result<Self, AudioError> {
         let (source, cancelled) = DecodeSource::wrap(media);
-        let mut session = open_decoder(source, false)?;
+        let mut session = open_decoder_with_rewind(source, false, position_ms == 0)?;
         let past_end = session.duration_ms > 0 && position_ms >= session.duration_ms;
         let first = if position_ms == 0 {
             session.first_pcm()?
@@ -798,6 +843,7 @@ fn run_decoder(
     input: DecoderInput,
     commands: Receiver<DecodeCommand>,
     events: SyncSender<Result<DecodeEvent, AudioError>>,
+    recycled: Receiver<SampleBuffer<f32>>,
     engine: thread::Thread,
 ) {
     let send = |event| {
@@ -812,7 +858,9 @@ fn run_decoder(
             measure_duration,
             start,
         } => {
-            let mut session = match open_decoder(source, measure_duration) {
+            let rewind_on_open = matches!(start, StartPosition::Start);
+            let mut session = match open_decoder_with_rewind(source, measure_duration, rewind_on_open)
+            {
                 Ok(session) => session,
                 Err(error) => {
                     send(Err(error));
@@ -830,6 +878,9 @@ fn run_decoder(
                 },
                 StartPosition::Resume(at) if at > 0 => {
                     if session.duration_ms > 0 && at >= session.duration_ms.saturating_sub(1_000) {
+                        if session.index.is_none() {
+                            let _ = session.seek(0);
+                        }
                         0
                     } else {
                         match session.seek(at) {
@@ -857,8 +908,9 @@ fn run_decoder(
         let event = match command {
             DecodeCommand::Read => {
                 advanced = true;
+                let reusable = recycled.try_recv().ok();
                 session
-                    .read_pcm()
+                    .read_pcm_into(reusable)
                     .map(DecodeEvent::Pcm)
                     .map_err(|error| AudioError::Decode(error.to_string()))
             }
@@ -901,13 +953,34 @@ fn run_decoder(
     }
 }
 
+enum SeekRequest {
+    Exact(u64),
+    Resume(u64),
+}
+
+impl SeekRequest {
+    fn into_command(self) -> DecodeCommand {
+        match self {
+            Self::Exact(ms) => DecodeCommand::Seek(ms),
+            Self::Resume(ms) => DecodeCommand::SeekResume(ms),
+        }
+    }
+}
+
+struct QueuedSeek {
+    request: SeekRequest,
+    receipts: Vec<SeekReceipt>,
+}
+
 struct Track {
     commands: Sender<DecodeCommand>,
     events: Receiver<Result<DecodeEvent, AudioError>>,
+    recycle: SyncSender<SampleBuffer<f32>>,
     cancelled: Arc<AtomicBool>,
     playback: Option<Playback>,
     reading: bool,
-    pending_seeks: VecDeque<(u64, Option<SeekReceipt>)>,
+    in_flight_seek: Option<Vec<SeekReceipt>>,
+    queued_seek: Option<QueuedSeek>,
 }
 
 impl Track {
@@ -926,37 +999,55 @@ impl Track {
     fn spawn(input: DecoderInput, cancelled: Arc<AtomicBool>) -> Result<Self, AudioError> {
         let (commands, requests) = channel();
         let (events, received) = sync_channel(1);
+        let (recycle, recycled) = sync_channel(2);
         let engine = thread::current();
         thread::Builder::new()
             .name("bilimusic-decode".into())
-            .spawn(move || run_decoder(input, requests, events, engine))
+            .spawn(move || run_decoder(input, requests, events, recycled, engine))
             .map_err(|error| AudioError::Decode(error.to_string()))?;
         Ok(Self {
             commands,
             events: received,
+            recycle,
             cancelled,
             playback: None,
             reading: false,
-            pending_seeks: VecDeque::new(),
+            in_flight_seek: None,
+            queued_seek: None,
         })
     }
 
-    fn seek(&mut self, position_ms: u64, done: Option<SeekReceipt>) {
-        if self.commands.send(DecodeCommand::Seek(position_ms)).is_ok() {
-            self.pending_seeks.push_back((position_ms, done));
+    fn has_pending_seeks(&self) -> bool {
+        self.in_flight_seek.is_some() || self.queued_seek.is_some()
+    }
+
+    fn enqueue_seek(&mut self, request: SeekRequest, done: Option<SeekReceipt>) {
+        if self.in_flight_seek.is_some() {
+            let mut receipts = self
+                .queued_seek
+                .take()
+                .map(|queued| queued.receipts)
+                .unwrap_or_default();
+            if let Some(done) = done {
+                receipts.push(done);
+            }
+            self.queued_seek = Some(QueuedSeek { request, receipts });
+            return;
+        }
+        if self.commands.send(request.into_command()).is_ok() {
+            let receipts = done.into_iter().collect();
+            self.in_flight_seek = Some(receipts);
         } else {
             report_seek(done, Err(AudioError::NoTrack));
         }
     }
 
+    fn seek(&mut self, position_ms: u64, done: Option<SeekReceipt>) {
+        self.enqueue_seek(SeekRequest::Exact(position_ms), done);
+    }
+
     fn seek_resume(&mut self, position_ms: u64) {
-        if self
-            .commands
-            .send(DecodeCommand::SeekResume(position_ms))
-            .is_ok()
-        {
-            self.pending_seeks.push_back((position_ms, None));
-        }
+        self.enqueue_seek(SeekRequest::Resume(position_ms), None);
     }
 
     fn receive(
@@ -999,20 +1090,38 @@ impl Track {
                     self.reading = false;
                     let playback = self.playback.as_mut().expect("decoder already opened");
                     if let Some(chunk) = chunk {
-                        if playback.append(chunk, clock.position_ns(), speed) {
+                        let PcmChunk {
+                            samples,
+                            channels,
+                            sample_rate,
+                        } = chunk;
+                        if playback.append_samples(
+                            samples.samples(),
+                            channels,
+                            sample_rate,
+                            clock.position_ns(),
+                            speed,
+                        ) {
                             if let Some(output) = &mut output {
                                 output.resampler.set_source_rate(playback.sample_rate as f64);
                             }
                         }
+                        let _ = self.recycle.try_send(samples);
                     } else {
                         playback.eof = true;
                     }
                 }
                 DecodeEvent::Seeked(result) => {
-                    let (_, done) = self
-                        .pending_seeks
-                        .pop_front()
-                        .expect("requested decoder seek");
+                    let mut receipts = self.in_flight_seek.take().expect("requested decoder seek");
+                    if let Some(mut next) = self.queued_seek.take() {
+                        receipts.extend(next.receipts.drain(..));
+                        if self.commands.send(next.request.into_command()).is_ok() {
+                            self.in_flight_seek = Some(receipts);
+                            continue;
+                        }
+                        report_seek_all(receipts, Err(AudioError::NoTrack));
+                        continue;
+                    }
                     let playback = self.playback.as_mut().expect("decoder already opened");
                     lifecycle.clear_eof();
                     match result {
@@ -1020,11 +1129,11 @@ impl Track {
                             clock.seek_to_ms(actual_ms);
                             playback.reset(clock.position_ns(), speed);
                             clock.set_playing(!lifecycle.is_paused());
-                            report_seek(done, Ok(()));
+                            report_seek_all(receipts, Ok(()));
                         }
                         Err(error) => {
                             playback.rewind(clock.position_ns(), speed);
-                            report_seek(done, Err(error));
+                            report_seek_all(receipts, Err(error));
                         }
                     }
                 }
@@ -1033,15 +1142,21 @@ impl Track {
     }
 
     fn fill(&mut self, output: &mut Output, speed: PlaybackSpeed) -> Fill {
-        let Some(playback) = self
-            .playback
-            .as_mut()
-            .filter(|_| self.pending_seeks.is_empty())
-        else {
+        if self.has_pending_seeks() {
+            return Fill::Waiting;
+        }
+        let Some(playback) = self.playback.as_mut() else {
             return Fill::Waiting;
         };
         let fill = playback.fill(output, speed);
-        if matches!(fill, Fill::Waiting) && !self.reading {
+        let low_buffer = playback.channels > 0
+            && playback.queued.is_empty()
+            && !playback.eof
+            && (playback.samples.len() / playback.channels) < (playback.sample_rate as usize / 2);
+        if (matches!(fill, Fill::Waiting) || (matches!(fill, Fill::Progress) && low_buffer))
+            && !self.reading
+            && !playback.eof
+        {
             self.reading = self.commands.send(DecodeCommand::Read).is_ok();
         }
         fill
@@ -1059,6 +1174,33 @@ fn report_seek(done: Option<SeekReceipt>, result: Result<(), AudioError>) {
         let _ = done.send(result);
     } else if let Err(error) = result {
         eprintln!("seek 失败: {error}");
+    }
+}
+
+fn report_seek_all(mut receipts: Vec<SeekReceipt>, result: Result<(), AudioError>) {
+    let Some(last) = receipts.pop() else {
+        if let Err(error) = result {
+            eprintln!("seek 失败: {error}");
+        }
+        return;
+    };
+    for done in receipts {
+        let item = match &result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(clone_audio_error(error)),
+        };
+        let _ = done.send(item);
+    }
+    let _ = last.send(result);
+}
+
+fn clone_audio_error(error: &AudioError) -> AudioError {
+    match error {
+        AudioError::Device(msg) => AudioError::Device(msg.clone()),
+        AudioError::Open(msg) => AudioError::Open(msg.clone()),
+        AudioError::Decode(msg) => AudioError::Decode(msg.clone()),
+        AudioError::SeekOutOfRange(msg) => AudioError::SeekOutOfRange(msg.clone()),
+        AudioError::NoTrack => AudioError::NoTrack,
     }
 }
 
@@ -1087,6 +1229,8 @@ fn run_engine(
     let mut speed = clock.speed();
 
     loop {
+        let mut flushed = false;
+        let mut needs_release = false;
         loop {
             let cmd = match rx.try_recv() {
                 Ok(cmd) => cmd,
@@ -1097,10 +1241,12 @@ fn run_engine(
                 cmd,
                 Cmd::Load { .. } | Cmd::Seek(..) | Cmd::SeekResume(..) | Cmd::Stop
             ) || matches!(cmd, Cmd::SetSpeed(next) if next != speed);
-            if flush {
+            if flush && !flushed {
                 if let Some(output) = &output {
                     output.flush();
                 }
+                flushed = true;
+                needs_release = true;
             }
             match cmd {
                 Cmd::Connect {
@@ -1109,14 +1255,19 @@ fn run_engine(
                     done,
                 } => {
                     let result = if rebuild || output.is_none() {
-                        rebuild_output(
+                        let result = rebuild_output(
                             &mut output,
                             &controls,
                             &available,
                             device,
                             track.as_mut().and_then(|track| track.playback.as_mut()),
                             speed,
-                        )
+                        );
+                        if result.is_ok() {
+                            flushed = false;
+                            needs_release = false;
+                        }
+                        result
                     } else {
                         Ok(())
                     };
@@ -1152,6 +1303,10 @@ fn run_engine(
                     } else {
                         None
                     };
+                    if rebuild_error.is_none() && output.is_some() {
+                        flushed = false;
+                        needs_release = false;
+                    }
                     let result = output.as_mut().filter(|output| !output.failed())
                         .ok_or_else(|| {
                             rebuild_error.unwrap_or_else(|| AudioError::Device("声卡输出不可用".into()))
@@ -1161,7 +1316,10 @@ fn run_engine(
                             let sample_rate = session.sample_rate;
                             let duration_ms = session.duration_ms;
                             let mut replacement = Track::spawn(DecoderInput::Ready(session), cancelled)?;
-                            output.flush();
+                            if !flushed {
+                                output.flush();
+                                flushed = true;
+                            }
                             if output.failed() {
                                 return Err(AudioError::Device("声卡输出不可用".into()));
                             }
@@ -1180,6 +1338,8 @@ fn run_engine(
                             lifecycle.arm();
                             clock.set_playing(!paused);
                             output.release();
+                            flushed = false;
+                            needs_release = false;
                             Ok(())
                         });
                     let _ = done.send(result);
@@ -1199,14 +1359,19 @@ fn run_engine(
                 Cmd::SetSpeed(_) => {}
                 Cmd::Play => {
                     if output.is_none() {
-                        let _ = rebuild_output(
+                        if rebuild_output(
                             &mut output,
                             &controls,
                             &available,
                             default_output,
                             track.as_mut().and_then(|track| track.playback.as_mut()),
                             speed,
-                        );
+                        )
+                        .is_ok()
+                        {
+                            flushed = false;
+                            needs_release = false;
+                        }
                     }
                     if output.is_some() && !lifecycle.is_paused() && !lifecycle.is_ended() {
                         clock.set_playing(true);
@@ -1235,16 +1400,15 @@ fn run_engine(
                 Cmd::Ping => {}
                 Cmd::Shutdown => return,
             }
-            if flush {
-                if let Some(output) = &mut output {
-                    if let Some(playback) = track.as_ref().and_then(|track| track.playback.as_ref())
-                    {
-                        output
-                            .resampler
-                            .set_source_rate(playback.sample_rate as f64);
-                    }
-                    output.release();
+        }
+        if needs_release {
+            if let Some(output) = &mut output {
+                if let Some(playback) = track.as_ref().and_then(|track| track.playback.as_ref()) {
+                    output
+                        .resampler
+                        .set_source_rate(playback.sample_rate as f64);
                 }
+                output.release();
             }
         }
 
@@ -1288,11 +1452,11 @@ fn run_engine(
 
         match current.fill(output, speed) {
             Fill::Progress => {}
-            Fill::Full => thread::sleep(Duration::from_millis(4)),
+            Fill::Full => thread::park_timeout(Duration::from_millis(4)),
             Fill::Waiting => thread::park_timeout(Duration::from_millis(8)),
             Fill::End => {
                 lifecycle.mark_eof();
-                thread::sleep(Duration::from_millis(8));
+                thread::park_timeout(Duration::from_millis(8));
             }
         }
     }
@@ -1471,11 +1635,28 @@ impl Playback {
     }
 
     fn append(&mut self, chunk: PcmChunk, position_ns: u64, speed: PlaybackSpeed) -> bool {
-        if chunk.channels == 0 {
+        self.append_samples(
+            chunk.samples.samples(),
+            chunk.channels,
+            chunk.sample_rate,
+            position_ns,
+            speed,
+        )
+    }
+
+    fn append_samples(
+        &mut self,
+        incoming: &[f32],
+        channels: usize,
+        sample_rate: u32,
+        position_ns: u64,
+        speed: PlaybackSpeed,
+    ) -> bool {
+        if channels == 0 {
             return false;
         }
-        let target_rate = if chunk.sample_rate > 0 {
-            chunk.sample_rate
+        let target_rate = if sample_rate > 0 {
+            sample_rate
         } else {
             self.queued
                 .back()
@@ -1483,30 +1664,30 @@ impl Playback {
         };
         if !self.queued.is_empty() {
             if let Some(tail) = self.queued.back_mut() {
-                if tail.sample_rate == target_rate && tail.channels == chunk.channels {
-                    tail.samples.extend_from_slice(chunk.samples.samples());
+                if tail.sample_rate == target_rate && tail.channels == channels {
+                    tail.samples.extend_from_slice(incoming);
                     return false;
                 }
             }
             let origin_ns = self.decoded_end_ns();
             self.queued.push_back(FormatSegment {
                 sample_rate: target_rate,
-                channels: chunk.channels,
-                samples: chunk.samples.samples().to_vec(),
+                channels,
+                samples: incoming.to_vec(),
                 first_frame: 0,
                 origin_ns,
             });
             return false;
         }
         let rate_changed = target_rate != self.sample_rate;
-        let channels_changed = self.channels > 0 && chunk.channels != self.channels;
+        let channels_changed = self.channels > 0 && channels != self.channels;
         if rate_changed || channels_changed {
             let decoded_ns = self.decoded_end_ns();
             if !self.samples.is_empty() {
                 self.queued.push_back(FormatSegment {
                     sample_rate: target_rate,
-                    channels: chunk.channels,
-                    samples: chunk.samples.samples().to_vec(),
+                    channels,
+                    samples: incoming.to_vec(),
                     first_frame: 0,
                     origin_ns: decoded_ns,
                 });
@@ -1519,8 +1700,8 @@ impl Playback {
             self.origin_ns = decoded_ns;
             self.stretch = TimeStretch::new(0, speed.ratio(), self.sample_rate);
         }
-        self.channels = chunk.channels;
-        self.samples.extend_from_slice(chunk.samples.samples());
+        self.channels = channels;
+        self.samples.extend_from_slice(incoming);
         let keep = self
             .frame_at(position_ns)
             .saturating_sub(self.sample_rate as usize / 50);
@@ -1539,6 +1720,8 @@ pub(crate) struct LinearResampler {
     device_channels: usize,
     pos: f64,
     tail: Vec<f32>,
+    mapped: Vec<f32>,
+    out: Vec<f32>,
     pending: Vec<f32>,
 }
 
@@ -1550,6 +1733,8 @@ impl LinearResampler {
             device_channels,
             pos: 0.0,
             tail: Vec::new(),
+            mapped: Vec::new(),
+            out: Vec::new(),
             pending: Vec::new(),
         }
     }
@@ -1558,6 +1743,8 @@ impl LinearResampler {
         self.source_rate = rate;
         self.pos = 0.0;
         self.tail.clear();
+        self.mapped.clear();
+        self.out.clear();
         self.pending.clear();
     }
 
@@ -1575,65 +1762,100 @@ impl LinearResampler {
         source_channels: usize,
         producer: &mut impl Producer<Item = f32>,
     ) {
-        let samples = self.resample(samples, source_channels);
-        let written = producer.push_slice(&samples);
-        self.pending.extend_from_slice(&samples[written..]);
-    }
-
-    fn resample<'a>(&mut self, samples: &'a [f32], source_channels: usize) -> Cow<'a, [f32]> {
         if self.source_rate <= 0.0 || self.device_channels == 0 {
-            return Cow::Borrowed(&[]);
+            return;
         }
-        let samples = self.map_channels(samples, source_channels);
+        let input = if source_channels == self.device_channels {
+            samples
+        } else {
+            self.fill_mapped(samples, source_channels);
+            &self.mapped
+        };
         if (self.source_rate - self.device_rate).abs() < 0.5 {
-            return samples;
+            let written = producer.push_slice(input);
+            self.pending.extend_from_slice(&input[written..]);
+            return;
         }
+        let ch = self.device_channels;
         let step = self.source_rate / self.device_rate;
-
-        let mut combined = std::mem::take(&mut self.tail);
-        combined.extend_from_slice(&samples);
-        let total = combined.len() / self.device_channels;
-
-        let mut out = Vec::with_capacity(((total as f64 / step) as usize + 2) * self.device_channels);
+        self.tail.extend_from_slice(input);
+        let total = self.tail.len() / ch;
+        self.out.clear();
+        self.out
+            .reserve(((total as f64 / step) as usize + 2) * ch);
         let mut pos = self.pos;
-        while (pos.floor() as usize) + 1 < total {
-            let i = pos.floor() as usize;
-            let frac = (pos - i as f64) as f32;
-            for c in 0..self.device_channels {
-                let a = combined[i * self.device_channels + c];
-                let b = combined[(i + 1) * self.device_channels + c];
-                out.push(a + (b - a) * frac);
-            }
-            pos += step;
+        match ch {
+            2 => loop {
+                let i = pos as usize;
+                if i + 1 >= total {
+                    break;
+                }
+                let frac = (pos - i as f64) as f32;
+                let base = i * 2;
+                let a0 = self.tail[base];
+                let a1 = self.tail[base + 1];
+                let b0 = self.tail[base + 2];
+                let b1 = self.tail[base + 3];
+                self.out.push(a0 + (b0 - a0) * frac);
+                self.out.push(a1 + (b1 - a1) * frac);
+                pos += step;
+            },
+            1 => loop {
+                let i = pos as usize;
+                if i + 1 >= total {
+                    break;
+                }
+                let frac = (pos - i as f64) as f32;
+                let a = self.tail[i];
+                let b = self.tail[i + 1];
+                self.out.push(a + (b - a) * frac);
+                pos += step;
+            },
+            _ => loop {
+                let i = pos as usize;
+                if i + 1 >= total {
+                    break;
+                }
+                let frac = (pos - i as f64) as f32;
+                let base = i * ch;
+                let next = base + ch;
+                for c in 0..ch {
+                    let a = self.tail[base + c];
+                    let b = self.tail[next + c];
+                    self.out.push(a + (b - a) * frac);
+                }
+                pos += step;
+            },
         }
         // 留下最后一个完整帧给下一批用，保证跨包连续。
-        let consumed_frames = (pos.floor() as usize).min(total);
-        self.tail = combined[consumed_frames * self.device_channels..].to_vec();
+        let consumed_frames = (pos as usize).min(total);
+        let consumed_samples = consumed_frames * ch;
+        if consumed_samples > 0 {
+            self.tail.drain(..consumed_samples);
+        }
         self.pos = pos - consumed_frames as f64;
-        Cow::Owned(out)
+        let written = producer.push_slice(&self.out);
+        self.pending.extend_from_slice(&self.out[written..]);
     }
 
-    fn map_channels<'a>(&self, samples: &'a [f32], source_channels: usize) -> Cow<'a, [f32]> {
-        if source_channels == self.device_channels {
-            return Cow::Borrowed(samples);
-        }
-
+    fn fill_mapped(&mut self, samples: &[f32], source_channels: usize) {
+        self.mapped.clear();
         let frames = samples.chunks_exact(source_channels);
-        let mut mapped = Vec::with_capacity(frames.len() * self.device_channels);
+        self.mapped.reserve(frames.len() * self.device_channels);
         if self.device_channels == 1 && source_channels >= 2 {
             let scale = 1.0 / source_channels as f32;
             for frame in frames {
-                mapped.push(frame.iter().copied().sum::<f32>() * scale);
+                self.mapped.push(frame.iter().copied().sum::<f32>() * scale);
             }
-            return Cow::Owned(mapped);
+            return;
         }
         let copied_channels = source_channels.min(self.device_channels);
         for frame in frames {
-            mapped.extend_from_slice(&frame[..copied_channels]);
+            self.mapped.extend_from_slice(&frame[..copied_channels]);
             let fill = if source_channels == 1 { frame[0] } else { 0.0 };
-            mapped.resize(mapped.len() + self.device_channels - copied_channels, fill);
+            self.mapped
+                .resize(self.mapped.len() + self.device_channels - copied_channels, fill);
         }
-        Cow::Owned(mapped)
     }
 }
 
@@ -1751,6 +1973,34 @@ mod resampler_tests {
         let mut expected = vec![0.0; SAMPLES];
         assert_eq!(consumer.pop_slice(&mut expected), SAMPLES);
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn 连续重采样复用内部缓冲区不重复扩容() {
+        let input: Vec<f32> = (0..960).map(|i| ((i as f32) * 0.01).sin()).collect();
+        let (mut producer, mut consumer) = HeapRb::<f32>::new(8192).split();
+        let mut resampler = LinearResampler::new(48_000.0, 2);
+        resampler.set_source_rate(44_100.0);
+
+        let mut sink = [0.0f32; 8192];
+        // 前两次调用建立跨包 1 帧余量，此后稳态下应零扩容、零重新分配。
+        for _ in 0..2 {
+            resampler.push(&input, 2, &mut producer);
+            consumer.pop_slice(&mut sink);
+        }
+        let tail_ptr = resampler.tail.as_ptr();
+        let out_ptr = resampler.out.as_ptr();
+        let tail_cap = resampler.tail.capacity();
+        let out_cap = resampler.out.capacity();
+
+        for _ in 0..64 {
+            resampler.push(&input, 2, &mut producer);
+            consumer.pop_slice(&mut sink);
+        }
+        assert_eq!(resampler.tail.as_ptr(), tail_ptr);
+        assert_eq!(resampler.tail.capacity(), tail_cap);
+        assert_eq!(resampler.out.as_ptr(), out_ptr);
+        assert_eq!(resampler.out.capacity(), out_cap);
     }
 }
 
@@ -2051,7 +2301,7 @@ mod output_tests {
             advanced
                 .receive(None, &adv_controls, PlaybackSpeed::new(1.0))
                 .unwrap();
-            advanced.pending_seeks.is_empty()
+            !advanced.has_pending_seeks()
         });
         assert_eq!(adv_controls.clock.position_ms(), 0);
         assert_eq!(
@@ -2434,7 +2684,10 @@ mod lifecycle_tests {
         let player = super::Player::default();
         let (dead_tx, dead_rx) = super::channel();
         drop(dead_rx);
-        *player.lock_output() = Some(dead_tx);
+        *player.lock_output() = Some(super::EngineHandle {
+            tx: dead_tx,
+            thread: std::thread::current(),
+        });
         player.available.store(true, super::Ordering::Release);
 
         let err = player.connect(|| None).unwrap_err();
@@ -2447,9 +2700,68 @@ mod lifecycle_tests {
 
         let (dead_tx2, dead_rx2) = super::channel();
         drop(dead_rx2);
-        *player.lock_output() = Some(dead_tx2);
+        *player.lock_output() = Some(super::EngineHandle {
+            tx: dead_tx2,
+            thread: std::thread::current(),
+        });
         player.set_speed(1.5);
         assert!(player.lock_output().is_none());
         assert_eq!(player.clock().speed().ratio(), 1.5);
+    }
+
+    #[test]
+    fn 连续定位请求合并中间目标并通知所有回执() {
+        use super::*;
+        let controls = OutputControls {
+            clock: Arc::default(),
+            volume: Arc::new(AtomicU32::new(0.7f32.to_bits())),
+            effects: Arc::default(),
+            lifecycle: Arc::default(),
+        };
+        let (commands, requests) = channel();
+        let (events, received) = sync_channel(2);
+        let (recycle, _recycled) = sync_channel(2);
+        let mut track = Track {
+            commands,
+            events: received,
+            recycle,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            playback: Some(Playback::new(48_000, PlaybackSpeed::new(1.0))),
+            reading: false,
+            in_flight_seek: None,
+            queued_seek: None,
+        };
+        let (tx1, rx1) = channel();
+        let (tx2, rx2) = channel();
+        let (tx3, rx3) = channel();
+
+        track.seek(1_000, Some(tx1));
+        track.seek(2_000, Some(tx2));
+        track.seek(3_000, Some(tx3));
+
+        assert!(matches!(requests.try_recv(), Ok(DecodeCommand::Seek(1_000))));
+        assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
+
+        events.send(Ok(DecodeEvent::Seeked(Ok(1_000)))).unwrap();
+        track
+            .receive(None, &controls, PlaybackSpeed::new(1.0))
+            .unwrap();
+        // 中间完成不会提前更新时钟或解除等待，而是立即派发合并后的最后目标 3_000。
+        assert_eq!(controls.clock.position_ms(), 0);
+        assert!(track.has_pending_seeks());
+        assert!(matches!(rx1.try_recv(), Err(TryRecvError::Empty)));
+        assert!(matches!(rx2.try_recv(), Err(TryRecvError::Empty)));
+        assert!(matches!(rx3.try_recv(), Err(TryRecvError::Empty)));
+        assert!(matches!(requests.try_recv(), Ok(DecodeCommand::Seek(3_000))));
+
+        events.send(Ok(DecodeEvent::Seeked(Ok(3_000)))).unwrap();
+        track
+            .receive(None, &controls, PlaybackSpeed::new(1.0))
+            .unwrap();
+        assert!(!track.has_pending_seeks());
+        assert_eq!(controls.clock.position_ms(), 3_000);
+        assert!(rx1.try_recv().unwrap().is_ok());
+        assert!(rx2.try_recv().unwrap().is_ok());
+        assert!(rx3.try_recv().unwrap().is_ok());
     }
 }
