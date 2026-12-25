@@ -1,10 +1,11 @@
 use command_group::{CommandGroup, GroupChild};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const STAGING_DIR: &str = ".oh-bilibili-downloads";
@@ -53,6 +54,9 @@ fn probe_progress(dir: Option<&Path>, outputs: Option<(&File, &File)>) -> Progre
     if let Some(dir) = dir {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    continue;
+                }
                 if let Ok(meta) = entry.metadata() {
                     if meta.is_file() {
                         files = files.saturating_add(1);
@@ -353,6 +357,7 @@ impl DownloadJobs {
         let mut last_progress_at = started;
         let mut last_sample = started;
         let sample_every = (idle_timeout / 4).clamp(Duration::from_millis(25), Duration::from_secs(1));
+        let mut poll_delay = Duration::from_millis(25);
         let mut last_sig = probe_progress(progress_dir, outputs);
 
         let mut state = super::engine::lock(&self.state);
@@ -413,13 +418,15 @@ impl DownloadJobs {
             };
             match child.try_wait() {
                 Ok(None) => {
-                    let wait_for = Duration::from_millis(25)
+                    let wait_for = poll_delay
+                        .min(sample_every)
                         .min(wall_timeout.saturating_sub(started.elapsed()))
                         .min(idle_timeout.saturating_sub(last_progress_at.elapsed()));
                     (state, _) = self
                         .finished
                         .wait_timeout(state, wait_for)
                         .unwrap_or_else(|error| error.into_inner());
+                    poll_delay = (poll_delay * 2).min(Duration::from_millis(100));
                     if last_sample.elapsed() >= sample_every {
                         drop(state);
                         let now = Instant::now();
@@ -465,9 +472,15 @@ pub fn clean_staging(dir: &Path) -> io::Result<()> {
     if metadata.is_dir() {
         for entry in fs::read_dir(root)? {
             let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with(JOB_PREFIX)
-                && entry.file_type()?.is_dir()
-            {
+            let name = entry.file_name();
+            #[cfg(unix)]
+            let is_job = {
+                use std::os::unix::ffi::OsStrExt;
+                name.as_bytes().starts_with(JOB_PREFIX.as_bytes())
+            };
+            #[cfg(not(unix))]
+            let is_job = name.to_string_lossy().starts_with(JOB_PREFIX);
+            if is_job && entry.file_type()?.is_dir() {
                 fs::remove_dir_all(entry.path())?;
             }
         }
@@ -481,6 +494,30 @@ const HELPER_NAME: &str = "yt-dlp.exe";
 const HELPER_NAME: &str = "yt-dlp";
 
 pub fn find_helper() -> Option<PathBuf> {
+    static HELPER_CACHE: OnceLock<Mutex<Option<(Option<OsString>, PathBuf)>>> = OnceLock::new();
+    let cache = HELPER_CACHE.get_or_init(|| Mutex::new(None));
+    let path_env = std::env::var_os("PATH");
+    let cached = {
+        let guard = super::engine::lock(cache);
+        guard
+            .as_ref()
+            .filter(|(saved_path, _)| *saved_path == path_env)
+            .map(|(_, helper)| helper.clone())
+    };
+    if let Some(helper) = cached {
+        if is_executable_helper(&helper) {
+            return Some(helper);
+        }
+    }
+
+    let found = find_helper_uncached(path_env.as_ref());
+    if let Some(ref helper) = found {
+        *super::engine::lock(cache) = Some((path_env, helper.clone()));
+    }
+    found
+}
+
+fn find_helper_uncached(path_env: Option<&OsString>) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         let dir = exe.parent()?;
         let bundled = [
@@ -498,7 +535,7 @@ pub fn find_helper() -> Option<PathBuf> {
         return Some(helper);
     }
 
-    find_in(std::env::split_paths(&std::env::var_os("PATH")?).filter(|path| path.is_absolute()))
+    find_in(std::env::split_paths(path_env?).filter(|path| path.is_absolute()))
 }
 
 const MAX_HELPER_STDOUT_BYTES: u64 = 1024 * 1024;
@@ -537,7 +574,7 @@ fn find_in(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
 
 fn read_stdout_tail(stdout: &mut File, max_bytes: u64) -> io::Result<Vec<u8>> {
     let len = stdout.metadata()?.len();
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(len.min(max_bytes) as usize);
     if len > max_bytes {
         stdout.seek(SeekFrom::Start(len - max_bytes))?;
         stdout.take(max_bytes).read_to_end(&mut output)?;
@@ -621,6 +658,9 @@ fn audio_with_limits(
         .split(|&byte| byte == b'\n')
         .rev()
         .find_map(|line| {
+            if line.is_empty() {
+                return None;
+            }
             let name: PathBuf = serde_json::from_slice(line).ok()?;
             let candidate = dir.join(name);
             let canonical = std::fs::canonicalize(&candidate).ok()?;
