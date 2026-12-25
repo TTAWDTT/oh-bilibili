@@ -61,6 +61,8 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HEADER_LINES: usize = 64;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
+const PRELOAD_CHUNK_BYTES: usize = 64 * 1024;
+const PRELOAD_QUEUE_DEPTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Method {
@@ -97,11 +99,12 @@ enum ReadRequest {
     HeadersTooLarge,
 }
 
-async fn read_bounded_line(
+async fn read_bounded_line<'a>(
     reader: &mut BufReader<&mut (impl AsyncRead + Unpin)>,
     remaining: &mut usize,
-) -> io::Result<Option<String>> {
-    let mut raw = Vec::new();
+    raw: &'a mut Vec<u8>,
+) -> io::Result<Option<&'a str>> {
+    raw.clear();
     loop {
         let chunk = reader.fill_buf().await?;
         if chunk.is_empty() {
@@ -119,7 +122,7 @@ async fn read_bounded_line(
             break;
         }
     }
-    let line = String::from_utf8(raw)
+    let line = std::str::from_utf8(raw)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "请求头不是合法 UTF-8"))?;
     Ok(Some(line))
 }
@@ -127,7 +130,8 @@ async fn read_bounded_line(
 async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadRequest> {
     let mut reader = BufReader::new(stream);
     let mut remaining = MAX_HEADER_BYTES;
-    let Some(first_line) = read_bounded_line(&mut reader, &mut remaining).await? else {
+    let mut raw = Vec::with_capacity(128);
+    let Some(first_line) = read_bounded_line(&mut reader, &mut remaining, &mut raw).await? else {
         return Ok(ReadRequest::HeadersTooLarge);
     };
     if !first_line.ends_with('\n') {
@@ -146,12 +150,12 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
         "OPTIONS" => Method::Options,
         _ => Method::Other,
     };
-    let ticket = handle_of(&first_line).map(str::to_owned);
+    let ticket = handle_of(first_line).map(str::to_owned);
     let mut range = None;
     let mut origin = None;
     let mut lines = 0usize;
     loop {
-        let Some(line) = read_bounded_line(&mut reader, &mut remaining).await? else {
+        let Some(line) = read_bounded_line(&mut reader, &mut remaining, &mut raw).await? else {
             return Ok(ReadRequest::HeadersTooLarge);
         };
         if line.is_empty() {
@@ -237,17 +241,19 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         if head_only {
             return self.write(head.as_bytes()).await;
         }
-        let (chunks, mut reader) = mpsc::channel(2);
+        let (chunks, mut reader) = mpsc::channel::<io::Result<(Vec<u8>, usize)>>(PRELOAD_QUEUE_DEPTH);
+        let (recycle_tx, mut recycle_rx) = mpsc::channel::<Vec<u8>>(PRELOAD_QUEUE_DEPTH);
         let permit = self.permit.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             loop {
-                let mut chunk = vec![0; 64 * 1024];
+                let mut chunk = recycle_rx
+                    .try_recv()
+                    .unwrap_or_else(|_| vec![0; PRELOAD_CHUNK_BYTES]);
                 match body.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
-                        chunk.truncate(n);
-                        if chunks.blocking_send(Ok(chunk)).is_err() {
+                        if chunks.blocking_send(Ok((chunk, n))).is_err() {
                             break;
                         }
                     }
@@ -261,7 +267,9 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         // 响应头和缓存字节先发出，后续读失败时只能结束这次 206。
         self.write(head.as_bytes()).await?;
         while let Some(chunk) = reader.recv().await {
-            self.write(&chunk?).await?;
+            let (buf, len) = chunk?;
+            self.write(&buf[..len]).await?;
+            let _ = recycle_tx.try_send(buf);
         }
         Ok(())
     }
@@ -379,7 +387,10 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
                 .get(name)
                 .and_then(|value| value.to_str().ok())
             {
-                head.push_str(&format!("{name}: {value}\r\n"));
+                head.push_str(name);
+                head.push_str(": ");
+                head.push_str(value);
+                head.push_str("\r\n");
             }
         }
         head.push_str("\r\n");
@@ -398,13 +409,18 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
 }
 
 fn response_head(status: StatusCode, cors_origin: Option<&str>) -> String {
-    let mut head = format!(
+    use std::fmt::Write;
+    let mut head = String::with_capacity(256);
+    let _ = write!(
+        head,
         "HTTP/1.1 {} {}\r\n",
         status.as_u16(),
         status.canonical_reason().unwrap_or("Unknown")
     );
     if let Some(origin) = cors_origin {
-        head.push_str(&format!("access-control-allow-origin: {origin}\r\n"));
+        head.push_str("access-control-allow-origin: ");
+        head.push_str(origin);
+        head.push_str("\r\n");
     }
     head.push_str(
         "vary: Origin\r\naccess-control-expose-headers: content-length, content-range, accept-ranges\r\nconnection: close\r\n",
@@ -428,26 +444,36 @@ struct UpstreamClients {
 
 impl UpstreamClients {
     fn new(read_timeout: Duration) -> io::Result<Self> {
-        let streaming = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .read_timeout(read_timeout)
-            .pool_max_idle_per_host(16)
-            .no_gzip()
-            .redirect(bilimusic_core::safe_media_redirect_policy())
-            .build()
-            .map_err(io::Error::other)?;
-        let preloaded = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            // 阻塞客户端给等待响应头和每次读取分别计时。
-            .timeout(read_timeout)
-            .pool_max_idle_per_host(16)
-            .no_gzip()
-            .redirect(bilimusic_core::safe_media_redirect_policy())
-            .build()
-            .map_err(io::Error::other)?;
+        let (streaming, preloaded) = std::thread::scope(|scope| {
+            let preloaded_task = scope.spawn(|| {
+                reqwest::blocking::Client::builder()
+                    .connect_timeout(Duration::from_secs(5))
+                    // 阻塞客户端给等待响应头和每次读取分别计时。
+                    .timeout(read_timeout)
+                    .pool_max_idle_per_host(16)
+                    .tcp_nodelay(true)
+                    .no_gzip()
+                    .redirect(bilimusic_core::safe_media_redirect_policy())
+                    .build()
+                    .map_err(io::Error::other)
+            });
+            let streaming = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(read_timeout)
+                .pool_max_idle_per_host(16)
+                .tcp_nodelay(true)
+                .no_gzip()
+                .redirect(bilimusic_core::safe_media_redirect_policy())
+                .build()
+                .map_err(io::Error::other);
+            let preloaded = preloaded_task
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("初始化预加载 HTTP 客户端线程崩溃")));
+            (streaming, preloaded)
+        });
         Ok(Self {
-            streaming,
-            preloaded,
+            streaming: streaming?,
+            preloaded: preloaded?,
         })
     }
 }
@@ -514,6 +540,7 @@ async fn serve(
     let connections = Arc::new(Semaphore::new(max_connections));
     loop {
         let (stream, permit) = accept_resilient(&connections, || listener.accept()).await?;
+        let _ = stream.set_nodelay(true);
         let engine = engine.clone();
         let upstream = upstream.clone();
         tokio::spawn(async move {
