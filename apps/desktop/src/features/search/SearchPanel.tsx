@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastDone } from '../../app/notice'
 import { reportActionError } from '../../shared/lib/actionError'
@@ -25,6 +25,96 @@ const ORDERS = [
   ['totalrank', '综合排序'], ['click', '最多播放'], ['pubdate', '最新发布'], ['danmaku', '最多弹幕'],
 ] as const
 const SUGGESTIONS = ['晴天', '周深', '纯音乐', '夜空中最亮的星', '起风了']
+const ORDER_LABEL_MAP = new Map<string, string>(ORDERS)
+const DURATION_LABEL_MAP = new Map<number, string>(DURATION_OPTIONS.map(({ key, label }) => [key, label]))
+const PARTITION_MAP = new Map(PARTITIONS.map((p) => [p.label, p]))
+const FALLBACK_TRENDING: HotSearchItem[] = SUGGESTIONS.map((s) => ({
+  keyword: s,
+  label: s,
+  icon: '',
+  heat: 0,
+}))
+
+const SearchUserCard = memo(function SearchUserCard({
+  user,
+  loggedIn,
+  followed,
+  pending,
+  onOpen,
+  onFollow,
+}: {
+  user: ipc.UserHit
+  loggedIn: boolean
+  followed: boolean
+  pending: boolean
+  onOpen: (user: ipc.UserHit) => void
+  onFollow: (user: ipc.UserHit) => void
+}) {
+  return (
+    <div
+      data-user-mid={user.mid}
+      className="bili-card flex w-full items-center gap-1 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-3 py-2.5 hover:border-[var(--accent)]"
+    >
+      <button
+        type="button"
+        data-focus-id={`search-user:${user.mid}`}
+        onClick={() => onOpen(user)}
+        className="bili-press flex min-w-0 flex-1 items-center gap-2.5 text-left"
+      >
+        <Avatar src={user.face} alt={user.name} size={40} />
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1">
+            <span className="truncate text-[13px] text-[var(--text-1)]">{user.name}</span>
+            {user.level > 0 ? <LevelBadge level={user.level} /> : null}
+            {user.official != null ? (
+              <span
+                title={user.verify || (user.official === 1 ? '机构认证' : '个人认证')}
+                className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
+                style={{ background: user.official === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
+              >
+                <Icon name="check" size={9} />
+              </span>
+            ) : null}
+          </span>
+          <span className="num mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
+            {user.live ? (
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
+                直播中
+              </span>
+            ) : null}
+            <span className="truncate">
+              {formatCount(user.fans)} 粉丝 · {formatCount(user.videos)} 投稿
+            </span>
+          </span>
+          {user.sign ? (
+            <span
+              className="mt-0.5 block truncate text-[11px] text-[var(--text-3)]"
+              title={user.sign}
+            >
+              {user.sign}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      {loggedIn ? (
+        <button
+          type="button"
+          disabled={followed || pending}
+          aria-busy={pending || undefined}
+          onClick={() => onFollow(user)}
+          className={[
+            't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px] disabled:opacity-60',
+            followed
+              ? 'border border-[var(--line)] text-[var(--text-3)]'
+              : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
+          ].join(' ')}
+        >
+          {followed ? '已关注' : pending ? '关注中…' : '关注'}
+        </button>
+      ) : null}
+    </div>
+  )
+})
 
 type Status = 'loading' | 'ready' | 'error'
 
@@ -105,11 +195,19 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   const needVideos = !local && trimmed.length > 0 && onlineTab !== 'user'
   const [filtersOpen, setFiltersOpen] = useState(restored?.filtersOpen ?? false)
   const filterToggle = useRef<HTMLButtonElement>(null)
-  const activeFilters = [
-    partition !== '全部' && partition,
-    order !== 'totalrank' && ORDERS.find(([value]) => value === order)?.[1],
-    duration !== 0 && DURATION_OPTIONS.find(({ key }) => key === duration)?.label,
-  ].filter(Boolean)
+  const activeFilters = useMemo(() => {
+    const out: string[] = []
+    if (partition !== '全部') out.push(partition)
+    if (order !== 'totalrank') {
+      const label = ORDER_LABEL_MAP.get(order)
+      if (label) out.push(label)
+    }
+    if (duration !== 0) {
+      const label = DURATION_LABEL_MAP.get(duration)
+      if (label) out.push(label)
+    }
+    return out
+  }, [partition, order, duration])
   const navigate = useAppStore((state) => state.navigate)
   const history = useSearchHistory((s) => s.items)
   /** 热搜榜。取不到就退回内置建议，给空结果提供可点的替代词。 */
@@ -127,11 +225,27 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
       cancelled = true
     }
   }, [local])
-  const trending: HotSearchItem[] =
-    hotWords.length > 0
-      ? hotWords
-      : SUGGESTIONS.map((s) => ({ keyword: s, label: s, icon: '', heat: 0 }))
-  const selectedPartition = PARTITIONS.find((p) => p.label === partition) ?? PARTITIONS[0]!
+  const trending = hotWords.length > 0 ? hotWords : FALLBACK_TRENDING
+  const selectedPartition = PARTITION_MAP.get(partition) ?? PARTITIONS[0]!
+  const suggestedWords = useMemo(() => {
+    // 历史和热搜会撞词，去重后再截：一排「试试」里出现两次同一个词很像 bug。
+    const seen = new Set<string>()
+    const out: HotSearchItem[] = []
+    for (const w of history) {
+      if (w === trimmed || seen.has(w)) continue
+      seen.add(w)
+      out.push({ keyword: w, label: w, icon: '', heat: 0 })
+      if (out.length === 5) return out
+    }
+    for (const item of trending) {
+      if (item.keyword === trimmed || seen.has(item.keyword)) continue
+      seen.add(item.keyword)
+      out.push(item)
+      if (out.length === 5) return out
+    }
+    return out
+  }, [history, trending, trimmed])
+  const topUsers = useMemo(() => users.slice(0, 2), [users])
   const pushHistory = useSearchHistory((s) => s.push)
   const setHeroQuery = useAppStore((state) => state.setHeroQuery)
   const setSearchFilters = useAppStore((state) => state.setSearchFilters)
@@ -142,7 +256,8 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   const followedSeq = useRef(0)
   const followingPending = useRef(new Set<number>())
   const [pendingFollowMids, setPendingFollowMids] = useState<ReadonlySet<number>>(() => new Set())
-  const snapshot = usePlayerStore((state) => state.snapshot)
+  const activeKey = usePlayerStore((state) => state.snapshot?.track?.key ?? null)
+  const playing = usePlayerStore((state) => state.snapshot?.phase === 'playing')
   const userScope = trimmed
   const usersReady = usersScope === userScope
   const loadFollowed = useCallback((list: ipc.UserHit[]): void => {
@@ -152,9 +267,15 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
       .relationFollowedMany(list.map((u) => u.mid))
       .then((rows) => {
         if (followedSeq.current !== ticket) return
-        setFollowedMids(
-          (prev) => new Set([...prev, ...rows.filter(([, on]) => on).map(([mid]) => mid)]),
-        )
+        setFollowedMids((prev) => {
+          let next: Set<number> | null = null
+          for (const [mid, on] of rows) {
+            if (!on || prev.has(mid)) continue
+            if (next === null) next = new Set(prev)
+            next.add(mid)
+          }
+          return next ?? prev
+        })
       })
       .catch(() => {})
   }, [])
@@ -165,8 +286,8 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   useEffect(() => {
     followedSeq.current += 1
     followingPending.current.clear()
-    setPendingFollowMids(new Set())
-    setFollowedMids(new Set())
+    setPendingFollowMids((prev) => (prev.size === 0 ? prev : new Set()))
+    setFollowedMids((prev) => (prev.size === 0 ? prev : new Set()))
     if (loggedIn && usersRef.current.length > 0) {
       loadFollowed(usersRef.current)
     }
@@ -233,7 +354,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
     if (usersScope === userScope && users.length > 0) return
     const ticket = ++usersSeq.current
     setUsersScope('')
-    setUsers([])
+    setUsers((prev) => (prev.length === 0 ? prev : []))
     setUsersPage(1)
     setUsersEnded(false)
     setUsersLoading(false)
@@ -275,7 +396,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
     if (page === 1) {
       setPaging({ key, page })
       setRequestStatus('loading')
-      setTracks([])
+      setTracks((prev) => (prev.length === 0 ? prev : []))
       setError(null)
       loadedPage.current = 0
       setLoadingMore(false)
@@ -286,15 +407,13 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
       setLoadingMore(true)
       setMoreError(false)
     }
+    const tid = (PARTITION_MAP.get(partition) ?? PARTITIONS[0]!).tid
     void ipc
       .searchPage(
         trimmed,
         page,
         order,
-        (() => {
-          const tid = (PARTITIONS.find((p) => p.label === partition) ?? PARTITIONS[0]!).tid
-          return tid ? [tid] : []
-        })(),
+        tid ? [tid] : [],
         duration === 0 ? undefined : duration,
       )
       .then((next) => {
@@ -305,7 +424,8 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
         setTracks((prev) => {
           if (page === 1) return next.tracks
           const seen = new Set(prev.map((track) => track.key))
-          return [...prev, ...next.tracks.filter((track) => !seen.has(track.key))]
+          const added = next.tracks.filter((track) => !seen.has(track.key))
+          return added.length === 0 ? prev : [...prev, ...added]
         })
         setRequestStatus('ready')
         setLoadingMore(false)
@@ -354,13 +474,13 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
         if (usersSeq.current !== ticket) return
         setUsers((prev) => {
           const seen = new Set(prev.map((user) => user.mid))
-          const merged = [...prev]
+          const added: ipc.UserHit[] = []
           for (const user of list) {
             if (seen.has(user.mid)) continue
             seen.add(user.mid)
-            merged.push(user)
+            added.push(user)
           }
-          return merged
+          return added.length === 0 ? prev : [...prev, ...added]
         })
         setUsersPage(nextPage)
         setUsersEnded(list.length === 0)
@@ -387,9 +507,33 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
     scrollerRef.current?.scrollTo({ top: 0 })
   }
 
-  const openUser = (user: ipc.UserHit): void => {
+  const openUser = useCallback((user: ipc.UserHit): void => {
     navigate({ kind: 'author', name: user.name, mid: user.mid }, undefined, `search-user:${user.mid}`)
-  }
+  }, [navigate])
+
+  const followUser = useCallback((user: ipc.UserHit): void => {
+    if (followingPending.current.has(user.mid)) return
+    const ticket = followedSeq.current
+    followingPending.current.add(user.mid)
+    setPendingFollowMids(new Set(followingPending.current))
+    void ipc
+      .followSet(user.mid, true)
+      .then(() => {
+        if (followedSeq.current !== ticket) return
+        setFollowedMids((prev) => (prev.has(user.mid) ? prev : new Set(prev).add(user.mid)))
+        toastDone('已关注', user.name)
+      })
+      .catch((cause) => {
+        if (followedSeq.current !== ticket) return
+        reportActionError('关注', cause)
+      })
+      .finally(() => {
+        if (followedSeq.current === ticket) {
+          followingPending.current.delete(user.mid)
+          setPendingFollowMids(new Set(followingPending.current))
+        }
+      })
+  }, [])
 
   return (
     <div
@@ -448,95 +592,15 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
             {tab === 'user' && usersReady && users.length > 0 ? (
               <div className="mb-4 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
                 {users.map((user) => (
-                  <div
+                  <SearchUserCard
                     key={user.mid}
-                    data-user-mid={user.mid}
-                    className="bili-card flex w-full items-center gap-1 rounded-[8px] border border-[var(--line)] bg-[var(--panel)] px-3 py-2.5 hover:border-[var(--accent)]"
-                  >
-                    <button
-                      type="button"
-                      data-focus-id={`search-user:${user.mid}`}
-                      onClick={() => openUser(user)}
-                      className="bili-press flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                    >
-                      <Avatar src={user.face} alt={user.name} size={40} />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex min-w-0 items-center gap-1">
-                          <span className="truncate text-[13px] text-[var(--text-1)]">{user.name}</span>
-                          {user.level > 0 ? <LevelBadge level={user.level} /> : null}
-                          {user.official != null ? (
-                            <span
-                              title={user.verify || (user.official === 1 ? '机构认证' : '个人认证')}
-                              className="flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-full text-[var(--status-on-fill)]"
-                              style={{ background: user.official === 1 ? 'var(--accent-fill)' : 'var(--warn)' }}
-                            >
-                              <Icon name="check" size={9} />
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="num mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
-                          {user.live ? (
-                            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
-                              直播中
-                            </span>
-                          ) : null}
-                          <span className="truncate">
-                            {formatCount(user.fans)} 粉丝 · {formatCount(user.videos)} 投稿
-                          </span>
-                        </span>
-                        {user.sign ? (
-                          <span
-                            className="mt-0.5 block truncate text-[11px] text-[var(--text-3)]"
-                            title={user.sign}
-                          >
-                            {user.sign}
-                          </span>
-                        ) : null}
-                      </span>
-                    </button>
-                    {loggedIn ? (
-                      <button
-                        type="button"
-                        disabled={followedMids.has(user.mid) || pendingFollowMids.has(user.mid)}
-                        aria-busy={pendingFollowMids.has(user.mid) || undefined}
-                        onClick={() => {
-                          if (followingPending.current.has(user.mid)) return
-                          const ticket = followedSeq.current
-                          followingPending.current.add(user.mid)
-                          setPendingFollowMids(new Set(followingPending.current))
-                          void ipc
-                            .followSet(user.mid, true)
-                            .then(() => {
-                              if (followedSeq.current !== ticket) return
-                              setFollowedMids((prev) => new Set(prev).add(user.mid))
-                              toastDone('已关注', user.name)
-                            })
-                            .catch((cause) => {
-                              if (followedSeq.current !== ticket) return
-                              reportActionError('关注', cause)
-                            })
-                            .finally(() => {
-                              if (followedSeq.current === ticket) {
-                                followingPending.current.delete(user.mid)
-                                setPendingFollowMids(new Set(followingPending.current))
-                              }
-                            })
-                        }}
-                        className={[
-                          't press ml-1 h-6 shrink-0 rounded-[4px] px-2 text-[12px] disabled:opacity-60',
-                          followedMids.has(user.mid)
-                            ? 'border border-[var(--line)] text-[var(--text-3)]'
-                            : 'bg-[var(--accent-fill)] text-[var(--accent-on-fill)] hover:bg-[var(--accent-fill-hover)]',
-                        ].join(' ')}
-                      >
-                        {followedMids.has(user.mid)
-                          ? '已关注'
-                          : pendingFollowMids.has(user.mid)
-                            ? '关注中…'
-                            : '关注'}
-                      </button>
-                    ) : null}
-                  </div>
+                    user={user}
+                    loggedIn={loggedIn}
+                    followed={followedMids.has(user.mid)}
+                    pending={pendingFollowMids.has(user.mid)}
+                    onOpen={openUser}
+                    onFollow={followUser}
+                  />
                 ))}
               </div>
             ) : null}
@@ -621,7 +685,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
                 ) : null}
                 {tab === 'all' && status === 'ready' && usersReady && users.length > 0 ? (
                   <div className="flex min-w-0 max-w-full items-center gap-2">
-                    {users.slice(0, 2).map((user) => (
+                    {topUsers.map((user) => (
                       <button
                         key={user.mid}
                         type="button"
@@ -706,44 +770,29 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
                 />
 
                 {/* 给几条可点的替代词：优先用搜过的历史，其次用内置建议 */}
-                {(() => {
-                  // 历史和热搜会撞词，去重后再截：一排「试试」里出现两次同一个词很像 bug。
-                  const seen = new Set<string>()
-                  const words = [
-                    ...history.map((w) => ({ keyword: w, label: w, icon: '', heat: 0 })),
-                    ...trending,
-                  ]
-                    .filter((item) => {
-                      if (item.keyword === trimmed || seen.has(item.keyword)) return false
-                      seen.add(item.keyword)
-                      return true
-                    })
-                    .slice(0, 5)
-                  if (words.length === 0) return null
-                  return (
-                    <div className="-mt-8 flex flex-wrap items-center justify-center gap-1.5">
-                      <span className="text-[12px] text-[var(--text-3)]">试试：</span>
-                      {words.map((item) => (
-                        <button
-                          key={item.keyword}
-                          type="button"
-                          onClick={() => setHeroQuery(item.keyword)}
-                          className="rounded-[3px] bg-[var(--panel-raised)] px-2 py-1 text-[12.5px] text-[var(--text-2)] hover:text-[var(--accent)]"
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                  )
-                })()}
+                {suggestedWords.length > 0 ? (
+                  <div className="-mt-8 flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="text-[12px] text-[var(--text-3)]">试试：</span>
+                    {suggestedWords.map((item) => (
+                      <button
+                        key={item.keyword}
+                        type="button"
+                        onClick={() => setHeroQuery(item.keyword)}
+                        className="rounded-[3px] bg-[var(--panel-raised)] px-2 py-1 text-[12.5px] text-[var(--text-2)] hover:text-[var(--accent)]"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
             {status === 'ready' && tracks.length > 0 ? (
               <ContentGrid
                 tracks={tracks}
-                activeKey={snapshot?.track?.key ?? null}
-                playing={snapshot?.phase === 'playing'}
+                activeKey={activeKey}
+                playing={playing}
                 highlight={trimmed}
                 initialIndex={restored?.key === key ? restored.lastRenderedIndex : 0}
               />
