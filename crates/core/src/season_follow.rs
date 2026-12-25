@@ -158,7 +158,15 @@ pub fn new_keys(follow: &StoredSeasonFollow) -> Vec<String> {
 
 /// 新稿数按 key 集合差分，重排不增加，删除不产生负数。
 pub fn new_count(follow: &StoredSeasonFollow) -> usize {
-    new_keys(follow).len()
+    if follow.episodes.is_empty() {
+        return 0;
+    }
+    let seen: HashSet<&str> = follow.seen_keys.iter().map(String::as_str).collect();
+    follow
+        .episodes
+        .iter()
+        .filter(|episode| !seen.contains(episode.key.as_str()))
+        .count()
 }
 
 /// 距结尾 1 秒内算看完。时长未知时沿用「播至」，不算看完。
