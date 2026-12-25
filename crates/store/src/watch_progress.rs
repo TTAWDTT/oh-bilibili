@@ -2,6 +2,7 @@ use super::{distinct_keys, Library, Result, KEY_BATCH_SIZE};
 use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchPart {
@@ -17,23 +18,89 @@ pub struct WatchProgress {
     pub parts: Vec<WatchPart>,
 }
 
+const WATCH_PROGRESS_SINGLE_SQL: &str =
+    "SELECT w.provider_key, w.page, w.position_ms, w.duration_ms, w.finished, w.last_page, h.page_no
+     FROM watch_parts w
+     LEFT JOIN tracks t ON t.provider_key = w.provider_key
+     LEFT JOIN history h ON h.track_id = t.id
+     WHERE w.provider_key = ? ORDER BY w.provider_key, w.page";
+
+fn build_watch_progress_in_sql(size: usize) -> String {
+    let mut sql = String::with_capacity(280 + size * 3);
+    sql.push_str(
+        "SELECT w.provider_key, w.page, w.position_ms, w.duration_ms, w.finished, w.last_page, h.page_no
+         FROM watch_parts w
+         LEFT JOIN tracks t ON t.provider_key = w.provider_key
+         LEFT JOIN history h ON h.track_id = t.id
+         WHERE w.provider_key IN (",
+    );
+    for idx in 0..size {
+        if idx > 0 {
+            sql.push_str(", ");
+        }
+        sql.push('?');
+    }
+    sql.push_str(") ORDER BY w.provider_key, w.page");
+    sql
+}
+
+fn watch_progress_bucket(len: usize) -> usize {
+    match len {
+        1 => 1,
+        2..=8 => 8.min(KEY_BATCH_SIZE),
+        9..=32 => 32.min(KEY_BATCH_SIZE),
+        33..=128 => 128.min(KEY_BATCH_SIZE),
+        _ => KEY_BATCH_SIZE,
+    }
+}
+
+fn watch_progress_sql(bucket: usize) -> &'static str {
+    static B8: OnceLock<String> = OnceLock::new();
+    static B32: OnceLock<String> = OnceLock::new();
+    static B128: OnceLock<String> = OnceLock::new();
+    static BMAX: OnceLock<String> = OnceLock::new();
+    match bucket {
+        1 => WATCH_PROGRESS_SINGLE_SQL,
+        8 => B8.get_or_init(|| build_watch_progress_in_sql(8)).as_str(),
+        32 => B32.get_or_init(|| build_watch_progress_in_sql(32)).as_str(),
+        128 => B128.get_or_init(|| build_watch_progress_in_sql(128)).as_str(),
+        _ => BMAX
+            .get_or_init(|| build_watch_progress_in_sql(KEY_BATCH_SIZE))
+            .as_str(),
+    }
+}
+
 impl Library {
     pub fn watch_progress(&self, keys: &[String]) -> Result<HashMap<String, WatchProgress>> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
         self.with(|conn| {
             let keys = distinct_keys(keys);
             let mut result = HashMap::<String, WatchProgress>::new();
             for batch in keys.chunks(KEY_BATCH_SIZE) {
-                let placeholders = std::iter::repeat("?").take(batch.len()).collect::<Vec<_>>().join(", ");
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT w.provider_key, w.page, w.position_ms, w.duration_ms, w.finished, w.last_page, h.page_no
-                     FROM watch_parts w
-                     LEFT JOIN tracks t ON t.provider_key = w.provider_key
-                     LEFT JOIN history h ON h.track_id = t.id
-                     WHERE w.provider_key IN ({placeholders}) ORDER BY w.provider_key, w.page",
-                ))?;
-                let mut rows = stmt.query(params_from_iter(batch))?;
+                let bucket = watch_progress_bucket(batch.len());
+                let mut stmt = conn.prepare_cached(watch_progress_sql(bucket))?;
+                let pad = batch[batch.len() - 1];
+                let params = batch
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat(pad).take(bucket - batch.len()));
+                let mut rows = stmt.query(params_from_iter(params))?;
+                let mut current: Option<(String, WatchProgress)> = None;
                 while let Some(row) = rows.next()? {
-                    let progress = result.entry(row.get(0)?).or_default();
+                    let key_str = row.get_ref(0)?.as_str()?;
+                    let progress = match current.as_mut() {
+                        Some((current_key, progress)) if current_key == key_str => progress,
+                        _ => {
+                            if let Some((prev_key, prev_progress)) =
+                                current.replace((key_str.to_owned(), WatchProgress::default()))
+                            {
+                                result.insert(prev_key, prev_progress);
+                            }
+                            &mut current.as_mut().unwrap().1
+                        }
+                    };
                     let page = row.get(1)?;
                     let last_page = row.get::<_, Option<u32>>(6)?;
                     if last_page.is_some() {
@@ -48,42 +115,53 @@ impl Library {
                         finished: row.get(4)?,
                     });
                 }
+                if let Some((prev_key, prev_progress)) = current {
+                    result.insert(prev_key, prev_progress);
+                }
             }
             Ok(result)
         })
     }
 
     pub fn import_watch_progress(&self, legacy: &HashMap<String, WatchProgress>) -> Result<()> {
+        if legacy.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut history_stmt = tx.prepare_cached(
+            "SELECT h.track_id, h.page_no, h.position_ms FROM history h
+             JOIN tracks t ON t.id = h.track_id WHERE t.provider_key = ?1",
+        )?;
+        let mut has_last_stmt = tx.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
+        )?;
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(provider_key, page) DO UPDATE SET
+                position_ms = CASE
+                    WHEN watch_parts.finished THEN watch_parts.position_ms
+                    WHEN excluded.finished AND excluded.position_ms = 0 THEN 0
+                    ELSE coalesce(nullif(watch_parts.position_ms, 0), excluded.position_ms)
+                END,
+                duration_ms = coalesce(watch_parts.duration_ms, excluded.duration_ms),
+                finished = max(watch_parts.finished, excluded.finished),
+                last_page = max(watch_parts.last_page, excluded.last_page)",
+        )?;
         for (key, progress) in legacy {
-            let history = tx.query_row(
-                "SELECT h.track_id, h.page_no, h.position_ms FROM history h
-                 JOIN tracks t ON t.id = h.track_id WHERE t.provider_key = ?1",
-                [key],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<u32>>(1)?, row.get::<_, i64>(2)?)),
-            ).optional()?;
+            let history = history_stmt
+                .query_row([key], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<u32>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .optional()?;
             let last_page = history.and_then(|(_, page, _)| page).or(progress.last_page);
-            let existing_has_last_page: bool = tx
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
-                    [key],
-                    |row| row.get(0),
-                )?;
+            let existing_has_last_page: bool = has_last_stmt.query_row([key], |row| row.get(0))?;
             let mark_last_page = !existing_has_last_page && progress.last_page.is_some();
-            let mut insert = tx.prepare_cached(
-                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(provider_key, page) DO UPDATE SET
-                    position_ms = CASE
-                        WHEN watch_parts.finished THEN watch_parts.position_ms
-                        WHEN excluded.finished AND excluded.position_ms = 0 THEN 0
-                        ELSE coalesce(nullif(watch_parts.position_ms, 0), excluded.position_ms)
-                    END,
-                    duration_ms = coalesce(watch_parts.duration_ms, excluded.duration_ms),
-                    finished = max(watch_parts.finished, excluded.finished),
-                    last_page = max(watch_parts.last_page, excluded.last_page)",
-            )?;
             for part in &progress.parts {
                 let position = match history {
                     Some((_, None, at)) if last_page == Some(part.page) && part.position_ms == 0 && !part.finished => at,
@@ -92,14 +170,17 @@ impl Library {
                 insert.execute(params![key, part.page, position, part.duration_ms.map(crate::ms_to_i64), part.finished, mark_last_page && progress.last_page == Some(part.page)])?;
             }
             if let (Some((id, _, _)), Some(page)) = (history, last_page) {
-                tx.execute(
+                let mut update_history = tx.prepare_cached(
                     "UPDATE history SET page_no = w.page, position_ms = w.position_ms,
                          page_duration_ms = coalesce(w.duration_ms, history.page_duration_ms)
                      FROM watch_parts w WHERE history.track_id = ?1 AND w.provider_key = ?2 AND w.page = ?3",
-                    params![id, key, page],
                 )?;
+                update_history.execute(params![id, key, page])?;
             }
         }
+        drop(history_stmt);
+        drop(has_last_stmt);
+        drop(insert);
         tx.commit()?;
         Ok(())
     }
@@ -286,5 +367,57 @@ mod tests {
             .unwrap()
             .unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn watch_progress_跨分桶尺寸查询保持精确语义与多p聚合() {
+        let lib = Library::open_in_memory().unwrap();
+        let mut legacy = HashMap::new();
+        let mut keys = Vec::new();
+        for idx in 0..505 {
+            let key = format!("BV{idx:010}");
+            keys.push(key.clone());
+            if idx % 2 == 0 {
+                legacy.insert(
+                    key,
+                    WatchProgress {
+                        last_page: Some(2),
+                        parts: vec![
+                            WatchPart {
+                                page: 1,
+                                position_ms: idx as u64,
+                                duration_ms: Some(10_000),
+                                finished: false,
+                            },
+                            WatchPart {
+                                page: 2,
+                                position_ms: 0,
+                                duration_ms: Some(20_000),
+                                finished: true,
+                            },
+                        ],
+                    },
+                );
+            }
+        }
+        lib.import_watch_progress(&legacy).unwrap();
+
+        for count in [1, 2, 8, 9, 32, 33, 128, 129, 500, 505] {
+            let mut query_keys = keys[..count].to_vec();
+            if count > 1 {
+                query_keys.push(keys[0].clone());
+            }
+            let got = lib.watch_progress(&query_keys).unwrap();
+            let expected_present = (count + 1) / 2;
+            assert_eq!(got.len(), expected_present, "count={count}");
+            for idx in (0..count).step_by(2) {
+                let entry = &got[&keys[idx]];
+                assert_eq!(entry.last_page, Some(2));
+                assert_eq!(entry.parts.len(), 2);
+                assert_eq!(entry.parts[0].position_ms, idx as u64);
+                assert!(entry.parts[1].finished);
+            }
+        }
+        assert!(lib.watch_progress(&[]).unwrap().is_empty());
     }
 }

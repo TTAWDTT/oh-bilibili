@@ -1,9 +1,15 @@
 //! 作者空间的公开作品、收藏与兴趣目录。
 
-use crate::{client::API, error::BiliError, sync::track_from_item, Source};
+use crate::{
+    client::{Client, API},
+    error::BiliError,
+    sync::track_from_item,
+    Source,
+};
 use bilimusic_model::Track;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::time::Duration;
 
 const SIZE: u64 = 12;
@@ -66,7 +72,12 @@ pub enum CatalogPage {
 impl Source {
     pub(crate) async fn space_settings(&self, mid: u64) -> Result<Value, BiliError> {
         self.client
-            .get_json(&format!("{API}/x/space/setting?mid={mid}"), INTERVAL)
+            .get_json(
+                &self
+                    .client
+                    .endpoint(API, &format!("/x/space/setting?mid={mid}")),
+                INTERVAL,
+            )
             .await
     }
 
@@ -97,7 +108,7 @@ impl Source {
             }
         }
         let page = u64::from(page.max(1));
-        let url = catalog.url(mid, page, offset)?;
+        let url = catalog.url(&self.client, mid, page, offset)?;
         match self.client.get_json(&url, INTERVAL).await {
             Ok(response) => catalog.decode(&response["data"], page),
             Err(BiliError::Api { code: 53013, .. }) => Ok(CatalogPage::Private),
@@ -123,18 +134,34 @@ impl Catalog {
         }
     }
 
-    fn url(self, mid: u64, page: u64, offset: Option<&str>) -> Result<String, BiliError> {
+    fn url(
+        self,
+        client: &Client,
+        mid: u64,
+        page: u64,
+        offset: Option<&str>,
+    ) -> Result<String, BiliError> {
         let path = match self {
             Self::Opus => {
-                let mut url = reqwest::Url::parse(&format!("{API}/x/polymer/web-dynamic/v1/opus/feed/space?host_mid={mid}"))
-                    .map_err(|e| BiliError::Parse(e.to_string()))?;
-                if let Some(offset) = offset { url.query_pairs_mut().append_pair("offset", offset); }
+                let base = client.endpoint(
+                    API,
+                    &format!("/x/polymer/web-dynamic/v1/opus/feed/space?host_mid={mid}"),
+                );
+                let Some(offset) = offset else {
+                    return Ok(base);
+                };
+                let mut url =
+                    reqwest::Url::parse(&base).map_err(|e| BiliError::Parse(e.to_string()))?;
+                url.query_pairs_mut().append_pair("offset", offset);
                 return Ok(url.to_string());
             }
             Self::Articles => format!("/x/space/article?mid={mid}&pn={page}&ps={SIZE}&sort=publish_time"),
             Self::ReadingLists => format!("/x/article/up/lists?mid={mid}"),
             Self::ReadingList { id } => format!("/x/article/list/web/articles?id={id}"),
-            Self::Audio => return Ok(format!("https://www.bilibili.com/audio/music-service/web/song/upper?uid={mid}&pn={page}&ps={SIZE}&order=1")),
+            Self::Audio => return Ok(client.endpoint(
+                "https://www.bilibili.com",
+                &format!("/audio/music-service/web/song/upper?uid={mid}&pn={page}&ps={SIZE}&order=1"),
+            )),
             Self::Coins => format!("/x/space/coin/video?vmid={mid}"),
             Self::Likes => format!("/x/space/like/video?vmid={mid}"),
             Self::Reservations => format!("/x/space/reservation?vmid={mid}"),
@@ -152,7 +179,7 @@ impl Catalog {
             Self::Tags => format!("/x/space/tag/sub/list?vmid={mid}&pn={page}&ps={SIZE}"),
             Self::Games => format!("/x/space/lastplaygame/v2?mid={mid}&page_num={page}&page_size={SIZE}"),
         };
-        Ok(format!("{API}{path}"))
+        Ok(client.endpoint(API, &path))
     }
 
     fn decode(self, data: &Value, page: u64) -> Result<CatalogPage, BiliError> {
@@ -391,9 +418,9 @@ fn clean_web_url(value: &Value) -> Option<String> {
         if rest.starts_with('/') || rest.starts_with('\\') {
             return None;
         }
-        format!("https://{rest}")
+        Cow::Owned(format!("https://{rest}"))
     } else {
-        raw.to_owned()
+        Cow::Borrowed(raw)
     };
     let url = reqwest::Url::parse(&candidate).ok()?;
     if !matches!(url.scheme(), "http" | "https")
@@ -474,5 +501,22 @@ mod tests {
         assert_eq!(more_by_total(&json!({"ps": 0, "total": 13}), "total", 1), Some(true));
         assert_eq!(more_by_total(&json!({"ps": 0, "total": 12}), "total", 1), Some(false));
         assert_eq!(more_by_total(&json!({"ps": u64::MAX, "total": 10}), "total", 2), Some(false));
+    }
+
+    #[test]
+    fn opus_url_skips_reparse_without_offset_and_uses_test_origin() {
+        let client = Client::for_test_origin("http://127.0.0.1:18080").unwrap();
+        assert_eq!(
+            Catalog::Opus.url(&client, 42, 1, None).unwrap(),
+            "http://127.0.0.1:18080/x/polymer/web-dynamic/v1/opus/feed/space?host_mid=42"
+        );
+        assert_eq!(
+            Catalog::Opus.url(&client, 42, 1, Some("a&b=c")).unwrap(),
+            "http://127.0.0.1:18080/x/polymer/web-dynamic/v1/opus/feed/space?host_mid=42&offset=a%26b%3Dc"
+        );
+        assert_eq!(
+            Catalog::Audio.url(&client, 42, 2, None).unwrap(),
+            "http://127.0.0.1:18080/audio/music-service/web/song/upper?uid=42&pn=2&ps=12&order=1"
+        );
     }
 }

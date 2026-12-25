@@ -3,6 +3,8 @@
 mod cards;
 pub use cards::DirectCard;
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -59,7 +61,8 @@ pub struct DirectWithdrawal {
 
 impl Source {
     pub async fn direct_sessions(&self, cursor: Option<u64>) -> Result<DirectSessions, BiliError> {
-        let mut params = vec![
+        let mut params = Vec::with_capacity(if cursor.is_some() { 8 } else { 7 });
+        params.extend([
             ("session_type", "1".into()),
             ("group_fold", "1".into()),
             ("unfollow_fold", "0".into()),
@@ -67,14 +70,16 @@ impl Source {
             ("size", "20".into()),
             ("build", "0".into()),
             ("mobi_app", "web".into()),
-        ];
+        ]);
         if let Some(end) = cursor {
             params.push(("end_ts", end.to_string()));
         }
         let value = self
             .client
             .signed_get(
-                &format!("{IM}/session_svr/v1/session_svr/get_sessions"),
+                &self
+                    .client
+                    .endpoint(IM, "/session_svr/v1/session_svr/get_sessions"),
                 params,
                 INTERVAL,
             )
@@ -82,15 +87,16 @@ impl Source {
             .map_err(direct_error)?;
         let mut page = sessions_from(&value["data"], cursor)?;
         if !page.items.is_empty() {
-            let ids = page
-                .items
-                .iter()
-                .map(|session| session.mid.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            let url = format!(
-                "{API}/x/polymer/pc-electron/v1/user/cards?uids={ids}&build=0&mobi_app=web"
-            );
+            let mut path = String::with_capacity(56 + page.items.len() * 12);
+            path.push_str("/x/polymer/pc-electron/v1/user/cards?uids=");
+            for (idx, session) in page.items.iter().enumerate() {
+                if idx > 0 {
+                    path.push(',');
+                }
+                let _ = write!(path, "{}", session.mid);
+            }
+            path.push_str("&build=0&mobi_app=web");
+            let url = self.client.endpoint(API, &path);
             if let Ok(cards) = self.client.get_json(&url, INTERVAL).await {
                 fill_user_cards(&mut page.items, &cards["data"]);
             }
@@ -104,21 +110,24 @@ impl Source {
         mid: u64,
         cursor: Option<u64>,
     ) -> Result<DirectHistory, BiliError> {
-        let mut params = vec![
+        let mut params = Vec::with_capacity(if cursor.is_some() { 7 } else { 6 });
+        params.extend([
             ("talker_id", mid.to_string()),
             ("session_type", "1".into()),
             ("size", "20".into()),
             ("sender_device_id", "1".into()),
             ("build", "0".into()),
             ("mobi_app", "web".into()),
-        ];
+        ]);
         if let Some(end) = cursor {
             params.push(("end_seqno", end.to_string()));
         }
         let value = self
             .client
             .signed_get(
-                &format!("{IM}/svr_sync/v1/svr_sync/fetch_session_msgs"),
+                &self
+                    .client
+                    .endpoint(IM, "/svr_sync/v1/svr_sync/fetch_session_msgs"),
                 params,
                 INTERVAL,
             )
@@ -196,20 +205,38 @@ impl Source {
             .part("file_up", file)
             .text("biz", "im")
             .text("csrf", csrf);
-        let response = self
-            .client
-            .post_session(&format!("{API}/x/dynamic/feed/draw/upload_bfs"), |req| {
-                req.multipart(form)
-            })
-            .await
-            .map_err(direct_error)?;
+        let upload_url = self.client.endpoint(API, "/x/dynamic/feed/draw/upload_bfs");
+        let (response, url) = tokio::try_join!(
+            async {
+                self.client
+                    .post_session(&upload_url, |req| req.multipart(form))
+                    .await
+                    .map_err(direct_error)
+            },
+            self.sign_send_msg(owner, mid, device),
+        )?;
         let image = direct_image_content(&response["data"], image_type)?;
-        if self.nav().mid != Some(owner) {
-            return Err(BiliError::NeedsLogin(
-                "登录账号已更换，请重新选择联系人".into(),
-            ));
-        }
-        self.send_direct(owner, mid, 2, image, device).await
+        self.send_direct_signed(owner, mid, 2, image, device, &url)
+            .await
+    }
+
+    async fn sign_send_msg(
+        &self,
+        owner: u64,
+        mid: u64,
+        device: &str,
+    ) -> Result<String, BiliError> {
+        self.client
+            .signed_url(
+                &self.client.endpoint(IM, "/web_im/v1/web_im/send_msg"),
+                &[
+                    ("w_sender_uid", owner.to_string()),
+                    ("w_receiver_id", mid.to_string()),
+                    ("w_dev_id", device.to_owned()),
+                ],
+            )
+            .await
+            .map_err(direct_error)
     }
 
     async fn send_direct(
@@ -221,18 +248,20 @@ impl Source {
         device: &str,
     ) -> Result<DirectMessage, BiliError> {
         let _ = self.direct_csrf()?;
-        let url = self
-            .client
-            .signed_url(
-                &format!("{IM}/web_im/v1/web_im/send_msg"),
-                &[
-                    ("w_sender_uid", owner.to_string()),
-                    ("w_receiver_id", mid.to_string()),
-                    ("w_dev_id", device.to_owned()),
-                ],
-            )
+        let url = self.sign_send_msg(owner, mid, device).await?;
+        self.send_direct_signed(owner, mid, kind, content, device, &url)
             .await
-            .map_err(direct_error)?;
+    }
+
+    async fn send_direct_signed(
+        &self,
+        owner: u64,
+        mid: u64,
+        kind: u64,
+        content: Value,
+        device: &str,
+        url: &str,
+    ) -> Result<DirectMessage, BiliError> {
         if self.nav().mid != Some(owner) {
             return Err(BiliError::NeedsLogin(
                 "登录账号已更换，请重新选择联系人".into(),
@@ -246,7 +275,7 @@ impl Source {
         let form = message_form(owner, mid, kind, &content, device, at, csrf);
         let receipt = self
             .client
-            .post_form(&url, form)
+            .post_form(url, form)
             .await
             .map_err(|error| match error {
                 BiliError::Network(_) | BiliError::Blocked { .. } => {
@@ -254,7 +283,7 @@ impl Source {
                 }
                 other => other,
             })?;
-        let (text, image) = message_content(&json!({"msg_type": kind, "content": content}));
+        let (text, image) = describe_message(kind, &content);
         let mut message = sent_message(&receipt["data"], owner, text, at)?;
         message.image = image;
         Ok(message)
@@ -264,7 +293,9 @@ impl Source {
         let csrf = self.direct_csrf()?;
         self.client
             .post_form(
-                &format!("{IM}/session_svr/v1/session_svr/update_ack"),
+                &self
+                    .client
+                    .endpoint(IM, "/session_svr/v1/session_svr/update_ack"),
                 ack_form(mid, seqno, csrf),
             )
             .await
@@ -353,8 +384,20 @@ fn sessions_from(data: &Value, cursor: Option<u64>) -> Result<DirectSessions, Bi
 }
 
 fn fill_user_cards(sessions: &mut [DirectSession], cards: &Value) {
+    let Some(map) = cards.as_object() else {
+        for session in sessions {
+            session.avatar.clear();
+        }
+        return;
+    };
+    let mut uid = String::with_capacity(20);
     for session in sessions {
-        let card = &cards[session.mid.to_string()];
+        uid.clear();
+        let _ = write!(uid, "{}", session.mid);
+        let Some(card) = map.get(&uid) else {
+            session.avatar.clear();
+            continue;
+        };
         if let Some(name) = card["name"].as_str().filter(|n| !n.is_empty()) {
             session.name = name.to_owned();
         }
@@ -421,11 +464,15 @@ fn history_from(
                 DirectMessage {
                     id,
                     sender_mid,
-                    emotes: emotes
-                        .iter()
-                        .filter(|(name, _)| text.contains(name))
-                        .map(|(name, url)| ((*name).to_owned(), url.clone()))
-                        .collect(),
+                    emotes: if emotes.is_empty() || !text.contains('[') {
+                        Vec::new()
+                    } else {
+                        emotes
+                            .iter()
+                            .filter(|(name, _)| text.contains(name))
+                            .map(|(name, url)| ((*name).to_owned(), url.clone()))
+                            .collect()
+                    },
                     text,
                     image,
                     cards,
@@ -511,7 +558,7 @@ fn describe_message(kind: u64, content: &Value) -> (String, Option<String>) {
     (label, None)
 }
 
-fn media_url(value: &Value) -> Option<String> {
+fn parse_media_url(value: &Value) -> Option<reqwest::Url> {
     let raw = value.as_str()?.trim();
     if raw.is_empty() || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
         return None;
@@ -520,9 +567,9 @@ fn media_url(value: &Value) -> Option<String> {
         if rest.starts_with('/') {
             return None;
         }
-        format!("https://{rest}")
+        Cow::Owned(format!("https://{rest}"))
     } else {
-        raw.to_owned()
+        Cow::Borrowed(raw)
     };
     let mut url = reqwest::Url::parse(&candidate).ok()?;
     if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
@@ -533,13 +580,16 @@ fn media_url(value: &Value) -> Option<String> {
         "https" => {}
         _ => return None,
     }
-    Some(url.into())
+    Some(url)
+}
+
+fn media_url(value: &Value) -> Option<String> {
+    parse_media_url(value).map(Into::into)
 }
 
 /// 私信图片、头像、表情和卡片封面只接受 B 站静态图片域名，避免渲染时访问任意外部或内网主机。
 fn image_url(value: &Value) -> Option<String> {
-    let normalized = media_url(value)?;
-    let url = reqwest::Url::parse(&normalized).ok()?;
+    let url = parse_media_url(value)?;
     if url.port().is_some() {
         return None;
     }
@@ -549,7 +599,7 @@ fn image_url(value: &Value) -> Option<String> {
         || host.ends_with(".hdslb.com")
         || host == "biliimg.com"
         || host.ends_with(".biliimg.com");
-    allowed.then_some(normalized)
+    allowed.then(|| url.into())
 }
 
 fn direct_image_content(data: &Value, image_type: &str) -> Result<Value, BiliError> {
@@ -882,5 +932,53 @@ mod tests {
         assert_eq!(page2.latest_seqno.as_deref(), Some("55"));
         assert_eq!(page2.latest_at, Some(9));
         assert_eq!(page2.next_cursor.as_deref(), Some("45"));
+    }
+
+    #[test]
+    fn 用户名片缺失或非对象时清理旧头像且表情匹配覆盖纯文本() {
+        let mut sessions = vec![
+            DirectSession {
+                mid: 42,
+                name: "UID 42".into(),
+                avatar: "https://i0.hdslb.com/old.jpg".into(),
+                preview: String::new(),
+                at: 1,
+                unread: 0,
+            },
+            DirectSession {
+                mid: 99,
+                name: "旧昵称".into(),
+                avatar: "https://i0.hdslb.com/stale.jpg".into(),
+                preview: String::new(),
+                at: 2,
+                unread: 0,
+            },
+        ];
+        fill_user_cards(
+            &mut sessions,
+            &json!({"42": {"name": "新昵称", "face": "//i0.hdslb.com/new.jpg"}}),
+        );
+        assert_eq!(sessions[0].name, "新昵称");
+        assert_eq!(sessions[0].avatar, "https://i0.hdslb.com/new.jpg");
+        assert_eq!(sessions[1].name, "旧昵称");
+        assert!(sessions[1].avatar.is_empty());
+
+        fill_user_cards(&mut sessions, &Value::Null);
+        assert!(sessions.iter().all(|s| s.avatar.is_empty()));
+
+        let data = json!({
+            "has_more": 0,
+            "e_infos": [{"text": "[doge]", "url": "https://i0.hdslb.com/doge.png"}],
+            "messages": [
+                {"msg_seqno":"1","msg_key":"1","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":1,"content":"{\"content\":\"plain\"}","timestamp":1},
+                {"msg_seqno":"2","msg_key":"2","receiver_type":1,"receiver_id":4,"sender_uid":2,"msg_type":1,"content":"{\"content\":\"hi [doge]\"}","timestamp":2}
+            ]
+        });
+        let page = history_from(&data, 2, 4, None).unwrap();
+        assert!(page.items[0].emotes.is_empty());
+        assert_eq!(
+            page.items[1].emotes,
+            vec![("[doge]".into(), "https://i0.hdslb.com/doge.png".into())]
+        );
     }
 }
