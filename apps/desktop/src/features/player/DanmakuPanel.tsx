@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredPanel, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { BiliDanmakuSetting, BiliDanmakuSwitch } from '../../shared/ui/BiliDanmakuIcons'
@@ -7,7 +7,7 @@ import { formatTime } from '../../shared/lib/format'
 import { isImeComposing } from '../../shared/lib/ime'
 import { useBiliCulture } from '../culture/biliPreferences'
 import { useActiveDanmaku } from '../culture/danmakuContext'
-import { extractDanmakuHotWords, type PeakDanmakuLine } from '../culture/highEnergy'
+import { extractDanmakuHotWords, type DanmakuHotWord, type PeakDanmakuLine } from '../culture/highEnergy'
 import { useDanmakuSettings } from './danmakuSettings'
 import './danmaku-settings.css'
 
@@ -35,6 +35,66 @@ const DANMAKU_AREAS = [
 ] as const
 
 const PANEL_WIDTH = 270
+const BLOCK_WORD_SPLIT = /[\s,，]+/
+
+const DanmakuHotWords = memo(function DanmakuHotWords({
+  hotWords,
+  onSeek,
+}: {
+  hotWords: DanmakuHotWord[]
+  onSeek: ((atMs: number) => void) | null
+}) {
+  if (hotWords.length === 0) return null
+  return (
+    <div data-danmaku-hot-words className="danmaku-hot-section">
+      <div className="danmaku-hot-header">
+        <span className="danmaku-hot-label">热词空降</span>
+        <span className="text-[11px] text-[var(--dm-secondary)]">点词跳转高能处</span>
+      </div>
+      <div className="danmaku-hot-list">
+        {hotWords.map((entry) => (
+          <button
+            key={entry.word}
+            type="button"
+            data-hot-word-chip
+            disabled={!onSeek}
+            title={`空降 ${formatTime(entry.peakAtMs)}（出现 ${entry.count} 次）`}
+            aria-label={`空降「${entry.word}」到 ${formatTime(entry.peakAtMs)}`}
+            onClick={() => onSeek?.(entry.peakAtMs)}
+            className="t press danmaku-hot-chip"
+          >
+            <span className="truncate">{entry.word}</span>
+            <span className="num danmaku-hot-count">×{entry.count}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+})
+
+const DanmakuBlockWords = memo(function DanmakuBlockWords({
+  blockWords,
+  setBlockWords,
+}: {
+  blockWords: string[]
+  setBlockWords: (words: string[]) => void
+}) {
+  if (blockWords.length === 0) return null
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1">
+      {blockWords.map((word) => (
+        <button
+          key={word}
+          type="button"
+          onClick={() => setBlockWords(blockWords.filter((item) => item !== word))}
+          className="t press rounded-[3px] bg-[var(--dm-fill)] px-1.5 py-0.5 text-[11px] text-[var(--dm-secondary)] hover:bg-[var(--dm-hover)]"
+        >
+          {word} ×
+        </button>
+      ))}
+    </div>
+  )
+})
 
 export function danmakuSettingsAnchor(trigger: HTMLButtonElement): Anchor {
   const rect = trigger.getBoundingClientRect()
@@ -46,7 +106,7 @@ export function danmakuSettingsAnchor(trigger: HTMLButtonElement): Anchor {
   }
 }
 
-export function DanmakuPanel({
+export const DanmakuPanel = memo(function DanmakuPanel({
   items,
   onSeek,
 }: {
@@ -89,7 +149,7 @@ export function DanmakuPanel({
       />
     </div>
   )
-}
+})
 
 export function DanmakuSettingsPanel({
   anchor,
@@ -103,6 +163,34 @@ export function DanmakuSettingsPanel({
   onClose: () => void
   cinema?: boolean
   composer?: { mode: number; setMode: (mode: number) => void }
+  items?: readonly PeakDanmakuLine[] | undefined
+  onSeek?: ((atMs: number) => void) | undefined
+}) {
+  if (!anchor) return null
+  return (
+    <DanmakuSettingsContent
+      anchor={anchor}
+      onClose={onClose}
+      cinema={cinema}
+      composer={composer}
+      items={items}
+      onSeek={onSeek}
+    />
+  )
+}
+
+function DanmakuSettingsContent({
+  anchor,
+  onClose,
+  cinema = false,
+  composer,
+  items,
+  onSeek,
+}: {
+  anchor: Anchor
+  onClose: () => void
+  cinema?: boolean
+  composer?: { mode: number; setMode: (mode: number) => void } | undefined
   items?: readonly PeakDanmakuLine[] | undefined
   onSeek?: ((atMs: number) => void) | undefined
 }) {
@@ -121,15 +209,13 @@ export function DanmakuSettingsPanel({
   const effectiveItems = items ?? contextItems
   const effectiveSeek = onSeek ?? contextOnSeek
   const hotWords = useMemo(
-    () => (anchor && cultureEnabled && effectiveItems.length > 0 ? extractDanmakuHotWords(effectiveItems, 5) : []),
-    [anchor, cultureEnabled, effectiveItems],
+    () => (cultureEnabled && effectiveItems.length > 0 ? extractDanmakuHotWords(effectiveItems, 5) : []),
+    [cultureEnabled, effectiveItems],
   )
-
-  if (!anchor) return null
 
   const addBlockWords = (): void => {
     const words = blockDraft
-      .split(/[\s,，]+/)
+      .split(BLOCK_WORD_SPLIT)
       .map((word) => word.toLowerCase())
       .filter(Boolean)
     if (words.length === 0) return
@@ -150,31 +236,7 @@ export function DanmakuSettingsPanel({
               <Icon name="close" size={16} />
             </button>
           </div>
-          {hotWords.length > 0 ? (
-            <div data-danmaku-hot-words className="danmaku-hot-section">
-              <div className="danmaku-hot-header">
-                <span className="danmaku-hot-label">热词空降</span>
-                <span className="text-[11px] text-[var(--dm-secondary)]">点词跳转高能处</span>
-              </div>
-              <div className="danmaku-hot-list">
-                {hotWords.map((entry) => (
-                  <button
-                    key={entry.word}
-                    type="button"
-                    data-hot-word-chip
-                    disabled={!effectiveSeek}
-                    title={`空降 ${formatTime(entry.peakAtMs)}（出现 ${entry.count} 次）`}
-                    aria-label={`空降「${entry.word}」到 ${formatTime(entry.peakAtMs)}`}
-                    onClick={() => effectiveSeek?.(entry.peakAtMs)}
-                    className="t press danmaku-hot-chip"
-                  >
-                    <span className="truncate">{entry.word}</span>
-                    <span className="num danmaku-hot-count">×{entry.count}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
+          <DanmakuHotWords hotWords={hotWords} onSeek={effectiveSeek} />
           <div className="text-[12px] leading-none text-[var(--dm-secondary)]">显示区域</div>
           <div role="group" aria-label="显示区域" className="mt-1.5 flex gap-1">
             {DANMAKU_AREAS.map((option) => (
@@ -299,22 +361,7 @@ export function DanmakuSettingsPanel({
                 加
               </button>
             </div>
-            {blockWords.length > 0 ? (
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {blockWords.map((word) => (
-                  <button
-                    key={word}
-                    type="button"
-                    onClick={() =>
-                      setBlockWords(blockWords.filter((item) => item !== word))
-                    }
-                    className="t press rounded-[3px] bg-[var(--dm-fill)] px-1.5 py-0.5 text-[11px] text-[var(--dm-secondary)] hover:bg-[var(--dm-hover)]"
-                  >
-                    {word} ×
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <DanmakuBlockWords blockWords={blockWords} setBlockWords={setBlockWords} />
           </div>
 
           {composer ? (

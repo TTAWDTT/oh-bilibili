@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { LyricDoc, LyricLine, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { clamp } from '../../shared/lib/format'
@@ -9,22 +9,141 @@ import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { toastFailure } from '../../app/notice'
 import { useAppStore } from '../../app/appStore'
 import { usePlayerStore } from './playerStore'
-import { useSmoothIndex } from '../../shared/lib/useSmoothIndex'
+
+const EMPTY_TIMES: readonly number[] = []
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
+/**
+ * 游标提示 + O(log N) 二分查找当前歌词行索引。
+ * 播放中绝大多数帧停留在同一行，先查 hint 仅需两次数组读取（O(1)）。
+ */
+export function findActiveLyricIndex(
+  times: readonly number[],
+  ms: number,
+  hint = -1,
+  sorted = true,
+): number {
+  const len = times.length
+  if (len === 0) return -1
+  if (!sorted) {
+    let idx = -1
+    for (let i = 0; i < len; i += 1) {
+      if (times[i]! <= ms) idx = i
+      else break
+    }
+    return idx
+  }
+  if (hint >= 0 && hint < len && times[hint]! <= ms && (hint + 1 >= len || times[hint + 1]! > ms)) {
+    return hint
+  }
+  if (ms < times[0]!) return -1
+  let lo = 0
+  let hi = len
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (times[mid]! <= ms) lo = mid + 1
+    else hi = mid
+  }
+  return lo - 1
+}
+
+function useBinarySmoothIndex(
+  times: readonly number[],
+  sorted: boolean,
+  pausedAt: number | null,
+): number {
+  const [index, setIndex] = useState(-1)
+
+  useEffect(() => {
+    if (times.length === 0) {
+      setIndex(-1)
+      return
+    }
+    let raf = 0
+    let last = -2
+    const tick = (): void => {
+      raf = 0
+      const ms = pausedAt ?? readPlayhead()
+      const idx = findActiveLyricIndex(times, ms, last, sorted)
+      if (idx !== last) {
+        last = idx
+        setIndex(idx)
+      }
+      if (pausedAt === null && !document.hidden) {
+        raf = requestAnimationFrame(tick)
+      }
+    }
+    const onVisibility = (): void => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf)
+          raf = 0
+        }
+      } else if (pausedAt === null && !raf) {
+        tick()
+      }
+    }
+    tick()
+    if (pausedAt === null) {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      if (pausedAt === null) {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
+  }, [times, sorted, pausedAt])
+
+  return index
+}
 
 function ActiveLine({ line, nextAt, pausedAt }: { line: LyricLine; nextAt: number; pausedAt: number | null }) {
   const fillRef = useRef<HTMLSpanElement | null>(null)
 
   useEffect(() => {
     let frame = 0
+    let lastProgress = -1
+    const startAt = line.at_ms
+    const span = Math.max(nextAt, startAt + 800) - startAt
     const paint = (): void => {
-      const end = Math.max(nextAt, line.at_ms + 800)
-      const progress = clamp(((pausedAt ?? readPlayhead()) - line.at_ms) / (end - line.at_ms), 0, 1)
+      frame = 0
+      const progress = clamp(((pausedAt ?? readPlayhead()) - startAt) / span, 0, 1)
       const node = fillRef.current
-      if (node) node.style.clipPath = `inset(0 ${(1 - progress) * 100}% 0 0)`
-      if (pausedAt === null) frame = requestAnimationFrame(paint)
+      if (
+        node &&
+        (lastProgress < 0 ||
+          progress === 0 ||
+          progress === 1 ||
+          Math.abs(progress - lastProgress) >= 0.0005)
+      ) {
+        lastProgress = progress
+        node.style.clipPath = `inset(0 ${(1 - progress) * 100}% 0 0)`
+      }
+      if (pausedAt === null && !document.hidden) {
+        frame = requestAnimationFrame(paint)
+      }
+    }
+    const onVisibility = (): void => {
+      if (document.hidden) {
+        if (frame) {
+          cancelAnimationFrame(frame)
+          frame = 0
+        }
+      } else if (pausedAt === null && !frame) {
+        paint()
+      }
     }
     paint()
-    return () => cancelAnimationFrame(frame)
+    if (pausedAt === null) {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      if (pausedAt === null) {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
   }, [line.at_ms, nextAt, pausedAt])
 
   return (
@@ -49,7 +168,69 @@ function ActiveLine({ line, nextAt, pausedAt }: { line: LyricLine; nextAt: numbe
   )
 }
 
-const EMPTY_TIMES: number[] = []
+const PlainLyrics = memo(function PlainLyrics({ doc }: { doc: LyricDoc }) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="px-5 pb-2 pt-4 text-[12px] tracking-[0.14em] text-[var(--text-2)]">纯文本 · {doc.source}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-8">
+        {doc.lines.map((line, index) => (
+          <p key={index} className="py-2 text-[14px] leading-relaxed text-[var(--text-2)]">
+            {line.text}
+          </p>
+        ))}
+      </div>
+    </div>
+  )
+})
+
+const LyricRow = memo(function LyricRow({
+  index,
+  line,
+  nextAt,
+  isActive,
+  isTabStop,
+  pausedAt,
+  onSelect,
+  onKeyDown,
+  setRowRef,
+}: {
+  index: number
+  line: LyricLine
+  nextAt: number
+  isActive: boolean
+  isTabStop: boolean
+  pausedAt: number | null
+  onSelect: (event: MouseEvent<HTMLButtonElement>, atMs: number) => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, index: number) => void
+  setRowRef: (index: number, node: HTMLDivElement | null) => void
+}) {
+  return (
+    <div
+      ref={(node) => setRowRef(index, node)}
+      className={isActive ? 'py-3' : 'py-2'}
+    >
+      <button
+        type="button"
+        data-row="lyric"
+        aria-current={isActive ? 'time' : undefined}
+        onClick={(event) => onSelect(event, line.at_ms)}
+        onKeyDown={(event) => onKeyDown(event, index)}
+        className="t w-full rounded-[4px] text-center"
+        tabIndex={isTabStop ? 0 : -1}
+      >
+        {isActive ? (
+          <span className="block text-[22px] font-medium leading-[1.5] tracking-[-0.01em] text-[var(--text-1)]">
+            <ActiveLine line={line} nextAt={nextAt} pausedAt={pausedAt} />
+          </span>
+        ) : (
+          <span className="t block text-[14px] leading-[1.6] text-[var(--text-3)] hover:text-[var(--text-2)]">
+            {line.text}
+          </span>
+        )}
+      </button>
+    </div>
+  )
+})
 
 export function LyricsView({ track, active: visible }: { track: Track | null; active: boolean }) {
   const seek = usePlayerStore((state) => state.seek)
@@ -128,8 +309,52 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
     }
   }, [key, cid, nonce, visible])
 
-  const lineTimes = useMemo(() => doc?.synced ? doc.lines.map(line => line.at_ms) : EMPTY_TIMES, [doc])
-  const active = useSmoothIndex(lineTimes, pausedAt)
+  const lyricMeta = useMemo(() => {
+    if (!doc?.synced || doc.lines.length === 0) {
+      return { times: EMPTY_TIMES, sorted: true, nextAts: EMPTY_TIMES }
+    }
+    const lines = doc.lines
+    const times = new Array<number>(lines.length)
+    const nextAts = new Array<number>(lines.length)
+    let sorted = true
+    let prev = -Infinity
+    for (let i = 0; i < lines.length; i += 1) {
+      const at = lines[i]!.at_ms
+      times[i] = at
+      if (at < prev) sorted = false
+      prev = at
+      nextAts[i] = i + 1 < lines.length ? lines[i + 1]!.at_ms : at + 4000
+    }
+    return { times, sorted, nextAts }
+  }, [doc])
+  const active = useBinarySmoothIndex(lyricMeta.times, lyricMeta.sorted, pausedAt)
+
+  const setLineRef = useCallback((index: number, node: HTMLDivElement | null) => {
+    lineRefs.current[index] = node
+  }, [])
+
+  const handleSelectLine = useCallback((event: MouseEvent<HTMLButtonElement>, atMs: number) => {
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
+    setFollowing(true)
+    void seek(atMs)
+  }, [seek])
+
+  const handleKeyDownRow = useCallback((event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    const count = lineRefs.current.length
+    if (count === 0) return
+    const nextIndex =
+      event.key === 'Home' ? 0
+        : event.key === 'End' ? count - 1
+          : Math.max(0, Math.min(count - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
+    event.preventDefault()
+    setFollowing(false)
+    window.clearTimeout(resumeTimer.current)
+    resumeTimer.current = window.setTimeout(() => setFollowing(true), 3000)
+    const target = lineRefs.current[nextIndex]?.firstElementChild
+    if (target instanceof HTMLButtonElement) target.focus()
+  }, [])
 
   useEffect(() => {
     setFollowing(true)
@@ -140,13 +365,18 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
     const scroller = scrollerRef.current
     if (!visible || !scroller || !following) return
     let frame = 0
+    const reducedMotion = window.matchMedia(REDUCED_MOTION_QUERY)
     // 量在帧回调里做：既不与 React 提交同帧布局，也能合并 ResizeObserver 的连续触发。
     const recalc = (): void => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         const line = lineRefs.current[active]
-        if (line) scroller.scrollTo({ top: line.offsetTop - scroller.clientHeight * 0.42 + line.offsetHeight / 2,
-          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+        if (line) {
+          scroller.scrollTo({
+            top: line.offsetTop - scroller.clientHeight * 0.42 + line.offsetHeight / 2,
+            behavior: reducedMotion.matches ? 'auto' : 'smooth',
+          })
+        }
       })
     }
     recalc()
@@ -176,18 +406,7 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
   }
 
   if (!doc.synced) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="px-5 pb-2 pt-4 text-[12px] tracking-[0.14em] text-[var(--text-2)]">纯文本 · {doc.source}</div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-8">
-          {doc.lines.map((line, index) => (
-            <p key={index} className="py-2 text-[14px] leading-relaxed text-[var(--text-2)]">
-              {line.text}
-            </p>
-          ))}
-        </div>
-      </div>
-    )
+    return <PlainLyrics doc={doc} />
   }
 
   return (
@@ -202,54 +421,20 @@ export function LyricsView({ track, active: visible }: { track: Track | null; ac
         resumeTimer.current = window.setTimeout(() => setFollowing(true), 3000)
       }} className="selectable lyrics-mask relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">
         <div className="pb-16 pt-6">
-          {doc.lines.map((line, index) => {
-            const next = doc.lines[index + 1]
-            const nextAt = next ? next.at_ms : line.at_ms + 4000
-            const isActive = index === active
-            return (
-              <div
-                key={`${line.at_ms}-${index}`}
-                ref={(node) => {
-                  lineRefs.current[index] = node
-                }}
-                className={isActive ? 'py-3' : 'py-2'}
-              >
-                  <button type="button" data-row="lyric" aria-current={isActive ? 'time' : undefined}
-                    onClick={(event) => {
-                      const selection = window.getSelection()
-                      if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
-                      setFollowing(true)
-                      void seek(line.at_ms)
-                    }}
-                    onKeyDown={(event) => {
-                      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-                      const rows = scrollerRef.current?.querySelectorAll<HTMLButtonElement>('button[data-row="lyric"]')
-                      if (!rows || rows.length === 0) return
-                      const nextIndex =
-                        event.key === 'Home' ? 0
-                          : event.key === 'End' ? rows.length - 1
-                            : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
-                      event.preventDefault()
-                      setFollowing(false)
-                      window.clearTimeout(resumeTimer.current)
-                      resumeTimer.current = window.setTimeout(() => setFollowing(true), 3000)
-                      rows[nextIndex]?.focus()
-                    }}
-                    className="t w-full rounded-[4px] text-center"
-                    tabIndex={isActive || (active < 0 && index === 0) ? 0 : -1}>
-                  {isActive ? (
-                    <span className="block text-[22px] font-medium leading-[1.5] tracking-[-0.01em] text-[var(--text-1)]">
-                      <ActiveLine line={line} nextAt={nextAt} pausedAt={pausedAt} />
-                    </span>
-                  ) : (
-                    <span className="t block text-[14px] leading-[1.6] text-[var(--text-3)] hover:text-[var(--text-2)]">
-                      {line.text}
-                    </span>
-                  )}
-                </button>
-              </div>
-            )
-          })}
+          {doc.lines.map((line, index) => (
+            <LyricRow
+              key={`${line.at_ms}-${index}`}
+              index={index}
+              line={line}
+              nextAt={lyricMeta.nextAts[index]!}
+              isActive={index === active}
+              isTabStop={index === active || (active < 0 && index === 0)}
+              pausedAt={pausedAt}
+              onSelect={handleSelectLine}
+              onKeyDown={handleKeyDownRow}
+              setRowRef={setLineRef}
+            />
+          ))}
         </div>
       </div>
     </div>

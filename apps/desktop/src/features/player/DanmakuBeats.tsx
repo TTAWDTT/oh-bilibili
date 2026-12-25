@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { isReadableDanmakuColor, type DanmakuItem } from './DanmakuField'
 import { formatTime } from '../../shared/lib/format'
 import { useBiliCulture } from '../culture/biliPreferences'
@@ -14,20 +14,94 @@ const BUCKETS = 120
 const MIN_BAR_PX = 2
 const MAX_BAR_PX = 8
 const SAMPLES = 3
+const EMPTY_PEAKS = new Map<number, HighEnergyPeak>()
 
-type Bucket = {
+type BarBucket = {
   start: number
   end: number
   count: number
   /** 这一段的真实弹幕：按时间排序、同文本去重，最多三条。 */
   samples: DanmakuItem[]
+  height: number
+  opacity: number
 }
+
+/** 保持桶内最多三条按时间升序、文本去重的早期代表弹幕，避免热循环内排序和闭包。 */
+function insertBucketSample(samples: DanmakuItem[], item: DanmakuItem): void {
+  const len = samples.length
+  if (len === SAMPLES && item.at >= samples[SAMPLES - 1]!.at) return
+  for (let i = 0; i < len; i += 1) {
+    if (samples[i]!.text === item.text) {
+      if (item.at >= samples[i]!.at) return
+      // 删除较晚的同文记录，再把更早的一条插入正确位置。
+      for (let j = i; j < len - 1; j += 1) samples[j] = samples[j + 1]!
+      samples.length = len - 1
+      break
+    }
+  }
+  let pos = samples.length
+  while (pos > 0 && samples[pos - 1]!.at > item.at) pos -= 1
+  if (pos >= SAMPLES) return
+  const nextLen = Math.min(SAMPLES, samples.length + 1)
+  samples.length = nextLen
+  for (let i = nextLen - 1; i > pos; i -= 1) samples[i] = samples[i - 1]!
+  samples[pos] = item
+}
+
+const BeatsBars = memo(function BeatsBars({
+  bars,
+  peakByBucket,
+  cultureEnabled,
+  interactive,
+  active,
+  onPin,
+}: {
+  bars: BarBucket[]
+  peakByBucket: Map<number, HighEnergyPeak>
+  cultureEnabled: boolean
+  interactive: boolean
+  active: number | null
+  onPin: (index: number) => void
+}) {
+  return (
+    <div aria-hidden className="flex h-full items-end gap-px">
+      {bars.map((bar, i) => {
+        const isPeak = cultureEnabled && peakByBucket.has(i)
+        return (
+          <span
+            key={i}
+            data-bucket={i}
+            data-high-energy={isPeak ? 'true' : undefined}
+            onClick={
+              interactive && bar.count > 0
+                ? (event) => {
+                    event.stopPropagation()
+                    onPin(i)
+                  }
+                : undefined
+            }
+            className={`flex-1 rounded-[1px]${isPeak ? ' beat-bar-peak' : ''}`}
+            style={{
+              height: isPeak ? Math.max(bar.height, 4) : bar.height,
+              background:
+                interactive && i === active
+                  ? 'var(--accent)'
+                  : isPeak
+                    ? undefined
+                    : `rgb(255 255 255 / ${bar.opacity})`,
+            }}
+          />
+        )
+      })}
+    </div>
+  )
+})
 
 /**
  * 柱高按 sqrt(count/max) 压：热门片段常比普通片段多一个数量级，
  * 线性映射下其余柱子会全贴底，看不出分布。
  */
-export function DanmakuBeats({
+export const DanmakuBeats = memo(function DanmakuBeats({
   items,
   durationMs,
   startMs,
@@ -52,50 +126,56 @@ export function DanmakuBeats({
   const [hoverTarget, setHoverTarget] = useState<number | null>(null)
 
   const peakByBucket = useMemo(() => {
-    if (!cultureEnabled) return new Map<number, HighEnergyPeak>()
+    if (!cultureEnabled) return EMPTY_PEAKS
     const peaks = detectHighEnergyPeaks(items, startMs, durationMs, { bucketCount: BUCKETS })
-    return new Map<number, HighEnergyPeak>(peaks.map((peak) => [peak.bucketIndex, peak]))
+    if (peaks.length === 0) return EMPTY_PEAKS
+    const map = new Map<number, HighEnergyPeak>()
+    for (let i = 0; i < peaks.length; i += 1) {
+      const peak = peaks[i]!
+      map.set(peak.bucketIndex, peak)
+    }
+    return map
   }, [cultureEnabled, items, startMs, durationMs])
 
   const bars = useMemo(() => {
     if (durationMs <= 0 || items.length === 0) return null
     const bucketMs = durationMs / BUCKETS
-    const list: Bucket[] = Array.from({ length: BUCKETS }, (_, i) => ({
-      start: startMs + i * bucketMs,
-      end: startMs + (i + 1) * bucketMs,
-      count: 0,
-      samples: [],
-    }))
-    for (const item of items) {
-      if (!Number.isFinite(item.at) || item.at < startMs || item.at > startMs + durationMs) continue
-      const index = Math.min(BUCKETS - 1, Math.floor((item.at - startMs) / bucketMs))
-      const bucket = list[index]!
-      bucket.count += 1
-      const samples = bucket.samples
-      const last = samples[samples.length - 1]
-      if (samples.length === SAMPLES && last && item.at >= last.at) continue
-      const dupIndex = samples.findIndex((existing) => existing.text === item.text)
-      if (dupIndex >= 0) {
-        if (item.at >= samples[dupIndex]!.at) continue
-        samples.splice(dupIndex, 1)
+    const endMs = startMs + durationMs
+    const counts = new Uint32Array(BUCKETS)
+    const sampleBuckets = new Array<DanmakuItem[] | undefined>(BUCKETS)
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!
+      const at = item.at
+      if (!Number.isFinite(at) || at < startMs || at > endMs) continue
+      const index = Math.min(BUCKETS - 1, Math.floor((at - startMs) / bucketMs))
+      counts[index] = counts[index]! + 1
+      let samples = sampleBuckets[index]
+      if (!samples) {
+        samples = [item]
+        sampleBuckets[index] = samples
+      } else {
+        insertBucketSample(samples, item)
       }
-      samples.push(item)
-      samples.sort((a, b) => a.at - b.at)
-      if (samples.length > SAMPLES) samples.length = SAMPLES
     }
-    const max = list.reduce((peak, bucket) => Math.max(peak, bucket.count), 0)
+    let max = 0
+    for (let i = 0; i < BUCKETS; i += 1) {
+      if (counts[i]! > max) max = counts[i]!
+    }
     if (max === 0) return null
-    return list.map((bucket) => {
-      if (bucket.count === 0) {
-        return { ...bucket, height: 0, opacity: 0 }
+    const out = new Array<BarBucket>(BUCKETS)
+    for (let i = 0; i < BUCKETS; i += 1) {
+      const count = counts[i]!
+      const ratio = count === 0 ? 0 : Math.sqrt(count / max)
+      out[i] = {
+        start: startMs + i * bucketMs,
+        end: startMs + (i + 1) * bucketMs,
+        count,
+        samples: sampleBuckets[i] ?? [],
+        height: count === 0 ? 0 : MIN_BAR_PX + (MAX_BAR_PX - MIN_BAR_PX) * ratio,
+        opacity: count === 0 ? 0 : 0.2 + 0.28 * ratio,
       }
-      const ratio = Math.sqrt(bucket.count / max)
-      return {
-        ...bucket,
-        height: MIN_BAR_PX + (MAX_BAR_PX - MIN_BAR_PX) * ratio,
-        opacity: 0.2 + 0.28 * ratio,
-      }
-    })
+    }
+    return out
   }, [items, durationMs, startMs])
 
   // 斜向移入卡片时会经过相邻的柱子；仅在新时段停留后切换预览。
@@ -132,6 +212,14 @@ export function DanmakuBeats({
     return () => document.removeEventListener('pointerdown', onDown)
   }, [pinned])
 
+  const handlePin = useCallback((index: number) => {
+    // 固定预览后焦点留在热度条上，Esc 才有落点。
+    stripRef.current?.focus()
+    setHoverTarget(null)
+    setActive(index)
+    setPinned(true)
+  }, [])
+
   if (!bars) return null
 
   const interactive = enabled && typeof onSeek === 'function'
@@ -144,10 +232,19 @@ export function DanmakuBeats({
   const firstFilled = bars.findIndex((bar) => bar.count > 0)
   const shown = active !== null ? bars[active] : undefined
   const activePeak = active !== null ? peakByBucket.get(active) : undefined
-  const keywordSample = cultureEnabled && shown && !activePeak
-    ? shown.samples.find((line) => findHighEnergyKeyword(line.text) !== null)
-    : undefined
-  const keywordLabel = keywordSample ? findHighEnergyKeyword(keywordSample.text) : null
+  let keywordSample: DanmakuItem | undefined
+  let keywordLabel: string | null = null
+  if (cultureEnabled && shown && !activePeak) {
+    for (let i = 0; i < shown.samples.length; i += 1) {
+      const sample = shown.samples[i]!
+      const label = findHighEnergyKeyword(sample.text)
+      if (label !== null) {
+        keywordSample = sample
+        keywordLabel = label
+        break
+      }
+    }
+  }
   const badgeText = activePeak
     ? formatPeakBadge(activePeak)
     : keywordSample && keywordLabel
@@ -229,40 +326,14 @@ export function DanmakuBeats({
       }`}
     >
       <span className="sr-only">弹幕热度</span>
-      <div aria-hidden className="flex h-full items-end gap-px">
-        {bars.map((bar, i) => {
-          const isPeak = cultureEnabled && peakByBucket.has(i)
-          return (
-            <span
-              key={i}
-              data-bucket={i}
-              data-high-energy={isPeak ? 'true' : undefined}
-              onClick={
-                interactive && bar.count > 0
-                  ? (event) => {
-                      event.stopPropagation()
-                      // 固定预览后焦点留在热度条上，Esc 才有落点。
-                      stripRef.current?.focus()
-                      setHoverTarget(null)
-                      setActive(i)
-                      setPinned(true)
-                    }
-                  : undefined
-              }
-              className={`flex-1 rounded-[1px]${isPeak ? ' beat-bar-peak' : ''}`}
-              style={{
-                height: isPeak ? Math.max(bar.height, 4) : bar.height,
-                background:
-                  interactive && i === active
-                    ? 'var(--accent)'
-                    : isPeak
-                      ? undefined
-                      : `rgb(255 255 255 / ${bar.opacity})`,
-              }}
-            />
-          )
-        })}
-      </div>
+      <BeatsBars
+        bars={bars}
+        peakByBucket={peakByBucket}
+        cultureEnabled={cultureEnabled}
+        interactive={interactive}
+        active={active}
+        onPin={handlePin}
+      />
       {shown && shown.samples.length > 0 ? (
         <div
           data-danmaku-preview
@@ -311,4 +382,4 @@ export function DanmakuBeats({
       ) : null}
     </div>
   )
-}
+})
