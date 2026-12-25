@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DanmakuLine } from '../../shared/lib/ipc'
 import { scheduleDanmaku, visibleDanmaku } from './danmakuMerge'
 import { subtitleMask, subtitleSafeLanes, type SubtitleBounds } from './danmakuSubtitles'
@@ -59,7 +59,7 @@ export function DanmakuField({
     if (!el) return
     const ro = new ResizeObserver(([entry]) => {
       const { width, height } = entry!.contentRect
-      setBox({ width, height })
+      setBox((prev) => (prev.width === width && prev.height === height ? prev : { width, height }))
     })
     ro.observe(el)
     return () => ro.disconnect()
@@ -82,7 +82,7 @@ export function DanmakuField({
     let previous = clock.current.position()
     let wasPlaying = clock.current.playing
     let sampledAt = performance.now()
-    setFrame((frame) => ({ ...frame, now: previous }))
+    setFrame((frame) => (frame.now === previous ? frame : { ...frame, now: previous }))
     const timer = window.setInterval(() => {
       const { position, playing, playbackRate } = clock.current
       const now = position()
@@ -108,10 +108,22 @@ export function DanmakuField({
     return () => window.clearInterval(timer)
   }, [enabled])
 
-  const flights = enabled ? visibleDanmaku(schedule, frame.now, life) : []
-  const tops = Array.from({ length: lanes }, (_, lane) => inset + lane * laneStep)
-  const moves = subtitle ? subtitleSafeLanes(flights, tops, lineHeight, subtitle) : null
-  const mask = subtitle ? subtitleMask(subtitle) : undefined
+  const flights = useMemo(
+    () => (enabled ? visibleDanmaku(schedule, frame.now, life) : []),
+    [enabled, schedule, frame.now, life],
+  )
+  const tops = useMemo(
+    () => Array.from({ length: lanes }, (_, lane) => inset + lane * laneStep),
+    [lanes, laneStep],
+  )
+  const moves = useMemo(
+    () => (subtitle ? subtitleSafeLanes(flights, tops, lineHeight, subtitle) : null),
+    [subtitle, flights, tops, lineHeight],
+  )
+  const mask = useMemo(
+    () => (subtitle ? subtitleMask(subtitle) : undefined),
+    [subtitle],
+  )
 
   return (
     <div
@@ -154,7 +166,7 @@ export function DanmakuField({
   )
 }
 
-function ScrollingLine({
+const ScrollingLine = memo(function ScrollingLine({
   flight, count, now, top, playing, playbackRate, life, merge,
 }: {
   flight: Flight; count: number; now: number; top: number | string
@@ -162,8 +174,11 @@ function ScrollingLine({
 }) {
   const lineRef = useRef<HTMLSpanElement | null>(null)
   const [elapsed] = useState(() => now - flight.at)
+  const appliedRate = useRef(1)
 
   useLayoutEffect(() => {
+    if (appliedRate.current === playbackRate) return
+    appliedRate.current = playbackRate
     lineRef.current?.getAnimations()[0]?.updatePlaybackRate(playbackRate)
   }, [playbackRate])
 
@@ -183,28 +198,92 @@ function ScrollingLine({
       ) : null}
     </span>
   )
+}, (prev, next) =>
+  // now 仅在挂载时初始化 elapsed，后续每 160ms 帧更新不应重渲染已在屏上的弹幕。
+  prev.flight === next.flight &&
+  prev.count === next.count &&
+  prev.top === next.top &&
+  prev.playing === next.playing &&
+  prev.playbackRate === next.playbackRate &&
+  prev.life === next.life &&
+  prev.merge === next.merge,
+)
+
+const COLOR_CACHE_LIMIT = 512
+const SRGB_LINEAR = new Float64Array(256)
+for (let i = 0; i < 256; i += 1) {
+  const s = i / 255
+  SRGB_LINEAR[i] = s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+}
+const readableDarkCache = new Map<string, boolean>()
+const readableLightCache = new Map<string, boolean>()
+const colorHexCache = new Map<number, string>()
+
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48
+  if (code >= 97 && code <= 102) return code - 87
+  if (code >= 65 && code <= 70) return code - 55
+  return -1
 }
 
 /** 判断十六进制弹幕颜色在浅底或深底上是否可读；过浅或过暗时退回默认文字色。 */
 export function isReadableDanmakuColor(hex: string, darkSurface: boolean): boolean {
-  const clean = hex.replace('#', '')
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return false
-  const channel = (offset: number): number => {
-    const s = parseInt(clean.slice(offset, offset + 2), 16) / 255
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  const cache = darkSurface ? readableDarkCache : readableLightCache
+  const cached = cache.get(hex)
+  if (cached !== undefined) return cached
+  const offset = hex.charCodeAt(0) === 35 ? 1 : 0
+  if (hex.length - offset !== 6) {
+    if (cache.size >= COLOR_CACHE_LIMIT) cache.clear()
+    cache.set(hex, false)
+    return false
   }
-  const luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
-  return darkSurface ? luminance >= 0.16 : luminance <= 0.30
+  const r1 = hexNibble(hex.charCodeAt(offset))
+  const r2 = hexNibble(hex.charCodeAt(offset + 1))
+  const g1 = hexNibble(hex.charCodeAt(offset + 2))
+  const g2 = hexNibble(hex.charCodeAt(offset + 3))
+  const b1 = hexNibble(hex.charCodeAt(offset + 4))
+  const b2 = hexNibble(hex.charCodeAt(offset + 5))
+  if ((r1 | r2 | g1 | g2 | b1 | b2) < 0) {
+    if (cache.size >= COLOR_CACHE_LIMIT) cache.clear()
+    cache.set(hex, false)
+    return false
+  }
+  const luminance =
+    0.2126 * SRGB_LINEAR[(r1 << 4) | r2]! +
+    0.7152 * SRGB_LINEAR[(g1 << 4) | g2]! +
+    0.0722 * SRGB_LINEAR[(b1 << 4) | b2]!
+  const readable = darkSurface ? luminance >= 0.16 : luminance <= 0.30
+  if (cache.size >= COLOR_CACHE_LIMIT) cache.clear()
+  cache.set(hex, readable)
+  return readable
+}
+
+function toHexColor(color: number): string {
+  const cached = colorHexCache.get(color)
+  if (cached !== undefined) return cached
+  const hex = `#${color.toString(16).padStart(6, '0')}`
+  if (colorHexCache.size >= COLOR_CACHE_LIMIT) colorHexCache.clear()
+  colorHexCache.set(color, hex)
+  return hex
 }
 
 /** 把接口返回的弹幕转成带毫秒时间轴的条目。 */
 export function toDanmakuItems(list: DanmakuLine[], white = '#ffffff'): DanmakuItem[] {
-  return list
-    .map((line) => ({
-      at: Math.round(line.secs * 1000),
+  const out = new Array<DanmakuItem>(list.length)
+  let sorted = true
+  let prevAt = -Infinity
+  for (let i = 0; i < list.length; i += 1) {
+    const line = list[i]!
+    const at = Math.round(line.secs * 1000)
+    if (at < prevAt) sorted = false
+    prevAt = at
+    out[i] = {
+      at,
       text: line.text,
-      color: line.color === 0xffffff ? white : `#${line.color.toString(16).padStart(6, '0')}`,
+      color: line.color === 0xffffff ? white : toHexColor(line.color),
       mode: line.mode,
-    }))
-    .sort((a, b) => a.at - b.at)
+    }
+  }
+  if (!sorted) out.sort((a, b) => a.at - b.at)
+  return out
 }

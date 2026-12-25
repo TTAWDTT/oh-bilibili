@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { usePlayerStore } from './playerStore'
@@ -43,18 +43,32 @@ export function useStageDanmaku(trackKey: string | undefined, page: PageRef | nu
   }, [trackKey, cid, enabled])
 
   const items = loaded && loaded.trackKey === trackKey && loaded.cid === cid ? loaded.items : EMPTY
-  return useMemo(() => {
+  const all = useMemo(() => {
     if (!enabled || !trackKey) return EMPTY
-    const all = withLocalEchoes(items, sent.map((s) => ({ ...s, mode: 1, own: true })))
-    return filterDanmaku(all, blockWords, blockTypes, { spamShield }).map((item) =>
-      item.color.startsWith('#') && !isReadableDanmakuColor(item.color, darkSurface)
-        ? { ...item, color: 'var(--text-1)' }
-        : item,
-    )
-  }, [enabled, trackKey, items, sent, blockWords, blockTypes, spamShield, darkSurface])
+    if (sent.length === 0) return items
+    return withLocalEchoes(items, sent.map((s) => ({ ...s, mode: 1, own: true })))
+  }, [enabled, trackKey, items, sent])
+  const filtered = useMemo(() => {
+    if (!enabled || !trackKey) return EMPTY
+    return filterDanmaku(all, blockWords, blockTypes, { spamShield })
+  }, [enabled, trackKey, all, blockWords, blockTypes, spamShield])
+  return useMemo(() => {
+    if (filtered.length === 0) return EMPTY
+    let copy: DanmakuItem[] | null = null
+    for (let i = 0; i < filtered.length; i += 1) {
+      const item = filtered[i]!
+      if (item.color.charCodeAt(0) === 35 && !isReadableDanmakuColor(item.color, darkSurface)) {
+        if (copy === null) copy = filtered.slice(0, i)
+        copy.push({ ...item, color: 'var(--text-1)' })
+      } else if (copy !== null) {
+        copy.push(item)
+      }
+    }
+    return copy ?? filtered
+  }, [filtered, darkSurface])
 }
 
-export function DanmakuLayer({ items }: { items: DanmakuItem[] }) {
+export const DanmakuLayer = memo(function DanmakuLayer({ items }: { items: DanmakuItem[] }) {
   const enabled = useDanmakuSettings((s) => s.enabled)
   const opacity = useDanmakuSettings((s) => s.opacity)
   const size = useDanmakuSettings((s) => s.size)
@@ -77,4 +91,4 @@ export function DanmakuLayer({ items }: { items: DanmakuItem[] }) {
       playbackRate={playbackRate}
     />
   )
-}
+})

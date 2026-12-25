@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { StageDanmakuMoments } from './StageDanmakuMoments'
 import type { DanmakuItem } from './danmakuMerge'
 import type { LyricLine } from '../../shared/lib/contract'
+
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
 type StageLyricsProps = {
   lines: readonly LyricLine[]
@@ -16,7 +18,44 @@ type StageLyricsProps = {
   onRetry: () => void
 }
 
-export function StageLyrics({
+const StageLyricRow = memo(function StageLyricRow({
+  index,
+  line,
+  current,
+  onSelect,
+  setRowRef,
+}: {
+  index: number
+  line: LyricLine
+  current: boolean
+  onSelect: (event: MouseEvent<HTMLButtonElement>, atMs: number) => void
+  setRowRef: (index: number, node: HTMLButtonElement | null) => void
+}) {
+  return (
+    <button
+      type="button"
+      data-current={current ? 'true' : undefined}
+      ref={(node) => setRowRef(index, node)}
+      onClick={(event) => onSelect(event, line.at_ms)}
+      className={[
+        't block min-h-9 w-full rounded-[6px] px-3 py-1.5 text-left text-[20px] leading-[1.55]',
+        current
+          ? 'text-[var(--text-1)]'
+          : 'text-[var(--text-2)] hover:bg-[var(--panel)]/55 hover:text-[var(--text-1)]',
+      ].join(' ')}
+    >
+      <span className={`block origin-left transition-transform duration-200 motion-reduce:transition-none ${current ? 'scale-100' : 'scale-[.84]'}`}>
+        {line.text}
+      </span>
+    </button>
+  )
+})
+
+const PlainStageLyricLine = memo(function PlainStageLyricLine({ text }: { text: string }) {
+  return <p className="px-3 py-1.5 text-[16px] leading-[1.55] text-[var(--text-2)]">{text}</p>
+})
+
+export const StageLyrics = memo(function StageLyrics({
   lines,
   danmaku,
   synced,
@@ -32,6 +71,26 @@ export function StageLyrics({
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   const [following, setFollowing] = useState(true)
 
+  const visibleLines = useMemo(() => {
+    const out: { line: LyricLine; index: number }[] = []
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!
+      if (line.text.trim()) out.push({ line, index: i })
+    }
+    return out
+  }, [lines])
+
+  const setRowRef = useCallback((index: number, node: HTMLButtonElement | null) => {
+    rows.current[index] = node
+  }, [])
+
+  const handleSelectRow = useCallback((event: MouseEvent<HTMLButtonElement>, atMs: number) => {
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
+    onSeek(atMs)
+    setFollowing(true)
+  }, [onSeek])
+
   useEffect(() => {
     rows.current.length = lines.length
   }, [lines.length])
@@ -45,6 +104,7 @@ export function StageLyrics({
     const root = scroller.current
     if (!root || !following || !synced) return
     let frame = 0
+    const reducedMotion = window.matchMedia(REDUCED_MOTION_QUERY)
     const recalc = (): void => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
@@ -52,7 +112,7 @@ export function StageLyrics({
         if (!row) return
         root.scrollTo({
           top: row.offsetTop - root.clientHeight * 0.38 + row.offsetHeight / 2,
-          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+          behavior: reducedMotion.matches ? 'auto' : 'smooth',
         })
       })
     }
@@ -131,38 +191,21 @@ export function StageLyrics({
         }}
         className="selectable no-scrollbar lyrics-mask relative min-h-0 flex-1 overflow-y-auto px-3 pb-16 pt-12 outline-none"
       >
-        {lines.map((line, index) => {
-          if (!line.text.trim()) return null
-          if (!synced) {
-            return <p key={index} className="px-3 py-1.5 text-[16px] leading-[1.55] text-[var(--text-2)]">{line.text}</p>
-          }
-          const current = index === active
-          return (
-            <button
+        {visibleLines.map(({ line, index }) =>
+          synced ? (
+            <StageLyricRow
               key={`${line.at_ms}-${index}`}
-              type="button"
-              data-current={current ? 'true' : undefined}
-              ref={(node) => {
-                rows.current[index] = node
-              }}
-              onClick={(event) => {
-                const selection = window.getSelection()
-                if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return
-                onSeek(line.at_ms)
-                setFollowing(true)
-              }}
-              className={[
-                't block min-h-9 w-full rounded-[6px] px-3 py-1.5 text-left text-[20px] leading-[1.55]',
-                current
-                  ? 'text-[var(--text-1)]'
-                  : 'text-[var(--text-2)] hover:bg-[var(--panel)]/55 hover:text-[var(--text-1)]',
-              ].join(' ')}
-            >
-              <span className={`block origin-left transition-transform duration-200 motion-reduce:transition-none ${current ? 'scale-100' : 'scale-[.84]'}`}>{line.text}</span>
-            </button>
-          )
-        })}
+              index={index}
+              line={line}
+              current={index === active}
+              onSelect={handleSelectRow}
+              setRowRef={setRowRef}
+            />
+          ) : (
+            <PlainStageLyricLine key={index} text={line.text} />
+          ),
+        )}
       </div>
     </div>
   )
-}
+})
