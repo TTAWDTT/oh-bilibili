@@ -1,15 +1,133 @@
 //! 队列快照持久化、启动恢复与听歌/观看切换书签。
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use bilimusic_bili::PageRef;
 use bilimusic_model::{Track, TrackKey};
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{lock, Engine};
 #[cfg(test)]
 use super::WatchOptions;
-use crate::state::{PlayerState, Queue};
+use crate::state::{PlayerState, Queue, QueueEntry};
 use crate::wire::{QueueView, WireError};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct PersistedQueueKey {
+    queue_gen: u64,
+    current_key: Option<String>,
+    index: Option<usize>,
+    position_ms: u64,
+    page_no: Option<u32>,
+    page_cid: Option<u64>,
+    has_bookmark: bool,
+    offline_hash: u64,
+}
+
+fn offline_flags_hash(entries: &[QueueEntry]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for entry in entries {
+        hash ^= u64::from(entry.offline);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+struct TrackRefs<'a>(&'a [QueueEntry]);
+
+impl Serialize for TrackRefs<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for entry in self.0 {
+            seq.serialize_element(&entry.track)?;
+        }
+        seq.end()
+    }
+}
+
+struct OfflineFlagRefs<'a>(&'a [QueueEntry]);
+
+impl Serialize for OfflineFlagRefs<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for entry in self.0 {
+            seq.serialize_element(&entry.offline)?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(Serialize)]
+struct QueueSnapshotRef<'a> {
+    tracks: TrackRefs<'a>,
+    index: Option<usize>,
+    position_ms: u64,
+    page: Option<&'a PageRef>,
+    offline: OfflineFlagRefs<'a>,
+}
+
+struct LenientBool(bool);
+
+impl<'de> Deserialize<'de> for LenientBool {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LenientBoolVisitor;
+        impl<'de> serde::de::Visitor<'de> for LenientBoolVisitor {
+            type Value = LenientBool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean or ignored value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(LenientBool(v))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LenientBool(false))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LenientBool(false))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientBool(false))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(LenientBool(false))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(LenientBool(false))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LenientBool(false))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LenientBool(false))
+            }
+        }
+        deserializer.deserialize_any(LenientBoolVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedQueueRaw {
+    Legacy(Vec<String>),
+    Snapshot {
+        #[serde(default)]
+        keys: Vec<String>,
+        #[serde(default)]
+        tracks: Vec<Track>,
+        #[serde(default)]
+        index: Option<u64>,
+        #[serde(default)]
+        position_ms: Option<u64>,
+        #[serde(default)]
+        page: Option<serde_json::Value>,
+        #[serde(default)]
+        offline: Vec<LenientBool>,
+    },
+}
 
 #[derive(Clone)]
 pub(super) struct QueueBookmark {
@@ -23,9 +141,16 @@ impl Engine {
             return;
         }
         let current = lock(&self.queue).current().map(|entry| entry.track.key.clone());
-        let state = lock(&self.state).clone();
-        if let Some(key) = current.filter(|key| state.track() == Some(key)) {
-            let position = self.position_for(&key, &state);
+        let Some(key) = current else { return };
+        let (is_stopped, is_state_track) = {
+            let state = lock(&self.state);
+            (
+                matches!(&*state, PlayerState::Stopped { track, .. } if track == &key),
+                state.track() == Some(&key),
+            )
+        };
+        if is_state_track {
+            let position = self.position_for_flags(&key, is_stopped, true, false);
             *lock(&self.pending_resume) = Some((key, position));
             self.persist_queue();
         }
@@ -84,12 +209,9 @@ impl Engine {
     }
 
     pub(super) fn persist_queue(&self) {
-        let (tracks, index, current, offline) = {
-            let queue = lock(&self.queue);
-            let current = queue.current().map(|entry| entry.track.key.clone());
-            (queue.items(), queue.index(), current, queue.offline_flags())
-        };
+        let current = lock(&self.queue).current().map(|entry| entry.track.key.clone());
         let bookmark = lock(&self.listen_bookmark).clone();
+        let has_bookmark = bookmark.is_some();
         let (position_ms, page) = current.as_ref().map_or((0, None), |key| {
             if let Some(bookmark) = &bookmark {
                 let at = bookmark.current.as_ref()
@@ -103,33 +225,80 @@ impl Engine {
                 (self.listen_queue_position(key), self.active_page(key))
             }
         });
-        // 存完整曲目而不只是 key：恢复时不必重新拉 29 首详情，打开即用。
-        // 进度也一起存，否则用户还得自己拖回去。
-        let snapshot = serde_json::json!({
-            "tracks": tracks,
-            "index": index,
-            "position_ms": position_ms,
-            "page": page,
-            "offline": offline,
-        });
-        if let Ok(json) = serde_json::to_string(&snapshot) {
-            if let Err(error) = self.library.save_queue(&json) {
+        let page_no = page.as_ref().map(|p| p.no);
+        let page_cid = page.as_ref().map(|p| p.cid);
+
+        let _persist_guard = lock(&self.queue_persist_gate);
+        let (stamp, json) = {
+            let queue = lock(&self.queue);
+            let stamp = PersistedQueueKey {
+                queue_gen: queue.generation(),
+                current_key: queue.current().map(|entry| entry.track.key.as_opaque().to_owned()),
+                index: queue.index(),
+                position_ms,
+                page_no,
+                page_cid,
+                has_bookmark,
+                offline_hash: offline_flags_hash(queue.entries()),
+            };
+            if lock(&self.last_persisted_queue).as_ref() == Some(&stamp) {
+                self.queue_persist_dirty.store(false, Ordering::Release);
+                return;
+            }
+            // 直接流式序列化借用切片：省去 queue.items() 全队列克隆与 serde_json::Value DOM 构建。
+            let snapshot = QueueSnapshotRef {
+                tracks: TrackRefs(queue.entries()),
+                index: stamp.index,
+                position_ms,
+                page: page.as_ref(),
+                offline: OfflineFlagRefs(queue.entries()),
+            };
+            match serde_json::to_string(&snapshot) {
+                Ok(json) => (stamp, json),
+                Err(_) => return,
+            }
+        };
+        // 队列锁已释放，SQLite 磁盘写入不阻塞队列读写。
+        match self.library.save_queue(&json) {
+            Ok(()) => {
+                *lock(&self.last_persisted_queue) = Some(stamp);
+                self.queue_persist_dirty.store(false, Ordering::Release);
+                #[cfg(test)]
+                self.queue_persist_writes.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(error) => {
+                self.queue_persist_dirty.store(true, Ordering::Release);
                 eprintln!("保存播放队列失败：{error}");
             }
         }
     }
 
-    fn listen_queue_position(&self, key: &TrackKey) -> u64 {
-        let local = lock(&self.local_track).clone();
-        if let Some(local_key) = local.as_ref() {
-            if local_key != key {
-                return self.pending_resume_for(key).unwrap_or(0);
-            }
-            let state = lock(&self.state).clone();
-            return self.position_for(local_key, &state);
+    pub(super) fn flush_queue_persist_if_dirty(&self) {
+        if self.queue_persist_dirty.load(Ordering::Acquire) {
+            self.persist_queue();
         }
-        let state = lock(&self.state).clone();
-        self.position_for(key, &state)
+    }
+
+    fn listen_queue_position(&self, key: &TrackKey) -> u64 {
+        let local_matches = {
+            let local = lock(&self.local_track);
+            match local.as_ref() {
+                Some(local_key) if local_key != key => {
+                    drop(local);
+                    return self.pending_resume_for(key).unwrap_or(0);
+                }
+                Some(_) => true,
+                None => false,
+            }
+        };
+        let (is_stopped, is_state_track) = {
+            let state = lock(&self.state);
+            (
+                matches!(&*state, PlayerState::Stopped { track, .. } if track == key),
+                state.track() == Some(key),
+            )
+        };
+        self.position_for_flags(key, is_stopped, is_state_track, local_matches)
     }
 
     /// 启动时恢复上次的队列，缺的曲目在后台慢慢补齐。
@@ -141,47 +310,64 @@ impl Engine {
             return;
         };
         // 兼容旧格式：老版本存的是纯 key 数组。
-        let parsed: serde_json::Value = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(_) => return,
-        };
-        let saved_page = serde_json::from_value::<PageRef>(parsed["page"].clone()).ok();
-        let offline = parsed["offline"]
-            .as_array()
-            .map(|values| values.iter().map(|value| value.as_bool().unwrap_or(false)).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let (keys, saved_index, saved_ms, saved_tracks): (
+        let (keys, saved_index, saved_ms, saved_tracks, saved_page, offline): (
             Vec<String>,
             usize,
             u64,
             Vec<Track>,
-        ) = if parsed.is_array() {
-            match serde_json::from_value::<Vec<String>>(parsed) {
-                Ok(keys) => (keys, 0, 0, Vec::new()),
-                Err(_) => return,
-            }
-        } else {
-            let keys = parsed["keys"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-                .unwrap_or_default();
-            let tracks = serde_json::from_value::<Vec<Track>>(parsed["tracks"].clone())
-                .unwrap_or_default();
-            (
+            Option<PageRef>,
+            Vec<bool>,
+        ) = match serde_json::from_str::<SavedQueueRaw>(&raw) {
+            Ok(SavedQueueRaw::Legacy(keys)) => (keys, 0, 0, Vec::new(), None, Vec::new()),
+            Ok(SavedQueueRaw::Snapshot {
                 keys,
-                parsed["index"].as_u64().unwrap_or(0) as usize,
-                parsed["position_ms"].as_u64().unwrap_or(0),
                 tracks,
-            )
+                index,
+                position_ms,
+                page,
+                offline,
+            }) => (
+                keys,
+                index.unwrap_or(0) as usize,
+                position_ms.unwrap_or(0),
+                tracks,
+                page.and_then(|v| serde_json::from_value::<PageRef>(v).ok()),
+                offline.into_iter().map(|b| b.0).collect(),
+            ),
+            Err(_) => {
+                // 极少数损坏快照回退到宽松 Value 解析，确保仍能读出合法字段。
+                let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
+                let saved_page = serde_json::from_value::<PageRef>(parsed["page"].clone()).ok();
+                let offline = parsed["offline"]
+                    .as_array()
+                    .map(|values| values.iter().map(|value| value.as_bool().unwrap_or(false)).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let keys = parsed["keys"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let tracks = serde_json::from_value::<Vec<Track>>(parsed["tracks"].clone())
+                    .unwrap_or_default();
+                (
+                    keys,
+                    parsed["index"].as_u64().unwrap_or(0) as usize,
+                    parsed["position_ms"].as_u64().unwrap_or(0),
+                    tracks,
+                    saved_page,
+                    offline,
+                )
+            }
         };
+        *lock(&self.last_persisted_queue) = None;
         if keys.is_empty() && saved_tracks.is_empty() {
             return;
         }
         if !saved_tracks.is_empty() {
             // 新格式：曲目就在快照里，直接恢复，不用等网络。
-            for t in &saved_tracks {
-                self.remember(t);
-            }
+            self.remember_many(&saved_tracks);
             let start = saved_index.min(saved_tracks.len().saturating_sub(1));
             let mut q = lock(&self.queue);
             q.replace_from_tracks(&saved_tracks, start);
@@ -276,46 +462,47 @@ impl Engine {
     }
 
     pub fn queue_append(&self, tracks: Vec<Track>) -> QueueView {
-        let mut queue = lock(&self.queue);
-        let was_empty = queue.is_empty();
-        let mut existing: std::collections::HashSet<String> = queue
-            .items()
-            .into_iter()
-            .map(|track| track.key.as_opaque().to_owned())
-            .collect();
-        for track in tracks {
-            if existing.insert(track.key.as_opaque().to_owned()) {
-                self.remember_persisted(&track);
-                queue.push_back(track);
+        let view = {
+            let mut queue = lock(&self.queue);
+            let was_empty = queue.is_empty();
+            for track in tracks {
+                if queue.entry_id_of(track.key.as_opaque()).is_none() {
+                    self.remember_persisted(&track);
+                    queue.push_back(track);
+                }
             }
-        }
-        if was_empty && !queue.is_empty() && *lock(&self.shuffle_pref) {
-            queue.set_shuffle(true);
-        }
-        drop(queue);
+            if was_empty && !queue.is_empty() && *lock(&self.shuffle_pref) {
+                queue.set_shuffle(true);
+            }
+            QueueView {
+                items: queue.items(),
+                index: queue.index(),
+            }
+        };
         self.persist_queue();
-        self.queue_view()
+        view
     }
 
     /// 从队列里移除一首。移除的是当前项时，光标落到原位置的下一首。
     pub fn queue_remove(&self, key: &str) -> Result<QueueView, WireError> {
         let player_idle = matches!(*lock(&self.state), PlayerState::Idle);
-        let mut queue = lock(&self.queue);
-        let id = queue
-            .entry_id_of(key)
-            .ok_or_else(|| WireError::input("key", "这一项不在队列里"))?;
-        let was_current = queue.current().is_some_and(|entry| entry.id == id);
-        queue.remove(id);
-        if was_current && player_idle {
-            self.discard_resume_for_other_track(queue.current().map(|entry| &entry.track.key));
-        }
-        drop(queue);
+        let view = {
+            let mut queue = lock(&self.queue);
+            let id = queue
+                .entry_id_of(key)
+                .ok_or_else(|| WireError::input("key", "这一项不在队列里"))?;
+            let was_current = queue.current().is_some_and(|entry| entry.id == id);
+            queue.remove(id);
+            if was_current && player_idle {
+                self.discard_resume_for_other_track(queue.current().map(|entry| &entry.track.key));
+            }
+            QueueView {
+                items: queue.items(),
+                index: queue.index(),
+            }
+        };
         self.persist_queue();
-        let queue = lock(&self.queue);
-        Ok(QueueView {
-            items: queue.items(),
-            index: queue.index(),
-        })
+        Ok(view)
     }
 
     /// 清空队列。
@@ -338,35 +525,40 @@ impl Engine {
         let Some(saved) = saved else {
             return Err(WireError::input("queue", "没有可撤销的清空"));
         };
-        {
+        let view = {
             let mut q = lock(&self.queue);
             q.restore_from_snapshot(saved);
             let pref = *lock(&self.shuffle_pref);
             q.set_shuffle(pref);
-        }
+            QueueView {
+                items: q.items(),
+                index: q.index(),
+            }
+        };
         self.persist_queue();
         self.emit_state();
-        Ok(self.queue_view())
+        Ok(view)
     }
 
     /// 队列内重排。`from` 与 `to` 都是条目身份，不是下标，所以重排后光标不会错位。
     pub fn queue_move(&self, from: &str, to: Option<&str>) -> Result<QueueView, WireError> {
-        let mut queue = lock(&self.queue);
-        let from_id = queue
-            .entry_id_of(from)
-            .ok_or_else(|| WireError::input("from", "这一项不在队列里"))?;
-        let before = to.map(|key| queue.entry_id_of(key)
-            .ok_or_else(|| WireError::input("to", "目标项不在队列里"))).transpose()?;
-        if before != Some(from_id) {
-            queue.move_entry(from_id, before);
-        }
-        drop(queue);
+        let view = {
+            let mut queue = lock(&self.queue);
+            let from_id = queue
+                .entry_id_of(from)
+                .ok_or_else(|| WireError::input("from", "这一项不在队列里"))?;
+            let before = to.map(|key| queue.entry_id_of(key)
+                .ok_or_else(|| WireError::input("to", "目标项不在队列里"))).transpose()?;
+            if before != Some(from_id) {
+                queue.move_entry(from_id, before);
+            }
+            QueueView {
+                items: queue.items(),
+                index: queue.index(),
+            }
+        };
         self.persist_queue();
-        let queue = lock(&self.queue);
-        Ok(QueueView {
-            items: queue.items(),
-            index: queue.index(),
-        })
+        Ok(view)
     }
 
     /// 队列恢复进度。界面据此显示「正在恢复 n/m」。
@@ -1057,5 +1249,41 @@ mod queue_restore_tests {
         let restored = engine.queue_undo_clear().unwrap();
         assert_eq!(restored.items.len(), 2);
         assert_eq!(restored.items[0].key.as_opaque(), "BV1");
+    }
+
+    #[test]
+    fn 相同队列快照跳过重复落盘且变更立即落盘() {
+        let a = track("BV1DEDUP");
+        let b = track("BV2DEDUP");
+        let saved = SavedQueue::new(&[a.clone(), b.clone()]);
+        let engine = Engine::open_offline(&saved.db(), saved.0.clone()).unwrap();
+
+        let before = engine.queue_persist_writes.load(std::sync::atomic::Ordering::Relaxed);
+        engine.persist_queue();
+        let after_first = engine.queue_persist_writes.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(after_first, before + 1);
+
+        // 连续重复调用 persist_queue 或无操作 queue_move 不应再写 SQLite。
+        engine.persist_queue();
+        engine.queue_move(a.key.as_opaque(), Some(a.key.as_opaque())).unwrap();
+        assert_eq!(
+            engine.queue_persist_writes.load(std::sync::atomic::Ordering::Relaxed),
+            after_first,
+            "未变化的队列快照必须跳过重复序列化与 SQLite 写入"
+        );
+
+        // 真实变更必须立即落盘。
+        engine.queue_move(b.key.as_opaque(), Some(a.key.as_opaque())).unwrap();
+        assert_eq!(
+            engine.queue_persist_writes.load(std::sync::atomic::Ordering::Relaxed),
+            after_first + 1
+        );
+        assert_eq!(saved.persisted()["tracks"][0]["key"], b.key.as_opaque());
+
+        // 模拟脏标记遗留到 Drop：析构时必须刷盘。
+        super::lock(&engine.queue).set_offline(true);
+        engine.queue_persist_dirty.store(true, std::sync::atomic::Ordering::Release);
+        drop(engine);
+        assert_eq!(saved.persisted()["offline"], serde_json::json!([true, true]));
     }
 }

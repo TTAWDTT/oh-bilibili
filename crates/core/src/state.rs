@@ -5,6 +5,7 @@
 //! 所以「播放中却没有音源」在类型上写不出来。
 
 use std::collections::hash_map::RandomState;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 
 use bilimusic_model::{EntryId, Millis, Quality, Track, TrackKey};
@@ -43,6 +44,12 @@ struct ShuffleOrder {
 pub struct Queue {
     entries: Vec<QueueEntry>,
     cursor: Option<EntryId>,
+    /// 光标在 `entries` 中的下标缓存，与 `cursor` 同步维护，避免频繁线性扫描。
+    cursor_pos: Option<usize>,
+    /// `EntryId -> entries` 下标索引。
+    pos_by_id: HashMap<EntryId, usize>,
+    /// 曲目键 -> 队列中首次出现的 `EntryId` 索引。
+    key_index: HashMap<String, EntryId>,
     order: Option<ShuffleOrder>,
     next_id: u64,
     /// 每改一次队列就 +1。后台补全据此判断期间有没有被用户编辑过：
@@ -53,11 +60,15 @@ pub struct Queue {
 impl Queue {
     pub fn from_tracks(tracks: &[Track], start_at: usize) -> Queue {
         let mut q = Queue::default();
+        q.entries.reserve(tracks.len());
+        q.pos_by_id.reserve(tracks.len());
+        q.key_index.reserve(tracks.len());
         for t in tracks {
             q.push_back(t.clone());
         }
         if let Some(entry) = q.entries.get(start_at) {
             q.cursor = Some(entry.id);
+            q.cursor_pos = Some(start_at);
         }
         q
     }
@@ -74,40 +85,56 @@ impl Queue {
     fn bump(&mut self) {
         self.generation += 1;
     }
+    pub fn entries(&self) -> &[QueueEntry] {
+        &self.entries
+    }
     pub fn items(&self) -> Vec<Track> {
         self.entries.iter().map(|e| e.track.clone()).collect()
     }
 
+    fn sync_positions_from(&mut self, start: usize) {
+        for (offset, entry) in self.entries[start..].iter().enumerate() {
+            let pos = start + offset;
+            self.pos_by_id.insert(entry.id, pos);
+            if self.cursor == Some(entry.id) {
+                self.cursor_pos = Some(pos);
+            }
+        }
+        if self.cursor.is_none() {
+            self.cursor_pos = None;
+        }
+    }
+
     /// 按曲目键找条目身份。界面只认 TrackKey，不认内部 EntryId。
     pub fn entry_id_of(&self, key: &str) -> Option<EntryId> {
-        self.entries
-            .iter()
-            .find(|e| e.track.key.as_opaque() == key)
-            .map(|e| e.id)
+        self.key_index.get(key).copied()
     }
 
     pub fn position_of(&self, id: EntryId) -> Option<usize> {
-        self.entries.iter().position(|e| e.id == id)
+        self.pos_by_id.get(&id).copied()
     }
 
     pub fn index(&self) -> Option<usize> {
-        self.cursor.and_then(|id| self.position_of(id))
+        self.cursor_pos
     }
 
     pub fn current(&self) -> Option<&QueueEntry> {
-        let id = self.cursor?;
-        self.entries.iter().find(|e| e.id == id)
+        self.cursor_pos.and_then(|pos| self.entries.get(pos))
     }
 
     pub fn push_back(&mut self, track: Track) -> EntryId {
         self.next_id += 1;
         let id = EntryId(self.next_id);
+        let pos = self.entries.len();
+        let key = track.key.as_opaque().to_owned();
         self.entries.push(QueueEntry {
             id,
             track,
             watch_autoplay: None,
             offline: false,
         });
+        self.pos_by_id.insert(id, pos);
+        self.key_index.entry(key).or_insert(id);
         if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if perm.is_empty() {
                 perm.push(id);
@@ -124,6 +151,7 @@ impl Queue {
         }
         if self.cursor.is_none() {
             self.cursor = Some(id);
+            self.cursor_pos = Some(pos);
         }
         self.bump();
         id
@@ -134,6 +162,7 @@ impl Queue {
         let id = EntryId(self.next_id);
         let was_empty = self.cursor.is_none();
         let at = self.index().map(|i| i + 1).unwrap_or(0);
+        let key = track.key.as_opaque().to_owned();
         self.entries.insert(
             at,
             QueueEntry {
@@ -143,8 +172,18 @@ impl Queue {
                 offline: false,
             },
         );
+        self.sync_positions_from(at);
+        let replace_primary = self
+            .key_index
+            .get(&key)
+            .and_then(|existing| self.pos_by_id.get(existing).copied())
+            .is_none_or(|existing_pos| at < existing_pos);
+        if replace_primary {
+            self.key_index.insert(key, id);
+        }
         if was_empty {
             self.cursor = Some(id);
+            self.cursor_pos = Some(at);
         }
         if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if perm.is_empty() {
@@ -177,8 +216,18 @@ impl Queue {
             let mut entry = self.entries.remove(from);
             entry.watch_autoplay = Some(policy);
             if autoplay { policy = WatchAutoplay::Next; }
-            let after_current = self.index().unwrap() + 1;
+            let after_current = {
+                let cur_pos = if from < self.cursor_pos.unwrap() {
+                    self.cursor_pos.unwrap() - 1
+                } else {
+                    self.cursor_pos.unwrap()
+                };
+                cur_pos + 1
+            };
+            let moved_key = entry.track.key.as_opaque().to_owned();
             self.entries.insert(after_current, entry);
+            self.sync_positions_from(from.min(after_current));
+            self.repair_key_index_after_move(&moved_key, id, from, after_current);
             if let Some(ShuffleOrder { perm, at }) = &mut self.order {
                 perm.retain(|other| *other != id);
                 *at = perm.iter().position(|other| *other == current).unwrap();
@@ -190,12 +239,43 @@ impl Queue {
         self.bump();
     }
 
+    fn repair_key_index_after_move(&mut self, key: &str, id: EntryId, from: usize, to: usize) {
+        let primary = self.key_index.get(key).copied();
+        let needs_repair = primary == Some(id) && to > from
+            || primary
+                .and_then(|pid| self.pos_by_id.get(&pid).copied())
+                .is_some_and(|ppos| to < ppos);
+        if needs_repair {
+            if let Some(first) = self
+                .entries
+                .iter()
+                .find(|e| e.track.key.as_opaque() == key)
+            {
+                self.key_index.insert(key.to_owned(), first.id);
+            }
+        }
+    }
+
     pub fn remove(&mut self, id: EntryId) -> bool {
         let Some(pos) = self.position_of(id) else {
             return false;
         };
         let was_current = self.cursor == Some(id);
-        self.entries.remove(pos);
+        let removed = self.entries.remove(pos);
+        self.pos_by_id.remove(&id);
+        self.sync_positions_from(pos);
+        let removed_key = removed.track.key.as_opaque();
+        if self.key_index.get(removed_key) == Some(&id) {
+            if let Some(replacement) = self
+                .entries
+                .iter()
+                .find(|e| e.track.key.as_opaque() == removed_key)
+            {
+                self.key_index.insert(removed_key.to_owned(), replacement.id);
+            } else {
+                self.key_index.remove(removed_key);
+            }
+        }
         let next_shuffled = if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if let Some(i) = perm.iter().position(|e| *e == id) {
                 perm.remove(i);
@@ -222,6 +302,9 @@ impl Queue {
                     .get(pos.min(self.entries.len().saturating_sub(1)))
                     .map(|e| e.id)
             });
+            self.cursor_pos = self
+                .cursor
+                .and_then(|next_id| self.pos_by_id.get(&next_id).copied());
             if let (Some(next_id), Some(ShuffleOrder { perm, at })) = (self.cursor, self.order.as_mut()) {
                 if let Some(i) = perm.iter().position(|e| *e == next_id) {
                     *at = i;
@@ -237,22 +320,35 @@ impl Queue {
             return false;
         };
         let entry = self.entries.remove(from);
-        let to = before
-            .and_then(|b| self.position_of(b))
-            .unwrap_or(self.entries.len());
-        self.entries.insert(to.min(self.entries.len()), entry);
+        let moved_key = entry.track.key.as_opaque().to_owned();
+        let to = match before {
+            Some(b) if b == id => from,
+            Some(b) => self
+                .pos_by_id
+                .get(&b)
+                .copied()
+                .map(|p| if p > from { p - 1 } else { p })
+                .unwrap_or(self.entries.len()),
+            None => self.entries.len(),
+        };
+        let to = to.min(self.entries.len());
+        self.entries.insert(to, entry);
+        self.sync_positions_from(from.min(to));
+        self.repair_key_index_after_move(&moved_key, id, from, to);
         self.bump();
         true
     }
 
     pub fn jump(&mut self, id: EntryId) -> bool {
-        if self.position_of(id).is_none() {
+        let Some(pos) = self.position_of(id) else {
             return false;
-        }
+        };
         if self.cursor == Some(id) {
+            self.cursor_pos = Some(pos);
             return true;
         }
         self.cursor = Some(id);
+        self.cursor_pos = Some(pos);
         if let Some(ShuffleOrder { perm, at }) = self.order.as_mut() {
             if let Some(i) = perm.iter().position(|e| *e == id) {
                 *at = i;
@@ -264,8 +360,7 @@ impl Queue {
 
     /// 按曲目键跳转。播放单个搜索结果时用，队列里没有就补进去。
     pub fn jump_by_key(&mut self, key: &TrackKey) -> bool {
-        if let Some(entry) = self.entries.iter().find(|e| &e.track.key == key) {
-            let id = entry.id;
+        if let Some(&id) = self.key_index.get(key.as_opaque()) {
             return self.jump(id);
         }
         false
@@ -367,6 +462,7 @@ impl Queue {
             }
         };
         self.cursor = Some(id);
+        self.cursor_pos = self.pos_by_id.get(&id).copied();
         self.bump();
         self.current()
     }
@@ -387,6 +483,7 @@ impl Queue {
             }
         };
         self.cursor = Some(id);
+        self.cursor_pos = self.pos_by_id.get(&id).copied();
         self.bump();
         self.current()
     }
@@ -832,6 +929,74 @@ mod tests {
             }
             _ => panic!("还应该在播放中"),
         }
+    }
+
+    #[test]
+    fn 队列索引在重复键与重排增删中保持一致() {
+        let assert_invariants = |q: &Queue| {
+            assert_eq!(q.pos_by_id.len(), q.entries.len());
+            for (pos, entry) in q.entries.iter().enumerate() {
+                assert_eq!(q.position_of(entry.id), Some(pos));
+                let first = q
+                    .entries
+                    .iter()
+                    .find(|e| e.track.key == entry.track.key)
+                    .unwrap()
+                    .id;
+                assert_eq!(q.entry_id_of(entry.track.key.as_opaque()), Some(first));
+            }
+            let expected_cursor_pos = q
+                .cursor
+                .and_then(|c| q.entries.iter().position(|e| e.id == c));
+            assert_eq!(q.index(), expected_cursor_pos);
+            assert_eq!(q.current().map(|e| e.id), q.cursor);
+        };
+
+        let mut q = Queue::from_tracks(&[track(1), track(2), track(1), track(3)], 2);
+        assert_invariants(&q);
+        let id0 = q.entries[0].id;
+        let id2 = q.entries[2].id;
+        let id3 = q.entries[3].id;
+
+        // 移动首个 BV1 到队尾后，主索引必须切到另一个 BV1。
+        assert!(q.move_entry(id0, None));
+        assert_invariants(&q);
+        assert_eq!(q.entry_id_of("BV1"), Some(id2));
+
+        // 移动 id0 到最前面后，主索引必须回到 id0。
+        let head = q.entries[0].id;
+        assert!(q.move_entry(id0, Some(head)));
+        assert_invariants(&q);
+        assert_eq!(q.entry_id_of("BV1"), Some(id0));
+
+        // 删除首个 BV1 后，主索引回退到 id2。
+        assert!(q.remove(id0));
+        assert_invariants(&q);
+        assert_eq!(q.entry_id_of("BV1"), Some(id2));
+
+        // insert_next 在光标前不可能发生，但在重复键前插要保持首项语义。
+        assert!(q.jump(id2));
+        assert_invariants(&q);
+        let inserted = q.insert_next(track(3));
+        assert_invariants(&q);
+        assert_eq!(q.entry_id_of("BV3"), Some(inserted));
+        assert!(q.remove(inserted));
+        assert_invariants(&q);
+        assert_eq!(q.entry_id_of("BV3"), Some(id3));
+
+        q.continue_watching(Some(&[track(4), track(3)]), true);
+        assert_invariants(&q);
+
+        // move_entry 移到自己之前是无操作且不破坏索引。
+        assert!(q.move_entry(id2, Some(id2)));
+        assert_invariants(&q);
+
+        let saved = q.take_clear_snapshot().unwrap();
+        assert_invariants(&q);
+        q.restore_from_snapshot(saved);
+        assert_invariants(&q);
+        q.replace_from_tracks(&[track(5), track(6)], 1);
+        assert_invariants(&q);
     }
 
 }
