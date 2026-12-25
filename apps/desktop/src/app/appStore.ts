@@ -152,12 +152,51 @@ type AppStore = SearchFilters & {
   dismissToast: (id: number) => void
 }
 
+function sameMessageUnread(a: MessageUnread | null, b: MessageUnread | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.direct === b.direct &&
+    a.reply === b.reply &&
+    a.at === b.at &&
+    a.like === b.like &&
+    a.total === b.total
+  )
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  const aEntries = Object.entries(a)
+  const bMap = new Map(Object.entries(b))
+  let aDefined = 0
+  for (const [key, value] of aEntries) {
+    if (value === undefined) continue
+    aDefined += 1
+    if (!bMap.has(key) || !sameValue(value, bMap.get(key))) return false
+  }
+  let bDefined = 0
+  for (const value of bMap.values()) {
+    if (value !== undefined) bDefined += 1
+  }
+  return aDefined === bDefined
+}
+
 export const useAppStore = create<AppStore>()((set, get) => ({
   view: { kind: 'home' },
   history: [],
   dynamicReturn: undefined,
   returnFocus: null,
-  clearReturnFocus: () => set({ returnFocus: null }),
+  clearReturnFocus: () => {
+    if (get().returnFocus !== null) set({ returnFocus: null })
+  },
   watchSource: null,
   lastWatchPaused: false,
   sidebar: loadSidebar(),
@@ -176,7 +215,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   currentOrder: 'totalrank',
   currentDuration: 0,
   messageUnread: null,
-  setMessageUnread: (messageUnread) => set({ messageUnread }),
+  setMessageUnread: (messageUnread) => {
+    if (!sameMessageUnread(get().messageUnread, messageUnread)) set({ messageUnread })
+  },
   authOpen: false,
   mv: null,
   stage: false,
@@ -186,7 +227,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   navigate: (view, dynamicReturn, fromFocus) =>
     set((state) => {
       // 同一个视图重复点不算一次前进，否则「返回」要按很多次才动。
-      if (state.view.kind === view.kind && JSON.stringify(state.view) === JSON.stringify(view)) {
+      if (state.view.kind === view.kind && sameValue(state.view, view)) {
         return state
       }
       return {
@@ -205,12 +246,24 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   replace: (view) =>
     set((state) => {
       const keepStage = state.view.kind === 'watch' && view.kind === 'watch'
+      const cinema = keepStage ? state.cinema : false
+      const osFullscreen = keepStage ? state.osFullscreen : false
+      if (
+        state.view.kind === view.kind &&
+        sameValue(state.view, view) &&
+        state.returnFocus === null &&
+        state.dynamicReturn === undefined &&
+        state.cinema === cinema &&
+        state.osFullscreen === osFullscreen
+      ) {
+        return state
+      }
       return {
         view,
         returnFocus: null,
         dynamicReturn: undefined,
-        cinema: keepStage ? state.cinema : false,
-        osFullscreen: keepStage ? state.osFullscreen : false,
+        cinema,
+        osFullscreen,
       }
     }),
   goBack: () => set((state) => restoreHistory(state, state.history.length - 1)),
@@ -221,12 +274,16 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       while (state.history[index]?.view.kind === 'watch') index -= 1
       return restoreHistory(state, index)
     }),
-  setRail: (tab) => set({ rail: tab }),
+  setRail: (tab) => {
+    if (get().rail !== tab) set({ rail: tab })
+  },
   toggleRail: (tab) => set({ rail: get().rail === tab ? null : tab }),
-  closeRail: () => set({ rail: null }),
+  closeRail: () => {
+    if (get().rail !== null) set({ rail: null })
+  },
   focusSearch: () => set((state) => ({ searchFocus: state.searchFocus + 1 })),
   setHeroQuery: (q, local, tab) => {
-    set({ currentQuery: q })
+    if (get().currentQuery !== q) set({ currentQuery: q })
     const current = get().view
     const localScope = local ?? (current.kind === 'search' && current.local)
     const view = {
@@ -238,22 +295,45 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     if (get().view.kind === 'search') get().replace(view)
     else get().navigate(view)
   },
-  setSearchFilters: (update) => set(update),
-  setAuthOpen: (open) => set({ authOpen: open }),
-  setStage: (open) => set({ stage: open }),
-  setCinema: (on) => set({ cinema: on }),
-  setOsFullscreen: (on) => set({ osFullscreen: on }),
+  setSearchFilters: (update) =>
+    set((state) => {
+      if (
+        (update.currentPartition === undefined || state.currentPartition === update.currentPartition) &&
+        (update.currentOrder === undefined || state.currentOrder === update.currentOrder) &&
+        (update.currentDuration === undefined || state.currentDuration === update.currentDuration)
+      ) {
+        return state
+      }
+      return update
+    }),
+  setAuthOpen: (open) => {
+    if (get().authOpen !== open) set({ authOpen: open })
+  },
+  setStage: (open) => {
+    if (get().stage !== open) set({ stage: open })
+  },
+  setCinema: (on) => {
+    if (get().cinema !== on) set({ cinema: on })
+  },
+  setOsFullscreen: (on) => {
+    if (get().osFullscreen !== on) set({ osFullscreen: on })
+  },
   toggleWebFullscreen: () =>
-    set((state) => ({
-      cinema: !state.cinema || state.osFullscreen,
-      osFullscreen: false,
-    })),
+    set((state) => {
+      const cinema = !state.cinema || state.osFullscreen
+      if (state.cinema === cinema && !state.osFullscreen) return state
+      return { cinema, osFullscreen: false }
+    }),
   pushToast: (tone, title, detail) => {
     toastSeq += 1
     const toast: Toast = { id: toastSeq, tone, title, detail }
     set((state) => ({ toasts: [...state.toasts, toast].slice(-4) }))
   },
-  dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
+  dismissToast: (id) =>
+    set((state) => {
+      const next = state.toasts.filter((toast) => toast.id !== id)
+      return next.length === state.toasts.length ? state : { toasts: next }
+    }),
 }))
 
 function rememberFocus(kind: View['kind'], id: string | undefined): ReturnFocus | null {
@@ -272,14 +352,29 @@ function rememberFocus(kind: View['kind'], id: string | undefined): ReturnFocus 
   }
 }
 
-function restoreHistory(state: AppStore, index: number): Partial<AppStore> {
+function restoreHistory(state: AppStore, index: number): Partial<AppStore> | AppStore {
   const entry = state.history[index]
   const view: View = entry?.view ?? { kind: 'home' }
+  const currentQuery = view.kind === 'search' ? view.query : state.currentQuery
+  const dynamicReturn = entry?.dynamicReturn
+  const returnFocus = entry?.focus ?? null
+  if (
+    !entry &&
+    state.history.length === 0 &&
+    sameValue(state.view, view) &&
+    state.currentQuery === currentQuery &&
+    state.dynamicReturn === dynamicReturn &&
+    state.returnFocus === returnFocus &&
+    !state.cinema &&
+    !state.osFullscreen
+  ) {
+    return state
+  }
   return {
     view,
-    currentQuery: view.kind === 'search' ? view.query : state.currentQuery,
-    dynamicReturn: entry?.dynamicReturn,
-    returnFocus: entry?.focus ?? null,
+    currentQuery,
+    dynamicReturn,
+    returnFocus,
     history: entry ? state.history.slice(0, index) : [],
     cinema: false,
     osFullscreen: false,

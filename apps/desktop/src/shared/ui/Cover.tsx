@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 import { thumbWide } from '../lib/thumb'
 
 const MAX_LOADED_COVERS = 800
@@ -31,7 +31,7 @@ type CoverProps = {
   width?: number
 }
 
-export function Cover({ cover, title, className, width }: CoverProps) {
+export const Cover = memo(function Cover({ cover, title, className, width }: CoverProps) {
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null)
   const src = cover ? (width ? thumbWide(cover, width * 2) ?? cover : cover) : null
   const broken = src !== null && brokenSrc === src
@@ -42,10 +42,10 @@ export function Cover({ cover, title, className, width }: CoverProps) {
       if (!image || !src) return
       if (image.complete && image.naturalWidth > 0) {
         rememberLoadedCover(src)
-        delete image.dataset.coverLoading
+        if ('coverLoading' in image.dataset) delete image.dataset.coverLoading
       } else if (!loadedCovers.has(src)) {
-        image.dataset.coverLoading = ''
-      } else {
+        if (!('coverLoading' in image.dataset)) image.dataset.coverLoading = ''
+      } else if ('coverLoading' in image.dataset) {
         delete image.dataset.coverLoading
       }
     },
@@ -73,11 +73,13 @@ export function Cover({ cover, title, className, width }: CoverProps) {
         className={`${className} cover-frame object-cover`}
         onLoad={(event) => {
           rememberLoadedCover(src)
-          delete event.currentTarget.dataset.coverLoading
+          if ('coverLoading' in event.currentTarget.dataset) {
+            delete event.currentTarget.dataset.coverLoading
+          }
         }}
         onError={() => {
           loadedCovers.delete(src)
-          setBrokenSrc(src)
+          setBrokenSrc((prev) => (prev === src ? prev : src))
         }}
       />
     )
@@ -90,10 +92,11 @@ export function Cover({ cover, title, className, width }: CoverProps) {
       src="/assets/cover-fallback.jpg"
       alt=""
       draggable={false}
+      decoding="async"
       aria-hidden
       data-cover-fallback
       className={`${className} cover-frame object-cover`}
       title={title}
     />
   )
-}
+})
