@@ -1,11 +1,11 @@
 import { PageError } from '../../shared/ui/PageError'
 import { PageTitle } from '../../shared/ui/PageTitle'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FollowingInbox } from './FollowingInbox'
 import { trackFromPost } from './followingInboxModel'
 import { useAuthStore } from '../auth/authStore'
 import { cachedFollowing } from '../library/followingIndex'
-import type { ReactNode } from 'react'
+import type { CSSProperties } from 'react'
 import { useAppStore } from '../../app/appStore'
 import type { DynamicReturn, DynamicTab } from '../../app/appStore'
 import { toastFailure } from '../../app/notice'
@@ -34,6 +34,76 @@ const TABS: { key: DynamicTab; label: string }[] = [
   { key: 'opus', label: '图文' },
   { key: 'inbox', label: '投稿收件箱' },
 ]
+
+const EMPTY_EXPANDED: readonly string[] = []
+const EMPTY_EXPANDED_SET: ReadonlySet<string> = new Set()
+const DEFERRED_RAIL_ROW_STYLE: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 40px',
+}
+
+/**
+ * 关注头像。窄窗排在标题下横向滚动，宽窗在阅读列右侧竖排常驻：
+ * 筛选是这一页的稳定工具，不该随正文一起滚走（#241）。
+ */
+const AuthorFilterButton = memo(function AuthorFilterButton({
+  user,
+  vertical,
+  active,
+  onToggle,
+  onHoverShow,
+  onHoverHide,
+}: {
+  user: Followed
+  vertical: boolean
+  active: boolean
+  onToggle: (mid: number) => void
+  onHoverShow: (user: Followed, el: HTMLElement) => void
+  onHoverHide: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      title={active ? `取消只看 ${user.name}` : `只看 ${user.name} 的动态`}
+      style={vertical ? DEFERRED_RAIL_ROW_STYLE : undefined}
+      onClick={() => {
+        onHoverHide()
+        onToggle(user.mid)
+      }}
+      onPointerEnter={(event) => onHoverShow(user, event.currentTarget)}
+      onPointerLeave={onHoverHide}
+      onFocus={(event) => onHoverShow(user, event.currentTarget)}
+      onBlur={onHoverHide}
+      className={`t press shrink-0 rounded-[6px] ${
+        vertical ? 'flex w-full items-center gap-2 px-2 py-1 text-left' : 'w-[64px] text-center'
+      } ${active ? 'text-[var(--accent)]' : ''}`}
+    >
+      <span
+        className={`relative inline-flex rounded-full ${
+          active ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--panel)]' : ''
+        }`}
+      >
+        <Avatar src={user.face} alt={user.name} size={vertical ? 32 : 48} />
+        {user.special ? (
+          <span
+            title="特别关注"
+            className="absolute -right-0.5 -top-0.5 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-[var(--panel)] text-[var(--warn)]"
+          >
+            <Icon name="star" size={11} />
+          </span>
+        ) : null}
+      </span>
+      <span
+        className={`block truncate ${
+          vertical ? 'min-w-0 flex-1 text-[13px]' : 'mt-1.5 text-[12px] leading-[16px]'
+        } ${active ? 'font-medium text-[var(--accent)]' : 'text-[var(--text-2)]'}`}
+      >
+        {user.name}
+      </span>
+    </button>
+  )
+})
 
 function restoreDynamicPosition(scroller: HTMLElement, position: DynamicReturn): void {
   const cards = [...scroller.querySelectorAll<HTMLElement>('[data-dynamic-id]')]
@@ -90,35 +160,69 @@ function DynamicFeed({ account }: { account: number | null }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const allTop = useRef(dynamicReturn?.allTop ?? 0)
   const filterTop = useRef<number | null>(null)
-  const expandedBodies = returnPosition?.expandedBodies ?? []
+  const expandedBodies = returnPosition?.expandedBodies ?? EMPTY_EXPANDED
+  const expandedBodySet = useMemo(
+    () => (expandedBodies.length > 0 ? new Set(expandedBodies) : EMPTY_EXPANDED_SET),
+    [expandedBodies],
+  )
+  const filterRef = useRef({ author, tab })
+  filterRef.current = { author, tab }
 
-  const changeFilter = (nextAuthor: number | null, nextTab: DynamicTab): void => {
-    if (author === nextAuthor && tab === nextTab) return
-    if (author === null && tab === 'all') allTop.current = scrollerRef.current?.scrollTop ?? 0
+  const changeFilter = useCallback((nextAuthor: number | null, nextTab: DynamicTab): void => {
+    const current = filterRef.current
+    if (current.author === nextAuthor && current.tab === nextTab) return
+    if (current.author === null && current.tab === 'all') {
+      allTop.current = scrollerRef.current?.scrollTop ?? 0
+    }
     filterTop.current = nextAuthor === null && nextTab === 'all' ? allTop.current : 0
     setReturnPosition(undefined)
     setAuthor(nextAuthor)
     setTab(nextTab)
-  }
+  }, [])
+
+  const toggleAuthor = useCallback((mid: number): void => {
+    const current = filterRef.current
+    changeFilter(current.author === mid ? null : mid, current.tab)
+  }, [changeFilter])
 
   useLayoutEffect(() => {
     if (filterTop.current === null) return
     scrollerRef.current?.scrollTo({ top: filterTop.current })
     filterTop.current = null
   }, [author, tab])
-  const byTab =
-    tab === 'all'
-      ? items
-      : items.filter(
-          (item) => item.kind === tab || (tab === 'opus' && item.kind === 'article') || (tab === 'inbox' && item.kind === 'video' && item.bvid),
-        )
-  const visible = author === null ? byTab : byTab.filter((item) => item.mid === author)
-  const pickedName =
-    author === null
-      ? null
-      : (following?.find((u) => u.mid === author)?.name ??
-          items.find((item) => item.mid === author)?.author ??
-          `UID ${author}`)
+
+  const byTab = useMemo(
+    () =>
+      tab === 'all'
+        ? items
+        : items.filter(
+            (item) =>
+              item.kind === tab ||
+              (tab === 'opus' && item.kind === 'article') ||
+              (tab === 'inbox' && item.kind === 'video' && item.bvid),
+          ),
+    [items, tab],
+  )
+  const visible = useMemo(
+    () => (author === null ? byTab : byTab.filter((item) => item.mid === author)),
+    [byTab, author],
+  )
+  const followingByMid = useMemo(() => {
+    if (!following?.length) return null
+    const map = new Map<number, Followed>()
+    for (const user of following) map.set(user.mid, user)
+    return map
+  }, [following])
+  const pickedName = useMemo(() => {
+    if (author === null) return null
+    return (
+      followingByMid?.get(author)?.name ??
+      items.find((item) => item.mid === author)?.author ??
+      `UID ${author}`
+    )
+  }, [author, followingByMid, items])
+  const captureRef = useRef({ tab, author, visible })
+  captureRef.current = { tab, author, visible }
 
   const load = useCallback(async (next: string | null, append: boolean): Promise<void> => {
     if (pending.current && append) return
@@ -134,8 +238,10 @@ function DynamicFeed({ account }: { account: number | null }) {
       setPageCount(loadedPages.current)
       setItems((prev) => {
         if (!append) return page.items
-        const seen = new Set(prev.map((item) => item.id))
-        return [...prev, ...page.items.filter((item) => !seen.has(item.id))]
+        const seen = new Set<string>()
+        for (const entry of prev) seen.add(entry.id)
+        const appended = page.items.filter((item) => !seen.has(item.id))
+        return appended.length > 0 ? [...prev, ...appended] : prev
       })
       if (!append) {
         allTop.current = 0
@@ -219,61 +325,15 @@ function DynamicFeed({ account }: { account: number | null }) {
     return () => cancelAnimationFrame(frame)
   }, [loaded, items, following, hasMore, error, returnPosition])
 
-  /**
-   * 关注头像。窄窗排在标题下横向滚动，宽窗在阅读列右侧竖排常驻：
-   * 筛选是这一页的稳定工具，不该随正文一起滚走（#241）。
-   */
-  const authorButton = (user: Followed, vertical: boolean): ReactNode => (
-    <button
-      key={user.mid}
-      type="button"
-      aria-pressed={author === user.mid}
-      title={author === user.mid ? `取消只看 ${user.name}` : `只看 ${user.name} 的动态`}
-      onClick={() => {
-        authorHover.hide()
-        changeFilter(author === user.mid ? null : user.mid, tab)
-      }}
-      onPointerEnter={(event) => authorHover.show(user, event.currentTarget)}
-      onPointerLeave={authorHover.hide}
-      onFocus={(event) => authorHover.show(user, event.currentTarget)}
-      onBlur={authorHover.hide}
-      className={`t press shrink-0 rounded-[6px] ${
-        vertical ? 'flex w-full items-center gap-2 px-2 py-1 text-left' : 'w-[64px] text-center'
-      } ${author === user.mid ? 'text-[var(--accent)]' : ''}`}
-    >
-      <span
-        className={`relative inline-flex rounded-full ${
-          author === user.mid ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--panel)]' : ''
-        }`}
-      >
-        <Avatar src={user.face} alt={user.name} size={vertical ? 32 : 48} />
-        {user.special ? (
-          <span
-            title="特别关注"
-            className="absolute -right-0.5 -top-0.5 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-[var(--panel)] text-[var(--warn)]"
-          >
-            <Icon name="star" size={11} />
-          </span>
-        ) : null}
-      </span>
-      <span
-        className={`block truncate ${
-          vertical ? 'min-w-0 flex-1 text-[13px]' : 'mt-1.5 text-[12px] leading-[16px]'
-        } ${author === user.mid ? 'font-medium text-[var(--accent)]' : 'text-[var(--text-2)]'}`}
-      >
-        {user.name}
-      </span>
-    </button>
-  )
-
-  const capturePosition = (event: DynamicOpenEvent, index: number): DynamicReturn | undefined => {
+  const capturePosition = useCallback((event: DynamicOpenEvent, index: number): DynamicReturn | undefined => {
     const scroller = scrollerRef.current
     const target = event.currentTarget
+    const current = captureRef.current
     return scroller
       ? {
-          tab,
-          author,
-          itemIds: visible.map((entry) => entry.id),
+          tab: current.tab,
+          author: current.author,
+          itemIds: current.visible.map((entry) => entry.id),
           index,
           expandedBodies: Array.from(
             scroller.querySelectorAll<HTMLButtonElement>('button[name="dynamic-body"][aria-expanded="true"]'),
@@ -286,7 +346,7 @@ function DynamicFeed({ account }: { account: number | null }) {
           pages: loadedPages.current,
         }
       : undefined
-  }
+  }, [])
 
   if (!loaded && loading) return <BiliLoader label="正在取动态…" />
   if (error && items.length === 0) {
@@ -418,7 +478,17 @@ function DynamicFeed({ account }: { account: number | null }) {
             onScroll={authorHover.hide}
             className="no-scrollbar flex gap-3.5 overflow-x-auto rounded-[6px] bg-[var(--panel)] px-4 py-3"
           >
-            {following.map((user) => authorButton(user, false))}
+            {following.map((user) => (
+              <AuthorFilterButton
+                key={user.mid}
+                user={user}
+                vertical={false}
+                active={author === user.mid}
+                onToggle={toggleAuthor}
+                onHoverShow={authorHover.show}
+                onHoverHide={authorHover.hide}
+              />
+            ))}
           </div>
         </div>
       ) : null}
@@ -447,8 +517,14 @@ function DynamicFeed({ account }: { account: number | null }) {
             })
           }}
         /> : visible.map((item, index) => (
-          <FeedCard key={item.id} item={item} expandedBodies={expandedBodies}
-            position={(event) => capturePosition(event, index)} />
+          <FeedCard
+            key={item.id}
+            item={item}
+            expandedBodySet={expandedBodySet}
+            index={index}
+            onCapturePosition={capturePosition}
+            deferLayout={index >= 4}
+          />
         ))}
         {tab !== 'inbox' && visible.length === 0 && items.length > 0 && !loading && !hasMore && !error && pickedName === null ? (
           <p className="rounded-[6px] bg-[var(--panel)] py-10 text-center text-[13px] text-[var(--text-3)]">
@@ -512,7 +588,17 @@ function DynamicFeed({ account }: { account: number | null }) {
                 只看 {pickedName} · 显示全部
               </button>
             ) : null}
-            {following.map((user) => authorButton(user, true))}
+            {following.map((user) => (
+              <AuthorFilterButton
+                key={user.mid}
+                user={user}
+                vertical={true}
+                active={author === user.mid}
+                onToggle={toggleAuthor}
+                onHoverShow={authorHover.show}
+                onHoverHide={authorHover.hide}
+              />
+            ))}
           </aside>
         ) : null}
       </div>

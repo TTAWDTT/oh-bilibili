@@ -1,7 +1,7 @@
 import { PageError } from '../../shared/ui/PageError'
 import { AuthorHoverCard, useAuthorHover } from '../../shared/ui/AuthorHoverCard'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent } from 'react'
 import { useAppStore } from '../../app/appStore'
 import type { Followed, Track } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
@@ -61,7 +61,16 @@ useAuthStore.subscribe((next) => {
   }
 })
 
-function AuthorMarks({ user }: { user: Followed }) {
+const DEFERRED_COMPACT_ROW_STYLE: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 54px',
+}
+const DEFERRED_REGULAR_ROW_STYLE: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 64px',
+}
+
+const AuthorMarks = memo(function AuthorMarks({ user }: { user: Followed }) {
   return (
     <>
       {user.special ? (
@@ -91,7 +100,84 @@ function AuthorMarks({ user }: { user: Followed }) {
       ) : null}
     </>
   )
-}
+})
+
+const FollowingRow = memo(function FollowingRow({
+  user,
+  at,
+  active,
+  roving,
+  ambiguous,
+  onPick,
+  onKeyDown,
+  onAvatarEnter,
+  onAvatarLeave,
+}: {
+  user: Followed
+  at: number
+  active: boolean
+  roving: boolean
+  ambiguous: boolean
+  onPick: (mid: number) => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, at: number) => void
+  onAvatarEnter: (user: Followed, el: HTMLElement) => void
+  onAvatarLeave: () => void
+}) {
+  const compact = !user.sign && !ambiguous
+  return (
+    <li
+      className="min-w-0"
+      style={compact ? DEFERRED_COMPACT_ROW_STYLE : DEFERRED_REGULAR_ROW_STYLE}
+    >
+      <button
+        type="button"
+        tabIndex={roving ? 0 : -1}
+        data-following-author={user.mid}
+        data-focus-id={`following:${user.mid}`}
+        aria-current={active ? 'true' : undefined}
+        onClick={() => {
+          onAvatarLeave()
+          onPick(user.mid)
+        }}
+        onKeyDown={(event) => onKeyDown(event, at)}
+        className={[
+          // 名单是连续的行，不是一张张卡片：整行只改底色，选中行加左侧标记。
+          'group flex w-full min-w-0 items-center gap-3 rounded-[6px] px-3 text-left',
+          compact ? 'py-2' : 'py-2.5',
+          active
+            ? 'bg-[var(--accent-soft)] shadow-[inset_2px_0_0_var(--accent)]'
+            : 'hover:bg-[var(--panel)]',
+        ].join(' ')}
+      >
+        <span
+          onPointerEnter={(event) => onAvatarEnter(user, event.currentTarget.parentElement!)}
+          onPointerLeave={onAvatarLeave}
+        >
+          <Avatar src={user.face} alt={user.name} size={compact ? 38 : 44} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="line-clamp-2 break-words text-work-name text-[var(--text-1)]" title={user.name}>
+              {user.name}
+            </span>
+            <AuthorMarks user={user} />
+          </span>
+          {user.sign || ambiguous ? (
+            <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[12px] text-[var(--text-3)]">
+              {user.sign ? <span className="truncate">{user.sign}</span> : null}
+              {ambiguous ? <span className="num shrink-0">UID {user.mid}</span> : null}
+            </span>
+          ) : null}
+        </span>
+        <Icon
+          name="chevronRight"
+          size={16}
+          className="shrink-0 text-[var(--ga3)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
+        />
+      </button>
+    </li>
+  )
+})
 
 /**
  * 我关注的人。
@@ -161,22 +247,86 @@ export function FollowingView() {
   }, [authReady, accountMid, booted, wide])
 
   const needle = query.trim().toLowerCase()
+  const { entries, userByMid, ambiguousNames } = useMemo(() => {
+    const byMid = new Map<number, Followed>()
+    const nameCounts = new Map<string, number>()
+    const prepared = index.items.map((user) => {
+      byMid.set(user.mid, user)
+      nameCounts.set(user.name, (nameCounts.get(user.name) ?? 0) + 1)
+      return {
+        user,
+        name: user.name.toLowerCase(),
+        sign: user.sign.toLowerCase(),
+      }
+    })
+    const ambiguous = new Set<string>()
+    for (const [name, count] of nameCounts) {
+      if (count > 1) ambiguous.add(name)
+    }
+    return { entries: prepared, userByMid: byMid, ambiguousNames: ambiguous }
+  }, [index.items])
   const matches = useMemo(() => {
     if (needle.length === 0) return index.items
-    return index.items.filter(
-      (user) =>
-        user.name.toLowerCase().includes(needle) || user.sign.toLowerCase().includes(needle),
-    )
-  }, [index.items, needle])
-  const filtered = useMemo(() => {
-    if (relation === 'all') return matches
-    if (relation === 'special') return matches.filter((user) => user.special)
-    return matches.filter((user) => user.mutual)
+    const result: Followed[] = []
+    for (const entry of entries) {
+      if (entry.name.includes(needle) || entry.sign.includes(needle)) result.push(entry.user)
+    }
+    return result
+  }, [index.items, entries, needle])
+  const relationCounts = useMemo(() => {
+    let special = 0
+    let mutual = 0
+    for (const user of matches) {
+      if (user.special) special += 1
+      if (user.mutual) mutual += 1
+    }
+    return { special, mutual }
+  }, [matches])
+  const { filtered, filteredMids } = useMemo(() => {
+    const list =
+      relation === 'all'
+        ? matches
+        : relation === 'special'
+          ? matches.filter((user) => user.special)
+          : matches.filter((user) => user.mutual)
+    const mids = new Set<number>()
+    for (const user of list) mids.add(user.mid)
+    return { filtered: list, filteredMids: mids }
   }, [matches, relation])
-  const selected = index.items.find((user) => user.mid === selectedMid) ?? null
-  const selectedVisible = selectedMid == null || filtered.some((user) => user.mid === selectedMid)
+  const selected = selectedMid == null ? null : userByMid.get(selectedMid) ?? null
+  const selectedVisible = selectedMid == null || filteredMids.has(selectedMid)
   const firstMatch = filtered[0] ?? null
   const rovingMid = selectedMid != null && selectedVisible ? selectedMid : firstMatch?.mid ?? null
+
+  const pickRef = useRef({ selectedMid, wide })
+  pickRef.current = { selectedMid, wide }
+  const pick = useCallback((mid: number): void => {
+    const current = pickRef.current
+    if (mid === current.selectedMid) return
+    if (!current.wide) {
+      followingMemory.listTop = boxRef.current?.scrollTop ?? followingMemory.listTop
+      followingMemory.detailTop = 0
+      pendingScroll.current = 0
+    }
+    setSelectedMid(mid)
+    followingMemory.selectedMid = mid
+  }, [])
+
+  const onRowKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>, at: number): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    const key = event.key
+    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
+    event.preventDefault()
+    const rows = listRef.current?.querySelectorAll<HTMLButtonElement>('[data-following-author]')
+    if (!rows || rows.length === 0) return
+    const next =
+      key === 'Home'
+        ? 0
+        : key === 'End'
+          ? rows.length - 1
+          : at + (key === 'ArrowDown' ? 1 : -1)
+    rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus()
+  }, [])
 
   useEffect(() => {
     if (selectedMid != null && !selectedVisible) {
@@ -267,16 +417,6 @@ export function FollowingView() {
     changeQuery('')
     changeRelation('all')
   }
-  const pick = (mid: number): void => {
-    if (mid === selectedMid) return
-    if (!wide) {
-      followingMemory.listTop = boxRef.current?.scrollTop ?? followingMemory.listTop
-      followingMemory.detailTop = 0
-      pendingScroll.current = 0
-    }
-    setSelectedMid(mid)
-    followingMemory.selectedMid = mid
-  }
   const backToList = (): void => {
     followingMemory.detailTop = boxRef.current?.scrollTop ?? followingMemory.detailTop
     pendingScroll.current = followingMemory.listTop
@@ -301,13 +441,11 @@ export function FollowingView() {
   const allCount = needle.length > 0 ? matches.length : Math.max(index.total, index.items.length)
   const counts: Record<Relation, number> = {
     all: allCount,
-    special: matches.filter((user) => user.special).length,
-    mutual: matches.filter((user) => user.mutual).length,
+    special: relationCounts.special,
+    mutual: relationCounts.mutual,
   }
   const works = selected != null && worksView.mid === selected.mid ? worksView.tracks : null
   const worksError = selected != null && worksView.mid === selected.mid ? worksView.error : null
-  const nameCounts = new Map<string, number>()
-  for (const user of index.items) nameCounts.set(user.name, (nameCounts.get(user.name) ?? 0) + 1)
   const progressText = index.loading
     ? index.total > 0
       ? `正在检索，已读 ${index.items.length} / ${index.total}`
@@ -322,23 +460,6 @@ export function FollowingView() {
         : relation === 'mutual'
           ? '没有互相关注的作者'
           : '没有可显示的作者'
-
-  const onRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>, at: number): void => {
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
-    if (!keys.includes(event.key)) return
-    event.preventDefault()
-    const rows = [
-      ...(listRef.current?.querySelectorAll<HTMLButtonElement>('[data-following-author]') ?? []),
-    ]
-    const next =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? rows.length - 1
-          : at + (event.key === 'ArrowDown' ? 1 : -1)
-    rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus()
-  }
 
   return (
     <div
@@ -460,55 +581,20 @@ export function FollowingView() {
         <div className={`min-w-0 ${selected && !wide ? 'hidden' : ''}`}>
           {filtered.length > 0 ? (
             <ul ref={listRef} className="grid min-w-0 gap-1.5">
-              {filtered.map((user, at) => {
-                const active = user.mid === selectedMid
-                const ambiguous = (nameCounts.get(user.name) ?? 0) > 1
-                const compact = !user.sign && !ambiguous
-                return (
-                  <li key={user.mid} className="min-w-0">
-                    <button
-                      type="button"
-                      tabIndex={user.mid === rovingMid ? 0 : -1}
-                      data-following-author={user.mid}
-                      data-focus-id={`following:${user.mid}`}
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => { hover.hide(); pick(user.mid) }}
-                      onKeyDown={(event) => onRowKeyDown(event, at)}
-                      className={[
-                        // 名单是连续的行，不是一张张卡片：整行只改底色，选中行加左侧标记。
-                        'group flex w-full min-w-0 items-center gap-3 rounded-[6px] px-3 text-left',
-                        compact ? 'py-2' : 'py-2.5',
-                        active
-                          ? 'bg-[var(--accent-soft)] shadow-[inset_2px_0_0_var(--accent)]'
-                          : 'hover:bg-[var(--panel)]',
-                      ].join(' ')}
-                    >
-                      <span onPointerEnter={(event) => hover.show(user, event.currentTarget.parentElement!)} onPointerLeave={hover.hide}>
-                        <Avatar src={user.face} alt={user.name} size={compact ? 38 : 44} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="line-clamp-2 break-words text-work-name text-[var(--text-1)]" title={user.name}>
-                            {user.name}
-                          </span>
-                          <AuthorMarks user={user} />
-                        </span>
-                        {user.sign || ambiguous ? (
-                          <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[12px] text-[var(--text-3)]">
-                            {user.sign ? <span className="truncate">{user.sign}</span> : null}
-                            {ambiguous ? <span className="num shrink-0">UID {user.mid}</span> : null}
-                          </span>
-                        ) : null}
-                      </span>
-                      <Icon
-                        name="chevronRight"
-                        size={16}
-                        className="shrink-0 text-[var(--ga3)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
-                      />
-                    </button>
-                  </li>
-                )
-              })}
+              {filtered.map((user, at) => (
+                <FollowingRow
+                  key={user.mid}
+                  user={user}
+                  at={at}
+                  active={user.mid === selectedMid}
+                  roving={user.mid === rovingMid}
+                  ambiguous={ambiguousNames.has(user.name)}
+                  onPick={pick}
+                  onKeyDown={onRowKeyDown}
+                  onAvatarEnter={hover.show}
+                  onAvatarLeave={hover.hide}
+                />
+              ))}
             </ul>
           ) : (
             <div className="flex flex-col items-center px-4 py-12 text-center">
