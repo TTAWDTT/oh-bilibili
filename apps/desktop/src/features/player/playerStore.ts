@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { PageRef, PlayerSnapshot, QueueView, RepeatMode, Track } from '../../shared/lib/contract'
+import type { PageRef, PlayerSnapshot, QueueView, RepeatMode, SleepTimer, Track } from '../../shared/lib/contract'
 import * as ipc from '../../shared/lib/ipc'
 import { formatDuration } from '../../shared/lib/format'
 import { readPlayhead, syncPlayhead } from '../../shared/lib/playhead'
@@ -91,6 +91,73 @@ function loadVolume(key = VOLUME_KEY, legacyKey = LEGACY_VOLUME_KEY): number | n
   return Math.min(1, Math.max(0, value))
 }
 
+function samePageRef(a: PageRef | null | undefined, b: PageRef | null | undefined): boolean {
+  if (a === b) return true
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return a.no === b.no && a.cid === b.cid && a.title === b.title && a.duration_ms === b.duration_ms
+}
+
+function sameTrack(a: Track | null | undefined, b: Track | null | undefined): boolean {
+  if (a === b) return true
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return (
+    a.key === b.key &&
+    a.title === b.title &&
+    a.artist === b.artist &&
+    a.duration_ms === b.duration_ms &&
+    a.cover === b.cover &&
+    a.views === b.views &&
+    a.danmaku === b.danmaku &&
+    a.up_avatar === b.up_avatar &&
+    a.up_mid === b.up_mid &&
+    a.tname === b.tname &&
+    a.typeid === b.typeid &&
+    a.pages === b.pages
+  )
+}
+
+function sameSleep(a: SleepTimer | null, b: SleepTimer | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.kind !== b.kind) return false
+  return a.kind === 'end_of_track' || (b.kind === 'minutes' && a.ends_at_ms === b.ends_at_ms)
+}
+
+function sameSnapshot(a: PlayerSnapshot | null, b: PlayerSnapshot): boolean {
+  if (a === b) return true
+  if (!a) return false
+  return (
+    samePageRef(a.page, b.page) &&
+    a.phase === b.phase &&
+    sameTrack(a.track, b.track) &&
+    a.local === b.local &&
+    a.position_ms === b.position_ms &&
+    a.duration_ms === b.duration_ms &&
+    a.volume === b.volume &&
+    a.speed === b.speed &&
+    a.normalize === b.normalize &&
+    a.voice === b.voice &&
+    a.repeat === b.repeat &&
+    a.shuffle === b.shuffle &&
+    a.quality_kbps === b.quality_kbps &&
+    a.mode === b.mode &&
+    sameSleep(a.sleep, b.sleep)
+  )
+}
+
+function sameQueue(a: QueueView | null, b: QueueView): boolean {
+  if (a === b) return true
+  if (!a || a.index !== b.index) return false
+  if (a.items === b.items) return true
+  if (a.items.length !== b.items.length) return false
+  for (let i = 0; i < a.items.length; i += 1) {
+    if (!sameTrack(a.items[i], b.items[i])) return false
+  }
+  return true
+}
+
 export const usePlayerStore = create<PlayerStore>()((set, get) => {
   let audibleVolume = loadVolume(AUDIBLE_VOLUME_KEY, LEGACY_AUDIBLE_VOLUME_KEY) || loadVolume() || 0.7
   let requestedVolume: { value: number; persist: boolean } | null = null
@@ -108,7 +175,9 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           if (!requestedVolume) {
             const actual = await ipc.playerState().catch(() => null)
             const snapshot = get().snapshot
-            if (actual && snapshot && !requestedVolume) set({ snapshot: { ...snapshot, volume: actual.volume } })
+            if (actual && snapshot && !requestedVolume && snapshot.volume !== actual.volume) {
+              set({ snapshot: { ...snapshot, volume: actual.volume } })
+            }
           }
           continue
         }
@@ -127,18 +196,25 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
   const apply = (next: PlayerSnapshot): void => {
     // 进度与快照一起换。换曲时只更新快照会让 progress 停在上一条的位置，
     // 观看页拿它判断声音是否真的起播，就会误判。
-    const previous = get().snapshot
-    let sleepFired = next.phase === 'ended' ? get().sleepFired : null
+    const state = get()
+    const previous = state.snapshot
+    let sleepFired = next.phase === 'ended' ? state.sleepFired : null
     if (previous?.sleep?.kind === 'minutes' && next.sleep === null && previous.sleep.ends_at_ms <= Date.now()) {
       sleepFired = 'deadline'
     } else if (previous?.sleep?.kind === 'end_of_track' && previous.phase !== 'ended' && next.phase === 'ended') {
       sleepFired = 'end_of_track'
     }
-    set({
-      snapshot: next,
-      sleepFired,
-      progress: { position_ms: next.position_ms, duration_ms: next.duration_ms },
-    })
+    const snapshotChanged = !sameSnapshot(previous, next)
+    const sleepChanged = state.sleepFired !== sleepFired
+    const progressChanged =
+      state.progress.position_ms !== next.position_ms || state.progress.duration_ms !== next.duration_ms
+    if (snapshotChanged || sleepChanged || progressChanged) {
+      const patch: Partial<PlayerStore> = {}
+      if (snapshotChanged) patch.snapshot = next
+      if (sleepChanged) patch.sleepFired = sleepFired
+      if (progressChanged) patch.progress = { position_ms: next.position_ms, duration_ms: next.duration_ms }
+      set(patch)
+    }
     syncPlayhead(next.position_ms, next.phase === 'playing', next.duration_ms, next.speed)
   }
 
@@ -172,6 +248,19 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         apply(next)
         return true
       }
+      let changed = false
+      for (const key of keys) {
+        if (!Object.is(current[key], next[key])) {
+          changed = true
+          break
+        }
+      }
+      if (!changed) {
+        if (lane === 'speed') {
+          syncPlayhead(readPlayhead(), current.phase === 'playing', current.duration_ms, current.speed)
+        }
+        return true
+      }
       const patched: PlayerSnapshot = { ...current }
       for (const key of keys) {
         patched[key] = next[key]
@@ -187,12 +276,16 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
     return false
   }
 
+  const setQueueIfChanged = (queue: QueueView): void => {
+    if (!sameQueue(get().queue, queue)) set({ queue })
+  }
+
   const refreshQueue = async (): Promise<void> => {
     const currentQueueTicket = ++queueTicket
     try {
       const queue = await ipc.queueState()
       if (currentQueueTicket !== queueTicket) return
-      set({ queue })
+      setQueueIfChanged(queue)
     } catch {
       // 队列只是播放状态的投影，读失败不该影响用户按下一次播放。
     }
@@ -200,8 +293,12 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
 
   return {
     snapshot: null,
-  progress: { position_ms: 0, duration_ms: 0 },
-  setProgress: (p) => set({ progress: p }),
+    progress: { position_ms: 0, duration_ms: 0 },
+    setProgress: (p) => {
+      const prev = get().progress
+      if (prev.position_ms === p.position_ms && prev.duration_ms === p.duration_ms) return
+      set({ progress: p })
+    },
     queue: null,
     clearUndo: null,
     init: () => {
@@ -211,7 +308,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           const initQueueTicket = queueTicket
           const [snapshot, queue] = await Promise.all([ipc.playerState(), ipc.queueState()])
           if (ticket === 0) apply(snapshot)
-          if (initQueueTicket === queueTicket) set({ queue })
+          if (initQueueTicket === queueTicket) setQueueIfChanged(queue)
           try {
             const legacySpeed = localStorage.getItem(SPEED_KEY)
             const parsedSpeed = legacySpeed !== null && legacySpeed.trim().length > 0 ? Number(legacySpeed) : Number.NaN
@@ -221,7 +318,9 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
                 if (configTickets.speed === 0) {
                   const current = get().snapshot
                   if (current) {
-                    set({ snapshot: { ...current, speed: migrated.speed } })
+                    if (current.speed !== migrated.speed) {
+                      set({ snapshot: { ...current, speed: migrated.speed } })
+                    }
                     syncPlayhead(readPlayhead(), current.phase === 'playing', current.duration_ms, migrated.speed)
                   } else {
                     apply(migrated)
@@ -247,7 +346,13 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
               .playerVolume(savedVolume)
               .then((next) => {
                 const current = get().snapshot
-                if (current && volumeTicket === 0 && sendingVolume === null && requestedVolume === null) {
+                if (
+                  current &&
+                  volumeTicket === 0 &&
+                  sendingVolume === null &&
+                  requestedVolume === null &&
+                  current.volume !== next.volume
+                ) {
                   set({ snapshot: { ...current, volume: next.volume } })
                 }
               })
@@ -304,7 +409,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
       volumeTicket += 1
       const value = Math.min(1, Math.max(0, volume))
       const current = get().snapshot
-      if (current) set({ snapshot: { ...current, volume: value } })
+      if (current && current.volume !== value) set({ snapshot: { ...current, volume: value } })
       requestedVolume = { value, persist }
       sendingVolume ??= sendVolume()
       await sendingVolume
@@ -335,7 +440,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           const prevKeys = prevQueue ? new Set(prevQueue.items.map((item) => item.key)) : null
           const next = await ipc.queueAppend(tracks)
           if (currentQueueTicket === queueTicket) {
-            set({ queue: next })
+            setQueueIfChanged(next)
           } else {
             void refreshQueue()
           }
@@ -344,7 +449,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
               window.clearTimeout(clearUndoTimer)
               clearUndoTimer = null
             }
-            set({ clearUndo: null })
+            if (get().clearUndo !== null) set({ clearUndo: null })
           }
           const added = prevKeys
             ? next.items.filter((item) => !prevKeys.has(item.key)).length
@@ -386,9 +491,9 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
             void refreshQueue()
             return
           }
-          set({ queue: next })
+          setQueueIfChanged(next)
         } catch {
-          if (currentQueueTicket === queueTicket) set({ queue: current })
+          if (currentQueueTicket === queueTicket) setQueueIfChanged(current)
         }
       })
     },
@@ -401,7 +506,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
             void refreshQueue()
             return
           }
-          set({ queue: next })
+          setQueueIfChanged(next)
         } catch {
           // 移除失败就保持原样，界面不动比乱动好
         }
@@ -417,7 +522,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           if (stale) {
             void refreshQueue()
           } else {
-            set({ queue: next })
+            setQueueIfChanged(next)
           }
           if (count === 0 || next.items.length !== 0) return
           if (stale && (get().queue?.items.length ?? 0) !== 0) return
@@ -425,7 +530,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
           set({ clearUndo: { count, expiresAt: Date.now() + CLEAR_UNDO_MS } })
           clearUndoTimer = window.setTimeout(() => {
             clearUndoTimer = null
-            set({ clearUndo: null })
+            if (get().clearUndo !== null) set({ clearUndo: null })
           }, CLEAR_UNDO_MS)
         } catch {
           // 同上
@@ -439,7 +544,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         try {
           const next = await ipc.queueUndoClear()
           if (currentQueueTicket === queueTicket) {
-            set({ queue: next })
+            setQueueIfChanged(next)
           } else {
             void refreshQueue()
           }
@@ -447,19 +552,21 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
             window.clearTimeout(clearUndoTimer)
             clearUndoTimer = null
           }
-          set({ clearUndo: null })
+          if (get().clearUndo !== null) set({ clearUndo: null })
         } catch (cause) {
           toastFailure('撤销清空', cause)
         }
       })
     },
     applyProgress: (positionMs, durationMs, level = 0, sentAtMs) => {
-      const current = get().snapshot
+      const state = get()
+      const current = state.snapshot
       if (!current) return
       setLevel(level)
       // 位置只放在 anchor 里，不写回 snapshot：写回会让所有订阅 snapshot 的
       // 组件每秒重渲染 5 次，而它们真正需要的只有「当前是第几行」。
       syncPlayhead(positionMs, current.phase === 'playing', durationMs, current.speed, sentAtMs)
+      if (state.progress.position_ms === positionMs && state.progress.duration_ms === durationMs) return
       set({ progress: { position_ms: positionMs, duration_ms: durationMs } })
     },
     applySnapshot: (snapshot) => apply(snapshot),
@@ -470,21 +577,49 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
         return
       }
       const page = current.track?.key === track.key ? current.page ?? null : null
-      apply({ ...current, track, page, local: false, duration_ms: page?.duration_ms || track.duration_ms || 0 })
+      const durationMs = page?.duration_ms || track.duration_ms || 0
+      if (
+        !current.local &&
+        current.duration_ms === durationMs &&
+        samePageRef(current.page, page) &&
+        sameTrack(current.track, track)
+      ) {
+        void refreshQueue()
+        return
+      }
+      apply({ ...current, track, page, local: false, duration_ms: durationMs })
       void refreshQueue()
     },
     applyBuffering: (track, positionMs) => {
       const current = get().snapshot
       if (!current) return
-      apply({ ...current, track, page: null, local: false, phase: 'loading', position_ms: positionMs, duration_ms: track.duration_ms ?? 0 })
+      const durationMs = track.duration_ms ?? 0
+      if (
+        current.phase === 'loading' &&
+        !current.local &&
+        samePageRef(current.page, null) &&
+        current.position_ms === positionMs &&
+        current.duration_ms === durationMs &&
+        sameTrack(current.track, track)
+      ) {
+        syncPlayhead(positionMs, false, durationMs, current.speed)
+        return
+      }
+      apply({ ...current, track, page: null, local: false, phase: 'loading', position_ms: positionMs, duration_ms: durationMs })
     },
     applyStopped: () => {
-      const current = get().snapshot
+      const state = get()
+      const current = state.snapshot
       if (!current) return
-      set({
-        snapshot: { ...current, phase: 'ended', position_ms: current.duration_ms },
-        progress: { position_ms: current.duration_ms, duration_ms: current.duration_ms },
-      })
+      const snapshotChanged = current.phase !== 'ended' || current.position_ms !== current.duration_ms
+      const progressChanged =
+        state.progress.position_ms !== current.duration_ms || state.progress.duration_ms !== current.duration_ms
+      if (snapshotChanged || progressChanged) {
+        const patch: Partial<PlayerStore> = {}
+        if (snapshotChanged) patch.snapshot = { ...current, phase: 'ended', position_ms: current.duration_ms }
+        if (progressChanged) patch.progress = { position_ms: current.duration_ms, duration_ms: current.duration_ms }
+        set(patch)
+      }
       syncPlayhead(current.duration_ms, false, current.duration_ms, current.speed)
     },
     sleepFired: null,
