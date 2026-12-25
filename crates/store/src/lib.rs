@@ -15,7 +15,7 @@ mod recovery;
 mod watch_progress;
 pub use watch_progress::{WatchPart, WatchProgress};
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 #[derive(Debug, serde::Serialize)]
 pub struct HistoryEntry {
@@ -137,10 +137,22 @@ impl Library {
             conn: Mutex::new(conn),
         };
         library.migrate()?;
-        library
-            .connection()?
-            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, prev_no_ckpt)?;
+        {
+            let conn = library.connection()?;
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, prev_no_ckpt)?;
+            Self::tune_connection(&conn)?;
+        }
         Ok(library)
+    }
+
+    fn tune_connection(conn: &Connection) -> rusqlite::Result<()> {
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "cache_size", -32_000i64)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        // 某些受限文件系统或内存库不支持 mmap，失败时静默退回普通页缓存。
+        let _ = conn.pragma_update(None, "mmap_size", 67_108_864i64);
+        conn.set_prepared_statement_cache_capacity(64);
+        Ok(())
     }
 
     fn migrate(&self) -> Result<()> {
@@ -224,73 +236,52 @@ impl Library {
 
     /// upsert 一首歌，返回稳定的本地 id。同一个 provider_key 永远同一个 id。
     pub fn upsert_track(&self, track: &Track) -> Result<TrackId> {
-        let accent = track.accent.map(|a| {
-            ((a.rgb[0] as u32) << 16) | ((a.rgb[1] as u32) << 8) | a.rgb[2] as u32
-        });
         self.with(|conn| {
-            conn.execute(
-                "INSERT INTO tracks (provider_key, title, artist, cover, duration_ms, accent_rgb, up_avatar, up_mid)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(provider_key) DO UPDATE SET
-                   title = excluded.title,
-                   artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE tracks.artist END,
-                   cover = COALESCE(excluded.cover, tracks.cover),
-                   duration_ms = COALESCE(excluded.duration_ms, tracks.duration_ms),
-                   accent_rgb = COALESCE(excluded.accent_rgb, tracks.accent_rgb),
-                   -- 头像与 uid 不是每条接口都带，别用 NULL 覆盖已有的。
-                   up_avatar = COALESCE(excluded.up_avatar, tracks.up_avatar),
-                   up_mid = COALESCE(excluded.up_mid, tracks.up_mid)",
-                params![
-                    track.key.as_opaque(),
-                    track.title,
-                    track.artist,
-                    track.cover,
-                    track.duration.map(|d| d.0 as i64),
-                    accent.map(|v| v as i64),
-                    track.up_avatar,
-                    track.up_mid.map(|v| v as i64),
-                ],
-            )?;
-            conn.query_row(
-                "SELECT id FROM tracks WHERE provider_key = ?1",
-                params![track.key.as_opaque()],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(TrackId)
+            let mut stmt = conn.prepare_cached(UPSERT_TRACK_SQL)?;
+            upsert_track_with_stmt(&mut stmt, track)
         })
+    }
+
+    /// 单事务批量 upsert 曲目，返回与输入顺序对应的本地 id。
+    pub fn upsert_tracks(&self, tracks: &[Track]) -> Result<Vec<TrackId>> {
+        if tracks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = {
+            let mut stmt = tx.prepare_cached(UPSERT_TRACK_SQL)?;
+            let mut ids = Vec::with_capacity(tracks.len());
+            for track in tracks {
+                ids.push(upsert_track_with_stmt(&mut stmt, track)?);
+            }
+            ids
+        };
+        tx.commit()?;
+        Ok(ids)
     }
 
     pub fn track_id_by_key(&self, key: &TrackKey) -> Result<Option<TrackId>> {
         self.with(|conn| {
-            conn.query_row(
-                "SELECT id FROM tracks WHERE provider_key = ?1",
-                params![key.as_opaque()],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map(|id| id.map(TrackId))
+            let mut stmt = conn.prepare_cached("SELECT id FROM tracks WHERE provider_key = ?1")?;
+            stmt.query_row(params![key.as_opaque()], |r| r.get::<_, i64>(0))
+                .optional()
+                .map(|id| id.map(TrackId))
         })
     }
 
     pub fn track_by_key(&self, key: &TrackKey) -> Result<Option<Track>> {
         self.with(|conn| {
-            conn.query_row(
-                &format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE provider_key = ?1"),
-                params![key.as_opaque()],
-                row_to_track,
-            )
-            .optional()
+            let mut stmt = conn.prepare_cached(SELECT_TRACK_BY_KEY_SQL)?;
+            stmt.query_row(params![key.as_opaque()], row_to_track)
+                .optional()
         })
     }
 
     pub fn track_by_key_id(&self, id: TrackId) -> Result<Option<Track>> {
         self.with(|conn| {
-            conn.query_row(
-                &format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id = ?1"),
-                params![id.0],
-                row_to_track,
-            )
-            .optional()
+            let mut stmt = conn.prepare_cached(SELECT_TRACK_BY_ID_SQL)?;
+            stmt.query_row(params![id.0], row_to_track).optional()
         })
     }
 
@@ -301,9 +292,7 @@ impl Library {
             .and_then(|c| c.as_opaque().parse().ok())
             .unwrap_or(0);
         self.with(|conn| {
-            let mut stmt = conn.prepare(
-                &format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id > ?1 ORDER BY id ASC LIMIT ?2"),
-            )?;
+            let mut stmt = conn.prepare_cached(PAGE_TRACKS_SQL)?;
             let rows = stmt.query_map(params![after_id, limit], row_to_track)?;
             rows.collect()
         })
@@ -317,25 +306,18 @@ impl Library {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let duplicate: bool = tx
-            .query_row(
-                "SELECT 1 FROM playlists WHERE name = ?1 LIMIT 1",
-                params![name],
-                |_| Ok(true),
-            )
+            .prepare_cached("SELECT 1 FROM playlists WHERE name = ?1 LIMIT 1")?
+            .query_row(params![name], |_| Ok(true))
             .optional()?
             .unwrap_or(false);
         if duplicate {
             return Err(StoreError::Invalid("已经有同名歌单了".into()));
         }
-        let next_key: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(sort_key), 0) + 1024 FROM playlists",
-            [],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO playlists (name, sort_key) VALUES (?1, ?2)",
-            params![name, next_key],
-        )?;
+        let next_key: i64 = tx
+            .prepare_cached("SELECT COALESCE(MAX(sort_key), 0) + 1024 FROM playlists")?
+            .query_row([], |r| r.get(0))?;
+        tx.prepare_cached("INSERT INTO playlists (name, sort_key) VALUES (?1, ?2)")?
+            .execute(params![name, next_key])?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
         Ok(Playlist {
@@ -348,7 +330,7 @@ impl Library {
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         self.with(|conn| {
             let mut stmt =
-                conn.prepare("SELECT id, name, sort_key FROM playlists ORDER BY sort_key ASC")?;
+                conn.prepare_cached("SELECT id, name, sort_key FROM playlists ORDER BY sort_key ASC")?;
             let rows = stmt.query_map([], |r| {
                 Ok(Playlist {
                     id: r.get(0)?,
@@ -368,58 +350,53 @@ impl Library {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let duplicate: bool = tx
-            .query_row(
-                "SELECT 1 FROM playlists WHERE name = ?1 AND id != ?2 LIMIT 1",
-                params![name, playlist_id],
-                |_| Ok(true),
-            )
+            .prepare_cached("SELECT 1 FROM playlists WHERE name = ?1 AND id != ?2 LIMIT 1")?
+            .query_row(params![name, playlist_id], |_| Ok(true))
             .optional()?
             .unwrap_or(false);
         if duplicate {
             return Err(StoreError::Invalid("已经有同名歌单了".into()));
         }
-        let changed = tx.execute(
-            "UPDATE playlists SET name = ?1, updated_at = unixepoch() * 1000 WHERE id = ?2",
-            params![name, playlist_id],
-        )?;
+        let changed = tx
+            .prepare_cached(
+                "UPDATE playlists SET name = ?1, updated_at = unixepoch() * 1000 WHERE id = ?2",
+            )?
+            .execute(params![name, playlist_id])?;
         if changed == 0 {
             return Err(StoreError::Invalid("歌单不存在".into()));
         }
-        let playlist = tx.query_row(
-            "SELECT id, name, sort_key FROM playlists WHERE id = ?1",
-            params![playlist_id],
-            |r| {
+        let playlist = tx
+            .prepare_cached("SELECT id, name, sort_key FROM playlists WHERE id = ?1")?
+            .query_row(params![playlist_id], |r| {
                 Ok(Playlist {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     sort_key: r.get(2)?,
                 })
-            },
-        )?;
+            })?;
         tx.commit()?;
         Ok(playlist)
     }
 
     pub fn delete_playlist(&self, playlist_id: i64) -> Result<()> {
         let mut conn = self.connection()?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
-            params![playlist_id],
-        )?;
-        tx.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.prepare_cached("DELETE FROM playlist_tracks WHERE playlist_id = ?1")?
+            .execute(params![playlist_id])?;
+        tx.prepare_cached("DELETE FROM playlists WHERE id = ?1")?
+            .execute(params![playlist_id])?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn remove_from_playlist(&self, playlist_id: i64, key: &TrackKey) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
+            conn.prepare_cached(
                 "DELETE FROM playlist_tracks
                  WHERE playlist_id = ?1
                    AND track_id IN (SELECT id FROM tracks WHERE provider_key = ?2)",
-                params![playlist_id, key.as_opaque()],
-            )?;
+            )?
+            .execute(params![playlist_id, key.as_opaque()])?;
             Ok(())
         })
     }
@@ -427,29 +404,40 @@ impl Library {
     /// 追加到歌单末尾。sort_key 用间隔 1024 的分数索引，将来插中间不用重排整表。
     pub fn add_to_playlist(&self, playlist_id: i64, track_id: TrackId) -> Result<()> {
         self.with(|conn| {
-            let next: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(sort_key), 0) + 1024 FROM playlist_tracks WHERE playlist_id = ?1",
-                params![playlist_id],
-                |r| r.get(0),
-            )?;
-            conn.execute(
-                "INSERT INTO playlist_tracks (playlist_id, track_id, sort_key) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(playlist_id, track_id) DO NOTHING",
-                params![playlist_id, track_id.0, next],
-            )?;
+            let next: i64 = conn
+                .prepare_cached(PLAYLIST_NEXT_SORT_KEY_SQL)?
+                .query_row(params![playlist_id], |r| r.get(0))?;
+            conn.prepare_cached(INSERT_PLAYLIST_TRACK_SQL)?
+                .execute(params![playlist_id, track_id.0, next])?;
             Ok(())
         })
     }
 
+    /// 单事务批量追加曲目到歌单末尾。
+    pub fn add_tracks_to_playlist(&self, playlist_id: i64, track_ids: &[TrackId]) -> Result<()> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut next: i64 = tx
+                .prepare_cached(PLAYLIST_NEXT_SORT_KEY_SQL)?
+                .query_row(params![playlist_id], |r| r.get(0))?;
+            let mut stmt = tx.prepare_cached(INSERT_PLAYLIST_TRACK_SQL)?;
+            for &track_id in track_ids {
+                if stmt.execute(params![playlist_id, track_id.0, next])? > 0 {
+                    next = next.saturating_add(1024);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn playlist_tracks(&self, playlist_id: i64) -> Result<Vec<Track>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
-                &format!(
-                    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid
-                     FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
-                     WHERE pt.playlist_id = ?1 ORDER BY pt.sort_key ASC"
-                ),
-            )?;
+            let mut stmt = conn.prepare_cached(PLAYLIST_TRACKS_SQL)?;
             let rows = stmt.query_map(params![playlist_id], row_to_track)?;
             rows.collect()
         })
@@ -481,15 +469,21 @@ impl Library {
         }
 
         let compute_key = |rows: &[(i64, i64)], mv: usize, target: usize| -> Option<i64> {
-            let mut rest = rows.to_vec();
-            rest.remove(mv);
-            let insert_at = if mv < target { target - 1 } else { target }.min(rest.len());
+            let len_after = rows.len() - 1;
+            let insert_at = if mv < target { target - 1 } else { target }.min(len_after);
+            let get_after = |idx: usize| -> Option<i64> {
+                if idx >= len_after {
+                    return None;
+                }
+                let src = if idx < mv { idx } else { idx + 1 };
+                Some(rows[src].1)
+            };
             let prev_key = if insert_at == 0 {
                 None
             } else {
-                rest.get(insert_at - 1).map(|(_, k)| *k)
+                get_after(insert_at - 1)
             };
-            let next_key = rest.get(insert_at).map(|(_, k)| *k);
+            let next_key = get_after(insert_at);
             match (prev_key, next_key) {
                 (None, None) => Some(1024),
                 (None, Some(n)) => n.checked_sub(1024),
@@ -512,16 +506,14 @@ impl Library {
             }
         };
 
-        tx.execute(
-            "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
-            params![new_key, playlist_id, track_id.0],
-        )?;
+        tx.prepare_cached(UPDATE_PLAYLIST_SORT_KEY_SQL)?
+            .execute(params![new_key, playlist_id, track_id.0])?;
         tx.commit()?;
         Ok(())
     }
 
     fn playlist_sort_keys_tx(tx: &Transaction<'_>, playlist_id: i64) -> Result<Vec<(i64, i64)>> {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT track_id, sort_key FROM playlist_tracks
              WHERE playlist_id = ?1 ORDER BY sort_key ASC",
         )?;
@@ -534,11 +526,9 @@ impl Library {
         playlist_id: i64,
         keys: &[(i64, i64)],
     ) -> Result<()> {
+        let mut stmt = tx.prepare_cached(UPDATE_PLAYLIST_SORT_KEY_SQL)?;
         for (i, (id, _)) in keys.iter().enumerate() {
-            tx.execute(
-                "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
-                params![(i as i64 + 1) * 1024, playlist_id, id],
-            )?;
+            stmt.execute(params![(i as i64 + 1) * 1024, playlist_id, id])?;
         }
         Ok(())
     }
@@ -547,33 +537,63 @@ impl Library {
     pub fn push_history(
         &self, track_id: TrackId, position_ms: u64, page: Option<(u32, u64)>,
     ) -> Result<()> {
-        let (page_no, duration) = page.unzip();
+        let Some((page_no, duration)) = page else {
+            return self.with(|conn| {
+                let mut stmt = conn.prepare_cached(PUSH_HISTORY_SQL)?;
+                stmt.execute(params![track_id.0, now_ms(), ms_to_i64(position_ms), Option::<u32>::None, Option::<i64>::None])?;
+                Ok(())
+            });
+        };
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-                // 同一 P 重开先报 0，保留旧断点；换 P 时断点从新 P 的位置算。
-                "INSERT INTO history (track_id, played_at, position_ms, page_no, page_duration_ms) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(track_id) DO UPDATE SET
-                   played_at = excluded.played_at,
-                   page_no = coalesce(excluded.page_no, history.page_no),
-                   page_duration_ms = coalesce(excluded.page_duration_ms, history.page_duration_ms),
-                   position_ms = CASE
-                     WHEN excluded.position_ms > 0 OR (excluded.page_no IS NOT NULL AND excluded.page_no IS NOT history.page_no)
-                     THEN excluded.position_ms
-                     ELSE history.position_ms
-                   END",
-                params![track_id.0, now_ms(), ms_to_i64(position_ms), page_no, duration.map(ms_to_i64)],
-        )?;
-        if let Some((page, duration)) = page {
-            tx.execute(
-                "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms)
-                 SELECT provider_key, ?2, ?3, ?4 FROM tracks WHERE id = ?1
-                 ON CONFLICT(provider_key, page) DO UPDATE SET
-                   position_ms = CASE WHEN excluded.position_ms > 0 THEN excluded.position_ms ELSE watch_parts.position_ms END,
-                   duration_ms = excluded.duration_ms,
-                   finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END",
-                params![track_id.0, page, ms_to_i64(position_ms), ms_to_i64(duration)],
-            )?;
+        tx.prepare_cached(PUSH_HISTORY_SQL)?.execute(params![
+            track_id.0,
+            now_ms(),
+            ms_to_i64(position_ms),
+            Some(page_no),
+            Some(ms_to_i64(duration)),
+        ])?;
+        tx.prepare_cached(UPSERT_WATCH_PART_FROM_TRACK_SQL)?.execute(params![
+            track_id.0,
+            page_no,
+            ms_to_i64(position_ms),
+            ms_to_i64(duration),
+        ])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 单事务批量记录播放历史。
+    pub fn push_history_batch(
+        &self,
+        entries: &[(TrackId, u64, Option<(u32, u64)>)],
+    ) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut hist_stmt = tx.prepare_cached(PUSH_HISTORY_SQL)?;
+            let mut part_stmt = tx.prepare_cached(UPSERT_WATCH_PART_FROM_TRACK_SQL)?;
+            for &(track_id, position_ms, page) in entries {
+                let (page_no, duration) = page.unzip();
+                hist_stmt.execute(params![
+                    track_id.0,
+                    now_ms(),
+                    ms_to_i64(position_ms),
+                    page_no,
+                    duration.map(ms_to_i64),
+                ])?;
+                if let Some((page_no, duration)) = page {
+                    part_stmt.execute(params![
+                        track_id.0,
+                        page_no,
+                        ms_to_i64(position_ms),
+                        ms_to_i64(duration),
+                    ])?;
+                }
+            }
         }
         tx.commit()?;
         Ok(())
@@ -585,24 +605,33 @@ impl Library {
     pub fn set_history_position(
         &self, provider_key: &str, position_ms: u64, page: Option<(u32, u64)>,
     ) -> Result<()> {
-        let (page_no, duration) = page.unzip();
+        let Some((page_no, duration)) = page else {
+            return self.with(|conn| {
+                conn.prepare_cached(SET_HISTORY_POSITION_SQL)?.execute(params![
+                    provider_key,
+                    ms_to_i64(position_ms),
+                    Option::<u32>::None,
+                    Option::<i64>::None,
+                ])?;
+                Ok(())
+            });
+        };
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = tx.execute(
-                "UPDATE history SET position_ms = ?2,
-                   page_no = coalesce(?3, page_no), page_duration_ms = coalesce(?4, page_duration_ms)
-                 WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)",
-                params![provider_key, ms_to_i64(position_ms), page_no, duration.map(ms_to_i64)],
-        )?;
-        if let Some((page, duration)) = page.filter(|_| updated > 0) {
-            tx.execute(
+        let updated = tx.prepare_cached(SET_HISTORY_POSITION_SQL)?.execute(params![
+            provider_key,
+            ms_to_i64(position_ms),
+            Some(page_no),
+            Some(ms_to_i64(duration)),
+        ])?;
+        if updated > 0 {
+            tx.prepare_cached(
                 "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(provider_key, page) DO UPDATE SET
                    position_ms = excluded.position_ms,
                    duration_ms = excluded.duration_ms,
                    finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END",
-                params![provider_key, page, ms_to_i64(position_ms), ms_to_i64(duration)],
-            )?;
+            )?.execute(params![provider_key, page_no, ms_to_i64(position_ms), ms_to_i64(duration)])?;
         }
         tx.commit()?;
         Ok(())
@@ -610,13 +639,7 @@ impl Library {
 
     pub fn history(&self, limit: u32) -> Result<Vec<Track>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
-                &format!(
-                    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid
-                     FROM history h JOIN tracks t ON t.id = h.track_id
-                     ORDER BY h.played_at DESC, h.id DESC LIMIT ?1"
-                ),
-            )?;
+            let mut stmt = conn.prepare_cached(HISTORY_SQL)?;
             let rows = stmt.query_map(params![limit.clamp(1, 500) as i64], row_to_track)?;
             rows.collect()
         })
@@ -625,12 +648,14 @@ impl Library {
     /// 删掉某首歌的全部历史记录。
     pub fn delete_history(&self, provider_key: &str) -> Result<usize> {
         let mut conn = self.connection()?;
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [provider_key])?;
-        let count = tx.execute(
-            "DELETE FROM history WHERE track_id IN (SELECT id FROM tracks WHERE provider_key = ?1)",
-            [provider_key],
-        )?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.prepare_cached("DELETE FROM watch_parts WHERE provider_key = ?1")?
+            .execute([provider_key])?;
+        let count = tx
+            .prepare_cached(
+                "DELETE FROM history WHERE track_id IN (SELECT id FROM tracks WHERE provider_key = ?1)",
+            )?
+            .execute([provider_key])?;
         tx.commit()?;
         Ok(count)
     }
@@ -638,9 +663,9 @@ impl Library {
     /// 清空全部历史。
     pub fn clear_history(&self) -> Result<usize> {
         let mut conn = self.connection()?;
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM watch_parts", [])?;
-        let count = tx.execute("DELETE FROM history", [])?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.prepare_cached("DELETE FROM watch_parts")?.execute([])?;
+        let count = tx.prepare_cached("DELETE FROM history")?.execute([])?;
         tx.commit()?;
         Ok(count)
     }
@@ -654,51 +679,49 @@ impl Library {
         limit: u32,
         before: Option<(i64, i64)>,
     ) -> Result<Vec<HistoryEntry>> {
-        self.with(|conn| {
-            let mut stmt = conn.prepare(
-                &format!(
-                    "SELECT {TRACK_COLUMNS}, h.played_at, h.position_ms, h.id, h.page_no, h.page_duration_ms
-                     FROM history h JOIN tracks t ON t.id = h.track_id
-                     WHERE ?1 IS NULL OR h.played_at < ?1 OR (h.played_at = ?1 AND h.id < ?2)
-                     ORDER BY h.played_at DESC, h.id DESC LIMIT ?3"
-                ),
-            )?;
-            let (played_at, id) = match before {
-                Some((played_at, id)) => (Some(played_at), Some(id)),
-                None => (None, None),
-            };
-            let rows = stmt.query_map(params![played_at, id, limit.clamp(1, 500) as i64], |row| {
-                Ok(HistoryEntry {
-                    track: row_to_track(row)?,
-                    played_at: row.get(7)?,
-                    position_ms: row.get::<_, i64>(8)?.max(0) as u64,
-                    id: row.get(9)?,
-                    page_no: row.get(10)?,
-                    page_duration_ms: row.get::<_, Option<i64>>(11)?.map(|ms| ms.max(0) as u64),
-                })
-            })?;
-            rows.collect()
+        let limit = limit.clamp(1, 500) as i64;
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok(HistoryEntry {
+                track: row_to_track(row)?,
+                played_at: row.get(7)?,
+                position_ms: row.get::<_, i64>(8)?.max(0) as u64,
+                id: row.get(9)?,
+                page_no: row.get(10)?,
+                page_duration_ms: row.get::<_, Option<i64>>(11)?.map(|ms| ms.max(0) as u64),
+            })
+        };
+        self.with(|conn| match before {
+            None => {
+                let mut stmt = conn.prepare_cached(HISTORY_WITH_TIME_FIRST_SQL)?;
+                let rows = stmt.query_map(params![limit], map_row)?;
+                rows.collect()
+            }
+            Some((played_at, id)) => {
+                let mut stmt = conn.prepare_cached(HISTORY_WITH_TIME_AFTER_SQL)?;
+                let rows = stmt.query_map(params![played_at, id, limit], map_row)?;
+                rows.collect()
+            }
         })
     }
 
     pub fn search_history_downloads(&self) -> Result<Vec<SearchHistoryDownload>> {
-        self.with(|conn| {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {TRACK_COLUMNS}, h.id IS NOT NULL, h.page_no, coalesce(h.position_ms, 0), d.track_id IS NOT NULL
-                 FROM tracks t LEFT JOIN history h ON h.track_id = t.id
-                 LEFT JOIN downloads d ON d.track_id = t.id AND d.state = 'done'
-                 WHERE h.id IS NOT NULL OR d.track_id IS NOT NULL
-                 ORDER BY h.played_at DESC, t.id"
-            ))?;
-            let rows = stmt.query_map([], |row| Ok(SearchHistoryDownload {
-                track: row_to_track(row)?,
-                in_history: row.get(7)?,
-                page: row.get(8)?,
-                position_ms: row.get::<_, i64>(9)?.max(0) as u64,
-                downloaded: row.get(10)?,
-            }))?;
-            rows.collect()
-        })
+        let mut conn = self.connection()?;
+        // 用 DEFERRED 读事务把两条无 temp B-tree 的索引查询固定在同一 WAL 快照上。
+        let tx = conn.transaction()?;
+        let mut result = Vec::new();
+        {
+            let mut hist_stmt = tx.prepare_cached(SEARCH_HISTORY_PART_SQL)?;
+            let hist_rows = hist_stmt.query_map([], map_search_history_download)?;
+            for row in hist_rows {
+                result.push(row?);
+            }
+            let mut dl_stmt = tx.prepare_cached(SEARCH_DOWNLOADS_ONLY_PART_SQL)?;
+            let dl_rows = dl_stmt.query_map([], map_search_history_download)?;
+            for row in dl_rows {
+                result.push(row?);
+            }
+        }
+        Ok(result)
     }
 
     /// 某条视频上次看到的位置。没有历史时返回 None，和「看过但从 0 开始」区分开。
@@ -708,21 +731,25 @@ impl Library {
 
     pub fn history_resume(&self, provider_key: &str) -> Result<Option<(Option<u32>, u64)>> {
         self.with(|conn| {
-            conn.query_row(
+            let mut stmt = conn.prepare_cached(
                 "SELECT h.page_no, h.position_ms FROM history h
                  JOIN tracks t ON t.id = h.track_id WHERE t.provider_key = ?1",
-                params![provider_key],
-                |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as u64)),
-            ).optional()
+            )?;
+            stmt.query_row(params![provider_key], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as u64))
+            })
+            .optional()
         })
     }
 
     pub fn heard_part(&self, key: &str, page: u32) -> Result<bool> {
-        self.with(|conn| conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM heard_parts p JOIN tracks t ON p.track_id=t.id
-             WHERE t.provider_key=?1 AND p.page=?2)",
-            params![key, page], |row| row.get(0),
-        ))
+        self.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM heard_parts p JOIN tracks t ON p.track_id=t.id
+                 WHERE t.provider_key=?1 AND p.page=?2)",
+            )?;
+            stmt.query_row(params![key, page], |row| row.get(0))
+        })
     }
 
     /// 批量查历史进度：右栏一条请求就能给所有推荐画上「看过没有」。
@@ -730,25 +757,37 @@ impl Library {
         if provider_keys.is_empty() {
             return Ok(Vec::new());
         }
+        if provider_keys.len() == 1 {
+            return self.with(|conn| {
+                let mut stmt = conn.prepare_cached(HISTORY_POSITION_SINGLE_SQL)?;
+                let pos = stmt
+                    .query_row(params![provider_keys[0].as_str()], |row| {
+                        Ok(row.get::<_, i64>(0)?.max(0) as u64)
+                    })
+                    .optional()?;
+                Ok(pos
+                    .into_iter()
+                    .map(|p| (provider_keys[0].clone(), p))
+                    .collect())
+            });
+        }
         self.with(|conn| {
             let keys = distinct_keys(provider_keys);
-            let mut positions = Vec::new();
+            let mut positions = Vec::with_capacity(keys.len());
             for batch in keys.chunks(KEY_BATCH_SIZE) {
-                let placeholders = std::iter::repeat("?").take(batch.len()).collect::<Vec<_>>().join(", ");
-                let mut statement = conn.prepare(&format!(
-                    "SELECT h.id, t.provider_key, h.position_ms FROM tracks t
-                     JOIN history h ON h.track_id = t.id
-                     WHERE t.provider_key IN ({placeholders})",
-                ))?;
-                let rows = statement.query_map(rusqlite::params_from_iter(batch), |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?.max(0) as u64))
-                })?;
-                for row in rows {
-                    positions.push(row?);
+                if batch.len() == KEY_BATCH_SIZE {
+                    let mut stmt = conn.prepare_cached(history_positions_full_batch_sql())?;
+                    collect_history_positions(&mut stmt, batch, &mut positions)?;
+                } else {
+                    // 非常规长度走临时 prepare，避免污染 statement cache。
+                    query_history_positions_uncached(conn, batch, &mut positions)?;
                 }
             }
             positions.sort_unstable_by_key(|(id, _, _)| *id);
-            Ok(positions.into_iter().map(|(_, key, position)| (key, position)).collect())
+            Ok(positions
+                .into_iter()
+                .map(|(_, key, position)| (key, position))
+                .collect())
         })
     }
 
@@ -761,7 +800,7 @@ impl Library {
         want: bool,
     ) -> Result<Reaction> {
         self.with(|conn| {
-            conn.query_row(
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO reactions (track_id, mid, kind, want, state, version)
                  VALUES (?1, ?2, ?3, ?4, 'pending', 1)
                  ON CONFLICT(track_id, mid, kind) DO UPDATE SET
@@ -771,6 +810,8 @@ impl Library {
                    attempts = 0,
                    version = reactions.version + 1
                  RETURNING track_id, mid, kind, want, state, attempts, version",
+            )?;
+            stmt.query_row(
                 params![track_id.0, mid as i64, kind.as_str(), want as i32],
                 row_to_reaction,
             )
@@ -780,7 +821,7 @@ impl Library {
     /// 某个账号待推送的意图。换号后 `WHERE mid = ?` 保证不会推错人。
     pub fn pending_reactions(&self, mid: u64, limit: u32) -> Result<Vec<Reaction>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT track_id, mid, kind, want, state, attempts, version FROM reactions
                  WHERE mid = ?1 AND state = 'pending' ORDER BY attempts ASC LIMIT ?2",
             )?;
@@ -793,7 +834,7 @@ impl Library {
     /// 旧条目 attempts 已经累加过就留在下一轮。
     pub fn pending_reactions_all(&self, mid: u64) -> Result<Vec<Reaction>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT track_id, mid, kind, want, state, attempts, version FROM reactions
                  WHERE mid = ?1 AND state = 'pending' ORDER BY attempts ASC",
             )?;
@@ -809,19 +850,19 @@ impl Library {
             } else {
                 None
             };
-            conn.execute(
+            conn.prepare_cached(
                 "UPDATE reactions SET state = ?1, attempts = attempts + 1,
                    synced_at = COALESCE(?2, synced_at)
                  WHERE track_id = ?3 AND mid = ?4 AND kind = ?5 AND version = ?6",
-                params![
-                    state.as_str(),
-                    synced_at,
-                    r.track_id.0,
-                    r.mid as i64,
-                    r.kind.as_str(),
-                    r.version,
-                ],
-            )?;
+            )?
+            .execute(params![
+                state.as_str(),
+                synced_at,
+                r.track_id.0,
+                r.mid as i64,
+                r.kind.as_str(),
+                r.version,
+            ])?;
             Ok(())
         })
     }
@@ -829,10 +870,11 @@ impl Library {
     /// 换号时把别人的待推项标成 stale。一条幂等 UPDATE，不是一堆特例分支。
     pub fn mark_accounts_stale(&self, current_mid: u64) -> Result<usize> {
         self.with(|conn| {
-            let changed = conn.execute(
-                "UPDATE reactions SET state = 'stale' WHERE mid <> ?1 AND state = 'pending'",
-                params![current_mid as i64],
-            )?;
+            let changed = conn
+                .prepare_cached(
+                    "UPDATE reactions SET state = 'stale' WHERE mid <> ?1 AND state = 'pending'",
+                )?
+                .execute(params![current_mid as i64])?;
             Ok(changed)
         })
     }
@@ -840,40 +882,38 @@ impl Library {
     /// 存队列快照。只保留一行，每次覆盖。
     pub fn save_queue(&self, payload: &str) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO queue_snapshot (id, payload, saved_at) VALUES (1, ?1, ?2)
                  ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, saved_at = excluded.saved_at",
-                params![payload, now_ms()],
-            )?;
+            )?
+            .execute(params![payload, now_ms()])?;
             Ok(())
         })
     }
 
     pub fn load_queue(&self) -> Result<Option<String>> {
         self.with(|conn| {
-            conn.query_row("SELECT payload FROM queue_snapshot WHERE id = 1", [], |r| {
-                r.get(0)
-            })
-            .optional()
+            conn.prepare_cached("SELECT payload FROM queue_snapshot WHERE id = 1")?
+                .query_row([], |r| r.get(0))
+                .optional()
         })
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         self.with(|conn| {
-            conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| {
-                r.get(0)
-            })
-            .optional()
+            conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+                .query_row(params![key], |r| r.get(0))
+                .optional()
         })
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )?;
+            )?
+            .execute(params![key, value])?;
             Ok(())
         })
     }
@@ -886,19 +926,38 @@ impl Library {
         state: &str,
         error: Option<&str>,
     ) -> Result<()> {
-        let track_id = self.upsert_track(track)?;
-        self.with(|conn| {
-            conn.execute(
-                "INSERT INTO downloads (track_id, path, state, error) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(track_id) DO UPDATE SET
-                   path = excluded.path,
-                   state = excluded.state,
-                   error = excluded.error,
-                   created_at = unixepoch() * 1000",
-                params![track_id.0, path, state, error],
-            )?;
-            Ok(())
-        })
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut track_stmt = tx.prepare_cached(UPSERT_TRACK_SQL)?;
+            let mut dl_stmt = tx.prepare_cached(UPSERT_DOWNLOAD_SQL)?;
+            let track_id = upsert_track_with_stmt(&mut track_stmt, track)?;
+            dl_stmt.execute(params![track_id.0, path, state, error])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 单事务批量写入下载记录及对应曲目元数据。
+    pub fn save_downloads_batch(
+        &self,
+        entries: &[(&Track, Option<&str>, &str, Option<&str>)],
+    ) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut track_stmt = tx.prepare_cached(UPSERT_TRACK_SQL)?;
+            let mut dl_stmt = tx.prepare_cached(UPSERT_DOWNLOAD_SQL)?;
+            for &(track, path, state, error) in entries {
+                let track_id = upsert_track_with_stmt(&mut track_stmt, track)?;
+                dl_stmt.execute(params![track_id.0, path, state, error])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// 后台任务完成或中断时只更新下载行，曲目元数据不动。
@@ -910,11 +969,11 @@ impl Library {
         error: Option<&str>,
     ) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
+            conn.prepare_cached(
                 "UPDATE downloads SET path = ?2, state = ?3, error = ?4
                  WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)",
-                params![key, path, state, error],
-            )?;
+            )?
+            .execute(params![key, path, state, error])?;
             Ok(())
         })
     }
@@ -927,13 +986,14 @@ impl Library {
         new_path: &str,
     ) -> Result<bool> {
         self.with(|conn| {
-            let changed = conn.execute(
-                "UPDATE downloads SET path = ?3
-                 WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)
-                   AND state = 'done'
-                   AND path = ?2",
-                params![key, expected_path, new_path],
-            )?;
+            let changed = conn
+                .prepare_cached(
+                    "UPDATE downloads SET path = ?3
+                     WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)
+                       AND state = 'done'
+                       AND path = ?2",
+                )?
+                .execute(params![key, expected_path, new_path])?;
             Ok(changed == 1)
         })
     }
@@ -942,7 +1002,7 @@ impl Library {
     /// 免得用户删掉的条目下次启动又被扫回来。
     pub fn adopt_download(&self, key: &TrackKey, title: &str, path: &str) -> Result<()> {
         let mut conn = self.connection()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         adopt_download(&tx, key, title, path)?;
         tx.commit()?;
         Ok(())
@@ -956,13 +1016,14 @@ impl Library {
         let mut scanned: Option<Vec<(TrackKey, String, String)>> = None;
         loop {
             let (migrated, indexed) = self.with(|conn| {
-                let migrated: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
-                    [],
-                    |row| row.get(0),
-                )?;
-                let indexed: bool =
-                    conn.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+                let migrated: bool = conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
+                    )?
+                    .query_row([], |row| row.get(0))?;
+                let indexed: bool = conn
+                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM downloads)")?
+                    .query_row([], |row| row.get(0))?;
                 Ok((migrated, indexed))
             })?;
             if migrated {
@@ -975,16 +1036,17 @@ impl Library {
             }
             let mut conn = self.connection()?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let migrated: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
-                [],
-                |row| row.get(0),
-            )?;
+            let migrated: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key = 'legacy_downloads_migrated')",
+                )?
+                .query_row([], |row| row.get(0))?;
             if migrated {
                 return Ok(());
             }
-            let indexed: bool =
-                tx.query_row("SELECT EXISTS(SELECT 1 FROM downloads)", [], |row| row.get(0))?;
+            let indexed: bool = tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM downloads)")?
+                .query_row([], |row| row.get(0))?;
             if !indexed {
                 let Some(entries) = scanned.as_ref() else {
                     drop(tx);
@@ -999,10 +1061,10 @@ impl Library {
                     adopt_download(&tx, key, title, path)?;
                 }
             }
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO settings (key, value) VALUES ('legacy_downloads_migrated', '1')",
-                [],
-            )?;
+            )?
+            .execute([])?;
             tx.commit()?;
             return Ok(());
         }
@@ -1010,7 +1072,7 @@ impl Library {
 
     pub fn downloads(&self) -> Result<Vec<StoredDownload>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT t.provider_key, t.title, d.path, d.state, d.error, t.cover
                  FROM downloads d JOIN tracks t ON t.id = d.track_id
                  ORDER BY d.created_at, d.track_id",
@@ -1034,15 +1096,12 @@ impl Library {
             return Ok(());
         }
         let read_paths = |conn: &Connection| -> rusqlite::Result<(Option<String>, Option<String>)> {
-            let download_path = |key: &str| {
-                conn.query_row(
-                    "SELECT d.path FROM downloads d JOIN tracks t ON t.id = d.track_id WHERE t.provider_key = ?1",
-                    [key],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()
-            };
-            Ok((download_path(from)?.flatten(), download_path(to)?.flatten()))
+            let mut stmt = conn.prepare_cached(
+                "SELECT d.path FROM downloads d JOIN tracks t ON t.id = d.track_id WHERE t.provider_key = ?1",
+            )?;
+            let source_path = stmt.query_row([from], |row| row.get::<_, Option<String>>(0)).optional()?.flatten();
+            let target_path = stmt.query_row([to], |row| row.get::<_, Option<String>>(0)).optional()?.flatten();
+            Ok((source_path, target_path))
         };
         for _ in 0..3 {
             // 先读路径并释放连接锁，再在锁外做文件系统存在性检查；提交事务时复核路径未变。
@@ -1055,40 +1114,30 @@ impl Library {
             if current_source_path != source_path || current_target_path != target_path {
                 continue;
             }
-            let source: i64 = tx.query_row(
-                "SELECT id FROM tracks WHERE provider_key = ?1",
-                [from],
-                |row| row.get(0),
-            )?;
+            let source: i64 = tx
+                .prepare_cached("SELECT id FROM tracks WHERE provider_key = ?1")?
+                .query_row([from], |row| row.get(0))?;
             let target: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM tracks WHERE provider_key = ?1",
-                    [to],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT id FROM tracks WHERE provider_key = ?1")?
+                .query_row([to], |row| row.get(0))
                 .optional()?;
             if let Some(target) = target {
                 let target_row_exists: bool = tx
-                    .query_row(
-                        "SELECT EXISTS (SELECT 1 FROM downloads WHERE track_id = ?1)",
-                        [target],
-                        |row| row.get(0),
-                    )?;
+                    .prepare_cached("SELECT EXISTS (SELECT 1 FROM downloads WHERE track_id = ?1)")?
+                    .query_row([target], |row| row.get(0))?;
                 let keep_source = !target_row_exists || (source_disk && !target_disk);
                 if keep_source {
-                    tx.execute("DELETE FROM downloads WHERE track_id = ?1", [target])?;
-                    tx.execute(
-                        "UPDATE downloads SET track_id = ?2 WHERE track_id = ?1",
-                        params![source, target],
-                    )?;
+                    tx.prepare_cached("DELETE FROM downloads WHERE track_id = ?1")?
+                        .execute([target])?;
+                    tx.prepare_cached("UPDATE downloads SET track_id = ?2 WHERE track_id = ?1")?
+                        .execute(params![source, target])?;
                 } else {
-                    tx.execute("DELETE FROM downloads WHERE track_id = ?1", [source])?;
+                    tx.prepare_cached("DELETE FROM downloads WHERE track_id = ?1")?
+                        .execute([source])?;
                 }
             } else {
-                tx.execute(
-                    "UPDATE tracks SET provider_key = ?2 WHERE id = ?1",
-                    params![source, to],
-                )?;
+                tx.prepare_cached("UPDATE tracks SET provider_key = ?2 WHERE id = ?1")?
+                    .execute(params![source, to])?;
             }
             migrate_watch_parts(&tx, from, to)?;
             tx.commit()?;
@@ -1099,23 +1148,108 @@ impl Library {
 
     pub fn delete_download(&self, key: &str) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
+            conn.prepare_cached(
                 "DELETE FROM downloads
                  WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)",
-                params![key],
-            )?;
+            )?
+            .execute(params![key])?;
             Ok(())
         })
     }
 }
 
+fn upsert_track_with_stmt(
+    stmt: &mut rusqlite::CachedStatement<'_>,
+    track: &Track,
+) -> rusqlite::Result<TrackId> {
+    let accent = track.accent.map(|a| {
+        ((a.rgb[0] as u32) << 16) | ((a.rgb[1] as u32) << 8) | a.rgb[2] as u32
+    });
+    stmt.query_row(
+        params![
+            track.key.as_opaque(),
+            track.title,
+            track.artist,
+            track.cover,
+            track.duration.map(|d| d.0 as i64),
+            accent.map(|v| v as i64),
+            track.up_avatar,
+            track.up_mid.map(|v| v as i64),
+        ],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(TrackId)
+}
+
+fn map_search_history_download(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchHistoryDownload> {
+    Ok(SearchHistoryDownload {
+        track: row_to_track(row)?,
+        in_history: row.get(7)?,
+        page: row.get(8)?,
+        position_ms: row.get::<_, i64>(9)?.max(0) as u64,
+        downloaded: row.get(10)?,
+    })
+}
+
+fn history_positions_full_batch_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SQL.get_or_init(|| {
+        let mut sql = String::with_capacity(HISTORY_POSITIONS_PREFIX_SQL.len() + KEY_BATCH_SIZE * 3);
+        sql.push_str(HISTORY_POSITIONS_PREFIX_SQL);
+        for i in 0..KEY_BATCH_SIZE {
+            if i > 0 {
+                sql.push_str(", ");
+            }
+            sql.push('?');
+        }
+        sql.push(')');
+        sql
+    })
+}
+
+fn collect_history_positions(
+    stmt: &mut rusqlite::Statement<'_>,
+    batch: &[&str],
+    positions: &mut Vec<(i64, String, u64)>,
+) -> rusqlite::Result<()> {
+    let rows = stmt.query_map(rusqlite::params_from_iter(batch), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?.max(0) as u64,
+        ))
+    })?;
+    for row in rows {
+        positions.push(row?);
+    }
+    Ok(())
+}
+
+fn query_history_positions_uncached(
+    conn: &Connection,
+    batch: &[&str],
+    positions: &mut Vec<(i64, String, u64)>,
+) -> rusqlite::Result<()> {
+    let mut sql = String::with_capacity(HISTORY_POSITIONS_PREFIX_SQL.len() + batch.len() * 3);
+    sql.push_str(HISTORY_POSITIONS_PREFIX_SQL);
+    for i in 0..batch.len() {
+        if i > 0 {
+            sql.push_str(", ");
+        }
+        sql.push('?');
+    }
+    sql.push(')');
+    let mut stmt = conn.prepare(&sql)?;
+    collect_history_positions(&mut stmt, batch, positions)
+}
+
 fn migrate_watch_parts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
-    let target_has_last_page: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
-        [to],
-        |row| row.get(0),
-    )?;
-    tx.execute(
+    let target_has_last_page: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM watch_parts WHERE provider_key = ?1 AND last_page = 1)",
+        )?
+        .query_row([to], |row| row.get(0))?;
+    tx.prepare_cached(
         "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms, finished, last_page)
          SELECT ?2, page, position_ms, duration_ms, finished, CASE WHEN ?3 THEN 0 ELSE last_page END
          FROM watch_parts WHERE provider_key = ?1
@@ -1128,9 +1262,10 @@ fn migrate_watch_parts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()>
            duration_ms = coalesce(watch_parts.duration_ms, excluded.duration_ms),
            finished = max(watch_parts.finished, excluded.finished),
            last_page = max(watch_parts.last_page, excluded.last_page)",
-        params![from, to, target_has_last_page],
-    )?;
-    tx.execute("DELETE FROM watch_parts WHERE provider_key = ?1", [from])?;
+    )?
+    .execute(params![from, to, target_has_last_page])?;
+    tx.prepare_cached("DELETE FROM watch_parts WHERE provider_key = ?1")?
+        .execute([from])?;
     Ok(())
 }
 
@@ -1139,12 +1274,12 @@ pub(crate) fn ms_to_i64(ms: u64) -> i64 {
 }
 
 fn adopt_download(conn: &Connection, key: &TrackKey, title: &str, path: &str) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO tracks (provider_key, title) VALUES (?1, ?2)
          ON CONFLICT(provider_key) DO NOTHING",
-        params![key.as_opaque(), title],
-    )?;
-    conn.execute(
+    )?
+    .execute(params![key.as_opaque(), title])?;
+    conn.prepare_cached(
         "INSERT INTO downloads (track_id, path, state)
          VALUES ((SELECT id FROM tracks WHERE provider_key = ?1), ?2, 'done')
          ON CONFLICT(track_id) DO UPDATE SET
@@ -1152,8 +1287,8 @@ fn adopt_download(conn: &Connection, key: &TrackKey, title: &str, path: &str) ->
            state = excluded.state,
            error = NULL,
            created_at = unixepoch() * 1000",
-        params![key.as_opaque(), path],
-    )?;
+    )?
+    .execute(params![key.as_opaque(), path])?;
     Ok(())
 }
 
@@ -1209,8 +1344,108 @@ fn row_to_reaction(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reaction> {
     })
 }
 
-/// `row_to_track` 认的列顺序。六处查询共用，加列时只改这一行。
-const TRACK_COLUMNS: &str = "provider_key, title, artist, cover, duration_ms, up_avatar, up_mid";
+/// `row_to_track` 认的列顺序。多处查询共用，加列时只改这一行。
+macro_rules! track_columns {
+    () => {
+        "provider_key, title, artist, cover, duration_ms, up_avatar, up_mid"
+    };
+}
+
+const UPSERT_TRACK_SQL: &str = "INSERT INTO tracks (provider_key, title, artist, cover, duration_ms, accent_rgb, up_avatar, up_mid)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(provider_key) DO UPDATE SET
+                   title = excluded.title,
+                   artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE tracks.artist END,
+                   cover = COALESCE(excluded.cover, tracks.cover),
+                   duration_ms = COALESCE(excluded.duration_ms, tracks.duration_ms),
+                   accent_rgb = COALESCE(excluded.accent_rgb, tracks.accent_rgb),
+                   -- 头像与 uid 不是每条接口都带，别用 NULL 覆盖已有的。
+                   up_avatar = COALESCE(excluded.up_avatar, tracks.up_avatar),
+                   up_mid = COALESCE(excluded.up_mid, tracks.up_mid)
+                 RETURNING id";
+
+const SELECT_TRACK_BY_KEY_SQL: &str =
+    concat!("SELECT ", track_columns!(), " FROM tracks WHERE provider_key = ?1");
+const SELECT_TRACK_BY_ID_SQL: &str =
+    concat!("SELECT ", track_columns!(), " FROM tracks WHERE id = ?1");
+const PAGE_TRACKS_SQL: &str =
+    concat!("SELECT ", track_columns!(), " FROM tracks WHERE id > ?1 ORDER BY id ASC LIMIT ?2");
+
+const PLAYLIST_NEXT_SORT_KEY_SQL: &str =
+    "SELECT COALESCE(MAX(sort_key), 0) + 1024 FROM playlist_tracks WHERE playlist_id = ?1";
+const INSERT_PLAYLIST_TRACK_SQL: &str =
+    "INSERT INTO playlist_tracks (playlist_id, track_id, sort_key) VALUES (?1, ?2, ?3)
+     ON CONFLICT(playlist_id, track_id) DO NOTHING";
+const UPDATE_PLAYLIST_SORT_KEY_SQL: &str =
+    "UPDATE playlist_tracks SET sort_key = ?1 WHERE playlist_id = ?2 AND track_id = ?3";
+const PLAYLIST_TRACKS_SQL: &str =
+    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid
+     FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+     WHERE pt.playlist_id = ?1 ORDER BY pt.sort_key ASC";
+
+// 同一 P 重开先报 0，保留旧断点；换 P 时断点从新 P 的位置算。
+const PUSH_HISTORY_SQL: &str =
+    "INSERT INTO history (track_id, played_at, position_ms, page_no, page_duration_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(track_id) DO UPDATE SET
+       played_at = excluded.played_at,
+       page_no = coalesce(excluded.page_no, history.page_no),
+       page_duration_ms = coalesce(excluded.page_duration_ms, history.page_duration_ms),
+       position_ms = CASE
+         WHEN excluded.position_ms > 0 OR (excluded.page_no IS NOT NULL AND excluded.page_no IS NOT history.page_no)
+         THEN excluded.position_ms
+         ELSE history.position_ms
+       END";
+const UPSERT_WATCH_PART_FROM_TRACK_SQL: &str =
+    "INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms)
+     SELECT provider_key, ?2, ?3, ?4 FROM tracks WHERE id = ?1
+     ON CONFLICT(provider_key, page) DO UPDATE SET
+       position_ms = CASE WHEN excluded.position_ms > 0 THEN excluded.position_ms ELSE watch_parts.position_ms END,
+       duration_ms = excluded.duration_ms,
+       finished = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watch_parts.finished END";
+const SET_HISTORY_POSITION_SQL: &str =
+    "UPDATE history SET position_ms = ?2,
+       page_no = coalesce(?3, page_no), page_duration_ms = coalesce(?4, page_duration_ms)
+     WHERE track_id = (SELECT id FROM tracks WHERE provider_key = ?1)";
+const HISTORY_SQL: &str =
+    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid
+     FROM history h JOIN tracks t ON t.id = h.track_id
+     ORDER BY h.played_at DESC, h.id DESC LIMIT ?1";
+const HISTORY_WITH_TIME_FIRST_SQL: &str =
+    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid,
+            h.played_at, h.position_ms, h.id, h.page_no, h.page_duration_ms
+     FROM history h JOIN tracks t ON t.id = h.track_id
+     ORDER BY h.played_at DESC, h.id DESC LIMIT ?1";
+const HISTORY_WITH_TIME_AFTER_SQL: &str =
+    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid,
+            h.played_at, h.position_ms, h.id, h.page_no, h.page_duration_ms
+     FROM history h JOIN tracks t ON t.id = h.track_id
+     WHERE (h.played_at, h.id) < (?1, ?2)
+     ORDER BY h.played_at DESC, h.id DESC LIMIT ?3";
+const SEARCH_HISTORY_PART_SQL: &str =
+    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid,
+            1, h.page_no, coalesce(h.position_ms, 0), d.track_id IS NOT NULL
+     FROM history h
+     JOIN tracks t ON t.id = h.track_id
+     LEFT JOIN downloads d ON d.track_id = h.track_id AND d.state = 'done'
+     ORDER BY h.played_at DESC, h.track_id ASC";
+const SEARCH_DOWNLOADS_ONLY_PART_SQL: &str =
+    "SELECT t.provider_key, t.title, t.artist, t.cover, t.duration_ms, t.up_avatar, t.up_mid,
+            0, NULL, 0, 1
+     FROM downloads d
+     JOIN tracks t ON t.id = d.track_id
+     WHERE d.state = 'done' AND NOT EXISTS (SELECT 1 FROM history h WHERE h.track_id = d.track_id)
+     ORDER BY d.track_id ASC";
+const HISTORY_POSITION_SINGLE_SQL: &str =
+    "SELECT h.position_ms FROM tracks t JOIN history h ON h.track_id = t.id WHERE t.provider_key = ?1";
+const HISTORY_POSITIONS_PREFIX_SQL: &str =
+    "SELECT h.id, t.provider_key, h.position_ms FROM tracks t JOIN history h ON h.track_id = t.id WHERE t.provider_key IN (";
+const UPSERT_DOWNLOAD_SQL: &str =
+    "INSERT INTO downloads (track_id, path, state, error) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(track_id) DO UPDATE SET
+       path = excluded.path,
+       state = excluded.state,
+       error = excluded.error,
+       created_at = unixepoch() * 1000";
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -1234,7 +1469,7 @@ impl Migration {
 }
 
 /// 只追加。已经发布的迁移不许改，改了会让老用户的库停在半路。
-const MIGRATIONS: [Migration; 11] = [
+const MIGRATIONS: [Migration; 12] = [
     Migration::Sql(
         r#"
 CREATE TABLE tracks (
@@ -1384,6 +1619,16 @@ INSERT INTO watch_parts (provider_key, page, position_ms, duration_ms)
 -- v11：补齐历史键集分页与下载列表排序的复合索引（幂等）。
 CREATE INDEX IF NOT EXISTS idx_history_played_id ON history(played_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_downloads_created_track ON downloads(created_at, track_id);
+"#,
+    ),
+    Migration::Sql(
+        r#"
+-- v12：补齐待同步反应、已完成下载、历史搜索排序及歌单排序覆盖索引（幂等）。
+CREATE INDEX IF NOT EXISTS idx_reactions_pending_attempts ON reactions(mid, attempts ASC) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS idx_downloads_done ON downloads(track_id) WHERE state = 'done';
+CREATE INDEX IF NOT EXISTS idx_history_played_track ON history(played_at DESC, track_id ASC);
+CREATE INDEX IF NOT EXISTS idx_pt_order_cover ON playlist_tracks(playlist_id, sort_key ASC, track_id);
+CREATE INDEX IF NOT EXISTS idx_playlists_sort_key ON playlists(sort_key ASC);
 "#,
     ),
 ];
@@ -2556,6 +2801,122 @@ mod tests {
     }
 
     #[test]
+    fn v12_迁移补齐索引且查询计划命中索引() -> Result<()> {
+        let dir = temp_dir("migrate-v12-indexes");
+        let db = dir.join("library.sqlite");
+        drop(migration_fixture(&db, 11));
+
+        let lib = Library::open(&db)?;
+        let expected = vec![
+            "idx_downloads_done",
+            "idx_history_played_track",
+            "idx_playlists_sort_key",
+            "idx_pt_order_cover",
+            "idx_reactions_pending_attempts",
+        ];
+        let indexes = |library: &Library| -> Result<Vec<String>> {
+            library.with(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_downloads_done', 'idx_history_played_track', 'idx_playlists_sort_key', 'idx_pt_order_cover', 'idx_reactions_pending_attempts') ORDER BY name",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                rows.collect()
+            })
+        };
+        assert_eq!(indexes(&lib)?, expected);
+
+        lib.with(|conn| {
+            let plan = |sql: &str| -> rusqlite::Result<Vec<String>> {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(3))?;
+                rows.collect()
+            };
+            let hist_page = plan(&HISTORY_WITH_TIME_AFTER_SQL.replace("?1", "1000").replace("?2", "1").replace("?3", "50"))?;
+            assert!(hist_page.iter().any(|p| p.contains("SEARCH h USING INDEX idx_history_played_id")), "{hist_page:?}");
+
+            let search_h = plan(SEARCH_HISTORY_PART_SQL)?;
+            assert!(search_h.iter().any(|p| p.contains("idx_history_played_track")), "{search_h:?}");
+            assert!(!search_h.iter().any(|p| p.contains("TEMP B-TREE")), "{search_h:?}");
+            assert!(search_h.iter().any(|p| p.contains("COVERING INDEX idx_downloads_done")), "{search_h:?}");
+
+            let search_d = plan(SEARCH_DOWNLOADS_ONLY_PART_SQL)?;
+            assert!(search_d.iter().any(|p| p.contains("COVERING INDEX idx_downloads_done")), "{search_d:?}");
+            assert!(!search_d.iter().any(|p| p.contains("TEMP B-TREE")), "{search_d:?}");
+
+            let pl_tracks = plan("SELECT t.provider_key FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = 1 ORDER BY pt.sort_key ASC")?;
+            assert!(pl_tracks.iter().any(|p| p.contains("COVERING INDEX idx_pt_order_cover")), "{pl_tracks:?}");
+
+            let playlists = plan("SELECT id, name, sort_key FROM playlists ORDER BY sort_key ASC")?;
+            assert!(playlists.iter().any(|p| p.contains("idx_playlists_sort_key")), "{playlists:?}");
+            assert!(!playlists.iter().any(|p| p.contains("TEMP B-TREE")), "{playlists:?}");
+
+            let pending = plan("SELECT track_id, mid, kind, want, state, attempts, version FROM reactions WHERE mid = 42 AND state = 'pending' ORDER BY attempts ASC LIMIT 50")?;
+            assert!(pending.iter().any(|p| p.contains("idx_reactions_pending_attempts")), "{pending:?}");
+            assert!(!pending.iter().any(|p| p.contains("TEMP B-TREE")), "{pending:?}");
+
+            let stale = plan("UPDATE reactions SET state = 'stale' WHERE mid <> 42 AND state = 'pending'")?;
+            assert!(stale.iter().any(|p| p.contains("idx_reactions_pending_attempts")), "{stale:?}");
+            Ok(())
+        })?;
+
+        drop(lib);
+        let reopened = Library::open(&db)?;
+        assert_eq!(
+            reopened.with(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)))?,
+            SCHEMA_VERSION
+        );
+        assert_eq!(indexes(&reopened)?, expected);
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn 批量写入与历史分页及搜索顺序一致() -> Result<()> {
+        let lib = lib();
+        let items: Vec<Track> = (0..5).map(|i| track(&format!("BATCH{i}"))).collect();
+        let ids = lib.upsert_tracks(&items)?;
+        assert_eq!(ids.len(), 5);
+        assert_eq!(lib.upsert_tracks(&[])?.len(), 0);
+
+        // 刻意制造同一 played_at 下的 id 顺序，验证 (played_at, id) 行值游标不重不漏。
+        let entries: Vec<_> = ids.iter().map(|&id| (id, 12_000, None)).collect();
+        lib.push_history_batch(&entries)?;
+        lib.with(|conn| {
+            conn.execute("UPDATE history SET played_at = 5000", [])?;
+            Ok(())
+        })?;
+        let p1 = lib.history_with_time(2, None)?;
+        let p2 = lib.history_with_time(2, Some((p1[1].played_at, p1[1].id)))?;
+        let p3 = lib.history_with_time(2, Some((p2[1].played_at, p2[1].id)))?;
+        let seen: Vec<i64> = p1.iter().chain(&p2).chain(&p3).map(|e| e.id).collect();
+        assert_eq!(seen.len(), 5);
+        let mut sorted = seen.clone();
+        sorted.sort_unstable();
+        sorted.reverse();
+        assert_eq!(seen, sorted);
+
+        let dl_only = track("DLONLY");
+        lib.save_downloads_batch(&[
+            (&items[0], Some("/dl/0.m4a"), "done", None),
+            (&dl_only, Some("/dl/only.m4a"), "done", None),
+        ])?;
+        let search_rows = lib.search_history_downloads()?;
+        assert_eq!(search_rows.len(), 6);
+        assert!(search_rows[..5].iter().all(|r| r.in_history));
+        assert!(search_rows[0..5].iter().any(|r| r.track.key == items[0].key && r.downloaded));
+        assert!(!search_rows[5].in_history && search_rows[5].downloaded && search_rows[5].track.key == dl_only.key);
+
+        let pl = lib.create_playlist("批量歌单")?;
+        lib.add_tracks_to_playlist(pl.id, &ids)?;
+        lib.add_tracks_to_playlist(pl.id, &[ids[0]])?;
+        assert_eq!(lib.playlist_tracks(pl.id)?.len(), 5);
+
+        let single_pos = lib.history_positions(&[items[0].key.as_opaque().to_string()])?;
+        assert_eq!(single_pos, vec![(items[0].key.as_opaque().to_string(), 12_000)]);
+        Ok(())
+    }
+
+    #[test]
     fn checkpoint_wal_在文件库上刷回并截断_wal() -> Result<()> {
         let dir = temp_dir("wal-checkpoint");
         let db = dir.join("library.sqlite");
@@ -2609,6 +2970,244 @@ mod tests {
             assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists), "{err:?}");
             assert_eq!(std::fs::read(&target)?, b"keep-target");
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "manual SQLite performance benchmark; run with --ignored --nocapture"]
+    fn bench_sqlite_5000_rows() -> Result<()> {
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("bench.sqlite");
+        let lib = Library::open(&db)?;
+
+        lib.with(|conn| {
+            let jm: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+            let sync_mode: i64 = conn.pragma_query_value(None, "synchronous", |r| r.get(0))?;
+            let cache: i64 = conn.pragma_query_value(None, "cache_size", |r| r.get(0))?;
+            let temp: i64 = conn.pragma_query_value(None, "temp_store", |r| r.get(0))?;
+            let mmap: i64 = conn.pragma_query_value(None, "mmap_size", |r| r.get(0))?;
+            println!(
+                "sqlite={} schema={} journal_mode={} synchronous={} cache_size={} temp_store={} mmap_size={}",
+                rusqlite::version(),
+                SCHEMA_VERSION,
+                jm,
+                sync_mode,
+                cache,
+                temp,
+                mmap
+            );
+            Ok(())
+        })?;
+
+        let tracks: Vec<Track> = (0..5_000)
+            .map(|i| track(&format!("{i:06}")))
+            .collect();
+
+        // 1) Write 5000 tracks row-by-row
+        let t0 = Instant::now();
+        let mut ids = Vec::with_capacity(tracks.len());
+        for t in &tracks {
+            ids.push(lib.upsert_track(t)?);
+        }
+        let upsert_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // 2) Push 5000 history rows row-by-row (page=None)
+        let t0 = Instant::now();
+        for &id in &ids {
+            lib.push_history(id, 30_000, None)?;
+        }
+        let push_hist_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // 3) Save 500 downloads row-by-row
+        let t0 = Instant::now();
+        for (i, t) in tracks.iter().step_by(10).enumerate() {
+            lib.save_download(t, Some(&format!("/dl/{i}.m4a")), "done", None)?;
+        }
+        let save_dl_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // 4) Add 1000 tracks to one playlist row-by-row
+        let pl = lib.create_playlist("bench")?;
+        let t0 = Instant::now();
+        for &id in ids.iter().take(1_000) {
+            lib.add_to_playlist(pl.id, id)?;
+        }
+        let add_pl_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // 5) Seed 2000 reactions (50 pending, rest synced)
+        lib.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO reactions (track_id, mid, kind, want, state, attempts, version)
+                 VALUES (?1, 42, 'like', 1, ?2, ?3, 1)",
+            )?;
+            for (i, &id) in ids.iter().take(2_000).enumerate() {
+                let state = if i < 50 { "pending" } else { "synced" };
+                stmt.execute(params![id.0, state, (i % 5) as i64])?;
+            }
+            drop(stmt);
+            tx.commit()?;
+            Ok(())
+        })?;
+
+        // 6) Seed 5000 watch_parts
+        let mut wp = std::collections::HashMap::new();
+        for (i, t) in tracks.iter().enumerate() {
+            wp.insert(
+                t.key.as_opaque().to_string(),
+                WatchProgress {
+                    last_page: Some(1),
+                    parts: vec![WatchPart {
+                        page: 1,
+                        position_ms: (i as u64) * 100,
+                        duration_ms: Some(200_000),
+                        finished: false,
+                    }],
+                },
+            );
+        }
+        lib.import_watch_progress(&wp)?;
+
+        // Read benchmarks
+        let t0 = Instant::now();
+        for _ in 0..200 {
+            let rows = lib.history(50)?;
+            assert_eq!(rows.len(), 50);
+        }
+        let hist_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // Deep cursor (~row 4500 back)
+        let page1 = lib.history_with_time(500, None)?;
+        let deep_cursor = (page1[499].played_at, page1[499].id);
+        let t0 = Instant::now();
+        for _ in 0..200 {
+            let rows = lib.history_with_time(50, Some(deep_cursor))?;
+            assert_eq!(rows.len(), 50);
+        }
+        let hist_page_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..200 {
+            let rows = lib.downloads()?;
+            assert_eq!(rows.len(), 500);
+        }
+        let dl_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let rows = lib.playlist_tracks(pl.id)?;
+            assert_eq!(rows.len(), 1_000);
+        }
+        let pl_tracks_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..50 {
+            let rows = lib.search_history_downloads()?;
+            assert_eq!(rows.len(), 5_000);
+        }
+        let search_5k_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let keys_500: Vec<String> = tracks
+            .iter()
+            .step_by(10)
+            .map(|t| t.key.as_opaque().to_string())
+            .collect();
+        let t0 = Instant::now();
+        for _ in 0..200 {
+            let rows = lib.history_positions(&keys_500)?;
+            assert_eq!(rows.len(), 500);
+        }
+        let pos_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for t in tracks.iter().take(500) {
+            assert!(lib.history_resume(t.key.as_opaque())?.is_some());
+        }
+        let resume_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..200 {
+            let rows = lib.pending_reactions(42, 50)?;
+            assert_eq!(rows.len(), 50);
+        }
+        let pending_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let rows = lib.watch_progress(&keys_500)?;
+            assert_eq!(rows.len(), 500);
+        }
+        let watch_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for i in 0..500 {
+            lib.set_history_position(tracks[i].key.as_opaque(), 55_000, None)?;
+        }
+        let set_pos_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // Also test search when history is sparse (500 rows vs 5000 tracks)
+        lib.with(|conn| {
+            conn.execute("DELETE FROM history WHERE track_id > 500", [])?;
+            Ok(())
+        })?;
+        let t0 = Instant::now();
+        for _ in 0..50 {
+            let rows = lib.search_history_downloads()?;
+            assert!(rows.len() >= 500);
+        }
+        let search_sparse_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        println!("upsert_track_5000={upsert_ms:.2}ms");
+        println!("push_history_5000={push_hist_ms:.2}ms");
+        println!("save_download_500={save_dl_ms:.2}ms");
+        println!("add_to_playlist_1000={add_pl_ms:.2}ms");
+        println!("set_history_position_500={set_pos_ms:.2}ms");
+        println!("history_50_x200={hist_ms:.2}ms");
+        println!("history_with_time_deep_x200={hist_page_ms:.2}ms");
+        println!("downloads_500_x200={dl_ms:.2}ms");
+        println!("playlist_tracks_1000_x100={pl_tracks_ms:.2}ms");
+        println!("search_history_downloads_5k_x50={search_5k_ms:.2}ms");
+        println!("search_history_downloads_sparse_x50={search_sparse_ms:.2}ms");
+        println!("history_positions_500keys_x200={pos_ms:.2}ms");
+        println!("history_resume_x500={resume_ms:.2}ms");
+        println!("pending_reactions_50_x200={pending_ms:.2}ms");
+        println!("watch_progress_500keys_x100={watch_ms:.2}ms");
+
+        // 6) Batch write comparison on a fresh DB (5000 tracks, 5000 history, 500 downloads, 1000 playlist tracks)
+        let batch_db = dir.path().join("bench_batch.sqlite");
+        let batch_lib = Library::open(&batch_db)?;
+        let t0 = Instant::now();
+        let batch_ids = batch_lib.upsert_tracks(&tracks)?;
+        let upsert_batch_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let hist_entries: Vec<(TrackId, u64, Option<(u32, u64)>)> =
+            batch_ids.iter().map(|&id| (id, 30_000, None)).collect();
+        let t0 = Instant::now();
+        batch_lib.push_history_batch(&hist_entries)?;
+        let push_hist_batch_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let dl_paths: Vec<String> = (0..500).map(|i| format!("/dl/{i}.m4a")).collect();
+        let dl_entries: Vec<(&Track, Option<&str>, &str, Option<&str>)> = tracks
+            .iter()
+            .step_by(10)
+            .zip(&dl_paths)
+            .map(|(t, p)| (t, Some(p.as_str()), "done", None))
+            .collect();
+        let t0 = Instant::now();
+        batch_lib.save_downloads_batch(&dl_entries)?;
+        let save_dl_batch_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let batch_pl = batch_lib.create_playlist("bench_batch")?;
+        let t0 = Instant::now();
+        batch_lib.add_tracks_to_playlist(batch_pl.id, &batch_ids[..1_000])?;
+        let add_pl_batch_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        println!("upsert_tracks_batch_5000={upsert_batch_ms:.2}ms");
+        println!("push_history_batch_5000={push_hist_batch_ms:.2}ms");
+        println!("save_downloads_batch_500={save_dl_batch_ms:.2}ms");
+        println!("add_tracks_to_playlist_batch_1000={add_pl_batch_ms:.2}ms");
+
         Ok(())
     }
 }
