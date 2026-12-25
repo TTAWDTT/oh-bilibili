@@ -15,6 +15,68 @@ export type ShakaGlobal = {
   polyfill?: { installAll?: () => void }
 }
 
+/** 本地打包，不走 CDN：符合 CSP script-src 'self'，桌面端可离线播放。 */
+const SHAKA_SCRIPT_SRC = '/vendor/shaka-player.compiled.js'
+
+let shakaLoadPromise: Promise<ShakaGlobal> | null = null
+
+function getShakaGlobal(): ShakaGlobal | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as unknown as { shaka?: ShakaGlobal }).shaka
+}
+
+/** 按需加载 shaka-player：并发调用共享同一个 script 请求，失败后清缓存以便重试。 */
+export function ensureShakaLoaded(): Promise<ShakaGlobal> {
+  const existing = getShakaGlobal()
+  if (existing?.Player) return Promise.resolve(existing)
+  if (shakaLoadPromise) return shakaLoadPromise
+  if (typeof document === 'undefined') {
+    return Promise.reject(new Error('无法加载播放器（缺少 document）'))
+  }
+
+  const promise = new Promise<ShakaGlobal>((resolve, reject) => {
+    try {
+      const script = document.createElement('script')
+      script.src = SHAKA_SCRIPT_SRC
+      script.async = true
+
+      const cleanup = (): void => {
+        script.removeEventListener('load', onLoad)
+        script.removeEventListener('error', onError)
+      }
+      const fail = (message: string): void => {
+        cleanup()
+        if (shakaLoadPromise === promise) shakaLoadPromise = null
+        script.remove()
+        reject(new Error(message))
+      }
+      const onLoad = (): void => {
+        const loaded = getShakaGlobal()
+        if (!loaded?.Player) {
+          fail('播放器没加载（缺少 shaka-player）')
+          return
+        }
+        cleanup()
+        if (shakaLoadPromise === promise) shakaLoadPromise = null
+        resolve(loaded)
+      }
+      const onError = (): void => {
+        fail('播放器脚本加载失败（shaka-player）')
+      }
+
+      script.addEventListener('load', onLoad)
+      script.addEventListener('error', onError)
+      ;(document.head ?? document.documentElement).appendChild(script)
+    } catch (error) {
+      if (shakaLoadPromise === promise) shakaLoadPromise = null
+      reject(error)
+    }
+  })
+
+  shakaLoadPromise = promise
+  return promise
+}
+
 export type PlaybackError = { data?: unknown[]; code?: number; handled?: boolean }
 
 export function isExpiredMedia(detail: PlaybackError | null): boolean {

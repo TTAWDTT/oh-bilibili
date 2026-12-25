@@ -44,7 +44,14 @@ import { useWatchMouseShortcuts } from './watchMouseShortcuts'
 import { useWatchGestures } from './useWatchGestures'
 import './watch-player.css'
 import { isMacOS } from '../../shared/lib/runtime'
-import { describePlaybackError, isExpiredMedia, type PlaybackError, type ShakaGlobal, type ShakaPlayer } from './shaka'
+import {
+  describePlaybackError,
+  ensureShakaLoaded,
+  isExpiredMedia,
+  type PlaybackError,
+  type ShakaGlobal,
+  type ShakaPlayer,
+} from './shaka'
 import {
   DRIFT_LAG_SEEK_MS,
   HAVE_CURRENT_DATA,
@@ -912,11 +919,6 @@ export function WatchPlayer({
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
-    const shaka = (window as unknown as { shaka?: ShakaGlobal }).shaka
-    if (!shaka) {
-      setError('播放器没加载（缺少 shaka-player）')
-      return
-    }
     let cancelled = false
     let handledFailure = false
     const onPlaying = (): void => {
@@ -986,10 +988,22 @@ export function WatchPlayer({
       if (previousFrame.current) previousFrame.current.hidden = true
       setError(describePlaybackError(detail))
     }
+    const shakaPromise = ensureShakaLoaded()
     void (async () => {
+      let shaka: ShakaGlobal
       try {
-        await releasingPlayer.current
-        if (cancelled) return
+        ;[shaka] = await Promise.all([shakaPromise, releasingPlayer.current])
+      } catch {
+        if (!cancelled) {
+          waitingForFrame.current = null
+          removeFrameListeners()
+          if (previousFrame.current) previousFrame.current.hidden = true
+          setError('播放器没加载（缺少 shaka-player）')
+        }
+        return
+      }
+      if (cancelled) return
+      try {
         shaka.polyfill?.installAll?.()
         const player = new shaka.Player(video)
         playerRef.current = player
