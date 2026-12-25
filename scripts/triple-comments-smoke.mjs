@@ -78,7 +78,7 @@ try {
     } catch {
       return false
     }
-  }), 'Chrome 调试端口未就绪')
+  }, 15_000), 'Chrome 调试端口未就绪')
   socket = new WebSocket(debuggerUrl)
   await once(socket, 'open')
   let nextId = 0

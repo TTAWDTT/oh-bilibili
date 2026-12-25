@@ -15,7 +15,7 @@ const DESKTOP_DIR = fileURLToPath(new URL('../apps/desktop', import.meta.url))
 const VITE_BIN = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url))
 const WATCH_SMOKE_PATH = fileURLToPath(new URL('./watch-smoke.mjs', import.meta.url))
 const CORE_SHARD_COUNT = 4
-const DEFAULT_CONCURRENCY = Math.min(8, Math.max(2, Math.floor(cpus().length / 2)))
+const DEFAULT_CONCURRENCY = Math.min(4, Math.max(2, Math.floor(cpus().length / 4)))
 
 const MODULAR_FLAGS = [
   '--watch-interactions-only',
