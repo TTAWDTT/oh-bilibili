@@ -58,7 +58,7 @@ fn back_up_corrupt_database(path: &Path) -> Result<PathBuf> {
     let name = path.file_name().ok_or_else(|| StoreError::Invalid("缺少数据库文件名".into()))?;
     let backup = tempfile::Builder::new().prefix("library-corrupt-").tempdir_in(parent)?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in ["-wal", "-shm", ""] {
+    for suffix in ["-wal", "-shm", "-journal", ""] {
         let mut filename = name.to_os_string();
         filename.push(suffix);
         let source = parent.join(&filename);
@@ -131,24 +131,35 @@ mod tests {
         let path = dir.path().join("library.sqlite");
         let wal = dir.path().join("library.sqlite-wal");
         let shm = dir.path().join("library.sqlite-shm");
+        let journal = dir.path().join("library.sqlite-journal");
         fs::write(&path, b"corrupt main")?;
         fs::write(&wal, b"corrupt wal")?;
         fs::write(&shm, b"corrupt shm")?;
+        fs::write(&journal, b"corrupt journal")?;
         // 直接测试 back_up_corrupt_database 可避免 SQLite pragma_update(WAL) 先截断 -wal 掩盖搬移行为。
         let backup = back_up_corrupt_database(&path)?;
         assert_eq!(fs::read(backup.join("library.sqlite"))?, b"corrupt main");
         assert_eq!(fs::read(backup.join("library.sqlite-wal"))?, b"corrupt wal");
         assert_eq!(fs::read(backup.join("library.sqlite-shm"))?, b"corrupt shm");
-        assert!(!path.exists() && !wal.exists() && !shm.exists());
+        assert_eq!(fs::read(backup.join("library.sqlite-journal"))?, b"corrupt journal");
+        assert!(!path.exists() && !wal.exists() && !shm.exists() && !journal.exists());
 
         fs::write(&path, b"corrupt main 2")?;
         fs::write(&wal, b"wal 2")?;
         fs::write(&shm, b"shm 2")?;
-        let (_, recovered_backup) = Library::open_recovering(&path)?;
+        fs::write(&journal, b"journal 2")?;
+        let (rebuilt, recovered_backup) = Library::open_recovering(&path)?;
         let recovered_backup = recovered_backup.expect("应返回备份目录");
         assert_eq!(fs::read(recovered_backup.join("library.sqlite"))?, b"corrupt main 2");
         assert_eq!(fs::read(recovered_backup.join("library.sqlite-wal"))?, b"wal 2");
         assert_eq!(fs::read(recovered_backup.join("library.sqlite-shm"))?, b"shm 2");
+        assert_eq!(fs::read(recovered_backup.join("library.sqlite-journal"))?, b"journal 2");
+        assert!(!journal.exists(), "重建后的库旁不应遗留孤立 -journal 文件");
+        rebuilt.set_setting("after_journal_recovery", "ok")?;
+        assert_eq!(
+            rebuilt.get_setting("after_journal_recovery")?.as_deref(),
+            Some("ok")
+        );
         assert!(Library::open_recovering(&path)?.1.is_none());
         Ok(())
     }
@@ -174,6 +185,31 @@ mod tests {
         assert!(backup.join("library.sqlite-wal").exists());
         assert!(backup.join("library.sqlite-shm").exists());
         assert!(Library::open_recovering(&path)?.1.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn 热回滚日志随损坏数据库移入备份目录不污染新库() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.sqlite");
+        let journal = dir.path().join("library.sqlite-journal");
+        let mut hot_journal = vec![0u8; 512 + 4 + 4096 + 4];
+        hot_journal[..8].copy_from_slice(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+        hot_journal[8..12].copy_from_slice(&1u32.to_be_bytes());
+        hot_journal[16..20].copy_from_slice(&1u32.to_be_bytes());
+        hot_journal[20..24].copy_from_slice(&512u32.to_be_bytes());
+        hot_journal[24..28].copy_from_slice(&4096u32.to_be_bytes());
+        hot_journal[512..516].copy_from_slice(&1u32.to_be_bytes());
+        hot_journal[516..524].copy_from_slice(b"POISONED");
+        fs::write(&path, b"corrupt pre-wal db")?;
+        fs::write(&journal, &hot_journal)?;
+
+        let (rebuilt, backup) = Library::open_recovering(&path)?;
+        let backup = backup.expect("应返回备份目录");
+        assert_eq!(fs::read(backup.join("library.sqlite-journal"))?, hot_journal);
+        assert!(!journal.exists(), "重建后的库旁不得残留 -journal");
+        rebuilt.set_setting("clean", "yes")?;
+        assert_eq!(rebuilt.get_setting("clean")?.as_deref(), Some("yes"));
         Ok(())
     }
 

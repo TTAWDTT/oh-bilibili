@@ -493,16 +493,38 @@ const HELPER_NAME: &str = "yt-dlp.exe";
 #[cfg(not(windows))]
 const HELPER_NAME: &str = "yt-dlp";
 
+fn allow_path_helper_scan_with(debug_build: bool, allow_env: Option<&std::ffi::OsStr>) -> bool {
+    debug_build || allow_env.is_some_and(|value| value == "1")
+}
+
+fn allow_path_helper_scan() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        allow_path_helper_scan_with(true, None)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        allow_path_helper_scan_with(
+            false,
+            std::env::var_os("BILIMUSIC_ALLOW_PATH_YTDLP").as_deref(),
+        )
+    }
+}
+
 pub fn find_helper() -> Option<PathBuf> {
-    static HELPER_CACHE: OnceLock<Mutex<Option<(Option<OsString>, PathBuf)>>> = OnceLock::new();
+    static HELPER_CACHE: OnceLock<Mutex<Option<(Option<OsString>, bool, PathBuf)>>> =
+        OnceLock::new();
     let cache = HELPER_CACHE.get_or_init(|| Mutex::new(None));
     let path_env = std::env::var_os("PATH");
+    let allow_path_scan = allow_path_helper_scan();
     let cached = {
         let guard = super::engine::lock(cache);
         guard
             .as_ref()
-            .filter(|(saved_path, _)| *saved_path == path_env)
-            .map(|(_, helper)| helper.clone())
+            .filter(|(saved_path, saved_allow, _)| {
+                *saved_path == path_env && *saved_allow == allow_path_scan
+            })
+            .map(|(_, _, helper)| helper.clone())
     };
     if let Some(helper) = cached {
         if is_executable_helper(&helper) {
@@ -510,23 +532,31 @@ pub fn find_helper() -> Option<PathBuf> {
         }
     }
 
-    let found = find_helper_uncached(path_env.as_ref());
+    let found = find_helper_uncached(path_env.as_ref(), allow_path_scan);
     if let Some(ref helper) = found {
-        *super::engine::lock(cache) = Some((path_env, helper.clone()));
+        *super::engine::lock(cache) = Some((path_env, allow_path_scan, helper.clone()));
     }
     found
 }
 
-fn find_helper_uncached(path_env: Option<&OsString>) -> Option<PathBuf> {
+fn find_in_path(path_env: Option<&OsString>, allow_path_scan: bool) -> Option<PathBuf> {
+    if !allow_path_scan {
+        return None;
+    }
+    find_in(std::env::split_paths(path_env?).filter(|path| path.is_absolute()))
+}
+
+fn find_helper_uncached(path_env: Option<&OsString>, allow_path_scan: bool) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
-        let dir = exe.parent()?;
-        let bundled = [
-            dir.to_path_buf(),
-            dir.join("resources"),
-            dir.join("../Resources"),
-        ];
-        if let Some(helper) = find_in(bundled) {
-            return Some(helper);
+        if let Some(dir) = exe.parent() {
+            let bundled = [
+                dir.to_path_buf(),
+                dir.join("resources"),
+                dir.join("../Resources"),
+            ];
+            if let Some(helper) = find_in(bundled) {
+                return Some(helper);
+            }
         }
     }
 
@@ -535,7 +565,7 @@ fn find_helper_uncached(path_env: Option<&OsString>) -> Option<PathBuf> {
         return Some(helper);
     }
 
-    find_in(std::env::split_paths(path_env?).filter(|path| path.is_absolute()))
+    find_in_path(path_env, allow_path_scan)
 }
 
 const MAX_HELPER_STDOUT_BYTES: u64 = 1024 * 1024;
@@ -834,6 +864,25 @@ mod helper_tests {
             super::find_in([first.path().to_path_buf(), second.path().to_path_buf()]),
             Some(good)
         );
+    }
+
+    #[test]
+    fn 发布模式默认禁用_path_扫描且需显式环境变量开启() {
+        use std::ffi::OsStr;
+
+        assert!(!super::allow_path_helper_scan_with(false, None));
+        assert!(!super::allow_path_helper_scan_with(false, Some(OsStr::new("0"))));
+        assert!(!super::allow_path_helper_scan_with(false, Some(OsStr::new("true"))));
+        assert!(super::allow_path_helper_scan_with(false, Some(OsStr::new("1"))));
+        assert!(super::allow_path_helper_scan_with(true, None));
+
+        let bin_dir = temp_dir("path-helper");
+        let helper = bin_dir.path().join(super::HELPER_NAME);
+        std::fs::write(&helper, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = bin_dir.path().as_os_str().to_os_string();
+        assert_eq!(super::find_in_path(Some(&path_env), false), None);
+        assert_eq!(super::find_in_path(Some(&path_env), true), Some(helper));
     }
 
     #[test]
