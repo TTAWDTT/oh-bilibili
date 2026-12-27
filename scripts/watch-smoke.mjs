@@ -2023,12 +2023,19 @@ async function checkDiscoveryEditor(page) {
     { kind: 'region', rid: 999999, label: '过期分区' },
     { kind: 'region', rid: 1003, label: '音乐' },
   ]
-  await page.evaluate(`localStorage.setItem('bili.discovery.tabs', ${JSON.stringify(JSON.stringify(legacy))}); location.reload()`)
+  await page.evaluate(`localStorage.removeItem('oh-bilibili:discovery-tabs'); localStorage.setItem('bili.discovery.tabs', ${JSON.stringify(JSON.stringify(legacy))}); location.reload()`)
   await waitFor("document.querySelector('[data-home-recommend]')")
   await openDiscoveryEditor(page)
   check('升级时保留常用顺序，恢复官方名称，清理关键词和失效分区',
     JSON.stringify(await pinned()) === JSON.stringify(['舞蹈', '音乐']) &&
-    await page.evaluate(`!document.querySelector(${JSON.stringify(discoveryEditor)}).querySelector('input')`))
+    await page.evaluate(`!document.querySelector(${JSON.stringify(discoveryEditor)}).querySelector('input') && (() => {
+      try {
+        const stored = JSON.parse(localStorage.getItem('oh-bilibili:discovery-tabs') ?? localStorage.getItem('bili.discovery.tabs') ?? 'null')
+        return stored?.version === 2 && Array.isArray(stored.regionIds)
+      } catch {
+        return false
+      }
+    })()`))
   await edit('前移音乐')
   const moved = await pinned()
   await edit('移除舞蹈')
@@ -4562,7 +4569,10 @@ async function checkWatchComfort(page) {
   await page.viewport(1320, 900)
   await page.evaluate(`location.href = ${JSON.stringify(WEB)}`)
   await waitFor('document.querySelector("[data-track-card]")')
-  const saved = await page.evaluate(`localStorage.getItem('bilimusic.danmaku')`)
+  const saved = await page.evaluate(`({
+    next: localStorage.getItem('oh-bilibili:danmaku'),
+    legacy: localStorage.getItem('bilimusic.danmaku'),
+  })`)
   const toolbar = 'document.querySelector("[data-watch-danmaku-toolbar]")'
   const player = 'document.querySelector("[data-watch-player]")'
   const seek = (ms) => page.evaluate(`import('/src/shared/lib/ipc.ts').then(ipc => ipc.playerSeek(${ms}))`)
@@ -4577,7 +4587,7 @@ async function checkWatchComfort(page) {
     return point
   }
   try {
-    await page.evaluate(`localStorage.removeItem('bilimusic.danmaku'); location.href = ${JSON.stringify(`${WEB}?mergeDanmaku=1&loggedIn=1`)}`)
+    await page.evaluate(`localStorage.removeItem('bilimusic.danmaku'); localStorage.removeItem('oh-bilibili:danmaku'); location.href = ${JSON.stringify(`${WEB}?mergeDanmaku=1&loggedIn=1`)}`)
     await waitFor('location.search.includes("mergeDanmaku") && document.querySelector("[data-track-card]")')
     await page.evaluate(`import('/src/features/watch/shaka.ts').then(m => m.ensureShakaLoaded())`)
     // 预览清单没有视频流；用同一张投稿的「听」起播，让真实的预览引擎提供播放时间。
@@ -4660,8 +4670,14 @@ async function checkWatchComfort(page) {
     await page.evaluate(`document.querySelector('[data-watch-controls] button[aria-label="播放"]').click()`)
     check('暂停后可从底栏继续播放', await waitFor('window.__ohBilibiliWatch.state().playing'))
   } finally {
-    await page.evaluate(saved === null ? "localStorage.removeItem('bilimusic.danmaku')"
-      : `localStorage.setItem('bilimusic.danmaku', ${JSON.stringify(saved)})`)
+    await page.evaluate(`(() => {
+      const next = ${JSON.stringify(saved.next)}
+      const legacy = ${JSON.stringify(saved.legacy)}
+      if (next === null) localStorage.removeItem('oh-bilibili:danmaku')
+      else localStorage.setItem('oh-bilibili:danmaku', next)
+      if (legacy === null) localStorage.removeItem('bilimusic.danmaku')
+      else localStorage.setItem('bilimusic.danmaku', legacy)
+    })()`)
   }
 }
 
@@ -5581,9 +5597,9 @@ async function main() {
       hit.click()
       return true
     })()`)
-    await pollUntil(page, `(() => { try { return JSON.parse(localStorage.getItem('bilimusic.danmaku') || '{}').sendColor === 16646914 } catch { return false } })()`, 2000, 40)
+    await pollUntil(page, `(() => { try { return JSON.parse((localStorage.getItem('oh-bilibili:danmaku') ?? localStorage.getItem('bilimusic.danmaku')) || '{}').sendColor === 16646914 } catch { return false } })()`, 2000, 40)
     const redStored = await page.evaluate(`(() => {
-      try { return JSON.parse(localStorage.getItem('bilimusic.danmaku') || '{}').sendColor } catch { return null }
+      try { return JSON.parse((localStorage.getItem('oh-bilibili:danmaku') ?? localStorage.getItem('bilimusic.danmaku')) || '{}').sendColor } catch { return null }
     })()`)
     check('弹幕颜色写入偏好', redClicked && redStored === 16646914)
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`)
