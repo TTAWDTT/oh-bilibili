@@ -76,10 +76,10 @@ export function FavoriteDirectory({ folders, pickedId, onPick, compact }: Direct
   return (
     <section aria-label="收藏夹目录" className="favorite-directory">
       <PageTitle extra={`${folders.length} 个`} action={compact && (canGoBack || canGoForward) && <>
-        <button type="button" className="favorite-page-arrow" aria-label="上一组收藏夹" disabled={!canGoBack} onClick={() => turnPage(-1)}>
+        <button type="button" className="favorite-page-arrow" aria-label="上一组收藏夹" title="上一组收藏夹" disabled={!canGoBack} onClick={() => turnPage(-1)}>
           <Icon name="chevronLeft" size={16} />
         </button>
-        <button type="button" className="favorite-page-arrow" aria-label="下一组收藏夹" disabled={!canGoForward} onClick={() => turnPage(1)}>
+        <button type="button" className="favorite-page-arrow" aria-label="下一组收藏夹" title="下一组收藏夹" disabled={!canGoForward} onClick={() => turnPage(1)}>
           <Icon name="chevronRight" size={16} />
         </button>
       </>}>

@@ -106,7 +106,7 @@ export function SeasonFollowsView() {
                 {item.title}
               </span>
               <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--text-3)]">
-                <span className="shrink-0 rounded-[3px] border border-[var(--line)] px-1 text-[10px] leading-[14px]">
+                <span className="shrink-0 rounded-[3px] border border-[var(--line)] px-1 text-[11px] leading-[15px]">
                   UP
                 </span>
                 <span className="min-w-0 truncate">{item.owner}</span>

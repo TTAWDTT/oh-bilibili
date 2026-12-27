@@ -420,12 +420,12 @@ function WatchLaterList({ account }: { account: number | undefined }) {
               className={[
                 't press flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px]',
                 on
-                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-strong-hover)]'
                   : 'text-[var(--text-2)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]',
               ].join(' ')}
             >
               {entry.label}
-              <span className="num text-[11.5px] opacity-70">{counts[entry.id]}</span>
+              <span className={`num text-[11.5px] ${on ? 'text-[var(--accent-strong-hover)]' : 'text-[var(--text-2)]'}`}>{counts[entry.id]}</span>
             </button>
           )
         })}
@@ -450,6 +450,7 @@ function WatchLaterList({ account }: { account: number | undefined }) {
               type="button"
               disabled={busy}
               aria-label="清除稍后再看筛选"
+              title="清除稍后再看筛选"
               onClick={() => {
                 setSelected([])
                 setQuery('')
@@ -699,7 +700,7 @@ const WatchLaterRow = memo(function WatchLaterRow({
       >
         <Cover cover={track.cover} title={track.title} width={220} className="h-full w-full" />
         {track.duration_ms ? (
-          <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/70 px-1 text-[10px] leading-4 text-white">
+          <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/70 px-1 text-[11px] leading-4 text-white">
             {formatTime(track.duration_ms)}
           </span>
         ) : null}
@@ -717,7 +718,7 @@ const WatchLaterRow = memo(function WatchLaterRow({
           {track.title}
         </button>
         <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] text-[var(--text-3)]">
-          <span className="shrink-0 rounded-[3px] border border-[var(--line)] px-1 text-[10px] leading-[14px]">
+          <span className="shrink-0 rounded-[3px] border border-[var(--line)] px-1 text-[11px] leading-[15px]">
             UP
           </span>
           <button

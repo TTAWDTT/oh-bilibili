@@ -17,8 +17,14 @@ type Snapshot = {
 /** 一个账号只建一次索引：离开目录再回来还从原处接着读，不重新扫全量。 */
 const cache = new Map<number, Snapshot>()
 
-useAuthStore.subscribe((next) => {
-  if (next.auth?.logged_in === false) cache.clear()
+function currentAccountMid(auth: ReturnType<typeof useAuthStore.getState>['auth']): number | null {
+  return auth?.logged_in ? (auth.user?.mid ?? null) : null
+}
+
+useAuthStore.subscribe((next, previous) => {
+  const prevMid = currentAccountMid(previous.auth)
+  const nextMid = currentAccountMid(next.auth)
+  if (next.auth?.logged_in === false || prevMid !== nextMid) cache.clear()
 })
 
 /**
@@ -79,7 +85,7 @@ export function useFollowingIndex(accountMid: number | null, enabled: boolean): 
     try {
       for (;;) {
         const [list, total] = await ipc.following(page)
-        if (epochRef.current !== epoch || midRef.current !== owner) return
+        if (epochRef.current !== epoch || midRef.current !== owner || currentAccountMid(useAuthStore.getState().auth) !== owner) return
         totalRef.current = total
         const before = itemsRef.current.size
         for (const user of list) itemsRef.current.set(user.mid, user)
@@ -109,7 +115,7 @@ export function useFollowingIndex(accountMid: number | null, enabled: boolean): 
         page += 1
       }
     } catch (cause) {
-      if (epochRef.current !== epoch || midRef.current !== owner) return
+      if (epochRef.current !== epoch || midRef.current !== owner || currentAccountMid(useAuthStore.getState().auth) !== owner) return
       const error = toWireError(cause)
       if (page === 1) {
         setState({ ...EMPTY, error })

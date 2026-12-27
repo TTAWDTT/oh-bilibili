@@ -53,9 +53,26 @@ function resetFollowingMemory(accountMid: number | null): void {
 
 const worksCache = new Map<number, { tracks: Track[]; at: number }>()
 const WORKS_TTL = 60_000
+const WORKS_CACHE_MAX = 100
 
-useAuthStore.subscribe((next) => {
-  if (next.auth?.logged_in === false) {
+function cacheWorks(mid: number, tracks: Track[]): void {
+  if (worksCache.has(mid)) worksCache.delete(mid)
+  worksCache.set(mid, { tracks, at: Date.now() })
+  while (worksCache.size > WORKS_CACHE_MAX) {
+    const oldest = worksCache.keys().next().value
+    if (oldest === undefined) break
+    worksCache.delete(oldest)
+  }
+}
+
+function currentAccountMid(auth: ReturnType<typeof useAuthStore.getState>['auth']): number | null {
+  return auth?.logged_in ? (auth.user?.mid ?? null) : null
+}
+
+useAuthStore.subscribe((next, previous) => {
+  const prevMid = currentAccountMid(previous.auth)
+  const nextMid = currentAccountMid(next.auth)
+  if (next.auth?.logged_in === false || prevMid !== nextMid) {
     resetFollowingMemory(null)
     worksCache.clear()
   }
@@ -93,7 +110,7 @@ const AuthorMarks = memo(function AuthorMarks({ user }: { user: Followed }) {
       {user.mutual ? (
         <span
           title="互相关注"
-          className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent)]"
+          className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent-strong-hover)]"
         >
           互关
         </span>
@@ -172,7 +189,7 @@ const FollowingRow = memo(function FollowingRow({
         <Icon
           name="chevronRight"
           size={16}
-          className="shrink-0 text-[var(--ga3)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
+          className="shrink-0 text-[var(--text-3)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
         />
       </button>
     </li>
@@ -190,7 +207,7 @@ export function FollowingView() {
   const hover = useAuthorHover()
   const navigate = useAppStore((state) => state.navigate)
   const auth = useAuthStore((state) => state.auth)
-  const accountMid = auth?.user?.mid ?? null
+  const accountMid = currentAccountMid(auth)
   const authReady = auth !== null
   const index = useFollowingIndex(accountMid, authReady)
   const [query, setQuery] = useState('')
@@ -353,18 +370,23 @@ export function FollowingView() {
     }
     const cached = worksCache.get(selectedId)
     setWorksView({ mid: selectedId, tracks: cached?.tracks ?? null, error: null })
-    if (cached && Date.now() - cached.at < WORKS_TTL) return
+    if (cached && Date.now() - cached.at < WORKS_TTL) {
+      worksCache.delete(selectedId)
+      worksCache.set(selectedId, cached)
+      return
+    }
     let cancelled = false
+    const ownerMid = accountMid
     void ipc
       .spaceVideos(selectedId, 1, 'pubdate')
       .then(([list]) => {
-        if (cancelled) return
+        if (cancelled || currentAccountMid(useAuthStore.getState().auth) !== ownerMid) return
         const owned = list.filter((track) => track.up_mid === selectedId).slice(0, 6)
-        worksCache.set(selectedId, { tracks: owned, at: Date.now() })
+        cacheWorks(selectedId, owned)
         setWorksView({ mid: selectedId, tracks: owned, error: null })
       })
       .catch((cause) => {
-        if (cancelled) return
+        if (cancelled || currentAccountMid(useAuthStore.getState().auth) !== ownerMid) return
         setWorksView((current) => ({
           mid: selectedId,
           tracks: current.mid === selectedId ? current.tracks : [],
@@ -374,7 +396,7 @@ export function FollowingView() {
     return () => {
       cancelled = true
     }
-  }, [selectedId, worksAttempt])
+  }, [accountMid, selectedId, worksAttempt])
 
   useLayoutEffect(() => {
     if (!booted || index.loading || pendingScroll.current === null) return
@@ -518,6 +540,7 @@ export function FollowingView() {
             <button
               type="button"
               aria-label="清除搜索"
+              title="清除搜索"
               onClick={() => changeQuery('')}
               className="t press mr-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)]"
             >
@@ -692,7 +715,7 @@ export function FollowingView() {
                       >
                         <span className="relative block aspect-video overflow-hidden rounded-[6px] border border-[var(--line)]">
                           <Cover cover={track.cover} title={track.title} width={220} className="h-full w-full" />
-                          <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/60 px-1 text-[10px] leading-[15px] text-white">
+                          <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/60 px-1 text-[11px] leading-[15px] text-white">
                             {formatDuration(track.duration_ms)}
                           </span>
                         </span>

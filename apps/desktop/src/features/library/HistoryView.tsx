@@ -546,7 +546,7 @@ export function HistoryView() {
           icon="clock"
           title="还没有播放记录"
           detail="播过的视频和歌曲会自动记在这里。"
-          action={null}
+          action={{ label: '去发现', onClick: () => navigate({ kind: 'home' }) }}
         />
       </div>
     )
@@ -628,6 +628,7 @@ export function HistoryView() {
             <button
               type="button"
               aria-label="清除历史筛选"
+              title="清除历史筛选"
               onClick={() => setFilter('')}
               className="t absolute right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
             >
@@ -809,6 +810,7 @@ const HistoryRow = memo(function HistoryRow({
         {playedClock(entry.played_at)}
       </time>
       <div
+        aria-hidden="true"
         onClick={start}
         title={`${action} ${title}`}
         className="relative h-12 w-20 shrink-0 cursor-pointer overflow-hidden rounded-[4px] border border-[var(--line)] sm:h-[54px] sm:w-24"
