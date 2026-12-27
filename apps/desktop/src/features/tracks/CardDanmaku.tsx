@@ -14,50 +14,43 @@ export function CardDanmaku({ trackKey }: { trackKey: string }) {
   const [lines, setLines] = useState<Line[]>([])
   const asked = useRef(false)
   const selfRef = useRef<HTMLSpanElement | null>(null)
-  // StrictMode 会挂载→卸载→再挂载。卸载时不能把 asked 置真，
-  // 否则重新挂载后永远不请求（这个坑实测踩过）。
-  const alive = useRef(true)
-
-  const load = (): void => {
-    if (asked.current) return
-    asked.current = true
-    void ipc
-      .danmakuColored(trackKey)
-      .then((list) => {
-        if (!alive.current) return
-        // 彩色弹幕优先：白字压在封面上不如彩色好看，全是白字的就退回白字
-        const colored = list.filter((line) => line.color !== 0xffffff)
-        const picked = (colored.length >= 3 ? colored : list).slice(0, 5)
-        setLines(
-          picked.map((line) => ({
-            text: line.text,
-            color:
-              line.color === 0xffffff ? '#ffffff' : `#${line.color.toString(16).padStart(6, '0')}`,
-          })),
-        )
-      })
-      .catch(() => {
-        if (alive.current) setLines([])
-      })
-  }
 
   // 监听触发器挂在卡片本身：这一层是 pointer-events-none，收不到 hover 事件。
   useEffect(() => {
-    // 重新挂载时要把「还活着」复位，否则 StrictMode 的第二次挂载读到的是
-    // 上一次 cleanup 写的 false，请求回来了也白丢。
-    alive.current = true
+    let active = true
+    asked.current = false
+    setLines((prev) => (prev.length === 0 ? prev : []))
     const self = selfRef.current
     const card = self?.closest('[data-track-card]')
     if (!card) return
-    const onEnter = (): void => load()
-    card.addEventListener('pointerenter', onEnter)
-    return () => {
-      card.removeEventListener('pointerenter', onEnter)
-      alive.current = false
+    const load = (): void => {
+      if (asked.current) return
+      asked.current = true
+      void ipc
+        .danmakuColored(trackKey)
+        .then((list) => {
+          if (!active) return
+          // 彩色弹幕优先：白字压在封面上不如彩色好看，全是白字的就退回白字
+          const colored = list.filter((line) => line.color !== 0xffffff)
+          const picked = (colored.length >= 3 ? colored : list).slice(0, 5)
+          setLines(
+            picked.map((line) => ({
+              text: line.text,
+              color:
+                line.color === 0xffffff ? '#ffffff' : `#${line.color.toString(16).padStart(6, '0')}`,
+            })),
+          )
+        })
+        .catch(() => {
+          if (active) setLines([])
+        })
     }
-    // load 只用到 ref 与 setState，稳定；故意不列依赖
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    card.addEventListener('pointerenter', load)
+    return () => {
+      active = false
+      card.removeEventListener('pointerenter', load)
+    }
+  }, [trackKey])
 
   const items = useMemo(() => lines.slice(0, 3), [lines])
 

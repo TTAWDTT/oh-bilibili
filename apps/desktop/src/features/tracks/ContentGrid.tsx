@@ -292,7 +292,7 @@ const TrackCard = memo(function TrackCard({
             /* B 站分区角标：左上角的粉色小贴纸，右下角带一道折角。
                用一个伪元素画折角，不额外塞 DOM，长列表上也只剩一层。 */
             <span
-              className="bili-part-tag absolute left-0 top-0 max-w-[calc(100%-1.5rem)] truncate rounded-tl-[8px] rounded-br-[6px] px-1.5 text-[10px] leading-[17px] text-[#0d1419]"
+              className="bili-part-tag absolute left-0 top-0 max-w-[calc(100%-1.5rem)] truncate rounded-tl-[8px] rounded-br-[6px] px-1.5 text-[11px] leading-[17px] text-[#0d1419]"
               style={{ background: partColor(track.tname) }}
             >
               {track.tname}
@@ -301,7 +301,7 @@ const TrackCard = memo(function TrackCard({
           {flags.length > 0 ? (
             <span className="absolute right-1 top-1 flex gap-1">
               {flags.map((f) => (
-                <span key={f} className="rounded-[2px] bg-black/65 px-1 text-[10px] leading-[15px] text-white">
+                <span key={f} className="rounded-[2px] bg-black/65 px-1 text-[11px] leading-[15px] text-white">
                   {f}
                 </span>
               ))}
@@ -380,6 +380,7 @@ const TrackCard = memo(function TrackCard({
           <span className="text-[var(--text-2)]">投 1 枚硬币？不可撤销</span>
           <button
             type="button"
+            aria-label="确认投 1 枚硬币"
             onClick={() => onConfirmCoin(track)}
             className="rounded-[3px] bg-[var(--accent-fill)] px-2 text-[var(--accent-on-fill)]"
           >
@@ -421,14 +422,21 @@ export function ContentGrid({ tracks, activeKey, playing, ranked, pinnedKey, ext
   )
   const sentinel = useRef<HTMLDivElement | null>(null)
   /** 换了一份结果（新搜索、新分区、新 UP）就从窗口头重新开始。 */
-  const initialLead = useRef(tracks[0]?.key ?? '')
+  const didMountRef = useRef(false)
+  const prevLeadRef = useRef(tracks[0]?.key ?? '')
+  const tracksLengthRef = useRef(tracks.length)
+  tracksLengthRef.current = tracks.length
   const leadKey = tracks[0]?.key ?? ''
   useEffect(() => {
     // 首次挂载可能带着 initialIndex，别把它收回窗口头。
-    if (leadKey === initialLead.current) return
-    setShown(Math.min(tracks.length, RENDER_INITIAL))
-    // 只在换了一份结果时重置；翻页追加不该把用户已经滚开的窗口收回去。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!didMountRef.current) {
+      didMountRef.current = true
+      prevLeadRef.current = leadKey
+      return
+    }
+    if (prevLeadRef.current === leadKey) return
+    prevLeadRef.current = leadKey
+    setShown(Math.min(tracksLengthRef.current, RENDER_INITIAL))
   }, [leadKey])
   /** 列表被删短时窗口跟着收，别留下越界的下标。 */
   useEffect(() => {

@@ -144,9 +144,9 @@ function ZoomablePhoto({ src }: { src: string }) {
         style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scales[zoom]})` }} />}
     </div>
     <div className="picture-tools">
-      <button type="button" aria-label="缩小" disabled={!zoom} onClick={() => changeZoom(zoom - 1)}>−</button>
-      <button type="button" aria-label="还原图片大小" onClick={() => changeZoom(0)}>{scales[zoom]! * 100}%</button>
-      <button type="button" aria-label="放大" disabled={zoom === scales.length - 1} onClick={() => changeZoom(zoom + 1)}>+</button>
+      <button type="button" aria-label="缩小" title="缩小" disabled={!zoom} onClick={() => changeZoom(zoom - 1)}>−</button>
+      <button type="button" aria-label="还原图片大小" title="还原图片大小" onClick={() => changeZoom(0)}>{scales[zoom]! * 100}%</button>
+      <button type="button" aria-label="放大" title="放大" disabled={zoom === scales.length - 1} onClick={() => changeZoom(zoom + 1)}>+</button>
       <button type="button" disabled={saving} onClick={() => void save()}><Icon name="download" size={16} />保存原图</button>
     </div>
   </>
@@ -180,9 +180,9 @@ export function ImageViewer() {
     {photo && <div ref={viewerRef}>
       <ZoomablePhoto key={`${photo.index}:${photo.pictures[photo.index]}`} src={photo.pictures[photo.index]!} />
       {photo.pictures.length > 1 && <div className="picture-tools">
-        <button type="button" aria-label="上一张" onClick={() => stepPhoto(-1)}><Icon name="chevronLeft" size={16} /></button>
+        <button type="button" aria-label="上一张" title="上一张" onClick={() => stepPhoto(-1)}><Icon name="chevronLeft" size={16} /></button>
         <span className="num">{photo.index + 1} / {photo.pictures.length}</span>
-        <button type="button" aria-label="下一张" onClick={() => stepPhoto(1)}><Icon name="chevronRight" size={16} /></button>
+        <button type="button" aria-label="下一张" title="下一张" onClick={() => stepPhoto(1)}><Icon name="chevronRight" size={16} /></button>
       </div>}
     </div>}
   </Modal>

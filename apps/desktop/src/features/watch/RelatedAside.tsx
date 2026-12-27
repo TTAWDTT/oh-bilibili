@@ -77,7 +77,7 @@ export function RelatedAside({ items, inline = false }: { items: Track[]; inline
               <Cover cover={item.cover} title={item.title} width={160} className="h-full w-full" />
               {/* B 站相关推荐的封面右下角挂着时长，扫一眼就知道要花多久。 */}
               {item.duration_ms ? (
-                <span className="num absolute bottom-0.5 right-1 rounded-[2px] bg-black/65 px-1 text-[10px] leading-[14px] text-white">
+                <span className="num absolute bottom-0.5 right-1 rounded-[2px] bg-black/65 px-1 text-[11px] leading-[15px] text-white">
                   {formatDuration(item.duration_ms)}
                 </span>
               ) : null}

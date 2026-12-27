@@ -1,10 +1,11 @@
 import type { CSSProperties, ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DownloadButton } from '../downloads/DownloadButton'
 import { useReactionStore } from '../reactions/reactionStore'
 import { Icon } from '../../shared/ui/Icon'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import type { Track } from '../../shared/lib/contract'
+import { isImeComposing } from '../../shared/lib/ime'
 
 export type CardMenuAction = { label: string; onSelect: () => void }
 
@@ -27,7 +28,7 @@ function MenuItem({
       role="menuitem"
       disabled={disabled}
       onClick={onSelect}
-      className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-white/85 hover:bg-white/10 disabled:cursor-default disabled:opacity-45"
+      className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-white/85 hover:bg-white/10 focus-visible:bg-white/10 disabled:cursor-default disabled:opacity-45"
     >
       <span className={tone ?? 'text-white/70'}>{icon}</span>
       <span className="truncate">{label}</span>
@@ -64,11 +65,28 @@ export function CardActions({
   const [moreOpen, setMoreOpen] = useState(false)
   const moreRef = useRef<HTMLDivElement | null>(null)
   const moreButton = useRef<HTMLButtonElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const openFocusEndRef = useRef(false)
+
+  const closeAndRestore = (): void => {
+    setMoreOpen(false)
+    moreButton.current?.focus({ preventScroll: true })
+  }
+
+  useLayoutEffect(() => {
+    if (!moreOpen) return
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    )
+    const target = openFocusEndRef.current ? items.at(-1) : items[0]
+    openFocusEndRef.current = false
+    target?.focus({ preventScroll: true })
+  }, [moreOpen])
 
   useEffect(() => {
     if (!moreOpen) return
     const onPointerDown = (event: PointerEvent): void => {
-      if (moreRef.current?.contains(event.target as Node)) return
+      if (event.target instanceof Node && moreRef.current?.contains(event.target)) return
       setMoreOpen(false)
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -116,11 +134,10 @@ export function CardActions({
           setMoreOpen(false)
         }}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape' || !moreOpen) return
+          if (event.key !== 'Escape' || !moreOpen || isImeComposing(event)) return
           event.preventDefault()
           event.stopPropagation()
-          setMoreOpen(false)
-          moreButton.current?.focus()
+          closeAndRestore()
         }}
       >
         <button
@@ -129,12 +146,23 @@ export function CardActions({
           aria-label="更多"
           aria-haspopup="menu"
           aria-expanded={moreOpen}
-          onClick={() => setMoreOpen((open) => !open)}
+          onClick={() => {
+            if (moreOpen) closeAndRestore()
+            else setMoreOpen(true)
+          }}
           onKeyDown={(event) => {
             // 原生按钮只在真实按键序列里合成 click；这里显式接管，Enter/空格都能开菜单。
-            if (event.key !== 'Enter' && event.key !== ' ') return
-            event.preventDefault()
-            setMoreOpen((open) => !open)
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              if (moreOpen) closeAndRestore()
+              else setMoreOpen(true)
+              return
+            }
+            if (!moreOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+              event.preventDefault()
+              openFocusEndRef.current = event.key === 'ArrowUp'
+              setMoreOpen(true)
+            }
           }}
           className="bili-icon-btn flex h-6 items-center rounded-[4px] bg-black/55 px-2 text-[11px] text-white/90 hover:bg-white/20 hover:text-white"
         >
@@ -142,8 +170,31 @@ export function CardActions({
         </button>
         {moreOpen ? (
           <div
+            ref={menuRef}
             role="menu"
             aria-label="更多操作"
+            onKeyDown={(event) => {
+              if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+              event.preventDefault()
+              event.stopPropagation()
+              const items = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+              )
+              if (items.length === 0) return
+              const active = document.activeElement
+              const index = active instanceof HTMLButtonElement ? items.indexOf(active) : -1
+              const next =
+                event.key === 'Home'
+                  ? 0
+                  : event.key === 'End'
+                    ? items.length - 1
+                    : index < 0
+                      ? event.key === 'ArrowDown'
+                        ? 0
+                        : items.length - 1
+                      : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+              items[next]?.focus({ preventScroll: true })
+            }}
             style={{
               '--accent': '#49c4f5',
               '--accent-strong': '#49c4f5',
@@ -158,7 +209,7 @@ export function CardActions({
               tone={liked ? 'text-[var(--accent)]' : undefined}
               label={liked ? '取消点赞' : '点赞'}
               onSelect={() => {
-                setMoreOpen(false)
+                closeAndRestore()
                 void toggleLike(track)
               }}
             />
@@ -168,7 +219,7 @@ export function CardActions({
               label={coins >= 2 ? '已投满 2 枚' : coins > 0 ? `已投 ${coins} 枚币` : '投币'}
               disabled={coins >= 2}
               onSelect={() => {
-                setMoreOpen(false)
+                closeAndRestore()
                 onCoin()
               }}
             />
@@ -177,7 +228,7 @@ export function CardActions({
               tone={faved ? 'text-[var(--coin)]' : undefined}
               label={faved ? '取消收藏' : '收藏'}
               onSelect={() => {
-                setMoreOpen(false)
+                closeAndRestore()
                 onFav(faved)
               }}
             />
@@ -185,11 +236,11 @@ export function CardActions({
               trackKey={track.key}
               size={13}
               variant="menu"
-              onInvoke={() => setMoreOpen(false)}
+              onInvoke={closeAndRestore}
             />
             {extraAction && <div className="border-t border-white/10">
               <MenuItem icon={<Icon name="close" size={13} />} label={extraAction.label}
-                onSelect={() => { setMoreOpen(false); extraAction.onSelect() }} />
+                onSelect={() => { closeAndRestore(); extraAction.onSelect() }} />
             </div>}
           </div>
         ) : null}

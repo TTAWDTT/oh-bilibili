@@ -6,7 +6,7 @@ export function TrackByline({ track, focusId, wrap = false }: { track: Track; fo
   const mid = track.up_mid
   const name = (
     <>
-      <span className="shrink-0 rounded-[3px] border border-[var(--line)] px-1 text-[10px] leading-[14px]">UP</span>
+      <span className="shrink-0 rounded-[3px] border border-[var(--line)] px-1 text-[11px] leading-[15px]">UP</span>
       <span className={wrap ? 'line-clamp-2 break-words text-left' : 'truncate'}>{track.artist}</span>
     </>
   )
