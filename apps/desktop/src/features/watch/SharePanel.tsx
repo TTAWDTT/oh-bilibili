@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Track } from '../../shared/lib/contract'
 import { copyText } from '../../shared/lib/clipboard'
 import { formatTime } from '../../shared/lib/format'
@@ -8,11 +8,14 @@ import * as ipc from '../../shared/lib/ipc'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
-import { watchUrl } from './watchUrl'
+import { bvToAv, formatJumpClock } from '../culture/biliId'
+import { useBiliCulture } from '../culture/biliPreferences'
+import '../culture/culture.css'
+import { watchUrl, watchUrlAt } from './watchUrl'
 
 const SOCIALS = ['动态', '微信', 'QQ', 'QQ空间', '微博', '贴吧', '嵌入代码'] as const
 type Social = (typeof SOCIALS)[number]
-type CopyKey = 'link' | 'dynamic' | 'embed'
+type CopyKey = 'link' | 'dynamic' | 'embed' | 'av' | 'airdrop'
 type CopyState = 'idle' | 'done' | 'failed'
 
 function ShareIcon({ label }: { label: Social }) {
@@ -122,6 +125,7 @@ export function SharePanel({
   page: number
   onClose: () => void
 }) {
+  const cultureEnabled = useBiliCulture((state) => state.enabled)
   const [withTime, setWithTime] = useState(false)
   const [startAt] = useState(() => Math.max(0, Math.round(readPlayhead())))
   const [qr, setQr] = useState<string | null>(null)
@@ -132,14 +136,19 @@ export function SharePanel({
     link: 'idle',
     dynamic: 'idle',
     embed: 'idle',
+    av: 'idle',
+    airdrop: 'idle',
   })
   const [hint, setHint] = useState<string | null>(null)
   const timers = useRef<Partial<Record<CopyKey, number>>>({})
-  const seq = useRef<Record<CopyKey, number>>({ link: 0, dynamic: 0, embed: 0 })
+  const seq = useRef<Record<CopyKey, number>>({ link: 0, dynamic: 0, embed: 0, av: 0, airdrop: 0 })
 
   const baseUrl = watchUrl(track.key, page)
   const seconds = Math.floor(startAt / 1000)
-  const shareUrl = withTime ? `${baseUrl}${page > 1 ? '&' : '?'}t=${seconds}` : baseUrl
+  const shareUrl = withTime ? watchUrlAt(track.key, page, seconds) : baseUrl
+  const airdropUrl = watchUrlAt(track.key, page, seconds)
+  const aid = useMemo(() => bvToAv(track.key), [track.key])
+  const airdropText = `《${track.title}》${page > 1 ? ` P${page}` : ''} ${formatJumpClock(startAt)} ${airdropUrl}`
   const embedCode = `<iframe src="//player.bilibili.com/player.html?isOutside=true&bvid=${track.key}&p=${page}${
     withTime ? `&t=${seconds}` : ''
   }" scrolling="no" border="0" frameborder="no" framespacing="0" allowfullscreen="true"></iframe>`
@@ -163,7 +172,7 @@ export function SharePanel({
 
   // 换分 P、改「从此刻开始」都会改链接：旧链接的反馈不能留在新链接上。
   useEffect(() => {
-    setCopyState({ link: 'idle', dynamic: 'idle', embed: 'idle' })
+    setCopyState({ link: 'idle', dynamic: 'idle', embed: 'idle', av: 'idle', airdrop: 'idle' })
     setHint(null)
     for (const timer of Object.values(timers.current)) {
       if (timer !== undefined) window.clearTimeout(timer)
@@ -173,6 +182,8 @@ export function SharePanel({
       seq.current.link += 1
       seq.current.dynamic += 1
       seq.current.embed += 1
+      seq.current.av += 1
+      seq.current.airdrop += 1
       for (const timer of Object.values(timers.current)) {
         if (timer !== undefined) window.clearTimeout(timer)
       }
@@ -231,13 +242,28 @@ export function SharePanel({
 
   return (
     <div className="p-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-[15px] font-medium text-[var(--text-1)]">分享</h3>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className="text-[15px] font-medium text-[var(--text-1)]">分享</h3>
+          {cultureEnabled && aid !== null ? (
+            <button
+              type="button"
+              data-share-av-badge
+              title={`复制 av${aid}`}
+              onClick={() => copy('av', `av${aid}`)}
+              aria-live="polite"
+              className="t press bili-av-badge num inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[11px] font-medium"
+            >
+              {copyState.av === 'done' ? '✓ 已复制' : copyState.av === 'failed' ? '复制失败' : `av${aid}`}
+            </button>
+          ) : null}
+        </div>
         <button
           type="button"
           aria-label="关闭"
+          title="关闭"
           onClick={onClose}
-          className="t flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)]"
+          className="t flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:bg-[var(--panel-alt)] hover:text-[var(--text-1)]"
         >
           <Icon name="close" size={13} />
         </button>
@@ -275,6 +301,28 @@ export function SharePanel({
           >
             {copyState.link === 'done' ? '✓ 已复制' : copyState.link === 'failed' ? '复制失败，点此重试' : '获取视频分享链接'}
           </button>
+          {cultureEnabled ? (
+            <button
+              type="button"
+              data-copy-airdrop
+              title={`复制空降口令：${airdropText}`}
+              onClick={() => copy('airdrop', airdropText)}
+              aria-live="polite"
+              className={[
+                't press mt-1.5 flex h-7 w-full items-center justify-center gap-1.5 rounded-[4px] border text-[12px]',
+                copyState.airdrop === 'failed'
+                  ? 'border-[var(--danger)] text-[var(--danger)]'
+                  : 'border-[var(--line)] bg-[var(--panel-raised)] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent-strong)]',
+              ].join(' ')}
+            >
+              <Icon name={copyState.airdrop === 'done' ? 'check' : 'rocket'} size={12} />
+              {copyState.airdrop === 'done'
+                ? '✓ 已复制空降口令'
+                : copyState.airdrop === 'failed'
+                  ? '复制失败，点此重试'
+                  : '复制空降口令'}
+            </button>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 flex-col items-center sm:w-[135px]">
@@ -325,6 +373,7 @@ export function SharePanel({
           <p className="text-[11px] text-[var(--text-3)]">嵌入代码</p>
           <textarea
             readOnly
+            aria-label="嵌入代码"
             value={embedCode}
             rows={3}
             onFocus={(event) => event.currentTarget.select()}

@@ -5,6 +5,7 @@ import { toastDone, toastFailure, toastWarn } from '../../app/notice'
 import { formatCount } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { Avatar } from '../../shared/ui/Avatar'
+import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Icon } from '../../shared/ui/Icon'
 import { PERSONAL_NAV } from '../../app/personalNavigation'
 import { LevelBadge } from '../../shared/ui/LevelBadge'
@@ -17,6 +18,11 @@ const SERVICES = [
   PERSONAL_NAV.seasonFollows, PERSONAL_NAV.following, PERSONAL_NAV.liked, PERSONAL_NAV.library, PERSONAL_NAV.downloads,
 ]
 
+type RelationState =
+  | { kind: 'idle' }
+  | { kind: 'ready'; fans: number; following: number }
+  | { kind: 'failed' }
+
 /** 窄窗的「我的」：账号与个人内容集中在同一页，设置只做次级入口。 */
 export function ProfileView() {
   const auth = useAuthStore((state) => state.auth)
@@ -25,25 +31,29 @@ export function ProfileView() {
   const navigate = useAppStore((state) => state.navigate)
   const [syncing, setSyncing] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [relation, setRelation] = useState<[number, number] | null>(null)
+  const [relation, setRelation] = useState<RelationState>({ kind: 'idle' })
+  const [relationAttempt, setRelationAttempt] = useState(0)
   const user = auth?.logged_in === true ? auth.user : null
 
   useEffect(() => {
     if (!user) {
-      setRelation(null)
+      setRelation({ kind: 'idle' })
       return
     }
     let alive = true
+    setRelation({ kind: 'idle' })
     void ipc
       .spaceStat(user.mid)
       .then(([fans, following]) => {
-        if (alive) setRelation([fans, following])
+        if (alive) setRelation({ kind: 'ready', fans, following })
       })
-      .catch(() => {})
+      .catch(() => {
+        if (alive) setRelation({ kind: 'failed' })
+      })
     return () => {
       alive = false
     }
-  }, [user?.mid])
+  }, [user?.mid, relationAttempt])
 
   const refreshAccount = useCallback(async (): Promise<void> => {
     if (refreshing) return
@@ -106,7 +116,9 @@ export function ProfileView() {
             data-profile-account
             className="overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)] shadow-[var(--shadow-panel)]"
           >
-            {user ? (
+            {auth === null ? (
+              <BiliLoader label="正在确认登录状态…" />
+            ) : user ? (
               <>
                 <div
                   className="relative h-[88px] overflow-hidden"
@@ -135,14 +147,25 @@ export function ProfileView() {
                         </span>{' '}
                         硬币
                       </span>
-                      {relation ? (
-                        <span>
-                          <span className="font-medium text-[var(--text-1)]">{formatCount(relation[0])}</span> 粉丝
-                        </span>
-                      ) : null}
-                      {relation ? (
-                        <span>
-                          <span className="font-medium text-[var(--text-1)]">{formatCount(relation[1])}</span> 关注
+                      {relation.kind === 'ready' ? (
+                        <>
+                          <span>
+                            <span className="font-medium text-[var(--text-1)]">{formatCount(relation.fans)}</span> 粉丝
+                          </span>
+                          <span>
+                            <span className="font-medium text-[var(--text-1)]">{formatCount(relation.following)}</span> 关注
+                          </span>
+                        </>
+                      ) : relation.kind === 'failed' ? (
+                        <span role="status" className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-3)]">
+                          <span>粉丝与关注暂未加载</span>
+                          <button
+                            type="button"
+                            onClick={() => setRelationAttempt((attempt) => attempt + 1)}
+                            className="t text-[var(--accent-strong)] hover:underline"
+                          >
+                            重试
+                          </button>
                         </span>
                       ) : null}
                     </div>

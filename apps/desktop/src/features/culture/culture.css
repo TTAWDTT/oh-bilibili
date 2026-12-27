@@ -55,6 +55,46 @@
   background: linear-gradient(90deg, var(--bili-pink), var(--accent-fill));
 }
 
+.bili-duration-pill {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 84%, var(--panel-raised));
+  color: var(--text-2);
+}
+
+.bili-up-chip {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 88%, var(--panel-raised));
+  color: var(--text-2);
+}
+
+.bili-up-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* 顶栏 AV/BV 与空降坐标提示条。 */
+.bili-jump-hint {
+  border-color: color-mix(in srgb, var(--bili-pink) 24%, var(--line));
+  background: color-mix(in srgb, var(--panel) 94%, var(--bili-pink-soft));
+}
+
+.bili-jump-tag {
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+}
+
+/* 分享弹层里的可复制 av 号徽章。 */
+.bili-av-badge {
+  border: 1px solid color-mix(in srgb, var(--bili-pink) 30%, var(--line));
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+}
+
+.bili-av-badge:hover {
+  border-color: var(--bili-pink);
+}
+
 /* 听歌舞台高能弹幕金句空降条。 */
 .stage-quote-chip {
   border: 1px solid color-mix(in srgb, var(--bili-pink) 26%, var(--line));

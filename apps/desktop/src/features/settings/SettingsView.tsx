@@ -130,7 +130,7 @@ function AppearanceSettings() {
           describedBy="bili-culture-hint"
         />
         <p id="bili-culture-hint" className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-3)]">
-          开启首页问候、高能弹幕与空降标识、舞台金句空降及听歌名片。
+          开启首页问候、高能弹幕与空降/课代表、快捷弹幕、听歌名片及 2233 彩蛋。
         </p>
       </div>
     </Section>
