@@ -8,6 +8,7 @@ import { toWireError } from '../../shared/lib/errors'
 import { toDanmakuItems } from '../player/DanmakuField'
 import type { DanmakuItem } from '../player/DanmakuField'
 import { useReactionStore } from '../reactions/reactionStore'
+import { useAuthStore } from '../auth/authStore'
 import { toastDone, toastWarn } from '../../app/notice'
 import { Icon } from '../../shared/ui/Icon'
 import { CommentsPanel } from './CommentsPanel'
@@ -85,6 +86,7 @@ export function WatchView({
   const replace = useAppStore((s) => s.replace)
   const cinema = useAppStore((s) => s.cinema)
   const osFullscreen = useAppStore((s) => s.osFullscreen)
+  const accountMid = useAuthStore((s) => (s.auth?.logged_in ? (s.auth.user?.mid ?? 0) : null))
   const [wideRail, setWideRail] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width: 1280px)').matches
@@ -382,7 +384,7 @@ export function WatchView({
     setFavDelta(0)
     setCoinDelta(0)
     setBurst(0)
-  }, [track.key])
+  }, [track.key, accountMid])
 
   const pagePos = Object.fromEntries((data?.page_progress ?? []).map((part) => [part.page, part.position_ms]))
 
@@ -421,7 +423,7 @@ export function WatchView({
     return () => {
       cancelled = true
     }
-  }, [mid])
+  }, [mid, accountMid])
 
   const toggleFollow = (): void => {
     if (!mid || followBusy.current) return
@@ -777,7 +779,7 @@ export function WatchView({
     void refresh([track.key]).catch(() => {
       // 未登录时拉不到，保持未点亮即可
     })
-  }, [track.key, refresh])
+  }, [track.key, refresh, accountMid])
 
   // 相关推荐。右栏只在「听」时出现，所以观看页要有自己的一份，
   // 否则看视频时完全没有相关推荐可点。
@@ -1030,10 +1032,14 @@ export function WatchView({
             </div>
           ) : null}
           {error ? (
-            <div role="alert" className={cinema
-              ? 'absolute inset-x-4 top-1/2 z-30 mx-auto flex max-w-md -translate-y-1/2 items-center gap-3 rounded-md bg-black/85 px-4 py-3 text-[13px] text-white'
-              : 'flex items-center gap-3 border-b border-hairline px-3 py-2 text-[12px] text-[var(--text-3)]'
-            }>
+            <div
+              role="alert"
+              style={cinema ? ({ '--accent': '#49c4f5', '--focus-ring': '#49c4f5' } as React.CSSProperties) : undefined}
+              className={cinema
+                ? 'absolute inset-x-4 top-1/2 z-30 mx-auto flex max-w-md -translate-y-1/2 items-center gap-3 rounded-md bg-black/85 px-4 py-3 text-[13px] text-white'
+                : 'flex items-center gap-3 border-b border-hairline px-3 py-2 text-[12px] text-[var(--text-3)]'
+              }
+            >
               <span className="min-w-0 flex-1">这条视频没打开：{error}</span>
               <button
                 type="button"
@@ -1041,7 +1047,7 @@ export function WatchView({
                   if (data) pageLoading.current = true
                   setNonce((n) => n + 1)
                 }}
-                className="t shrink-0 text-[var(--accent)]"
+                className={cinema ? 't shrink-0 text-[#49c4f5] hover:underline' : 't shrink-0 text-[var(--accent)]'}
               >
                 重试
               </button>
@@ -1093,7 +1099,7 @@ export function WatchView({
           ) : null}
           {!cinema && !wideRail && danmaku.length > 0 ? (
             <div className="border-t border-hairline">
-              <DanmakuList items={danmaku} onSeek={seekTo} />
+              <DanmakuList items={danmaku} durationMs={data?.duration_ms || track.duration_ms || 0} onSeek={seekTo} />
             </div>
           ) : null}
           {!cinema && !wideRail && data ? (
@@ -1163,7 +1169,7 @@ export function WatchView({
                 onFollow={toggleFollow}
               />
             ) : null}
-            <DanmakuList items={danmaku} onSeek={seekTo} />
+            <DanmakuList items={danmaku} durationMs={data?.duration_ms || track.duration_ms || 0} onSeek={seekTo} />
             {data ? (
               <ChapterList
                 desc={data.desc}

@@ -46,7 +46,8 @@ export type DanmakuHotWord = {
   peakAtMs: number
 }
 
-const DEFAULT_BUCKETS = 120
+export const HIGH_ENERGY_DEFAULT_BUCKETS = 120
+const DEFAULT_BUCKETS = HIGH_ENERGY_DEFAULT_BUCKETS
 const DEFAULT_MAX_PEAKS = 3
 const DEFAULT_MIN_COUNT = 5
 const DEFAULT_MULTIPLIER = 2.2
@@ -55,6 +56,55 @@ const OUTER_PUNCT_PATTERN = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu
 const FILLER_PATTERN = /^(?:[哈呵嘿嘻呜啊哦嗯呃额草]+|(?:ha|he|hh|ww)+h?)$/i
 const HOT_WORD_WINDOW_MS = 5000
 const MAX_HOT_WORD_LEN = 16
+const AIRDROP_MIN_DELTA_MS = 3000
+
+const AIRDROP_PREFIX_RE =
+  /(?:空降(?!成功)|指路|跳[到至]|跳转|传送门?|坐标|正片|高能|副歌|高潮|跳过)(?:[\s:：,，@→>~～\-]|到|至|在|处|坐标|时间|开始|预警){0,6}(?<!\d)(?<!\d[.:：/\-])(\d{1,2})[:：]([0-5]\d)(?:[:：]([0-5]\d))?(?![\d.:：/%xX×])/
+const AIRDROP_SUFFIX_RE =
+  /(?<!\d)(?<!\d[.:：/\-])(\d{1,2})[:：]([0-5]\d)(?:[:：]([0-5]\d))?(?![\d.:：/%xX×])[\s,，~～\-]{0,4}(?:处|秒)?[\s]*(?:空降(?!成功)|指路|正片|高能|副歌|高潮|开始)/
+
+export const QUICK_DANMAKU_PHRASES = [
+  '前方高能',
+  'awsl',
+  '泪目',
+  '下次一定',
+  '弹幕护体',
+  '干杯~',
+] as const
+
+export function formatAirdropArrival(atMs: number): string {
+  const seconds = Number.isFinite(atMs) ? Math.max(0, Math.floor(atMs / 1000)) : 0
+  return `空降成功 ${formatClock(seconds * 1000)}`
+}
+
+/**
+ * 从单条弹幕中提取显式空降坐标（例如 `空降 1:42`、`指路 02:30`、`跳到 1:02:03`）。
+ * 仅接受带明确提示词的合法时钟格式，过滤年份、画幅比例、超出 `(0, durationMs)` 的越界值，
+ * 以及距离本条弹幕时刻不足 3 秒的原地坐标。
+ */
+export function parseDanmakuAirdrop(
+  text: string,
+  durationMs: number,
+  fromAtMs?: number,
+): number | null {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return null
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const match = AIRDROP_PREFIX_RE.exec(trimmed) ?? AIRDROP_SUFFIX_RE.exec(trimmed)
+  if (!match) return null
+  const first = Number(match[1])
+  const second = Number(match[2])
+  const third = match[3] === undefined ? null : Number(match[3])
+  const totalSeconds =
+    third === null ? first * 60 + second : first * 3600 + second * 60 + third
+  if (!Number.isFinite(totalSeconds)) return null
+  const targetMs = totalSeconds * 1000
+  if (targetMs <= 0 || targetMs >= durationMs) return null
+  if (typeof fromAtMs === 'number' && Number.isFinite(fromAtMs)) {
+    if (Math.abs(targetMs - fromAtMs) < AIRDROP_MIN_DELTA_MS) return null
+  }
+  return targetMs
+}
 
 export function findHighEnergyKeyword(text: string): HighEnergyKeyword | null {
   const trimmed = text.trim()

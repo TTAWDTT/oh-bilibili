@@ -1,6 +1,6 @@
 import { useShortcutLabel } from '../settings/shortcutSettings'
 import { TimeMark } from '../../shared/ui/TimeMark'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import * as ipc from '../../shared/lib/ipc'
 import type { Track, WatchView as WatchData } from '../../shared/lib/contract'
@@ -9,6 +9,8 @@ import { readPlayhead } from '../../shared/lib/playhead'
 import { copyText } from '../../shared/lib/clipboard'
 import { reportActionError } from '../../shared/lib/actionError'
 import { toastDone, toastFailure } from '../../app/notice'
+import { useAuthStore } from '../auth/authStore'
+import { useBiliCulture } from '../culture/biliPreferences'
 import { useReactionStore } from '../reactions/reactionStore'
 import { useDownloadsStore } from '../downloads/downloadsStore'
 import { usePlayerStore } from '../player/playerStore'
@@ -212,6 +214,8 @@ export function WatchInfo({
   ownerRow?: React.ReactNode
 }) {
   const favoriteKey = useShortcutLabel('favorite')
+  const accountMid = useAuthStore((s) => (s.auth?.logged_in ? (s.auth.user?.mid ?? 0) : null))
+  const cultureEnabled = useBiliCulture((s) => s.enabled)
   const liked = useReactionStore((st) => st.liked[track.key] ?? false)
   const faved = useReactionStore((st) => st.faved[track.key] ?? false)
   const coins = useReactionStore((st) => st.coins[track.key] ?? 0)
@@ -226,9 +230,9 @@ export function WatchInfo({
   const [saved, setSaved] = useState(false)
   /** 视频标签。公开接口，取不到就不显示这一行。 */
   const [tags, setTags] = useState<string[]>([])
-  /** 简介默认收两行，长简介给一个展开。 */
+  /** 简介默认收两行，长简介给一个展开。null 表示尚未测量。 */
   const [descOpen, setDescOpen] = useState(() => descOpenMemory.get(track.key) ?? false)
-  const [descCanExpand, setDescCanExpand] = useState(false)
+  const [descCanExpand, setDescCanExpand] = useState<boolean | null>(null)
   const descRef = useRef<HTMLParagraphElement | null>(null)
   const sources = useMemo(
     () => (data.desc ? parseSources(data.desc, data.key) : EMPTY_SOURCES),
@@ -244,13 +248,14 @@ export function WatchInfo({
     setDescOpen(descOpenMemory.get(track.key) ?? false)
   }, [track.key])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = descRef.current
     if (!el) return
+    setDescCanExpand(null)
     let lastWidth = -1
     const measure = (): void => {
       const width = el.clientWidth
-      if (width === lastWidth) return
+      if (width === 0 || width === lastWidth) return
       lastWidth = width
       if (!descOpen && el.scrollHeight > el.clientHeight + 1) {
         setDescCanExpand(true)
@@ -318,7 +323,6 @@ export function WatchInfo({
     let cancelled = false
     watchLaterBusy.current = false
     setSaved(false)
-    setTags([])
     setCoinAt(null)
     setShareAt(null)
     void ipc
@@ -330,10 +334,11 @@ export function WatchInfo({
     return () => {
       cancelled = true
     }
-  }, [track.key])
+  }, [track.key, accountMid])
 
   useEffect(() => {
     let cancelled = false
+    setTags([])
     void ipc
       .videoTags(track.key)
       .then((list) => {
@@ -645,11 +650,24 @@ export function WatchInfo({
       </div>
       <AnchoredPanel anchor={coinAt} onClose={() => closeCoin(false)} label="投币">
         <div className="p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] text-[var(--text-2)]">给 UP 主投上硬币</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-[13px] text-[var(--text-2)]">
+                {cultureEnabled ? (
+                  <img
+                    src="/assets/2233-coin.png"
+                    alt=""
+                    width={26}
+                    height={26}
+                    draggable={false}
+                    className="watch-culture-sticker h-[26px] w-[26px] shrink-0 rounded-[4px] object-contain"
+                  />
+                ) : null}
+                <span>给 UP 主投上硬币</span>
+              </span>
               <button
                 type="button"
                 aria-label="关闭"
+                title="关闭"
                 onClick={() => closeCoin(true)}
                 className="t text-[var(--text-3)] hover:text-[var(--text-1)]"
               >
@@ -787,10 +805,10 @@ export function WatchInfo({
               descOpen ? '' : 'line-clamp-2'
             }`}
           >
-            {renderedDesc}
+            {descOpen || descCanExpand === false ? renderedDesc : data.desc}
           </p>
           {/* 长简介按 B 站收两行；短简介不需要那个按钮。 */}
-          {descCanExpand ? (
+          {descCanExpand === true ? (
             <button
               type="button"
               onClick={() => {

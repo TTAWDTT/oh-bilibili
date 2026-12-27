@@ -1,6 +1,8 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { toastDone, toastFailure } from '../../app/notice'
 import { copyText } from '../../shared/lib/clipboard'
+import { isImeComposing } from '../../shared/lib/ime'
+import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { Icon } from '../../shared/ui/Icon'
 
 function sample(video: HTMLVideoElement) {
@@ -46,6 +48,37 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
 }) {
   const [stats, setStats] = useState<ReturnType<typeof sample> | null>(null)
   const [dropping, setDropping] = useState(false)
+  const panelRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  useEffect(() => {
+    if (!open) return
+    const restoreTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    let closedByEsc = false
+    const frame = requestAnimationFrame(() => {
+      panelRef.current?.focus({ preventScroll: true })
+    })
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return
+      if (!isTopOverlay(panelRef.current)) return
+      event.preventDefault()
+      event.stopPropagation()
+      closedByEsc = true
+      onCloseRef.current()
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', onKeyDown, true)
+      const panel = panelRef.current
+      const active = document.activeElement
+      const lostOrInside = !active || active === document.body || (panel !== null && panel.contains(active))
+      if ((closedByEsc || lostOrInside) && restoreTarget?.isConnected) {
+        restoreTarget.focus({ preventScroll: true })
+      }
+    }
+  }, [open])
   useEffect(() => {
     const video = videoRef.current
     if (!video || !(open || playing || buffering || loading || waitingForAudio)) return
@@ -100,11 +133,17 @@ export function PlaybackDiagnostics({ videoRef, source, quality, open, playing, 
   }
   const button = 't rounded border border-white/25 px-2 py-1 text-[11px] hover:bg-white/15 disabled:opacity-40'
   return (
-    <section aria-label="播放诊断" data-playback-diagnostics
-      className="absolute left-3 top-3 z-30 max-h-[calc(100%-24px)] max-w-[calc(100%-24px)] overflow-auto rounded-md bg-black/85 px-3 py-2 text-[12px] text-white shadow-md">
+    <section
+      ref={panelRef}
+      role="dialog"
+      tabIndex={-1}
+      aria-label="播放诊断"
+      data-playback-diagnostics
+      className="absolute left-3 top-3 z-30 max-h-[calc(100%-24px)] max-w-[calc(100%-24px)] overflow-auto rounded-md bg-black/85 px-3 py-2 text-[12px] text-white shadow-md"
+    >
       <header className="flex items-center justify-between gap-4">
         <strong>播放诊断</strong>
-        <button type="button" onClick={onClose} aria-label="关闭播放诊断" className="rounded p-1 hover:bg-white/15"><Icon name="close" size={14} /></button>
+        <button type="button" onClick={onClose} aria-label="关闭播放诊断" title="关闭播放诊断" className="rounded p-1 hover:bg-white/15"><Icon name="close" size={14} /></button>
       </header>
       <p role="status" className="my-1">{reason}</p>
       <div className="num text-[11px] leading-5 text-white/70">

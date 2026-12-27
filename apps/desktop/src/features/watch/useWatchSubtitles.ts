@@ -215,16 +215,23 @@ export function useWatchSubtitles({
     }
   }
 
+  // 换视频、换 P 或卸载时作废仍在途的字幕请求（含搜索弹窗在未开字幕时发起的拉取）。
+  useEffect(() => () => {
+    subRequest.current += 1
+  }, [track.key, cid])
+
   // 打开字幕时取台词；关掉就清空，且仅在当前分 P 存在该轨时发起请求，避免换 P 时发出重复请求。
   useEffect(() => {
     if (subTrack === null) {
-      subRequest.current += 1
       setSubLoadFailed(false)
       setLoadedSub((current) => (current?.lan === null && current.cid === cid ? current : null))
       return
     }
     if (!subtitleTracks.some((t) => t.lan === subTrack)) return
     void loadSubCues(subTrack).catch(() => {})
+    return () => {
+      subRequest.current += 1
+    }
     // 字幕按 P 分，切 P 必须重取：语言代码通常一样，少了 cid 就会一直挂着上一集。
   }, [subTrack, subtitleTracks, track.key, cid])
 
