@@ -424,7 +424,7 @@ export function HomeView() {
       {!scope && slow && attempt.current.append ? slowNotice : null}
       {!scope && error && items.length > 0 ? (
         <div className="flex flex-col items-center gap-2 py-6">
-          <p className="text-center text-[12.5px] text-[var(--text-3)]">{typeof error === 'string' ? error : error.message}</p>
+          <p role="status" className="text-center text-[12.5px] text-[var(--text-3)]">{typeof error === 'string' ? error : error.message}</p>
           <button
             type="button"
             onClick={canRetry ? retrySlow : refreshAll}

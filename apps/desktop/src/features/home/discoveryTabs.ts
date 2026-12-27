@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { DiscoveryRegion } from '../../shared/lib/discoveryRegions'
+import { readMigratedStorage } from '../../shared/lib/storage'
 
-const STORAGE_KEY = 'bili.discovery.tabs'
+const STORAGE_KEY = 'oh-bilibili:discovery-tabs'
+const LEGACY_STORAGE_KEY = 'bili.discovery.tabs'
 const DEFAULT_REGION_IDS = [1005, 1008, 1003, 1004, 1010, 1012]
 
 export function discoveryTabKey(tab: DiscoveryRegion): string {
@@ -21,8 +23,12 @@ export function useDiscoveryTabs(catalog: readonly DiscoveryRegion[]) {
 
   useEffect(() => {
     try {
-      if (saved === null) localStorage.removeItem(STORAGE_KEY)
-      else localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 2, regionIds: saved }))
+      if (saved === null) {
+        localStorage.removeItem(STORAGE_KEY)
+        localStorage.removeItem(LEGACY_STORAGE_KEY)
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 2, regionIds: saved }))
+      }
     } catch {
       // 存储不可用时仍可调整本次打开的分区。
     }
@@ -39,13 +45,22 @@ export function useDiscoveryTabs(catalog: readonly DiscoveryRegion[]) {
 
 function readRegionIds(): number[] | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = readMigratedStorage(STORAGE_KEY, LEGACY_STORAGE_KEY)
     if (raw === null) return null
     const value: unknown = JSON.parse(raw)
     if (Array.isArray(value)) {
       const ids = new Set<number>()
       for (const item of value) {
-        if (item?.kind === 'region' && isRegionId(item.rid)) ids.add(item.rid)
+        if (
+          typeof item === 'object'
+          && item !== null
+          && 'kind' in item
+          && item.kind === 'region'
+          && 'rid' in item
+          && isRegionId(item.rid)
+        ) {
+          ids.add(item.rid)
+        }
       }
       return [...ids]
     }

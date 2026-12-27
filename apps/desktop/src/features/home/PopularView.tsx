@@ -79,6 +79,14 @@ export function PopularView() {
     }
   }, [])
 
+  const reload = useCallback(() => {
+    if (pending.current) return
+    memory.list = null
+    listRef.current = null
+    setError(null)
+    setList(null)
+  }, [])
+
   useEffect(() => () => {
     request.current += 1
     pending.current = false
@@ -135,7 +143,7 @@ export function PopularView() {
             <BiliLoader label="正在取热门…" />
           )
         ) : tracks.length === 0 ? (
-          <EmptyState mascot="missYou" icon="biliTv" title="热门榜暂时是空的" action={null} />
+          <EmptyState mascot="missYou" icon="biliTv" title="热门榜暂时是空的" action={{ label: '重试', onClick: reload }} />
         ) : (
           <>
             <div className="grid grid-cols-1 gap-x-8 gap-y-6 @card/hot-feed:grid-cols-2">
@@ -152,7 +160,7 @@ export function PopularView() {
             <div ref={sentinelRef} className="h-1" aria-hidden />
             {error ? (
               <div className="flex items-center justify-center gap-3 py-4 text-[12px] text-[var(--text-3)]">
-                <span>{error.message}</span>
+                <span role="status">{error.message}</span>
                 <button type="button" onClick={load} className="t press text-[var(--accent)] hover:underline">
                   重试
                 </button>

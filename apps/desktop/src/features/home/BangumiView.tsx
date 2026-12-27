@@ -271,7 +271,7 @@ function BangumiPane({ mode, active, scrollTop, onSelectMode }: {
           </div>
           {hasMore ? (
             <div className="mt-6 flex flex-col items-center gap-2 px-4">
-              {error ? <p className="text-[12px] text-[var(--text-3)]">{error.message}</p> : null}
+              {error ? <p role="status" className="text-[12px] text-[var(--text-3)]">{error.message}</p> : null}
               <button
                 type="button"
                 disabled={loadingMore}

@@ -126,19 +126,19 @@ export function HeroBanner({
         {current.artist && <TrackByline track={current} focusId={`hero-author:${current.key}`} />}
         {slides.length > 1 && (
           <div role="group" aria-label="切换推荐" className="ml-auto flex shrink-0 items-center">
-            <button type="button" aria-label="上一张推荐"
+            <button type="button" aria-label="上一张推荐" title="上一张推荐"
               onClick={() => setIndex((i) => (i - 1 + slides.length) % slides.length)}
               className="grid h-7 w-7 place-items-center rounded hover:bg-[var(--ga1)] hover:text-[var(--accent-strong)]">
               <Icon name="chevronLeft" size={14} />
             </button>
             {slides.map((track, i) => (
-              <button type="button" key={track.key} aria-label={`第 ${i + 1} 张推荐`} aria-current={i === safeIndex}
+              <button type="button" key={track.key} aria-label={`第 ${i + 1} 张推荐`} title={`第 ${i + 1} 张推荐`} aria-current={i === safeIndex}
                 onClick={() => setIndex(i)}
                 className="grid h-7 w-4 place-items-center rounded">
                 <span className={i === safeIndex ? 'h-1.5 w-3 rounded-full bg-[var(--accent)]' : 'h-1.5 w-1.5 rounded-full bg-[var(--ga3)]'} />
               </button>
             ))}
-            <button type="button" aria-label="下一张推荐"
+            <button type="button" aria-label="下一张推荐" title="下一张推荐"
               onClick={() => setIndex((i) => (i + 1) % slides.length)}
               className="grid h-7 w-7 place-items-center rounded hover:bg-[var(--ga1)] hover:text-[var(--accent-strong)]">
               <Icon name="chevronRight" size={14} />

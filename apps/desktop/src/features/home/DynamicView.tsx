@@ -527,9 +527,16 @@ function DynamicFeed({ account }: { account: number | null }) {
           />
         ))}
         {tab !== 'inbox' && visible.length === 0 && items.length > 0 && !loading && !hasMore && !error && pickedName === null ? (
-          <p className="rounded-[6px] bg-[var(--panel)] py-10 text-center text-[13px] text-[var(--text-3)]">
-            这个分类还没有动态
-          </p>
+          <div className="flex flex-col items-center gap-2.5 rounded-[6px] bg-[var(--panel)] px-4 py-10 text-center">
+            <p className="text-[13px] text-[var(--text-3)]">这个分类还没有动态</p>
+            <button
+              type="button"
+              onClick={() => changeFilter(null, 'all')}
+              className="t press rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-3 py-1.5 text-[12.5px] text-[var(--text-2)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            >
+              查看全部动态
+            </button>
+          </div>
         ) : null}
         {error && items.length > 0 ? (
           <div className="flex justify-center py-5">

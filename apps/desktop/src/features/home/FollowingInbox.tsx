@@ -21,6 +21,7 @@ const POST_ROW_STYLE: CSSProperties = {
   containIntrinsicSize: 'auto 72px',
 }
 const MAX_TAG_CACHE = 200
+const MAX_READ_POSTS = 2000
 const TAG_FLUSH_MS = 60
 const tagsByKey = new Map<string, ipc.InboxTags>()
 
@@ -39,7 +40,8 @@ function loadReadPosts(storageKey: string, legacyStorageKey: string): Set<string
   if (raw === null) return new Set()
   try {
     const saved: unknown = JSON.parse(raw)
-    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : [])
+    const ids = Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+    return new Set(ids.length > MAX_READ_POSTS ? ids.slice(-MAX_READ_POSTS) : ids)
   } catch {
     return new Set()
   }
@@ -149,6 +151,7 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [tags, setTags] = useState(() => new Map(tagsByKey))
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -278,33 +281,48 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
     onOpenRef.current = onOpen
   }, [read, storageKey, visible, filters, picked, onOpen])
 
+  const hasFilters = filters.unread || Boolean(filters.duration || filters.category || filters.season)
+
   function changeFilter(field: keyof InboxFilters, value: string | boolean) {
     setFilters((prev) => ({ ...prev, [field]: value }))
     setSelected((prev) => (prev.size === 0 ? prev : new Set()))
   }
 
+  function resetFilters() {
+    setFilters(initialFilters)
+    setSelected((prev) => (prev.size === 0 ? prev : new Set()))
+  }
+
   const markRead = useCallback((posts: ipc.DynamicItem[]) => {
     const next = new Set(readRef.current)
-    for (const post of posts) next.add(post.bvid)
-    readRef.current = next
-    setRead(next)
+    for (const post of posts) {
+      next.delete(post.bvid)
+      next.add(post.bvid)
+    }
+    const entries = [...next]
+    const bounded = entries.length > MAX_READ_POSTS ? entries.slice(-MAX_READ_POSTS) : entries
+    const nextSet = bounded.length === entries.length ? next : new Set(bounded)
+    readRef.current = nextSet
+    setRead(nextSet)
     try {
-      localStorage.setItem(storageKeyRef.current, JSON.stringify([...next]))
+      localStorage.setItem(storageKeyRef.current, JSON.stringify(bounded))
     } catch (cause) {
       toastFailure('保存已看记录', cause)
     }
   }, [])
 
   const addPicked = useCallback(async (destination: 'queue' | 'later', posts = pickedRef.current) => {
+    if (busyRef.current || posts.length === 0) return
+    busyRef.current = true
     const actor = useAuthStore.getState().auth?.user?.mid
     const stillActive = () => activeRef.current && useAuthStore.getState().auth?.user?.mid === actor
     setBusy(true)
     try {
       if (destination === 'queue') {
-        const queue = await ipc.queueAppend(posts.map(trackFromPost))
-        // 播放队列是全局状态，离开当前页后也要同步。
-        usePlayerStore.setState({ queue })
+        await usePlayerStore.getState().appendToQueue(posts.map(trackFromPost))
         if (!stillActive()) return
+        setSelected((prev) => (prev.size === 0 ? prev : new Set()))
+        setSelecting(false)
       } else {
         for (const post of posts) {
           if (!stillActive()) return
@@ -316,15 +334,16 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
             return next
           })
         }
+        if (!stillActive()) return
+        setSelected((prev) => (prev.size === 0 ? prev : new Set()))
+        setSelecting(false)
+        toastDone('已加入稍后再看')
       }
-      if (!stillActive()) return
-      setSelected((prev) => (prev.size === 0 ? prev : new Set()))
-      setSelecting(false)
-      toastDone(destination === 'queue' ? '已加入听视频队列' : '已加入稍后再看')
     } catch (cause) {
       if (!stillActive()) return
       toastFailure(destination === 'queue' ? '加入听视频队列' : '加入稍后再看', cause)
     } finally {
+      busyRef.current = false
       if (activeRef.current) setBusy(false)
     }
   }, [])
@@ -411,8 +430,21 @@ export function FollowingInbox({ account, items, restored, onOpen }: {
         ))}
       </section>
     ))}
-    {!visible.length && <p className="rounded-[6px] bg-[var(--panel)] py-8 text-center text-[13px] text-[var(--text-3)]">
-      {expanded && tagsMissing && !failed && (filters.season || filters.category) ? '正在筛选投稿…' : '没有符合条件的投稿'}
-    </p>}
+    {!visible.length && (
+      <div className="flex flex-col items-center gap-2.5 rounded-[6px] bg-[var(--panel)] px-4 py-8 text-center">
+        {expanded && tagsMissing && !failed && (filters.season || filters.category) ? (
+          <p role="status" className="text-[13px] text-[var(--text-3)]">正在筛选投稿…</p>
+        ) : (
+          <>
+            <p className="text-[13px] text-[var(--text-3)]">没有符合条件的投稿</p>
+            {hasFilters && (
+              <button type="button" className={button} disabled={busy} onClick={resetFilters}>
+                重置筛选
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    )}
   </section>
 }

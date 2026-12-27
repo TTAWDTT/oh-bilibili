@@ -144,7 +144,7 @@ function DynamicLive({ item, onOpen }: { item: ipc.DynamicItem; onOpen: OpenDyna
         style={{ aspectRatio: '16 / 10' }}
       >
         <Cover cover={item.cover} title={item.title} width={168} className="h-full w-full" />
-        <span className="absolute left-1 top-1 rounded-[2px] bg-[var(--accent-fill)] px-1 text-[10px] font-medium leading-[15px] text-[var(--accent-on-fill)]">
+        <span className="absolute left-1 top-1 rounded-[2px] bg-[var(--accent-fill)] px-1 text-[11px] font-medium leading-[15px] text-[var(--accent-on-fill)]">
           LIVE <Icon name="external" size={10} className="inline" />
         </span>
       </span>
@@ -162,8 +162,12 @@ function DynamicLive({ item, onOpen }: { item: ipc.DynamicItem; onOpen: OpenDyna
 }
 
 function Attachment({ card }: { card: ipc.DynamicAttachment }) {
+  const openAttachment = () => {
+    void ipc.openExternal(card.url).catch(cause => toastFailure('打开附卡', cause))
+  }
   return <a href={card.url}
-    onClick={(event) => { event.preventDefault(); void ipc.openExternal(card.url).catch(cause => toastFailure('打开附卡', cause)) }}
+    onClick={(event) => { event.preventDefault(); openAttachment() }}
+    onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); openAttachment() } }}
     className="t mt-3 flex items-center gap-3 rounded-[6px] border border-[var(--line)] p-3 hover:bg-[var(--ga1)]">
     {card.cover && <img src={card.cover} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-16 w-16 shrink-0 rounded object-cover" />}
     <span className="min-w-0 flex-1">
@@ -359,13 +363,18 @@ function AuthorDecoration({ card }: { card: NonNullable<ipc.DynamicItem['decorat
   const art = <>
     <img src={card.image} srcSet={card.large ? `${card.large} 2x` : undefined} alt={card.name}
       loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} className="w-full" />
-    {card.number && <span className="num absolute bottom-[20%] right-[31%] text-[9px] font-semibold leading-none sm:text-[11px]"
+    {card.number && <span className="num absolute bottom-[20%] right-[31%] text-[11px] font-semibold leading-none"
       style={{ color: card.color ?? undefined }}>{card.number}</span>}
   </>
   const className = 'relative my-auto w-[78px] shrink-0 sm:w-[106px]'
   const url = card.url
+  const openDecoration = () => {
+    if (!url) return
+    void ipc.openExternal(url).catch(cause => toastFailure('打开动态装扮', cause))
+  }
   return url ? <a href={url} title={card.name} className={className}
-    onClick={event => { event.preventDefault(); void ipc.openExternal(url).catch(cause => toastFailure('打开动态装扮', cause)) }}>
+    onClick={event => { event.preventDefault(); openDecoration() }}
+    onAuxClick={event => { if (event.button === 1) { event.preventDefault(); openDecoration() } }}>
     {art}
   </a> : <span title={card.name} className={className}>{art}</span>
 }
@@ -441,7 +450,7 @@ export const DynamicCard = memo(function DynamicCard({
               </span>
             ) : null}
             {item.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent)]">
                 大会员
               </span>
             ) : null}

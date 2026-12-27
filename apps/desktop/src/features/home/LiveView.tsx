@@ -108,6 +108,16 @@ export function LiveView() {
       })
   }, [])
 
+  const reload = useCallback((): void => {
+    if (pending.current) return
+    seen.current.clear()
+    pageRef.current = 0
+    setPage(0)
+    setRooms([])
+    setHasMore(true)
+    load(1)
+  }, [load])
+
   useEffect(() => {
     genRef.current += 1
     pending.current = false
@@ -143,7 +153,7 @@ export function LiveView() {
       onScroll={more}
       className="min-h-0 flex-1 overflow-y-auto pb-10"
     >
-      <nav className="mb-4 bg-[var(--panel)] px-4 py-4 md:px-8">
+      <header className="mb-4 bg-[var(--panel)] px-4 py-4 md:px-8">
         <div className="flex items-center justify-between gap-3">
           <PageTitle flush>直播</PageTitle>
           <button
@@ -155,13 +165,13 @@ export function LiveView() {
             <Icon name="external" size={12} />
           </button>
         </div>
-      </nav>
+      </header>
       {page === 0 && loading && <div role="status" aria-label="正在取直播间" className="cover-skeleton-shimmer grid gap-3 px-4 md:px-8 lg:grid-cols-[2fr_1fr]">
         <CoverSkeleton aspect="video" />
         <div className="cover-skeleton-shimmer grid grid-cols-2 gap-3 lg:grid-cols-1"><CoverSkeleton aspect="video" /><CoverSkeleton aspect="video" /></div>
       </div>}
       {page === 0 && error && <PageError error={error} title="直播列表没取到" retry={() => load(1)} />}
-      {!lead && !loading && !error ? <EmptyState icon="biliTv" mascot="peek" title="暂时没有直播间" action={null} /> : null}
+      {!lead && !loading && !error ? <EmptyState icon="biliTv" mascot="peek" title="暂时没有直播间" action={{ label: '重试', onClick: reload }} /> : null}
       {lead ? (
         <div className="mb-5 px-4 md:px-8">
           <div
@@ -195,7 +205,7 @@ export function LiveView() {
             <span className="cover-shimmer relative block overflow-hidden rounded-[6px]" style={{ aspectRatio: '16 / 10' }}>
               <Cover cover={room.cover} title={room.title} className="h-full w-full transition-transform duration-[220ms] group-hover:scale-[1.03]" />
               <span className="pointer-events-none absolute inset-x-0 bottom-0 h-[52%] bg-[linear-gradient(to_top,rgba(0,0,0,0.86)_0%,rgba(0,0,0,0.64)_48%,rgba(0,0,0,0.22)_76%,transparent_100%)]" />
-              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1 text-[10px] leading-[16px] text-[var(--accent-on-fill)]">
+              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-[var(--accent-fill)] px-1 text-[11px] leading-[16px] text-[var(--accent-on-fill)]">
                 <span className="bili-live-dot" aria-hidden />
                 LIVE
               </span>

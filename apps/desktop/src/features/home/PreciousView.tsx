@@ -48,6 +48,13 @@ export function PreciousView() {
     }
   }, [nonce])
 
+  const reload = (): void => {
+    memory.data = null
+    setData(null)
+    setError(null)
+    setNonce((n) => n + 1)
+  }
+
   const toggleNote = (key: string): void => {
     const next = new Set(openNotes)
     if (next.has(key)) next.delete(key)
@@ -85,7 +92,7 @@ export function PreciousView() {
             <BiliLoader label="正在取片单…" />
           )
         ) : data.items.length === 0 ? (
-          <EmptyState mascot="missYou" icon="biliTv" title="这个片单暂时是空的" action={null} />
+          <EmptyState mascot="missYou" icon="biliTv" title="这个片单暂时是空的" action={{ label: '重试', onClick: reload }} />
         ) : (
           <div className="flex flex-col gap-8">
             {groups.map((group, index) => (
