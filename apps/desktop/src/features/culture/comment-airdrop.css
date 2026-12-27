@@ -1,0 +1,23 @@
+/* 评论区「课代表 / 空降指挥部」轻量摘要条。 */
+.comment-airdrop-bar {
+  border: 1px solid color-mix(in srgb, var(--bili-pink) 24%, var(--line));
+  background: color-mix(in srgb, var(--panel-alt) 86%, var(--bili-pink-soft));
+}
+
+.comment-airdrop-pill {
+  border: 1px solid color-mix(in srgb, var(--bili-pink) 30%, var(--line));
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+}
+
+.comment-airdrop-chip {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--accent-strong);
+}
+
+.comment-airdrop-chip:hover {
+  border-color: color-mix(in srgb, var(--accent-strong) 45%, var(--line));
+  background: var(--panel-hover);
+  color: var(--accent-strong-hover);
+}

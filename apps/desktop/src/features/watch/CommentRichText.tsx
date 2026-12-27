@@ -193,7 +193,7 @@ function medalColor(value: number): string {
 export function CommentMedalBadge({ medal }: { medal: CommentMedal }) {
   return (
     <span
-      className="flex h-4 shrink-0 items-center overflow-hidden whitespace-nowrap rounded-[2px] border text-[10px] leading-[14px]"
+      className="flex h-[18px] shrink-0 items-center overflow-hidden whitespace-nowrap rounded-[2px] border text-[11px] leading-[15px]"
       style={{
         borderColor: medalColor(medal.color_border),
         background: `linear-gradient(90deg, ${medalColor(medal.color)}, ${medalColor(medal.color_end)})`,
