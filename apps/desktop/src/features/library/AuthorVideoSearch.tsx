@@ -35,6 +35,7 @@ export function AuthorVideoResults({ view, mid, query }: { view: AuthorRoute; mi
   const setAuthOpen = useAppStore(s => s.setAuthOpen)
   useEffect(() => {
     let active = true
+    setResult(null)
     void spaceVideos(mid, page, 'pubdate', query)
       .then(data => { if (active) setResult(data) })
       .catch(cause => {

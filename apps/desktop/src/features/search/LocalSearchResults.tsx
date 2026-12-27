@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../app/appStore'
 import { toastFailure } from '../../app/notice'
 import { formatTime } from '../../shared/lib/format'
 import * as ipc from '../../shared/lib/ipc'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { Cover } from '../../shared/ui/Cover'
+import { EmptyState } from '../../shared/ui/EmptyState'
 import { useAuthStore } from '../auth/authStore'
 import { collectFavTracks } from '../library/favPages'
 import { usePlayerStore } from '../player/playerStore'
@@ -102,6 +103,9 @@ function accountCatalog(mid: number) {
 export function LocalSearchResults({ query }: { query: string }) {
   const mid = useAuthStore((state) => state.auth?.user?.mid)
   const navigate = useAppStore((state) => state.navigate)
+  const setHeroQuery = useAppStore((state) => state.setHeroQuery)
+  const focusSearch = useAppStore((state) => state.focusSearch)
+  const playSeqRef = useRef(0)
   const [data, setData] = useState<{ catalog: ipc.LocalSearchCatalog; notes: Record<string, string> } | null>(null)
   const [loadingCloud, setLoadingCloud] = useState(false)
   const [failure, setFailure] = useState('')
@@ -147,10 +151,14 @@ export function LocalSearchResults({ query }: { query: string }) {
     )
   }, [navigate])
   const playLocal = useCallback(async (key: string): Promise<void> => {
+    const seq = ++playSeqRef.current
     try {
-      usePlayerStore.getState().applySnapshot(await ipc.playerPlayLocal(key))
+      const snapshot = await ipc.playerPlayLocal(key)
+      if (playSeqRef.current !== seq) return
+      usePlayerStore.getState().applySnapshot(snapshot)
+      await usePlayerStore.getState().refreshQueue()
     } catch (cause) {
-      toastFailure('播放下载音频', cause)
+      if (playSeqRef.current === seq) toastFailure('播放下载音频', cause)
     }
   }, [])
   const handlePlayLocal = useCallback((key: string) => {
@@ -166,7 +174,31 @@ export function LocalSearchResults({ query }: { query: string }) {
         </button>}
       </div>
       {!data && !failure && <BiliLoader label="正在读取本地资料…" />}
-      {data && !hits.length && <p className="py-12 text-center text-[13px] text-[var(--text-3)]">本地没有找到「{query}」</p>}
+      {data && !hits.length && (
+        <div className="flex flex-col items-center">
+          <EmptyState
+            compact
+            icon="search"
+            mascot="missYou"
+            title={`本地没有找到「${query}」`}
+            detail="换个关键词再搜，或者去全站搜索这个词。"
+            action={{
+              label: '清空搜索',
+              onClick: () => {
+                setHeroQuery('', true)
+                focusSearch()
+              },
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => setHeroQuery(query, false, 'all')}
+            className="t press -mt-6 mb-4 text-[13px] text-[var(--accent-strong)] hover:underline"
+          >
+            全站搜索「{query}」
+          </button>
+        </div>
+      )}
       {visibleHits.map((hit) => (
         <LocalSearchRow
           key={hit.track.key}

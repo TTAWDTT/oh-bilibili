@@ -8,7 +8,8 @@ import { classifySpaceFailure, resolveAuthorAvatar, type SpaceFailure } from './
 import './author-space.css'
 import { SpaceProfile, useSpaceProfile } from './SpaceProfile'
 import { AuthorCollections } from './AuthorCollections'
-import type { Track } from '../../shared/lib/contract'
+import type { AuthSnapshot, Track } from '../../shared/lib/contract'
+import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
 import { Avatar } from '../../shared/ui/Avatar'
 import { Icon } from '../../shared/ui/Icon'
@@ -46,7 +47,28 @@ type AuthorSession = {
   pinned: Track | null
   masterpieces: Track[] | null
 }
+const MAX_AUTHOR_SESSIONS = 30
 const authorSessions = new Map<string, AuthorSession>()
+
+function authAccountKey(auth: AuthSnapshot | null): number | null {
+  return auth?.logged_in ? (auth.user?.mid ?? -1) : null
+}
+
+function saveAuthorSession(key: string, entry: AuthorSession): void {
+  if (authorSessions.has(key)) authorSessions.delete(key)
+  authorSessions.set(key, entry)
+  while (authorSessions.size > MAX_AUTHOR_SESSIONS) {
+    const oldest = authorSessions.keys().next().value
+    if (oldest === undefined) break
+    authorSessions.delete(oldest)
+  }
+}
+
+useAuthStore.subscribe((next, previous) => {
+  if (authAccountKey(next.auth) !== authAccountKey(previous.auth)) {
+    authorSessions.clear()
+  }
+})
 
 const AuthorBanner = memo(function AuthorBanner({
   banner,
@@ -240,12 +262,14 @@ const AuthorMasterpieces = memo(function AuthorMasterpieces({
   loggedIn,
   onLogin,
   onRetry,
+  onShowVideos,
 }: {
   masterpieces: Track[] | null
   error: SpaceFailure | null
   loggedIn: boolean
   onLogin: () => void
   onRetry: () => void
+  onShowVideos: () => void
 }) {
   const activeKey = usePlayerStore((state) => state.snapshot?.track?.key ?? null)
   const playing = usePlayerStore((state) => state.snapshot?.phase === 'playing')
@@ -262,7 +286,15 @@ const AuthorMasterpieces = memo(function AuthorMasterpieces({
   }
   if (masterpieces === null) return <BiliLoader label="正在取代表作…" />
   if (masterpieces.length) return <ContentGrid tracks={masterpieces} activeKey={activeKey} playing={playing} />
-  return <p className="text-[14px] text-[var(--text-3)]">还没有设置代表作</p>
+  return (
+    <EmptyState
+      icon="biliTv"
+      compact
+      title="还没有设置代表作"
+      detail="可以去看看 TA 的全部投稿。"
+      action={{ label: '查看投稿', onClick: onShowVideos }}
+    />
+  )
 })
 
 /**
@@ -275,8 +307,15 @@ const AuthorMasterpieces = memo(function AuthorMasterpieces({
 export function AuthorView({ view }: { view: AuthorRoute }) {
   const { name, mid, section = 'videos' } = view
   const authorKey = authorIdentity(view)
-  const [session] = useState<AuthorSession>(() => authorSessions.get(authorKey) ?? {
-    order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, avatar: null, pinned: null, masterpieces: null,
+  const [session] = useState<AuthorSession>(() => {
+    const existing = authorSessions.get(authorKey)
+    if (existing) {
+      saveAuthorSession(authorKey, existing)
+      return existing
+    }
+    return {
+      order: 'pubdate', uploads: new Map(), scroll: new Map(), card: null, avatar: null, pinned: null, masterpieces: null,
+    }
   })
   const scrollKey = useMemo(() => JSON.stringify({
     ...view,
@@ -354,7 +393,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
 
   useLayoutEffect(() => {
     session.order = order
-    authorSessions.set(authorKey, session)
+    saveAuthorSession(authorKey, session)
   }, [authorKey, order, session])
 
   useLayoutEffect(() => {
@@ -431,29 +470,40 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     return () => { active = false }
   }, [mid, masterpieceAttempt, session])
 
-  // 空间页也要知道自己有没有关注这个人。之前默认 false，已关注的 UP 也显示「+ 关注」。
+  // 空间页也要知道自己有没有关注这个人。查询失败或未登录时退回 false，避免按钮永久禁用。
   useEffect(() => {
     followSeq.current += 1
     setFollowed(null)
     setFollowBusy(false)
     setFollowFailed(false)
     if (!mid) return
+    if (!loggedIn) {
+      setFollowed(false)
+      return
+    }
     let cancelled = false
     void ipc
       .relationFollowed(mid)
       .then((on) => {
         if (!cancelled) setFollowed(on)
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setFollowed(false)
+      })
     return () => {
       cancelled = true
     }
-  }, [mid, accountMid])
+  }, [mid, accountMid, loggedIn])
 
   /** 关注是真接口：写进你的 B 站关注列表，取关同理。没有 mid 就没有关注按钮。 */
   const follow = useCallback(async (): Promise<void> => {
+    if (!mid || followBusyRef.current) return
+    if (!useAuthStore.getState().auth?.logged_in) {
+      setAuthOpen(true)
+      return
+    }
     const currentFollowed = followedRef.current
-    if (!mid || currentFollowed === null || followBusyRef.current) return
+    if (currentFollowed === null) return
     const ticket = ++followSeq.current
     const targetMid = mid
     const actorMid = accountMidRef.current
@@ -465,8 +515,12 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
       await ipc.followSet(targetMid, next)
       if (!mountedRef.current || followSeq.current !== ticket || useAuthStore.getState().auth?.user?.mid !== (actorMid ?? undefined)) return
       setFollowed(next)
-    } catch {
+    } catch (cause) {
       if (!mountedRef.current || followSeq.current !== ticket) return
+      if (toWireError(cause).class === 'needs_login') {
+        setAuthOpen(true)
+        return
+      }
       setFollowFailed(true)
     } finally {
       if (mountedRef.current && followSeq.current === ticket) {
@@ -474,7 +528,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
         setFollowBusy(false)
       }
     }
-  }, [mid])
+  }, [mid, setAuthOpen])
 
   const handleFollow = useCallback(() => {
     void follow()
@@ -621,6 +675,8 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
     replace({ kind: 'author', name, mid: mid ?? null, section: next })
   }, [view.shelf, view.catalogChild, goBack, section, replace, name, mid])
 
+  const showVideos = useCallback(() => show('videos'), [show])
+
   const handleMessage = useCallback(() => {
     if (!mid) return
     navigate({
@@ -685,6 +741,7 @@ export function AuthorView({ view }: { view: AuthorRoute }) {
               loggedIn={loggedIn}
               onLogin={openAuth}
               onRetry={retryMasterpieces}
+              onShowVideos={showVideos}
             />
           ) : (
             <AuthorSubmissions view={view} tracks={tracks} pinned={pinned} listVersion={ORDERS.indexOf(uploads?.order ?? order)} order={order} onOrder={setOrder}

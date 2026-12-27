@@ -48,7 +48,7 @@ export function DirectComposer({ peer, value, emotes, onChange, onSend }: {
     {value.image && <div className="dm-attachment">
       {preview && <img src={preview} alt="待发送图片" />}
       <span className="truncate">{value.image.name}</span>
-      <button type="button" className="dm-icon" aria-label="移除图片" disabled={value.sending}
+      <button type="button" className="dm-icon" aria-label="移除图片" title="移除图片" disabled={value.sending}
         onClick={() => onChange({ image: null, error: null })}><Icon name="close" size={16} /></button>
     </div>}
     <textarea ref={input} aria-label={`给${peer.name}发私信`} placeholder="写私信…" rows={2} readOnly={value.sending}
