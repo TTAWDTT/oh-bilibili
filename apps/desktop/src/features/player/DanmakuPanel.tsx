@@ -86,6 +86,7 @@ const DanmakuBlockWords = memo(function DanmakuBlockWords({
         <button
           key={word}
           type="button"
+          aria-label={`移除屏蔽词 ${word}`}
           onClick={() => setBlockWords(blockWords.filter((item) => item !== word))}
           className="t press rounded-[3px] bg-[var(--dm-fill)] px-1.5 py-0.5 text-[11px] text-[var(--dm-secondary)] hover:bg-[var(--dm-hover)]"
         >
@@ -355,6 +356,7 @@ function DanmakuSettingsContent({
               />
               <button
                 type="button"
+                aria-label="添加屏蔽词"
                 onClick={addBlockWords}
                 className="t press h-6 rounded-[3px] bg-[var(--dm-fill)] px-2 text-[12px] text-[var(--dm-secondary)] hover:bg-[var(--dm-hover)]"
               >

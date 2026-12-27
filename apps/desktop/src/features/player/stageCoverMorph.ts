@@ -249,12 +249,16 @@ function settle(flight: Flight): void {
   flight.stopEnter = null
   flight.stopExit?.()
   flight.stopExit = null
-  flight.animation?.cancel()
+  if (flight.animation) {
+    flight.animation.onfinish = null
+    flight.animation.oncancel = null
+    flight.animation.cancel()
+  }
   flight.stageAnimation?.cancel()
   flight.stage.style.opacity = ''
   flight.flyer.remove()
-  if (flight.targetImage.isConnected) flight.targetImage.style.visibility = ''
-  if (flight.originImage.isConnected) flight.originImage.style.visibility = ''
+  flight.targetImage.style.visibility = ''
+  flight.originImage.style.visibility = ''
 }
 
 function findOrigin(key: string): HTMLElement | null {
@@ -302,6 +306,20 @@ export function useStageCoverMorph({
   const closingRef = useRef(false)
   const openRef = useRef(false)
   const trackKeyRef = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    return () => {
+      const flight = flightRef.current
+      if (flight) {
+        flightRef.current = null
+        settle(flight)
+      }
+      fadeRef.current?.cancel()
+      fadeRef.current = null
+      closingRef.current = false
+      openRef.current = false
+    }
+  }, [])
 
   useLayoutEffect(() => {
     trackKeyRef.current = track?.key ?? null
@@ -524,6 +542,8 @@ export function useStageCoverMorph({
       flightRef.current = null
       settle(flight)
     }
+    fadeRef.current?.cancel()
+    fadeRef.current = null
     onExit()
   }, [onExit])
 

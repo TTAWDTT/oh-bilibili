@@ -60,7 +60,7 @@ export function RelatedList({ trackKey, active }: { trackKey: string; active: bo
             >
               <span className="relative h-9 w-16 shrink-0 overflow-hidden rounded-[3px]">
                 <Cover cover={track.cover} title={track.title} width={136} className="h-full w-full" />
-                <span className="num absolute bottom-0.5 right-0.5 rounded-[2px] bg-black/60 px-1 text-[10px] leading-[13px] text-white">
+                <span className="num absolute bottom-0.5 right-0.5 rounded-[2px] bg-black/60 px-1 text-[11px] leading-[15px] text-white">
                   {formatDuration(track.duration_ms)}
                 </span>
               </span>
