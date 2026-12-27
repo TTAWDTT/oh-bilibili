@@ -18,22 +18,82 @@ impl Policy {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+use std::time::{Duration, Instant};
+
+#[cfg(any(target_os = "macos", windows, test))]
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(any(target_os = "macos", windows, test))]
+const MAX_PROBE_STDOUT_BYTES: u64 = 256 * 1024;
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn run_probe_stdout(cmd: &mut std::process::Command, timeout: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    if timeout.is_zero() {
+        return None;
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout
+            .by_ref()
+            .take(MAX_PROBE_STDOUT_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let mut poll = Duration::from_millis(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(poll.min(deadline.saturating_duration_since(now)));
+                poll = (poll * 2).min(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let status = status?;
+    if !status.success() {
+        return None;
+    }
+    let bytes = reader.join().ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn uses_wifi() -> bool {
     use std::process::Command;
-    let route = Command::new("/sbin/route")
-        .args(["-n", "get", "1.1.1.1"])
-        .output();
-    let ports = Command::new("/usr/sbin/networksetup")
-        .arg("-listallhardwareports")
-        .output();
-    let (Ok(route), Ok(ports)) = (route, ports) else {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let mut route_cmd = Command::new("/sbin/route");
+    route_cmd.args(["-n", "get", "1.1.1.1"]);
+    let Some(route) = run_probe_stdout(&mut route_cmd, PROBE_TIMEOUT) else {
         return false;
     };
-    wifi_route(
-        &String::from_utf8_lossy(&route.stdout),
-        &String::from_utf8_lossy(&ports.stdout),
-    )
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let mut ports_cmd = Command::new("/usr/sbin/networksetup");
+    ports_cmd.arg("-listallhardwareports");
+    let Some(ports) = run_probe_stdout(&mut ports_cmd, remaining) else {
+        return false;
+    };
+    wifi_route(&route, &ports)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -58,8 +118,6 @@ fn wifi_route(route: &str, ports: &str) -> bool {
 
 #[cfg(any(windows, test))]
 use std::sync::Mutex;
-#[cfg(any(windows, test))]
-use std::time::{Duration, Instant};
 
 #[cfg(any(windows, test))]
 const WIFI_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -84,16 +142,42 @@ fn cached_uses_wifi(
     ttl: Duration,
     probe: impl FnOnce() -> Option<bool>,
 ) -> bool {
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, is_wifi)) =
-        (*guard).filter(|entry| !should_refresh_cache(Some(*entry), now, ttl))
     {
-        return is_wifi;
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, is_wifi)) =
+            (*guard).filter(|entry| !should_refresh_cache(Some(*entry), now, ttl))
+        {
+            return is_wifi;
+        }
     }
+    // 释放缓存锁后再执行子进程探测，避免慢探测或超时阻塞其他线程读写缓存。
     // 探测失败（如 PowerShell 异常或退出非零）时按非 Wi-Fi 处理并缓存，避免每次预加载重复拉起子进程。
     let is_wifi = probe().unwrap_or(false);
-    *guard = Some((now, is_wifi));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.map_or(true, |(checked_at, _)| now >= checked_at) {
+        *guard = Some((now, is_wifi));
+    }
     is_wifi
+}
+
+#[cfg(any(windows, test))]
+fn resolve_powershell_path(system_root: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
+    let root = system_root
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    root.join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+#[cfg(windows)]
+fn windows_powershell_path() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("WINDIR").filter(|value| !value.is_empty()));
+    resolve_powershell_path(root.as_deref())
 }
 
 #[cfg(windows)]
@@ -104,15 +188,11 @@ fn probe_wifi_windows() -> Option<bool> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     let command = "$r=Find-NetRoute -RemoteIPAddress 1.1.1.1 -ErrorAction Stop | Where-Object { $_.InterfaceIndex } | Select-Object -First 1; $a=Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { $_.ifIndex -eq $r.InterfaceIndex } | Select-Object -First 1; if ([int]$a.NdisPhysicalMedium -in 1,9) { 'wifi' }";
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", command])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim() == "wifi")
+    let mut cmd = Command::new(windows_powershell_path());
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .creation_flags(CREATE_NO_WINDOW);
+    let stdout = run_probe_stdout(&mut cmd, PROBE_TIMEOUT)?;
+    Some(stdout.trim() == "wifi")
 }
 
 #[cfg(windows)]
@@ -273,5 +353,52 @@ mod tests {
             }
         ));
         assert_eq!(poisoned_calls, 0);
+    }
+
+    #[test]
+    fn 探测期间释放缓存锁并固定解析_powershell_路径() {
+        let t0 = Instant::now();
+        let cache = Mutex::new(None);
+        let mut lock_free = false;
+        assert!(cached_uses_wifi(&cache, t0, WIFI_CACHE_TTL, || {
+            lock_free = cache.try_lock().is_ok();
+            Some(true)
+        }));
+        assert!(lock_free, "probe 执行期间 WIFI_CACHE 锁必须已释放");
+
+        let suffix = std::path::Path::new("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let custom = resolve_powershell_path(Some(std::ffi::OsStr::new(r"D:\WinRoot")));
+        assert!(custom.starts_with(r"D:\WinRoot"));
+        assert!(custom.ends_with(&suffix));
+        let fallback = resolve_powershell_path(None);
+        assert!(fallback.starts_with(r"C:\Windows"));
+        assert!(fallback.ends_with(&suffix));
+        let empty = resolve_powershell_path(Some(std::ffi::OsStr::new("")));
+        assert!(empty.starts_with(r"C:\Windows"));
+        assert!(empty.ends_with(&suffix));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 子进程探测超时后强制结束() {
+        let mut quick = std::process::Command::new("/bin/echo");
+        quick.arg("wifi");
+        assert_eq!(
+            run_probe_stdout(&mut quick, Duration::from_secs(2)).as_deref(),
+            Some("wifi\n")
+        );
+
+        let started = Instant::now();
+        let mut hung = std::process::Command::new("/bin/sleep");
+        hung.arg("5");
+        assert!(run_probe_stdout(&mut hung, Duration::from_millis(120)).is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "超时未及时终止子进程：{:?}",
+            started.elapsed()
+        );
     }
 }

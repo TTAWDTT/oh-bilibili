@@ -10,7 +10,9 @@
 use bilimusic_core::engine::Engine;
 use bilimusic_core::tickets::Payload;
 use reqwest::{header, StatusCode};
+use std::borrow::Cow;
 use std::io::{self, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(any(debug_assertions, feature = "fault-injection"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 
 /// 故障注入：接下来 N 条分片请求直接回 403。
 ///
@@ -59,6 +61,8 @@ fn handle_of(request_line: &str) -> Option<&str> {
 const MAX_CONNECTIONS: usize = 64;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_STREAM_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_HEADER_LINES: usize = 64;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const PRELOAD_CHUNK_BYTES: usize = 64 * 1024;
@@ -74,9 +78,173 @@ enum Method {
 
 struct Request {
     method: Method,
+    host: String,
     ticket: Option<String>,
     range: Option<String>,
     origin: Option<String>,
+}
+
+fn is_http_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn is_valid_mime_token(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(is_http_token_byte)
+}
+
+fn sanitize_media_content_type(raw: Option<&str>) -> Cow<'_, str> {
+    const FALLBACK: &str = "application/octet-stream";
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Cow::Borrowed(FALLBACK);
+    };
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Cow::Borrowed(FALLBACK);
+    }
+    let essence = raw.split(';').next().unwrap_or("").trim();
+    let Some((ty, subtype)) = essence.split_once('/') else {
+        return Cow::Borrowed(FALLBACK);
+    };
+    if !is_valid_mime_token(ty) || !is_valid_mime_token(subtype) {
+        return Cow::Borrowed(FALLBACK);
+    }
+    let lower_ty = ty.to_ascii_lowercase();
+    let lower_subtype = subtype.to_ascii_lowercase();
+    let allowed = matches!(lower_ty.as_str(), "video" | "audio")
+        || (lower_ty == "application"
+            && matches!(
+                lower_subtype.as_str(),
+                "dash+xml" | "vnd.apple.mpegurl" | "octet-stream" | "mp4"
+            ))
+        || (lower_ty == "binary" && lower_subtype == "octet-stream");
+    if allowed {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Borrowed(FALLBACK)
+    }
+}
+
+fn is_fake_ip_v4(v4: Ipv4Addr) -> bool {
+    matches!(v4.octets(), [198, 18..=19, _, _])
+}
+
+fn is_allowed_upstream_v4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
+    if v4.is_loopback() {
+        return allow_loopback;
+    }
+    if is_fake_ip_v4(v4) {
+        return true;
+    }
+    let octets = v4.octets();
+    !(v4.is_unspecified()
+        || v4.is_link_local()
+        || v4.is_private()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || octets[0] == 0
+        || octets[0] >= 240
+        || matches!(octets, [100, 64..=127, _, _] | [192, 0, 0, _]))
+}
+
+fn is_allowed_upstream_v6(v6: Ipv6Addr, allow_loopback: bool) -> bool {
+    if v6.is_loopback() {
+        return allow_loopback;
+    }
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_allowed_upstream_v4(v4, allow_loopback);
+    }
+    if let Some(v4) = v6.to_ipv4() {
+        return is_allowed_upstream_v4(v4, allow_loopback);
+    }
+    let s = v6.segments();
+    let nat64_well_known = matches!(s, [0x0064, 0xff9b, 0, 0, 0, 0, _, _]);
+    let nat64_local = s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001;
+    let ipv4_translated = matches!(s, [0, 0, 0, 0, 0xffff, 0, _, _]);
+    let teredo = s[0] == 0x2001 && s[1] == 0x0000;
+    let benchmarking = s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000;
+    let documentation =
+        (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x3fff && (s[1] & 0xf000) == 0);
+    let discard = matches!(s, [0x0100, 0, 0, 0, _, _, _, _]);
+    let site_local = (s[0] & 0xffc0) == 0xfec0;
+    let six_to_four_blocked = s[0] == 0x2002
+        && !is_allowed_upstream_v4(
+            Ipv4Addr::from((u32::from(s[1]) << 16) | u32::from(s[2])),
+            false,
+        );
+    let nat64_blocked = nat64_well_known
+        && !is_allowed_upstream_v4(
+            Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7])),
+            false,
+        );
+    let translated_blocked = ipv4_translated
+        && !is_allowed_upstream_v4(
+            Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7])),
+            false,
+        );
+    !(v6.is_unspecified()
+        || v6.is_multicast()
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xfe00) == 0xfc00
+        || site_local
+        || discard
+        || benchmarking
+        || documentation
+        || nat64_local
+        || teredo
+        || six_to_four_blocked
+        || nat64_blocked
+        || translated_blocked)
+}
+
+fn is_allowed_upstream_url_with_loopback(raw: &str, allow_loopback: bool) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return allow_loopback;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => is_allowed_upstream_v4(v4, allow_loopback),
+            IpAddr::V6(v6) => is_allowed_upstream_v6(v6, allow_loopback),
+        };
+    }
+    true
+}
+
+fn is_allowed_upstream_url(raw: &str) -> bool {
+    is_allowed_upstream_url_with_loopback(raw, cfg!(test))
 }
 
 fn is_allowed_origin(origin: &str) -> bool {
@@ -144,6 +312,12 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
     if parts.next().is_none() {
         return Ok(ReadRequest::BadRequest);
     }
+    let Some(version) = parts.next() else {
+        return Ok(ReadRequest::BadRequest);
+    };
+    if parts.next().is_some() || !version.starts_with("HTTP/1.") {
+        return Ok(ReadRequest::BadRequest);
+    }
     let method = match raw_method {
         "GET" => Method::Get,
         "HEAD" => Method::Head,
@@ -151,6 +325,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
         _ => Method::Other,
     };
     let ticket = handle_of(first_line).map(str::to_owned);
+    let mut host = None;
     let mut range = None;
     let mut origin = None;
     let mut lines = 0usize;
@@ -164,26 +339,46 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
         if line == "\r\n" || line == "\n" {
             break;
         }
+        if !line.ends_with('\n') {
+            return Ok(ReadRequest::BadRequest);
+        }
         lines += 1;
         if lines > MAX_HEADER_LINES {
             return Ok(ReadRequest::HeadersTooLarge);
         }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("range") {
-                range = Some(value.trim().to_owned());
-            } else if name.eq_ignore_ascii_case("origin") {
-                if origin.is_some() {
-                    return Ok(ReadRequest::BadRequest);
-                }
-                origin = Some(value.trim().to_owned());
+        let Some((name, value)) = line.split_once(':') else {
+            return Ok(ReadRequest::BadRequest);
+        };
+        if name.is_empty() || !name.bytes().all(is_http_token_byte) {
+            return Ok(ReadRequest::BadRequest);
+        }
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("host") {
+            if host.is_some() || value.is_empty() {
+                return Ok(ReadRequest::BadRequest);
             }
+            host = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("range") {
+            if range.is_some() {
+                return Ok(ReadRequest::BadRequest);
+            }
+            range = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("origin") {
+            if origin.is_some() {
+                return Ok(ReadRequest::BadRequest);
+            }
+            origin = Some(value.to_owned());
         }
     }
+    let Some(host) = host else {
+        return Ok(ReadRequest::BadRequest);
+    };
     if method != Method::Options && method != Method::Other && ticket.is_none() {
         return Ok(ReadRequest::BadRequest);
     }
     Ok(ReadRequest::Ok(Request {
         method,
+        host,
         ticket,
         range,
         origin,
@@ -193,12 +388,30 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<ReadR
 struct Connection<Stream> {
     stream: Stream,
     idle_timeout: Duration,
+    expected_host: String,
+    max_response_bytes: u64,
+    max_stream_lifetime: Duration,
     permit: Arc<OwnedSemaphorePermit>,
 }
 
 impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         timeout(self.idle_timeout, self.stream.write_all(bytes)).await?
+    }
+
+    async fn write_before(
+        &mut self,
+        bytes: &[u8],
+        deadline: tokio::time::Instant,
+    ) -> io::Result<()> {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "单次转发超过最长存活时间",
+            ));
+        }
+        timeout(self.idle_timeout.min(remaining), self.stream.write_all(bytes)).await?
     }
 
     async fn status(&mut self, status: StatusCode, cors_origin: Option<&str>) -> io::Result<()> {
@@ -233,14 +446,18 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         head_only: bool,
         cors_origin: Option<&str>,
     ) -> io::Result<()> {
+        let expected_len = end.saturating_sub(start).saturating_add(1);
+        if expected_len > self.max_response_bytes {
+            return self.status(StatusCode::BAD_GATEWAY, cors_origin).await;
+        }
         let head = format!(
-            "{}content-type: video/mp4\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
+            "{}content-type: video/mp4\r\ncontent-length: {expected_len}\r\ncontent-range: bytes {start}-{end}/{total}\r\naccept-ranges: bytes\r\n\r\n",
             response_head(StatusCode::PARTIAL_CONTENT, cors_origin),
-            end - start + 1,
         );
         if head_only {
             return self.write(head.as_bytes()).await;
         }
+        let deadline = tokio::time::Instant::now() + self.max_stream_lifetime;
         let (chunks, mut reader) = mpsc::channel::<io::Result<(Vec<u8>, usize)>>(PRELOAD_QUEUE_DEPTH);
         let (recycle_tx, mut recycle_rx) = mpsc::channel::<Vec<u8>>(PRELOAD_QUEUE_DEPTH);
         let permit = self.permit.clone();
@@ -265,10 +482,19 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             }
         });
         // 响应头和缓存字节先发出，后续读失败时只能结束这次 206。
-        self.write(head.as_bytes()).await?;
-        while let Some(chunk) = reader.recv().await {
+        self.write_before(head.as_bytes(), deadline).await?;
+        let mut sent_bytes = 0u64;
+        while let Some(chunk) = timeout_at(deadline, reader.recv())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "单次转发超过最长存活时间"))?
+        {
             let (buf, len) = chunk?;
-            self.write(&buf[..len]).await?;
+            let next_total = sent_bytes.saturating_add(len as u64);
+            if next_total > self.max_response_bytes {
+                return Err(io::Error::other("响应体超过单次转发字节上限"));
+            }
+            self.write_before(&buf[..len], deadline).await?;
+            sent_bytes = next_total;
             let _ = recycle_tx.try_send(buf);
         }
         Ok(())
@@ -288,6 +514,9 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             Ok(Err(error)) => return Err(error),
             Err(_) => return self.status(StatusCode::REQUEST_TIMEOUT, None).await,
         };
+        if request.host != self.expected_host {
+            return self.status(StatusCode::FORBIDDEN, None).await;
+        }
         let cors_origin = match request.origin.as_deref() {
             Some(origin) if is_allowed_origin(origin) => Some(origin),
             Some(_) => return self.status(StatusCode::FORBIDDEN, None).await,
@@ -333,6 +562,9 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             }
             Payload::Url(url) => url,
         };
+        if !is_allowed_upstream_url(&target) {
+            return self.status(StatusCode::FORBIDDEN, cors_origin).await;
+        }
         #[cfg(any(debug_assertions, feature = "fault-injection"))]
         {
             // try_update requires Rust 1.95.
@@ -352,6 +584,7 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
                 .await;
         }
 
+        let stream_deadline = tokio::time::Instant::now() + self.max_stream_lifetime;
         let mut upstream = if head_only {
             upstream.streaming.head(target)
         } else {
@@ -363,29 +596,51 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
         if let Some(range) = request.range {
             upstream = upstream.header(header::RANGE, range);
         }
-        let mut response = match upstream.send().await {
-            Ok(response) => response,
-            Err(error) => return self.status(gateway_status(&error), cors_origin).await,
+        let mut response = match timeout_at(stream_deadline, upstream.send()).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => return self.status(gateway_status(&error), cors_origin).await,
+            Err(_) => return self.status(StatusCode::GATEWAY_TIMEOUT, cors_origin).await,
         };
+        if let Some(declared_len) = response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            if declared_len > self.max_response_bytes {
+                return self.status(StatusCode::BAD_GATEWAY, cors_origin).await;
+            }
+        }
         let first = if head_only {
             None
         } else {
-            match response.chunk().await {
-                Ok(first) => first,
-                Err(error) => return self.status(gateway_status(&error), cors_origin).await,
+            match timeout_at(stream_deadline, response.chunk()).await {
+                Ok(Ok(first)) => first,
+                Ok(Err(error)) => return self.status(gateway_status(&error), cors_origin).await,
+                Err(_) => return self.status(StatusCode::GATEWAY_TIMEOUT, cors_origin).await,
             }
         };
+        if let Some(ref chunk) = first {
+            if chunk.len() as u64 > self.max_response_bytes {
+                return self.status(StatusCode::BAD_GATEWAY, cors_origin).await;
+            }
+        }
         let mut head = response_head(response.status(), cors_origin);
-        for name in [
-            "content-type",
-            "content-length",
-            "content-range",
-            "accept-ranges",
-        ] {
+        let content_type = sanitize_media_content_type(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+        );
+        head.push_str("content-type: ");
+        head.push_str(&content_type);
+        head.push_str("\r\n");
+        for name in ["content-length", "content-range", "accept-ranges"] {
             if let Some(value) = response
                 .headers()
                 .get(name)
                 .and_then(|value| value.to_str().ok())
+                .filter(|value| !value.bytes().any(|b| b == b'\r' || b == b'\n'))
             {
                 head.push_str(name);
                 head.push_str(": ");
@@ -394,15 +649,26 @@ impl<Stream: AsyncRead + AsyncWrite + Unpin> Connection<Stream> {
             }
         }
         head.push_str("\r\n");
-        self.write(head.as_bytes()).await?;
+        self.write_before(head.as_bytes(), stream_deadline).await?;
         if head_only {
             return Ok(());
         }
+        let mut sent_bytes = 0u64;
         if let Some(chunk) = first {
-            self.write(&chunk).await?;
+            self.write_before(&chunk, stream_deadline).await?;
+            sent_bytes = chunk.len() as u64;
         }
-        while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
-            self.write(&chunk).await?;
+        while let Some(chunk) = timeout_at(stream_deadline, response.chunk())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "单次转发超过最长存活时间"))?
+            .map_err(io::Error::other)?
+        {
+            let next_total = sent_bytes.saturating_add(chunk.len() as u64);
+            if next_total > self.max_response_bytes {
+                return Err(io::Error::other("响应体超过单次转发字节上限"));
+            }
+            self.write_before(&chunk, stream_deadline).await?;
+            sent_bytes = next_total;
         }
         Ok(())
     }
@@ -423,7 +689,7 @@ fn response_head(status: StatusCode, cors_origin: Option<&str>) -> String {
         head.push_str("\r\n");
     }
     head.push_str(
-        "vary: Origin\r\naccess-control-expose-headers: content-length, content-range, accept-ranges\r\nconnection: close\r\n",
+        "vary: Origin\r\nx-content-type-options: nosniff\r\naccess-control-expose-headers: content-length, content-range, accept-ranges\r\nconnection: close\r\n",
     );
     head
 }
@@ -537,16 +803,42 @@ async fn serve(
     max_connections: usize,
     socket_timeout: Duration,
 ) -> io::Result<()> {
+    serve_with_limits(
+        listener,
+        engine,
+        upstream,
+        max_connections,
+        socket_timeout,
+        MAX_RESPONSE_BYTES,
+        MAX_STREAM_LIFETIME,
+    )
+    .await
+}
+
+async fn serve_with_limits(
+    listener: TcpListener,
+    engine: Arc<Engine>,
+    upstream: UpstreamClients,
+    max_connections: usize,
+    socket_timeout: Duration,
+    max_response_bytes: u64,
+    max_stream_lifetime: Duration,
+) -> io::Result<()> {
+    let expected_host = format!("127.0.0.1:{}", listener.local_addr()?.port());
     let connections = Arc::new(Semaphore::new(max_connections));
     loop {
         let (stream, permit) = accept_resilient(&connections, || listener.accept()).await?;
         let _ = stream.set_nodelay(true);
         let engine = engine.clone();
         let upstream = upstream.clone();
+        let expected_host = expected_host.clone();
         tokio::spawn(async move {
             let connection = Connection {
                 stream,
                 idle_timeout: socket_timeout,
+                expected_host,
+                max_response_bytes,
+                max_stream_lifetime,
                 permit: Arc::new(permit),
             };
             let _ = connection.handle(&engine, &upstream).await;
@@ -598,7 +890,13 @@ pub(crate) mod tests {
     async fn request(proxy: std::net::SocketAddr, ticket: &str) -> TcpStream {
         let mut stream = TcpStream::connect(proxy).await.unwrap();
         stream
-            .write_all(format!("GET /m/{ticket} HTTP/1.1\r\nRange: bytes=0-9\r\n\r\n").as_bytes())
+            .write_all(
+                format!(
+                    "GET /m/{ticket} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nRange: bytes=0-9\r\n\r\n",
+                    proxy.port()
+                )
+                .as_bytes(),
+            )
             .await
             .unwrap();
         stream
@@ -682,13 +980,18 @@ pub(crate) mod tests {
             let connection = Connection {
                 stream,
                 idle_timeout: Duration::from_millis(50),
+                expected_host: "127.0.0.1:18080".into(),
+                max_response_bytes: MAX_RESPONSE_BYTES,
+                max_stream_lifetime: MAX_STREAM_LIFETIME,
                 permit: Arc::new(permit),
             };
             let size = 1024;
             let xml = "x".repeat(size);
             let ticket = engine.mint_doc(xml.clone());
             client
-                .write_all(format!("GET /m/{ticket} HTTP/1.1\r\n\r\n").as_bytes())
+                .write_all(
+                    format!("GET /m/{ticket} HTTP/1.1\r\nHost: 127.0.0.1:18080\r\n\r\n").as_bytes(),
+                )
                 .await
                 .unwrap();
 
@@ -730,7 +1033,8 @@ pub(crate) mod tests {
             stream
                 .write_all(
                     format!(
-                        "GET /m/{failed} HTTP/1.1\r\nOrigin: tauri://localhost\r\nRange: bytes=0-9\r\n\r\n"
+                        "GET /m/{failed} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: tauri://localhost\r\nRange: bytes=0-9\r\n\r\n",
+                        proxy.port()
                     )
                     .as_bytes(),
                 )
@@ -767,31 +1071,33 @@ pub(crate) mod tests {
             };
             let ticket = engine.mint_doc("<MPD/>");
 
+            let host = format!("127.0.0.1:{}", proxy.port());
             let allowed = send_raw(format!(
-                "GET /m/{ticket} HTTP/1.1\r\nOrigin: tauri://localhost\r\n\r\n"
+                "GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nOrigin: tauri://localhost\r\n\r\n"
             ))
             .await;
             assert!(allowed.starts_with("HTTP/1.1 200 OK"), "{allowed}");
             assert!(allowed.contains("access-control-allow-origin: tauri://localhost"));
             assert!(allowed.contains("vary: Origin"));
+            assert!(allowed.contains("x-content-type-options: nosniff"));
             assert!(!allowed.contains("access-control-allow-origin: *"));
 
             let evil_get = send_raw(format!(
-                "GET /m/{ticket} HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n"
+                "GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\n\r\n"
             ))
             .await;
             assert!(evil_get.starts_with("HTTP/1.1 403 Forbidden"), "{evil_get}");
             assert!(!evil_get.contains("access-control-allow-origin:"));
 
             let evil_opt = send_raw(format!(
-                "OPTIONS /m/{ticket} HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n"
+                "OPTIONS /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\n\r\n"
             ))
             .await;
             assert!(evil_opt.starts_with("HTTP/1.1 403 Forbidden"), "{evil_opt}");
             assert!(!evil_opt.contains("access-control-allow-origin:"));
 
             let dup_origin = send_raw(format!(
-                "GET /m/{ticket} HTTP/1.1\r\nOrigin: https://evil.example\r\nOrigin: tauri://localhost\r\n\r\n"
+                "GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\nOrigin: tauri://localhost\r\n\r\n"
             ))
             .await;
             assert!(dup_origin.starts_with("HTTP/1.1 400 Bad Request"), "{dup_origin}");
@@ -872,6 +1178,9 @@ pub(crate) mod tests {
             let mut connection = Connection {
                 stream: socket,
                 idle_timeout: SOCKET_TIMEOUT,
+                expected_host: format!("127.0.0.1:{}", proxy.port()),
+                max_response_bytes: MAX_RESPONSE_BYTES,
+                max_stream_lifetime: MAX_STREAM_LIFETIME,
                 permit: Arc::new(permit),
             };
             let handler = tokio::spawn(async move {
@@ -955,22 +1264,25 @@ pub(crate) mod tests {
             };
 
             let ticket = engine.mint_doc("<MPD>hello</MPD>");
+            let host = format!("127.0.0.1:{}", proxy.port());
 
-            let opt = send_raw(format!("OPTIONS /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            let opt = send_raw(format!("OPTIONS /m/{ticket} HTTP/1.1\r\nHost: {host}\r\n\r\n")).await;
             assert!(opt.starts_with("HTTP/1.1 204 No Content"), "{opt}");
             assert!(!opt.contains("\r\ncontent-length:"), "204 不应带 content-length：{opt}");
             assert!(opt.contains("access-control-allow-methods: GET, HEAD, OPTIONS"));
             assert!(opt.contains("access-control-expose-headers: content-length, content-range, accept-ranges"));
+            assert!(opt.contains("x-content-type-options: nosniff"));
 
-            let head = send_raw(format!("HEAD /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            let head = send_raw(format!("HEAD /m/{ticket} HTTP/1.1\r\nHost: {host}\r\n\r\n")).await;
             assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
             assert!(head.contains("content-length: 16"));
+            assert!(head.contains("x-content-type-options: nosniff"));
             assert!(head.ends_with("\r\n\r\n"), "HEAD 不应发送响应体：{head}");
 
-            let post = send_raw(format!("POST /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            let post = send_raw(format!("POST /m/{ticket} HTTP/1.1\r\nHost: {host}\r\n\r\n")).await;
             assert!(post.starts_with("HTTP/1.1 405 Method Not Allowed"), "{post}");
 
-            let huge = format!("GET /m/{ticket} HTTP/1.1\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES + 64));
+            let huge = format!("GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES + 64));
             let too_large = send_raw(huge).await;
             assert!(too_large.starts_with("HTTP/1.1 431"), "{too_large}");
 
@@ -1023,6 +1335,317 @@ pub(crate) mod tests {
             .expect_err("永久性套接字错误应退出循环");
             assert_eq!(fatal.kind(), io::ErrorKind::InvalidInput);
             assert_eq!(connections.available_permits(), 1);
+        });
+    }
+
+    #[test]
+    fn 校验_host_畸形请求头_重复_range_与内容类型白名单() {
+        assert_eq!(sanitize_media_content_type(Some("video/mp4")), "video/mp4");
+        assert_eq!(
+            sanitize_media_content_type(Some("video/mp4; codecs=\"avc1.640028\"")),
+            "video/mp4; codecs=\"avc1.640028\""
+        );
+        assert_eq!(sanitize_media_content_type(Some("audio/mp4")), "audio/mp4");
+        assert_eq!(
+            sanitize_media_content_type(Some("application/dash+xml")),
+            "application/dash+xml"
+        );
+        assert_eq!(
+            sanitize_media_content_type(Some("application/vnd.apple.mpegurl")),
+            "application/vnd.apple.mpegurl"
+        );
+        assert_eq!(
+            sanitize_media_content_type(Some("application/mp4")),
+            "application/mp4"
+        );
+        assert_eq!(
+            sanitize_media_content_type(Some("binary/octet-stream")),
+            "binary/octet-stream"
+        );
+        for unsafe_type in [
+            None,
+            Some(""),
+            Some("text/html"),
+            Some("text/html; charset=utf-8"),
+            Some("image/svg+xml"),
+            Some("application/javascript"),
+            Some("video/"),
+            Some("video/mp4\r\nX-Evil: 1"),
+        ] {
+            assert_eq!(
+                sanitize_media_content_type(unsafe_type),
+                "application/octet-stream",
+                "不安全的 Content-Type 必须回退：{unsafe_type:?}"
+            );
+        }
+
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                MAX_CONNECTIONS,
+                SOCKET_TIMEOUT,
+            ));
+            let send_raw = |raw: String| async move {
+                let mut stream = TcpStream::connect(proxy).await.unwrap();
+                stream.write_all(raw.as_bytes()).await.unwrap();
+                response(stream).await
+            };
+            let ticket = engine.mint_doc("<MPD/>");
+            let host = format!("127.0.0.1:{}", proxy.port());
+
+            let no_host = send_raw(format!("GET /m/{ticket} HTTP/1.1\r\n\r\n")).await;
+            assert!(no_host.starts_with("HTTP/1.1 400 Bad Request"), "{no_host}");
+            assert!(no_host.contains("x-content-type-options: nosniff"));
+
+            let dup_host = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nHost: {host}\r\n\r\n"
+            ))
+            .await;
+            assert!(dup_host.starts_with("HTTP/1.1 400 Bad Request"), "{dup_host}");
+
+            let bad_host = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nHost: evil.example:{}\r\nOrigin: tauri://localhost\r\n\r\n",
+                proxy.port()
+            ))
+            .await;
+            assert!(bad_host.starts_with("HTTP/1.1 403 Forbidden"), "{bad_host}");
+            assert!(!bad_host.contains("access-control-allow-origin:"));
+
+            let wrong_port = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                proxy.port().wrapping_add(1)
+            ))
+            .await;
+            assert!(wrong_port.starts_with("HTTP/1.1 403 Forbidden"), "{wrong_port}");
+
+            let malformed_header = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nBrokenHeaderWithoutColon\r\n\r\n"
+            ))
+            .await;
+            assert!(
+                malformed_header.starts_with("HTTP/1.1 400 Bad Request"),
+                "{malformed_header}"
+            );
+
+            let dup_range = send_raw(format!(
+                "GET /m/{ticket} HTTP/1.1\r\nHost: {host}\r\nRange: bytes=0-1\r\nRange: bytes=2-3\r\n\r\n"
+            ))
+            .await;
+            assert!(dup_range.starts_with("HTTP/1.1 400 Bad Request"), "{dup_range}");
+
+            // 上游返回 text/html 时必须降级为 application/octet-stream 并带 nosniff。
+            let (upstream, origin) = bind().await;
+            let html_upstream = tokio::spawn(async move {
+                let (mut stream, _) = upstream.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 18\r\n\r\n<script>1</script>",
+                    )
+                    .await
+                    .unwrap();
+            });
+            let html_ticket = engine.mint_stream(format!("http://{origin}/page"));
+            let proxied = response(request(proxy, &html_ticket).await).await;
+            html_upstream.await.unwrap();
+            assert!(proxied.starts_with("HTTP/1.1 200 OK"), "{proxied}");
+            assert!(proxied.contains("x-content-type-options: nosniff"));
+            assert!(proxied.contains("content-type: application/octet-stream"));
+            assert!(!proxied.to_ascii_lowercase().contains("text/html"));
+
+            teardown_server(server, engine, dir).await;
+        });
+    }
+
+    #[test]
+    fn 上游初始地址校验拒绝私网与非_http_并放行_fake_ip() {
+        for allowed in [
+            "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s",
+            "http://1.1.1.1/video.mp4",
+            "https://198.18.0.1/video.m4s",
+            "http://198.19.255.254:8080/video.m4s",
+            "https://[2606:4700:4700::1111]/a.m4s",
+        ] {
+            assert!(
+                is_allowed_upstream_url_with_loopback(allowed, false),
+                "合法公网或 Fake-IP 地址应放行：{allowed}"
+            );
+        }
+        assert!(is_allowed_upstream_url_with_loopback(
+            "http://127.0.0.1:8080/test.m4s",
+            true
+        ));
+        assert!(is_allowed_upstream_url_with_loopback(
+            "http://[::1]:8080/test.m4s",
+            true
+        ));
+        assert!(is_allowed_upstream_url_with_loopback(
+            "http://localhost:8080/test.m4s",
+            true
+        ));
+        for blocked in [
+            "file:///etc/passwd",
+            "ftp://upos.bilivideo.com/a.m4s",
+            "javascript:alert(1)",
+            "https://user@upos.bilivideo.com/a.m4s",
+            "https://user:pass@upos.bilivideo.com/a.m4s",
+            "http://127.0.0.1/secret",
+            "http://0x7f000001/secret",
+            "http://2130706433/secret",
+            "http://[::1]/secret",
+            "http://[::ffff:127.0.0.1]/secret",
+            "http://localhost/secret",
+            "http://api.localhost/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/secret",
+            "http://10.0.0.1/internal",
+            "http://172.16.0.1/internal",
+            "http://192.168.1.1/internal",
+            "http://100.64.0.1/cgnat",
+            "http://0.0.0.0/unspec",
+            "http://[fc00::1]/ula",
+            "http://[fd12:3456::1]/ula",
+            "http://[::ffff:169.254.169.254]/mapped",
+        ] {
+            assert!(
+                !is_allowed_upstream_url_with_loopback(blocked, false),
+                "危险上游地址必须拒绝：{blocked}"
+            );
+        }
+
+        tauri::async_runtime::block_on(async {
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                MAX_CONNECTIONS,
+                SOCKET_TIMEOUT,
+            ));
+            for bad_url in [
+                "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.1/internal.m4s",
+                "file:///etc/passwd",
+                "https://user:pass@example.com/a.m4s",
+            ] {
+                let ticket = engine.mint_stream(bad_url);
+                let resp = response(request(proxy, &ticket).await).await;
+                assert!(
+                    resp.starts_with("HTTP/1.1 403 Forbidden"),
+                    "非法上游票据 {bad_url} 应返回 403：{resp}"
+                );
+                assert!(resp.contains("x-content-type-options: nosniff"));
+            }
+            teardown_server(server, engine, dir).await;
+        });
+    }
+
+    #[test]
+    fn 单次转发受字节上限与存活时长上限约束() {
+        tauri::async_runtime::block_on(async {
+            // 1) 超出字节上限时主动截断并释放名额（声明长度超限直接 502，流式超限中途断开）。
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve_with_limits(
+                listener,
+                engine.clone(),
+                upstream_client(UPSTREAM_IDLE_TIMEOUT).await,
+                1,
+                SOCKET_TIMEOUT,
+                16,
+                Duration::from_secs(5),
+            ));
+
+            let (upstream_decl, origin_decl) = bind().await;
+            let decl_task = tokio::spawn(async move {
+                let (mut stream, _) = upstream_decl.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 32\r\n\r\n0123456789abcdef0123456789abcdef",
+                    )
+                    .await
+                    .unwrap();
+            });
+            let decl_ticket = engine.mint_stream(format!("http://{origin_decl}/too-big"));
+            let decl_resp = response(request(proxy, &decl_ticket).await).await;
+            decl_task.await.unwrap();
+            assert!(decl_resp.starts_with("HTTP/1.1 502 Bad Gateway"), "{decl_resp}");
+
+            // 流式 chunked 响应无 Content-Length 但实际发送超过 16 字节：被截断，且后续请求仍能拿到唯一 permit。
+            let (upstream_chunked, origin_chunked) = bind().await;
+            let chunked_task = tokio::spawn(async move {
+                let (mut stream, _) = upstream_chunked.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n12345678\r\n",
+                    )
+                    .await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let _ = stream.write_all(b"10\r\nabcdefghijklmnop\r\n0\r\n\r\n").await;
+            });
+            let chunked_ticket = engine.mint_stream(format!("http://{origin_chunked}/chunked"));
+            let chunked_resp = response(request(proxy, &chunked_ticket).await).await;
+            let _ = chunked_task.await;
+            let (_, body) = chunked_resp.split_once("\r\n\r\n").unwrap();
+            assert!(body.len() <= 16, "实际转发字节超过上限：{}", body.len());
+
+            // 确认 permit 已释放，后续请求可以正常通过。
+            let doc_ticket = engine.mint_doc("<MPD/>");
+            let ok_resp = response(request(proxy, &doc_ticket).await).await;
+            assert!(ok_resp.starts_with("HTTP/1.1 200 OK"), "{ok_resp}");
+            teardown_server(server, engine, dir).await;
+
+            // 2) 慢滴上游每次间隔小于空闲超时，但总时长超过 max_stream_lifetime 时必须终止并释放名额。
+            let (engine, dir) = test_engine();
+            let (listener, proxy) = bind().await;
+            let server = tokio::spawn(serve_with_limits(
+                listener,
+                engine.clone(),
+                upstream_client(Duration::from_secs(2)).await,
+                1,
+                SOCKET_TIMEOUT,
+                MAX_RESPONSE_BYTES,
+                Duration::from_millis(140),
+            ));
+            let (upstream_slow, origin_slow) = bind().await;
+            let slow_task = tokio::spawn(async move {
+                let (mut stream, _) = upstream_slow.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await;
+                for _ in 0..40 {
+                    if stream.write_all(b"1\r\nx\r\n").await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            });
+            let started = std::time::Instant::now();
+            let slow_ticket = engine.mint_stream(format!("http://{origin_slow}/drip"));
+            let slow_resp = response(request(proxy, &slow_ticket).await).await;
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "慢滴流未被存活时长上限及时终止：{:?}",
+                started.elapsed()
+            );
+            assert!(slow_resp.starts_with("HTTP/1.1 200 OK"), "{slow_resp}");
+            slow_task.abort();
+
+            let next_ticket = engine.mint_doc("<MPD/>");
+            let next_resp = response(request(proxy, &next_ticket).await).await;
+            assert!(next_resp.starts_with("HTTP/1.1 200 OK"), "{next_resp}");
+            teardown_server(server, engine, dir).await;
         });
     }
 

@@ -686,6 +686,12 @@ async fn watch_preload_next(
     Ok(())
 }
 
+fn database_backup_basename(path: &std::path::Path) -> Option<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+}
+
 #[tauri::command]
 fn health(engine: tauri::State<'_, Arc<Engine>>) -> Health {
     Health {
@@ -693,7 +699,7 @@ fn health(engine: tauri::State<'_, Arc<Engine>>) -> Health {
         version: env!("CARGO_PKG_VERSION"),
         engine: "tauri",
         platform: std::env::consts::OS,
-        database_backup: engine.database_backup().map(|path| path.to_string_lossy().into_owned()),
+        database_backup: engine.database_backup().and_then(database_backup_basename),
     }
 }
 
@@ -1752,6 +1758,10 @@ fn truncate_chars_and_bytes(input: &str, max_chars: usize, max_bytes: usize) -> 
     input[..end].to_string()
 }
 
+fn is_stripped_filename_char(c: char) -> bool {
+    matches!(c, '\x7f' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// 把截图写到系统图片目录的 `oh-bilibili` 文件夹。文件名只接受安全字符，
 /// 前端传来的标题不能决定落盘路径的目录部分。
 fn screenshot_stem(name: &str) -> String {
@@ -1760,6 +1770,7 @@ fn screenshot_stem(name: &str) -> String {
     const MAX_BYTES: usize = 200;
     let cleaned: String = name
         .chars()
+        .filter(|&c| !is_stripped_filename_char(c))
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'..='\x1f' => '-',
             other => other,
@@ -2052,15 +2063,36 @@ fn resolve_profile_dir<E>(
     fallback
 }
 
-/// 当指定了 `BILIMUSIC_DATA_DIR` 时，禁用 `main` 窗口的自动创建，
-/// 改在 `setup` 中用隔离的 WebView 存储重新构建（保留默认启动路径完全不变）。
-fn take_isolated_main_window_config(
-    windows: &mut [tauri::utils::config::WindowConfig],
-    override_dir: Option<&std::ffi::OsStr>,
-) -> Option<tauri::utils::config::WindowConfig> {
-    if !override_dir.is_some_and(|value| !value.is_empty()) {
-        return None;
+/// 只允许主 WebView 导航到应用自身来源（含调试期 Vite 开发服务器）或 `about:blank`，
+/// 阻断外部链接通过中键、快捷键或右键菜单在桌面壳内直接接管页面。
+fn is_allowed_webview_navigation(url: &tauri::Url, debug: bool) -> bool {
+    if url.as_str() == "about:blank" {
+        return true;
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match url.scheme() {
+        "tauri" => host.eq_ignore_ascii_case("localhost") && url.port().is_none(),
+        "http" => {
+            (host.eq_ignore_ascii_case("tauri.localhost") && url.port().is_none())
+                || (debug
+                    && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"))
+                    && url.port() == Some(1420))
+        }
+        "https" => host.eq_ignore_ascii_case("tauri.localhost") && url.port().is_none(),
+        _ => false,
+    }
+}
+
+/// 禁用 `main` 窗口的自动创建，统一在 `setup` 中通过 `WebviewWindowBuilder` 构建，
+/// 确保普通与隔离两条路径都挂载 `on_navigation` 导航守卫。
+fn take_main_window_config(
+    windows: &mut [tauri::utils::config::WindowConfig],
+) -> Option<tauri::utils::config::WindowConfig> {
     for window_cfg in windows {
         if window_cfg.label == "main" {
             let config = window_cfg.clone();
@@ -2069,6 +2101,10 @@ fn take_isolated_main_window_config(
         }
     }
     None
+}
+
+fn has_isolated_profile_dir(override_dir: Option<&std::ffi::OsStr>) -> bool {
+    override_dir.is_some_and(|value| !value.is_empty())
 }
 
 /// 将隔离数据目录映射为稳定的 16 字节 RFC 4122 UUID，供 WKWebView 自定义数据仓使用。
@@ -2137,37 +2173,45 @@ fn take_signal_exit() -> bool {
 pub fn run() {
     install_signal_handlers();
     let mut context = tauri::generate_context!();
-    let isolated_main_window_config = take_isolated_main_window_config(
-        &mut context.config_mut().app.windows,
-        std::env::var_os("BILIMUSIC_DATA_DIR").as_deref(),
-    );
-    tauri::Builder::default()
+    let override_data_dir = std::env::var_os("BILIMUSIC_DATA_DIR");
+    let isolated_webview = has_isolated_profile_dir(override_data_dir.as_deref());
+    let main_window_config = take_main_window_config(&mut context.config_mut().app.windows);
+    let app = tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("navigation-guard")
+                .on_navigation(|_webview, url| {
+                    is_allowed_webview_navigation(url, cfg!(debug_assertions))
+                })
+                .build(),
+        )
         .setup(move |app| {
-            let dir = resolve_profile_dir(
-                std::env::var_os("BILIMUSIC_DATA_DIR"),
-                app.path().app_data_dir(),
-            )?;
+            let dir = resolve_profile_dir(override_data_dir, app.path().app_data_dir())?;
             std::fs::create_dir_all(&dir)?;
             app.manage(lock_profile(&dir)?);
             let db_path = dir.join("library.sqlite");
 
-            let (window, engine) = if let Some(config) = isolated_main_window_config {
+            let (window, engine) = if let Some(config) = main_window_config {
                 let (window_res, engine_res) = std::thread::scope(|scope| {
                     let engine_task = scope.spawn(|| Engine::new(&db_path));
                     let window_res = (|| -> Result<WebviewWindow, Box<dyn std::error::Error>> {
                         let mut builder =
-                            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
-                        // WKWebView（macOS >= 14）不支持 data_directory，改用按数据目录哈希的独立数据仓；
-                        // Windows/Linux 直接将 WebView 目录落在 BILIMUSIC_DATA_DIR/webview 下。
-                        #[cfg(any(target_os = "macos", target_os = "ios"))]
-                        {
-                            builder = builder.data_store_identifier(webview_store_id(&dir));
-                        }
-                        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-                        {
-                            let webview_dir = dir.join("webview");
-                            std::fs::create_dir_all(&webview_dir)?;
-                            builder = builder.data_directory(webview_dir);
+                            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                                .on_navigation(|url| {
+                                    is_allowed_webview_navigation(url, cfg!(debug_assertions))
+                                });
+                        if isolated_webview {
+                            // WKWebView（macOS >= 14）不支持 data_directory，改用按数据目录哈希的独立数据仓；
+                            // Windows/Linux 直接将 WebView 目录落在 BILIMUSIC_DATA_DIR/webview 下。
+                            #[cfg(any(target_os = "macos", target_os = "ios"))]
+                            {
+                                builder = builder.data_store_identifier(webview_store_id(&dir));
+                            }
+                            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                            {
+                                let webview_dir = dir.join("webview");
+                                std::fs::create_dir_all(&webview_dir)?;
+                                builder = builder.data_directory(webview_dir);
+                            }
                         }
                         Ok(builder.build()?)
                     })();
@@ -2508,14 +2552,20 @@ pub fn run() {
             download_enqueue,
             sync_now,
         ])
-        .build(context)
-        .expect("oh-bilibili 启动失败")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<Arc<listening_devices::ListenPower>>().shutdown();
-                app.state::<Arc<Engine>>().shutdown();
-            }
-        });
+        .build(context);
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("oh-bilibili 启动失败：{error}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            app.state::<Arc<listening_devices::ListenPower>>().shutdown();
+            app.state::<Arc<Engine>>().shutdown();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -2615,10 +2665,98 @@ mod tests {
     }
 
     #[test]
-    fn 截图文件名去掉路径分隔符() {
+    fn 截图文件名去掉路径分隔符与隐形控制字符() {
         assert_eq!(screenshot_stem("a/b:c*?\"<>|"), "a-b-c------");
         assert_eq!(screenshot_stem("a\0\nb"), "a--b");
         assert_eq!(screenshot_stem("  ..  "), "截图");
+        assert_eq!(
+            screenshot_stem("cover\x7f\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}gnp\u{2066}\u{2067}\u{2068}\u{2069}"),
+            "covergnp"
+        );
+        assert_eq!(screenshot_stem("\x7f\u{202E}\u{2066}"), "截图");
+    }
+
+    #[test]
+    fn 健康检查仅暴露数据库备份文件名() {
+        assert_eq!(
+            super::database_backup_basename(std::path::Path::new(
+                "/Users/alice/Library/Application Support/dev.bilimusic.app/library.sqlite.corrupt-123"
+            ))
+            .as_deref(),
+            Some("library.sqlite.corrupt-123")
+        );
+        assert_eq!(
+            super::database_backup_basename(std::path::Path::new("library.sqlite.bak")).as_deref(),
+            Some("library.sqlite.bak")
+        );
+        assert_eq!(super::database_backup_basename(std::path::Path::new("/")), None);
+    }
+
+    #[test]
+    fn webview_导航白名单拦截外部页面与非法协议() {
+        let parse = |raw: &str| tauri::Url::parse(raw).unwrap();
+
+        for allowed in [
+            "tauri://localhost",
+            "tauri://localhost/",
+            "tauri://localhost/watch?bvid=BV1xx411c7mD",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "about:blank",
+        ] {
+            assert!(
+                super::is_allowed_webview_navigation(&parse(allowed), false),
+                "正式版应允许应用内导航：{allowed}"
+            );
+            assert!(
+                super::is_allowed_webview_navigation(&parse(allowed), true),
+                "调试版应允许应用内导航：{allowed}"
+            );
+        }
+
+        for dev_only in [
+            "http://127.0.0.1:1420/",
+            "http://127.0.0.1:1420/index.html",
+            "http://localhost:1420/",
+        ] {
+            assert!(
+                !super::is_allowed_webview_navigation(&parse(dev_only), false),
+                "正式版不得允许开发服务器导航：{dev_only}"
+            );
+            assert!(
+                super::is_allowed_webview_navigation(&parse(dev_only), true),
+                "调试版应允许开发服务器导航：{dev_only}"
+            );
+        }
+
+        for blocked in [
+            "https://www.bilibili.com/",
+            "https://evil.example/phish",
+            "http://127.0.0.1:1421/",
+            "http://127.0.0.1/",
+            "https://127.0.0.1:1420/",
+            "http://localhost:3000/",
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost:8443/",
+            "tauri://localhost:1420/",
+            "tauri://evil.localhost/",
+            "http://user@tauri.localhost/",
+            "http://user:pass@127.0.0.1:1420/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "about:srcdoc",
+            "about:blank?x=1",
+        ] {
+            assert!(
+                !super::is_allowed_webview_navigation(&parse(blocked), false),
+                "正式版必须拒绝外部或异常导航：{blocked}"
+            );
+            assert!(
+                !super::is_allowed_webview_navigation(&parse(blocked), true),
+                "调试版也必须拒绝外部或异常导航：{blocked}"
+            );
+        }
     }
 
     #[test]
@@ -2704,28 +2842,34 @@ mod tests {
     }
 
     #[test]
-    fn 隔离数据目录禁用自动建窗并生成稳定且互异的存储标识() {
+    fn 主窗口统一禁用自动建窗并按数据目录切换隔离存储标识() {
         let mut windows = vec![tauri::utils::config::WindowConfig {
             label: "main".into(),
             create: true,
             ..Default::default()
         }];
-        assert!(super::take_isolated_main_window_config(&mut windows, None).is_none());
-        assert!(windows[0].create);
-        assert!(
-            super::take_isolated_main_window_config(&mut windows, Some(std::ffi::OsStr::new("")))
-                .is_none()
-        );
-        assert!(windows[0].create);
+        assert!(!super::has_isolated_profile_dir(None));
+        assert!(!super::has_isolated_profile_dir(Some(std::ffi::OsStr::new(""))));
+        assert!(super::has_isolated_profile_dir(Some(std::ffi::OsStr::new(
+            "/tmp/isolated-profile"
+        ))));
 
-        let extracted = super::take_isolated_main_window_config(
-            &mut windows,
-            Some(std::ffi::OsStr::new("/tmp/isolated-profile")),
-        )
-        .expect("应取出 main 窗口配置");
+        let extracted =
+            super::take_main_window_config(&mut windows).expect("应取出 main 窗口配置");
         assert_eq!(extracted.label, "main");
         assert!(extracted.create);
-        assert!(!windows[0].create, "隔离模式下必须禁止 Tauri 提前创建默认窗口");
+        assert!(
+            !windows[0].create,
+            "必须禁止 Tauri 提前创建默认窗口以统一挂载 on_navigation"
+        );
+        assert!(super::take_main_window_config(&mut [
+            tauri::utils::config::WindowConfig {
+                label: "other".into(),
+                create: true,
+                ..Default::default()
+            }
+        ])
+        .is_none());
 
         let dir_a = TempProfileDir::new("webview-id-a").unwrap();
         let dir_b = TempProfileDir::new("webview-id-b").unwrap();

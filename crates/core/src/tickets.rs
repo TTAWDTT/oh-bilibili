@@ -4,12 +4,14 @@
 //! 主机，其中一半是第三方 PCDN，域名清单必然漏，而且那个入口能代理
 //! bilivideo 上的任意资源。改成票据之后，前端只能拿到不透明句柄。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// 普通票据的有效期，也是观看清单允许的最长闲置时间。
 pub const TTL: Duration = Duration::from_secs(1800);
+/// 票据表最大条目数，超出时按最早铸造顺序淘汰，防止无界增长。
+pub const MAX_TICKETS: usize = 2048;
 
 /// 票据指向的东西。媒体字节要去远端取，清单是我们自己生成的文本。
 #[derive(Debug, Clone)]
@@ -33,17 +35,36 @@ pub struct Tickets {
 #[derive(Default)]
 struct TicketBook {
     live: HashMap<String, Ticket>,
+    order: VecDeque<String>,
     last_watch_read: Option<(u64, Instant)>,
 }
 
 impl TicketBook {
     fn clear_expired(&mut self, now: Instant) {
+        let before = self.live.len();
         let last_read = self.last_watch_read;
         self.live.retain(|_, ticket| {
             let since = last_read.filter(|(generation, _)| ticket.watch == Some(*generation))
                 .map_or(ticket.minted_at, |(_, at)| at.max(ticket.minted_at));
             now.saturating_duration_since(since) < TTL
         });
+        if self.live.len() < before {
+            self.order.retain(|handle| self.live.contains_key(handle));
+        }
+    }
+
+    fn evict_to_capacity(&mut self, max_tickets: usize) {
+        if max_tickets == 0 {
+            self.live.clear();
+            self.order.clear();
+            return;
+        }
+        while self.live.len() >= max_tickets {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.live.remove(&oldest);
+        }
     }
 }
 
@@ -64,11 +85,22 @@ impl Tickets {
     }
 
     pub(crate) fn mint_payload(&self, payload: Payload, watch: Option<u64>) -> String {
+        self.mint_payload_at(payload, watch, Instant::now(), MAX_TICKETS)
+    }
+
+    fn mint_payload_at(
+        &self,
+        payload: Payload,
+        watch: Option<u64>,
+        now: Instant,
+        max_tickets: usize,
+    ) -> String {
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
         book.clear_expired(now);
+        book.evict_to_capacity(max_tickets);
         let handle = format!("t{}", uuid::Uuid::new_v4().simple());
         book.live.insert(handle.clone(), Ticket { payload, minted_at: now, watch });
+        book.order.push_back(handle.clone());
         handle
     }
 
@@ -184,5 +216,59 @@ mod tests {
         assert!(t.redeem_at(&video, None, at(25)).is_some());
         assert!(t.redeem_at(&video, Some(8), at(30)).is_some());
         assert!(t.redeem_at(&video, Some(7), at(35)).is_none());
+    }
+
+    #[test]
+    fn 票据超过上限时按最早铸造顺序淘汰() {
+        let t = Tickets::new();
+        let total = MAX_TICKETS + 5;
+        let handles: Vec<String> = (0..total)
+            .map(|i| t.mint(format!("https://example.invalid/{i}")))
+            .collect();
+        assert_eq!(t.len(), MAX_TICKETS);
+        for evicted in &handles[..5] {
+            assert!(t.redeem(evicted).is_none(), "最早铸造的票据应已被淘汰");
+        }
+        assert!(matches!(
+            t.redeem(&handles[5]),
+            Some(Payload::Url(ref url)) if url == "https://example.invalid/5"
+        ));
+        assert!(matches!(
+            t.redeem(handles.last().unwrap()),
+            Some(Payload::Url(ref url)) if url == &format!("https://example.invalid/{}", total - 1)
+        ));
+        let book = t.book.lock().unwrap();
+        assert_eq!(book.order.len(), MAX_TICKETS);
+    }
+
+    #[test]
+    fn 铸票淘汰前先清理已过期票据() {
+        let t = Tickets::new();
+        let start = Instant::now();
+        let expired = t.mint_payload_at(
+            Payload::Url("https://example.invalid/expired".into()),
+            None,
+            start,
+            2,
+        );
+        let kept = t.mint_payload_at(
+            Payload::Url("https://example.invalid/kept".into()),
+            None,
+            start + Duration::from_secs(600),
+            2,
+        );
+        let later = start + TTL + Duration::from_secs(1);
+        let fresh = t.mint_payload_at(
+            Payload::Url("https://example.invalid/fresh".into()),
+            None,
+            later,
+            2,
+        );
+        assert_eq!(t.len(), 2);
+        assert!(t.redeem_at(&expired, None, later).is_none());
+        assert!(t.redeem_at(&kept, None, later).is_some());
+        assert!(t.redeem_at(&fresh, None, later).is_some());
+        let book = t.book.lock().unwrap();
+        assert_eq!(book.order.len(), 2);
     }
 }
