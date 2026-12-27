@@ -17,13 +17,18 @@ import type { CommentNote } from './NoteReader'
 import { formatCount, formatRelative } from '../../shared/lib/format'
 import { COMMENT_PREFETCH_PX } from '../../shared/lib/prefetch'
 import { Avatar } from '../../shared/ui/Avatar'
+import { AnchoredPanel, buttonAnchor, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { AuthorHoverCard, useAuthorHover } from '../../shared/ui/AuthorHoverCard'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
-import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { Icon } from '../../shared/ui/Icon'
 import { LevelBadge } from '../../shared/ui/LevelBadge'
+import { TimeMark } from '../../shared/ui/TimeMark'
 import { isImeComposing } from '../../shared/lib/ime'
 import { useAuthStore } from '../auth/authStore'
+import { useBiliCulture } from '../culture/biliPreferences'
+import { extractCommentAirdrop } from '../culture/commentAirdrop'
+import '../culture/culture.css'
+import '../culture/comment-airdrop.css'
 
 function mergeUniqueComments(prev: Comment[], next: Comment[]): Comment[] {
   const seen = new Set(prev.map((item) => item.id))
@@ -40,6 +45,7 @@ import { CommentDialogModal } from './CommentDialogModal'
 
 /** 评论排序是用户偏好，切视频、重启后都应该沿用。 */
 const COMMENT_SORT_KEY = 'oh-bilibili:comments:hot'
+const EMOJI_PANEL_WIDTH = 304
 const SORT_OPTIONS = [
   { on: true, label: '最热' },
   { on: false, label: '最新' },
@@ -62,6 +68,7 @@ const expandObserver =
         (entries) => {
           for (const entry of entries) {
             if (!entry.isIntersecting) continue
+            if (entry.target.clientWidth === 0) continue
             const run = expandMeasure.get(entry.target)
             if (!run) continue
             expandMeasure.delete(entry.target)
@@ -211,6 +218,8 @@ const CommentRow = memo(function CommentRow({
   replyChanges,
   depth = 0,
   trackKey,
+  accountMid,
+  shown = true,
   ownerMid,
   onReply,
   onDelete,
@@ -229,6 +238,8 @@ const CommentRow = memo(function CommentRow({
   replyChanges?: ReplyChanges | undefined
   depth?: number
   trackKey: string
+  accountMid: number
+  shown?: boolean
   ownerMid?: number | null | undefined
   onReply?: ((c: Comment, root: string) => void) | undefined
   onDelete?: ((c: Comment, root: string) => void) | undefined
@@ -279,19 +290,31 @@ const CommentRow = memo(function CommentRow({
   const [expanded, setExpanded] = useState(false)
   const [canExpand, setCanExpand] = useState(false)
   const textRef = useRef<HTMLParagraphElement | null>(null)
+  const mountedRef = useRef(true)
+  const accountMidRef = useRef(accountMid)
+  accountMidRef.current = accountMid
+  const trackKeyRef = useRef(trackKey)
+  trackKeyRef.current = trackKey
   const votingRef = useRef(false)
   const repliesSeq = useRef(0)
   const repliesBusy = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
       repliesSeq.current += 1
       repliesBusy.current = false
     }
-  }, [trackKey, c.id])
+  }, [trackKey, c.id, accountMid])
 
   useEffect(() => {
-    if (expanded) return
+    if (expanded || !shown) return
     const el = textRef.current
     if (!el) return
     if (c.text.length < 120) {
@@ -323,11 +346,19 @@ const CommentRow = memo(function CommentRow({
       expandMeasure.delete(el)
       expandObserver?.unobserve(el)
     }
-  }, [c.text, expanded])
+  }, [c.text, expanded, shown])
+
+  const isVoteCurrent = (voteTrack: string, voteAccount: number): boolean =>
+    mountedRef.current &&
+    trackKeyRef.current === voteTrack &&
+    accountMidRef.current === voteAccount &&
+    (useAuthStore.getState().auth?.user?.mid ?? 0) === voteAccount
 
   const toggleLike = async (): Promise<void> => {
     if (votingRef.current) return
     votingRef.current = true
+    const voteTrack = trackKey
+    const voteAccount = accountMid
     const prevLiked = liked
     const prevDisliked = disliked
     const prevLikes = likes
@@ -336,20 +367,25 @@ const CommentRow = memo(function CommentRow({
     if (next) setDisliked(false)
     setLikes(Math.max(0, prevLikes + (next ? 1 : -1)))
     try {
-      await ipc.commentLike(trackKey, c.id, next)
+      await ipc.commentLike(voteTrack, c.id, next)
     } catch (cause) {
+      if (!isVoteCurrent(voteTrack, voteAccount)) return
       setLiked(prevLiked)
       setDisliked(prevDisliked)
       setLikes(prevLikes)
       reportActionError(next ? '点赞评论' : '取消点赞评论', cause)
     } finally {
-      votingRef.current = false
+      if (isVoteCurrent(voteTrack, voteAccount)) {
+        votingRef.current = false
+      }
     }
   }
 
   const toggleDislike = async (): Promise<void> => {
     if (votingRef.current) return
     votingRef.current = true
+    const voteTrack = trackKey
+    const voteAccount = accountMid
     const prevLiked = liked
     const prevDisliked = disliked
     const prevLikes = likes
@@ -360,14 +396,17 @@ const CommentRow = memo(function CommentRow({
       setLikes(Math.max(0, prevLikes - 1))
     }
     try {
-      await ipc.commentHate(trackKey, c.id, next)
+      await ipc.commentHate(voteTrack, c.id, next)
     } catch (cause) {
+      if (!isVoteCurrent(voteTrack, voteAccount)) return
       setLiked(prevLiked)
       setDisliked(prevDisliked)
       setLikes(prevLikes)
       reportActionError(next ? '点踩评论' : '取消点踩评论', cause)
     } finally {
-      votingRef.current = false
+      if (isVoteCurrent(voteTrack, voteAccount)) {
+        votingRef.current = false
+      }
     }
   }
 
@@ -475,17 +514,17 @@ const CommentRow = memo(function CommentRow({
             {c.medal ? <CommentMedalBadge medal={c.medal} /> : null}
             {c.level > 0 ? <LevelBadge level={c.level} /> : null}
             {c.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent-strong)]">
                 大会员
               </span>
             ) : null}
             {c.pinned ? (
-              <span className="flex shrink-0 items-center gap-0.5 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+              <span className="flex shrink-0 items-center gap-0.5 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent)]">
                 置顶
               </span>
             ) : null}
             {!c.pinned && ownerMid && c.mid === ownerMid ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent)]">
                 UP主
               </span>
             ) : null}
@@ -591,12 +630,14 @@ const CommentRow = memo(function CommentRow({
         <ul className="mt-1 pl-8">
           {shownReplies.map((r) => (
             <CommentRow
-              key={r.id || `${c.id}-${r.author}-${r.text.slice(0, 8)}`}
+              key={`${r.id || `${c.id}-${r.author}-${r.text.slice(0, 8)}`}:${accountMid}`}
               c={r}
               rootId={rootId}
               replyChanges={replyChanges}
               depth={depth + 1}
               trackKey={trackKey}
+              accountMid={accountMid}
+              shown={shown}
               ownerMid={ownerMid}
               onReply={onReply}
               onDelete={deleteFor?.(r)}
@@ -734,8 +775,8 @@ export function CommentsPanel({
   const [emotesFailed, setEmotesFailed] = useState(false)
   /** 图挂了的代号。表情图来自远端，个别 404 时不该在面板里留一个碎图。 */
   const [brokenEmotes, setBrokenEmotes] = useState<ReadonlySet<string>>(new Set())
-  const [emojiOpen, setEmojiOpen] = useState(false)
-  const emojiRef = useRef<HTMLDivElement | null>(null)
+  const [emojiAnchor, setEmojiAnchor] = useState<Anchor | null>(null)
+  const emojiOpen = emojiAnchor !== null
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const boxRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
@@ -747,6 +788,8 @@ export function CommentsPanel({
   /** 「只看 UP 主」已经自动补翻了几页；到上限就交回手动按钮。 */
   const scannedRef = useRef(0)
   const me = useAuthStore((s) => s.auth?.user ?? null)
+  const accountMid = me?.mid ?? 0
+  const cultureEnabled = useBiliCulture((s) => s.enabled)
   const [recent, setRecent] = useState<RecentEmote | null>(() => readRecentEmote(me?.mid ?? null))
   const [recentBroken, setRecentBroken] = useState(false)
   const authorHover = useAuthorHover()
@@ -754,12 +797,16 @@ export function CommentsPanel({
     () => (onlyUp && ownerMid !== null ? items.filter((c) => c.mid === ownerMid) : items),
     [items, onlyUp, ownerMid],
   )
+  const airdrop = useMemo(
+    () => (cultureEnabled && !onlyUp ? extractCommentAirdrop(items, pages, trackKey) : null),
+    [cultureEnabled, onlyUp, items, pages, trackKey],
+  )
   const availableEmotes = useMemo(
     () => (emotes ? emotes.filter(([code]) => !brokenEmotes.has(code)) : []),
     [emotes, brokenEmotes],
   )
   const recentShown =
-    recent && recent.mid === (me?.mid ?? 0) && !recentBroken ? recent : null
+    recent && recent.mid === accountMid && !recentBroken ? recent : null
   const { show: showAuthor, hide: hideAuthor } = authorHover
   const showAuthorCard = useCallback((c: Comment, el: HTMLElement): void => {
     if (c.mid <= 0) return
@@ -770,8 +817,13 @@ export function CommentsPanel({
   }, [showAuthor])
 
   useEffect(() => {
+    setEmojiAnchor(null)
     if (replyTo) inputRef.current?.focus()
   }, [replyTo])
+
+  useEffect(() => {
+    if (!shown) setEmojiAnchor(null)
+  }, [shown])
 
   useEffect(() => {
     const el = inputRef.current
@@ -779,28 +831,6 @@ export function CommentsPanel({
     el.style.height = 'auto'
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 112)}px`
   }, [draft])
-
-  useEffect(() => {
-    if (!emojiOpen) return
-    const onOutside = (event: PointerEvent): void => {
-      if (event.target instanceof Node && !emojiRef.current?.contains(event.target)) setEmojiOpen(false)
-    }
-    const onEscape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      const dialog = emojiRef.current?.querySelector<HTMLElement>('[role="dialog"]') ?? null
-      if (dialog && !isTopOverlay(dialog)) return
-      event.preventDefault()
-      event.stopPropagation()
-      setEmojiOpen(false)
-      emojiRef.current?.querySelector<HTMLButtonElement>('button[aria-label="表情"]')?.focus({ preventScroll: true })
-    }
-    document.addEventListener('pointerdown', onOutside, true)
-    document.addEventListener('keydown', onEscape, true)
-    return () => {
-      document.removeEventListener('pointerdown', onOutside, true)
-      document.removeEventListener('keydown', onEscape, true)
-    }
-  }, [emojiOpen])
 
   useEffect(() => {
     if (!emojiOpen) {
@@ -842,14 +872,20 @@ export function CommentsPanel({
     }
   }, [emojiOpen, emotes, emotesFailed, me?.mid])
 
-  // 换号、登出先清掉上一位账号的面板和入口图；各自账号的记录留在本地，回来还能取到。
+  // 换号、登出先清掉上一位账号的面板、入口图与自有评论记录；各自账号的表情记录留在本地，回来还能取到。
   useEffect(() => {
+    contextSeqRef.current += 1
+    setMine(new Set())
     setRecent(readRecentEmote(me?.mid ?? null))
     setRecentBroken(false)
     setEmotes(null)
     setEmotesFailed(false)
     setBrokenEmotes(new Set())
   }, [me?.mid])
+
+  useEffect(() => {
+    setMine(new Set())
+  }, [trackKey])
 
   const load = async (): Promise<void> => {
     if (requestState.current === 'loading') return
@@ -895,6 +931,8 @@ export function CommentsPanel({
     setItems([])
     setReplyChanges(new Map())
     setReplyTo(null)
+    setEmojiAnchor(null)
+    setDialog(null)
     setTotal(0)
     cursorRef.current = null
     setHasMore(false)
@@ -903,7 +941,7 @@ export function CommentsPanel({
       seqRef.current += 1
       contextSeqRef.current += 1
     }
-  }, [trackKey, hot])
+  }, [trackKey, hot, me?.mid])
 
   const autoLoad = useEffectEvent(() => {
     if (!shown || requestState.current !== 'idle' || cursorRef.current === null) return
@@ -958,7 +996,7 @@ export function CommentsPanel({
       if (contextSeq !== contextSeqRef.current) return
       setDraft('')
       setReplyTo(null)
-      setEmojiOpen(false)
+      setEmojiAnchor(null)
       if (rpid) {
         setMine((prev) => new Set(prev).add(rpid))
         const numeric = (value: string): number => {
@@ -1007,9 +1045,10 @@ export function CommentsPanel({
 
   const deletingRef = useRef(new Set<string>())
   const remove = useCallback(async (c: Comment, root: string): Promise<void> => {
-    if (deletingRef.current.has(c.id)) return
-    deletingRef.current.add(c.id)
     const contextSeq = contextSeqRef.current
+    const deleteKey = `${contextSeq}:${c.id}`
+    if (deletingRef.current.has(deleteKey)) return
+    deletingRef.current.add(deleteKey)
     try {
       await ipc.commentDel(trackKey, c.id)
       if (contextSeq !== contextSeqRef.current) return
@@ -1028,7 +1067,7 @@ export function CommentsPanel({
     } catch (e) {
       if (contextSeq === contextSeqRef.current) reportActionError('删除评论', e)
     } finally {
-      deletingRef.current.delete(c.id)
+      deletingRef.current.delete(deleteKey)
     }
   }, [changeReply, trackKey])
 
@@ -1055,6 +1094,16 @@ export function CommentsPanel({
     }
   }, [])
   const closeDialog = useCallback(() => setDialog(null), [])
+  const closeEmoji = useCallback(() => setEmojiAnchor(null), [])
+  const scrollToComment = useCallback((id: string): void => {
+    const row =
+      boxRef.current?.querySelector<HTMLElement>(`[data-comment-id="${CSS.escape(id)}"]`) ??
+      document.querySelector<HTMLElement>(`[data-comment-id="${CSS.escape(id)}"]`)
+    if (!row) return
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    row.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' })
+    row.focus({ preventScroll: true })
+  }, [])
   const pickEmote = useCallback((code: string, url: string) => {
     setDraft((prev) => prev + code)
     const mid = useAuthStore.getState().auth?.user?.mid ?? 0
@@ -1064,6 +1113,7 @@ export function CommentsPanel({
       setRecentBroken(false)
     }
     inputRef.current?.focus()
+    setEmojiAnchor(null)
   }, [])
   const markEmoteBroken = useCallback((code: string) => {
     setBrokenEmotes((prev) => (prev.has(code) ? prev : new Set(prev).add(code)))
@@ -1091,7 +1141,7 @@ export function CommentsPanel({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Escape' && reply) {
+            if (event.key === 'Escape' && reply && !isImeComposing(event)) {
               setReplyTo(null)
               return
             }
@@ -1106,78 +1156,38 @@ export function CommentsPanel({
           aria-label={reply ? `回复 @${reply.author}` : '发评论'}
           className="max-h-28 min-h-8 min-w-0 flex-1 resize-none rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2 py-1.5 text-[12px] leading-5 outline-none focus:border-[var(--accent)]"
         />
-        <div ref={emojiRef} className="relative shrink-0">
-          <button
-            type="button"
-            aria-label="表情"
-            aria-haspopup="dialog"
-            aria-expanded={emojiOpen}
-            onClick={() => setEmojiOpen((open) => !open)}
-            className={`t press flex h-8 w-8 items-center justify-center rounded-[6px] ${
-              emojiOpen
-                ? 'text-[var(--accent)]'
-                : 'text-[var(--text-2)] hover:bg-[var(--panel-alt)] hover:text-[var(--accent)]'
-            }`}
-          >
-            {recentShown ? (
-              <img
-                src={recentShown.url}
-                alt=""
-                aria-hidden
-                referrerPolicy="no-referrer"
-                onError={() => {
-                  setRecentBroken(true)
-                  clearRecentEmote(me?.mid ?? 0)
-                }}
-                className="h-[18px] w-[18px] object-contain"
-              />
-            ) : (
-              <Icon name="emoji" size={15} />
-            )}
-          </button>
-          {emojiOpen ? (
-            <div
-              role="dialog"
-              aria-label="表情"
-              className="absolute bottom-10 -right-10 z-30 w-[min(304px,calc(100vw-32px))] rounded-[8px] border border-[var(--line)] bg-[var(--panel)] p-2 shadow-[var(--shadow-popover)]"
-            >
-              {emotesFailed ? (
-                <div className="flex items-center justify-between gap-2 px-2 py-3 text-[12px] text-[var(--text-3)]">
-                  <span>表情没取到</span>
-                  <button
-                    type="button"
-                    onClick={() => setEmotesFailed(false)}
-                    className="text-[var(--accent)] hover:underline"
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : emotes === null ? (
-                <BiliLoader compact label="正在读表情…" />
-              ) : emotes.length === 0 ? (
-                <div className="flex items-center justify-between gap-2 px-2 py-3 text-[12px] text-[var(--text-3)]">
-                  <span>表情没取到</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmotes(null)
-                      setEmotesFailed(false)
-                    }}
-                    className="text-[var(--accent)] hover:underline"
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : (
-                <CommentEmoteGrid
-                  emotes={availableEmotes}
-                  onPick={pickEmote}
-                  onBroken={markEmoteBroken}
-                />
-              )}
-            </div>
-          ) : null}
-        </div>
+        <button
+          type="button"
+          aria-label="表情"
+          title="表情"
+          aria-haspopup="dialog"
+          aria-expanded={emojiOpen}
+          onClick={(event) => {
+            const trigger = event.currentTarget
+            setEmojiAnchor((current) => (current ? null : buttonAnchor(trigger, EMOJI_PANEL_WIDTH)))
+          }}
+          className={`t press flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] ${
+            emojiOpen
+              ? 'text-[var(--accent)]'
+              : 'text-[var(--text-2)] hover:bg-[var(--panel-alt)] hover:text-[var(--accent)]'
+          }`}
+        >
+          {recentShown ? (
+            <img
+              src={recentShown.url}
+              alt=""
+              aria-hidden
+              referrerPolicy="no-referrer"
+              onError={() => {
+                setRecentBroken(true)
+                clearRecentEmote(accountMid)
+              }}
+              className="h-[18px] w-[18px] object-contain"
+            />
+          ) : (
+            <Icon name="emoji" size={15} />
+          )}
+        </button>
         <button
           type="button"
           onClick={() => void submit()}
@@ -1270,13 +1280,77 @@ export function CommentsPanel({
             <NoteReader key={note.id} note={note} pages={pages} onSeek={seekToTime} onBack={onBackToComment} />
           </div>
         ) : null}
+        {cultureEnabled && airdrop && !onlyUp ? (
+          <section
+            data-comment-airdrop={airdrop.kind}
+            aria-label={airdrop.kind === 'rep' ? '课代表摘要' : '空降坐标'}
+            className="comment-airdrop-bar mb-3 max-w-[880px] rounded-[6px] px-3 py-2"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="comment-airdrop-pill shrink-0 rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium leading-[15px]">
+                {airdrop.kind === 'rep' ? '课代表' : '空降坐标'}
+              </span>
+              <button
+                type="button"
+                onClick={() => scrollToComment(airdrop.commentId)}
+                title={`定位到 ${airdrop.author} 的原评论`}
+                className="t max-w-[180px] truncate text-[12px] text-[var(--text-2)] hover:text-[var(--accent)] hover:underline"
+              >
+                {airdrop.author}
+              </button>
+              {airdrop.kind === 'rep' ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNote({
+                      id: airdrop.commentId,
+                      author: airdrop.author,
+                      text: airdrop.text,
+                      anchors: airdrop.anchors,
+                    })
+                  }
+                  className="t press ml-auto shrink-0 text-[12px] text-[var(--accent-strong)] hover:text-[var(--accent-strong-hover)] hover:underline"
+                >
+                  边看边读
+                </button>
+              ) : null}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {airdrop.chips.map((chip) => {
+                const chipTime =
+                  pages.length > 1 && chip.page !== null ? `P${chip.page} ${chip.token}` : chip.token
+                return (
+                  <button
+                    key={`${chip.page ?? 'any'}:${chip.ms}`}
+                    type="button"
+                    onClick={() => seekToTime(chip.ms, chip.page ?? undefined)}
+                    title={chip.label ? `${chipTime} ${chip.label}` : chipTime}
+                    className="comment-airdrop-chip t press inline-flex max-w-full items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[12px] leading-[18px]"
+                  >
+                    <TimeMark
+                      at={chip.ms}
+                      page={pages.length > 1 ? (chip.page ?? undefined) : undefined}
+                    >
+                      {chipTime}
+                    </TimeMark>
+                    {chip.label ? (
+                      <span className="max-w-[160px] truncate text-[var(--text-2)]">{chip.label}</span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        ) : null}
         <ul className="max-w-[880px] space-y-4" data-comment-list="root">
           {visible.map((c) => (
             <CommentRow
-              key={c.id}
+              key={`${c.id}:${accountMid}`}
               c={c}
               replyChanges={replyChanges.get(c.id)}
               trackKey={trackKey}
+              accountMid={accountMid}
+              shown={shown}
               ownerMid={ownerMid}
               onReply={openReply}
               onDelete={mine.has(c.id) ? remove : undefined}
@@ -1316,6 +1390,49 @@ export function CommentsPanel({
         ) : null}
         <div ref={sentinelRef} className="h-1" />
       </div>
+      <AnchoredPanel
+        anchor={shown ? emojiAnchor : null}
+        onClose={closeEmoji}
+        label="表情"
+        width={EMOJI_PANEL_WIDTH}
+      >
+        <div className="p-2">
+          {emotesFailed ? (
+            <div className="flex items-center justify-between gap-2 px-2 py-3 text-[12px] text-[var(--text-3)]">
+              <span>表情没取到</span>
+              <button
+                type="button"
+                onClick={() => setEmotesFailed(false)}
+                className="text-[var(--accent)] hover:underline"
+              >
+                重试
+              </button>
+            </div>
+          ) : emotes === null ? (
+            <BiliLoader compact label="正在读表情…" />
+          ) : emotes.length === 0 ? (
+            <div className="flex items-center justify-between gap-2 px-2 py-3 text-[12px] text-[var(--text-3)]">
+              <span>表情没取到</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmotes(null)
+                  setEmotesFailed(false)
+                }}
+                className="text-[var(--accent)] hover:underline"
+              >
+                重试
+              </button>
+            </div>
+          ) : (
+            <CommentEmoteGrid
+              emotes={availableEmotes}
+              onPick={pickEmote}
+              onBroken={markEmoteBroken}
+            />
+          )}
+        </div>
+      </AnchoredPanel>
       <CommentDialogModal
         open={shown && dialog !== null}
         trackKey={trackKey}

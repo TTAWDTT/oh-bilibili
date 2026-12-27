@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { showContextMenu } from '../../shared/ui/ContextMenu'
 import { copyText } from '../../shared/lib/clipboard'
 import { toastDone, toastFailure } from '../../app/notice'
@@ -66,12 +66,12 @@ function DialogRow({
           )}
           {c.level > 0 ? <LevelBadge level={c.level} /> : null}
           {c.vip ? (
-            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
+            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent-strong)]">
               大会员
             </span>
           ) : null}
           {ownerMid !== null && c.mid === ownerMid ? (
-            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent)]">
+            <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent)]">
               UP主
             </span>
           ) : null}
@@ -183,6 +183,8 @@ export function CommentDialogModal({
     }
   }
 
+  const loadFirst = useEffectEvent(() => load(null))
+
   useEffect(() => {
     if (!open) return
     seqRef.current += 1
@@ -191,13 +193,12 @@ export function CommentDialogModal({
     setCursor(null)
     setHasMore(false)
     setError(false)
-    void load(null)
+    void loadFirst()
     return () => {
       seqRef.current += 1
       loadingRef.current = false
+      setLoading(false)
     }
-    // load 依赖的参数都在这里，open 一变就重新取第一页。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, trackKey, root, anchor])
 
   return (
