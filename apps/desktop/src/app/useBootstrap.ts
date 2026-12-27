@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { atPageEnd, usePreloadSettings } from '../features/watch/nextPagePreload'
-import { health, prepareWatchProgress, watchPreloadNext } from '../shared/lib/ipc'
+import { health, invalidateReads, prepareWatchProgress, watchPreloadNext } from '../shared/lib/ipc'
 import { subscribeEvents } from '../shared/lib/events'
 import { usePlayerStore } from '../features/player/playerStore'
 import { useLibraryStore } from '../features/library/libraryStore'
@@ -60,6 +60,7 @@ export function useBootstrap(): void {
           player.applyStopped()
           break
         case 'auth_changed':
+          invalidateReads()
           useAuthStore.getState().apply(event.auth)
           break
         case 'notice':
@@ -69,9 +70,11 @@ export function useBootstrap(): void {
           useDownloadsStore.getState().upsert(event.view)
           break
         case 'downloads_changed':
+          invalidateReads('downloads_list', 'download_space', 'local_search_catalog')
           void useDownloadsStore.getState().load()
           break
         case 'library_changed':
+          invalidateReads('library_playlists', 'library_tracks', 'local_search_catalog')
           useLibraryStore.getState().refresh()
           break
       }

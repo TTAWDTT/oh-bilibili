@@ -78,7 +78,7 @@ if (isTauri) {
 
 createRoot(host).render(
   <StrictMode>
-    <CrashNote>
+    <CrashNote root>
       <App />
     </CrashNote>
     <BootSplash />
