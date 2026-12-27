@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { resolveBrowserPath } from './smoke-browser.mjs'
-import { describeWireError, toWireError } from '../apps/desktop/src/shared/lib/errors.ts'
+import { describeWireError, redactHomePaths, toWireError } from '../apps/desktop/src/shared/lib/errors.ts'
 import { clamp, formatCount, formatSpan, formatTime } from '../apps/desktop/src/shared/lib/format.ts'
 
 // 1. errors.ts：清理 reqwest 签名 URL，包括字符串、Error 和 WireError
@@ -18,6 +18,20 @@ assert.deepEqual(
   { title: '请求被限流', detail: '请稍后（3 秒后重试）' },
   'rate_limited 应向上取整提示等待秒数',
 )
+
+// 1b. errors.ts：脱敏 qrcode_key、DedeUserID、buvid 与本机用户路径
+const leakyMessage =
+  '扫码失败 qrcode_key=qr_secret_99 DedeUserID=123456 DedeUserID__ckMd5=abcdef01 buvid3=b3_val buvid4=b4_val buvid=b0_val /Users/alice/Library/db.sqlite /home/bob/.local/db.sqlite C:\\Users\\Charlie\\AppData\\db.sqlite'
+const redactedMessage = toWireError(leakyMessage).message
+for (const secret of ['qr_secret_99', '123456', 'abcdef01', 'b3_val', 'b4_val', 'b0_val', 'alice', 'bob', 'Charlie']) {
+  assert.equal(redactedMessage.includes(secret), false, `敏感字段 ${secret} 应被脱敏`)
+}
+assert.equal(redactedMessage.includes('~/Library/db.sqlite'), true, 'macOS 家目录应脱敏为 ~')
+assert.equal(redactedMessage.includes('~/.local/db.sqlite'), true, 'Linux 家目录应脱敏为 ~')
+assert.equal(redactedMessage.includes('~\\AppData\\db.sqlite'), true, 'Windows 家目录应脱敏为 ~')
+assert.equal(redactHomePaths('file:///Users/alice/test.ts'), '~/test.ts', 'file:// 家目录路径应脱敏为 ~')
+assert.equal(redactHomePaths('C:/Users/Alice/test.ts'), '~/test.ts', 'Windows 正斜杠家目录路径应脱敏为 ~')
+assert.equal(redactHomePaths('file:///C:/Users/Alice/test.ts'), '~/test.ts', 'Windows file:// 家目录路径应脱敏为 ~')
 
 // 2. format.ts：边界值与非有限值处理
 assert.equal(clamp(Number.NaN, 0, 10), 0, 'NaN 返回下界')
@@ -163,6 +177,32 @@ assert.equal(jsonReadCount, 0, 'pageCountKey 淘汰不应读取并解析 JSON �
 throwOnKey = true
 assert.deepEqual(readLegacyWatchProgress(), { keys: [], records: {} }, 'storage.key 抛错时应安全退回空记录')
 throwOnKey = false
+
+// storage.getItem 抛错时 readLegacyWatchProgress 与 setCappedCache 淘汰均不得抛错崩溃
+store.clear()
+store.set('oh-bilibili:watch-pos:BV1safe:1', '12000')
+store.set('oh-bilibili:watch-pos:BV1bad:1', '9000')
+const origGetItem = globalThis.localStorage.getItem
+globalThis.localStorage.getItem = (key) => {
+  if (key.includes('BV1bad')) throw new Error('getItem blocked')
+  return origGetItem(key)
+}
+const partialLegacy = readLegacyWatchProgress()
+assert.deepEqual(partialLegacy.keys, ['oh-bilibili:watch-pos:BV1safe:1'], 'getItem 抛错的旧进度键应跳过而非崩溃')
+assert.equal(partialLegacy.records.BV1safe?.parts[0]?.position_ms, 12000, '其余可读旧进度应保留')
+
+store.clear()
+for (let i = 0; i < 200; i += 1) {
+  store.set(`${recentPositionKey}r${i}`, JSON.stringify([{ page: 1, at: 1000, leftAt: 2000 + i }]))
+}
+globalThis.localStorage.getItem = (key) => {
+  if (key === `${recentPositionKey}r10`) throw new Error('getItem blocked')
+  return origGetItem(key)
+}
+setCappedCache(recentPositionKey, 'rnew', JSON.stringify([{ page: 1, at: 1000, leftAt: 9999 }]))
+assert.equal(store.has(`${recentPositionKey}r10`), false, 'getItem 抛错的淘汰候选应按最旧处理并安全淘汰')
+assert.equal(store.has(`${recentPositionKey}rnew`), true, 'getItem 抛错不应阻断新记录写入')
+globalThis.localStorage.getItem = origGetItem
 
 // 4. watchLaterGroups.ts：QuotaExceededError 返回 false 而非抛错
 const { loadLaterGroups, saveLaterGroups } =

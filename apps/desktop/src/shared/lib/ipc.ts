@@ -60,7 +60,14 @@ function coalesceRead<T>(command: string, args: Args, load: () => Promise<T>): P
   return promise
 }
 
-function invalidateReads(...commands: string[]): void {
+const HISTORY_PROGRESS_READS = [
+  'library_history_timed',
+  'history_positions',
+  'watch_progress',
+  'local_search_catalog',
+] as const
+
+export function invalidateReads(...commands: string[]): void {
   if (inFlightReads.size === 0) return
   if (commands.length === 0) {
     inFlightReads.clear()
@@ -152,25 +159,25 @@ export function playerState(): Promise<PlayerSnapshot> {
 }
 
 export function playerPlay(key: string): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_play', { key })
+  return mutateCall(HISTORY_PROGRESS_READS, () => call<PlayerSnapshot>('player_play', { key }))
 }
 
 export function playerPlayLocal(key: string): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_play_local', { key })
+  return mutateCall(HISTORY_PROGRESS_READS, () => call<PlayerSnapshot>('player_play_local', { key }))
 }
 
 export type PlaybackResume = { page: number; position_ms: number }
 
 export function playerPlayContext(keys: string[], index: number, resume?: PlaybackResume): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_play_context', { keys, index, resume })
+  return mutateCall(HISTORY_PROGRESS_READS, () => call<PlayerSnapshot>('player_play_context', { keys, index, resume }))
 }
 
 export function playerPlayQueueIndex(index: number): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_play_queue_index', { index })
+  return mutateCall(HISTORY_PROGRESS_READS, () => call<PlayerSnapshot>('player_play_queue_index', { index }))
 }
 
 export function playerPlayLocalContext(keys: string[], index: number): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('player_play_local_context', { keys, index })
+  return mutateCall(HISTORY_PROGRESS_READS, () => call<PlayerSnapshot>('player_play_local_context', { keys, index }))
 }
 
 export function playerToggle(): Promise<PlayerSnapshot> {
@@ -370,7 +377,13 @@ export function prepareWatchProgress(): Promise<void> {
     const { records, keys } = readLegacyWatchProgress()
     if (keys.length === 0) return
     await call<void>('import_watch_progress', { legacy: records })
-    for (const key of keys) localStorage.removeItem(key)
+    for (const key of keys) {
+      try {
+        localStorage.removeItem(key)
+      } catch {
+        // 清理旧本地键失败不影响已完成的导入
+      }
+    }
   }).catch(() => { watchProgressReady = undefined })
   return watchProgressReady
 }
@@ -385,7 +398,7 @@ export async function watchProgress(keys: string[]): Promise<Record<string, Watc
 export async function historyDelete(key: string): Promise<null> {
   await prepareWatchProgress()
   const result = await mutateCall(
-    ['library_history_timed', 'history_positions', 'watch_progress', 'local_search_catalog'],
+    HISTORY_PROGRESS_READS,
     () => call<null>('history_delete', { key }),
   )
   clearLegacyHistory(key)
@@ -395,7 +408,7 @@ export async function historyDelete(key: string): Promise<null> {
 export async function historyClear(): Promise<null> {
   await prepareWatchProgress()
   const result = await mutateCall(
-    ['library_history_timed', 'history_positions', 'watch_progress', 'local_search_catalog'],
+    HISTORY_PROGRESS_READS,
     () => call<null>('history_clear', {}),
   )
   clearLegacyHistory()
@@ -717,21 +730,21 @@ export function unfavFrom(key: string, folderId: number): Promise<null> {
 
 /** 只移除下载记录，不碰磁盘。 */
 export function downloadRemoveRecord(key: string): Promise<DownloadView[]> {
-  return mutateCall(['downloads_list', 'download_space', 'season_follow_download_remaining', 'local_search_catalog'], () =>
+  return mutateCall(['downloads_list', 'download_space', 'local_search_catalog'], () =>
     call<DownloadView[]>('download_remove_record', { key }),
   )
 }
 
 /** 取消排队中或下载中的任务，并清理临时文件。 */
 export function downloadCancel(key: string): Promise<DownloadView[]> {
-  return mutateCall(['downloads_list', 'download_space', 'season_follow_download_remaining', 'local_search_catalog'], () =>
+  return mutateCall(['downloads_list', 'download_space', 'local_search_catalog'], () =>
     call<DownloadView[]>('download_cancel', { key }),
   )
 }
 
 /** 用户确认后删除本地音频文件，并移除记录。 */
 export function downloadDeleteAudio(key: string): Promise<DownloadView[]> {
-  return mutateCall(['downloads_list', 'download_space', 'season_follow_download_remaining', 'local_search_catalog'], () =>
+  return mutateCall(['downloads_list', 'download_space', 'local_search_catalog'], () =>
     call<DownloadView[]>('download_delete_audio', { key }),
   )
 }
@@ -770,8 +783,9 @@ export function watchLaterSet(key: string, on: boolean): Promise<null> {
 
 /** 关注或取关 UP 主。 */
 export function followSet(mid: number, on: boolean): Promise<null> {
-  return mutateCall(['relation_followed', 'relation_followed_many', 'following'], () =>
-    call<null>('follow_set', { mid, on }),
+  return mutateCall(
+    ['relation_followed', 'relation_followed_many', 'following', 'author_card', 'space_stat', 'dynamic_feed'],
+    () => call<null>('follow_set', { mid, on }),
   )
 }
 
@@ -899,7 +913,7 @@ export function seasonFollowAck(id: number, episodeKeys: string[]): Promise<Seas
 }
 
 export function seasonFollowDownloadRemaining(id: number): Promise<number> {
-  return coalesceRead('season_follow_download_remaining', { id }, () =>
+  return mutateCall(['downloads_list', 'download_space', 'season_follow_list', 'local_search_catalog'], () =>
     call<number>('season_follow_download_remaining', { id }),
   )
 }
@@ -947,7 +961,9 @@ export function danmakuHeat(key: string, buckets: number, cid?: number): Promise
 
 /** 切换看/听。从看到听时传画面当前位置。 */
 export function setMode(mode: PlayMode, atMs?: number, key?: string, continuation?: WatchContinuation): Promise<PlayerSnapshot> {
-  return call<PlayerSnapshot>('set_mode', { mode, at_ms: atMs ?? null, key: key ?? null, continuation })
+  return mutateCall(HISTORY_PROGRESS_READS, () =>
+    call<PlayerSnapshot>('set_mode', { mode, at_ms: atMs ?? null, key: key ?? null, continuation }),
+  )
 }
 
 export function closeWatch(key?: string, session?: string): Promise<PlayerSnapshot> {
@@ -1191,9 +1207,13 @@ export function messageUnread(): Promise<MessageUnread> {
 }
 
 export function messages(kind: MessageKind, cursor: string | null, page: number): Promise<MessagePage> {
-  return coalesceRead('messages', { kind, cursor, page }, () =>
-    call<MessagePage>('messages', { kind, cursor, page }),
-  )
+  return coalesceRead('messages', { kind, cursor, page }, () => {
+    const req = call<MessagePage>('messages', { kind, cursor, page })
+    if (page !== 1) return req
+    return req.finally(() => {
+      invalidateReads('message_unread')
+    })
+  })
 }
 
 /** 取一页评论。 */
@@ -1256,7 +1276,7 @@ export async function watchOpen(
 ): Promise<WatchView> {
   await prepareWatchProgress()
   signal?.throwIfAborted()
-  return mutateCall(['library_history_timed', 'history_positions', 'watch_progress'], () =>
+  return mutateCall(HISTORY_PROGRESS_READS, () =>
     call<WatchView>('watch_open', {
       key,
       page: page ?? null,
@@ -1304,7 +1324,7 @@ export function authLogout(): Promise<AuthSnapshot> {
 }
 
 export function downloadEnqueue(key: string): Promise<DownloadView> {
-  return mutateCall(['downloads_list', 'download_space', 'season_follow_download_remaining', 'local_search_catalog'], () =>
+  return mutateCall(['downloads_list', 'download_space', 'local_search_catalog'], () =>
     call<DownloadView>('download_enqueue', { key }),
   )
 }
@@ -1314,9 +1334,13 @@ export type DownloadSpace = { policy: DownloadPolicy; sizes: Record<string, numb
 export const downloadSpace = () =>
   coalesceRead('download_space', {}, () => call<DownloadSpace>('download_space', {}))
 export const downloadSetPolicy = (policy: DownloadPolicy) =>
-  mutateCall(['downloads_list', 'download_space'], () => call<void>('download_set_policy', { policy }))
+  mutateCall(['downloads_list', 'download_space', 'local_search_catalog'], () =>
+    call<void>('download_set_policy', { policy }),
+  )
 export const downloadRename = (key: string, name: string) =>
-  mutateCall(['downloads_list', 'download_space'], () => call<void>('download_rename', { key, name }))
+  mutateCall(['downloads_list', 'download_space', 'local_search_catalog'], () =>
+    call<void>('download_rename', { key, name }),
+  )
 
 export function downloadsList(): Promise<DownloadView[]> {
   return coalesceRead('downloads_list', {}, () => call<DownloadView[]>('downloads_list', {}))

@@ -22,15 +22,27 @@ const RISK_412 = /(?:^|[^a-zA-Z0-9])-412\b/
 const RATE_799 = /(?:^|[^a-zA-Z0-9])-799\b/
 
 const SENSITIVE_KV =
-  /\b(SESSDATA|bili_jct|DedeUserID(?:__ckMd5)?|w_rid|wts|access_token|refresh_token|csrf|cookie|set-cookie|authorization|token|auth_key|upsig)=([^&\s'"()<>，。；：、！？）]+)/gi
-const SENSITIVE_HEADER = /\b(Cookie|Set-Cookie|Authorization)\s*:\s*([^\r\n;，。；]+)/gi
+  /\b(SESSDATA|bili_jct|DedeUserID(?:__ckMd5)?|buvid\d?|qrcode_key|w_rid|wts|access_token|refresh_token|csrf|cookie|set-cookie|authorization|token|auth_key|upsig)(["']?\s*[:=]\s*)(?!\[已隐藏\])(?:"[^"]*"|'[^']*'|[^&\s'"()<>},;，。；：、！？）]+)/gi
+const SENSITIVE_HEADER = /\b(Cookie|Set-Cookie|Authorization)\s*:\s*(?!\[已隐藏\])([^\r\n;，。；]+)/gi
+const BEARER_AUTH = /\b(Bearer|Basic)\s+(?!\[已隐藏\])[A-Za-z0-9\-._~+/]+=*/gi
 const RAW_URL = /\bhttps?:\/\/[^\s'"()<>，。；：、！？）]+/gi
+const UNIX_HOME_PATH = /(?:file:\/\/)?\/(?:Users|home)\/[^/\s"'<>:;,)\]，。；：、！？）]+/g
+const WIN_HOME_PATH = /(?:file:\/\/\/|\b)[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'<>:;,)\]，。；：、！？）]+/gi
+
+export function redactHomePaths(input: string): string {
+  return input
+    .replace(WIN_HOME_PATH, '~')
+    .replace(UNIX_HOME_PATH, '~')
+}
 
 function redactSensitive(message: string): string {
-  return message
-    .replace(SENSITIVE_KV, '$1=[已隐藏]')
-    .replace(SENSITIVE_HEADER, '$1: [已隐藏]')
-    .replace(RAW_URL, '[链接已隐藏]')
+  return redactHomePaths(
+    message
+      .replace(SENSITIVE_HEADER, '$1: [已隐藏]')
+      .replace(BEARER_AUTH, '$1 [已隐藏]')
+      .replace(SENSITIVE_KV, '$1$2[已隐藏]')
+      .replace(RAW_URL, '[链接已隐藏]'),
+  )
 }
 
 function normalizeRetryDurations(message: string): string {

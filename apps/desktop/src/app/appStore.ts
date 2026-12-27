@@ -67,7 +67,7 @@ type HistoryEntry = { view: View; dynamicReturn: DynamicReturn | undefined; focu
 export type RailTab = 'lyrics' | 'queue'
 export type SidebarMode = 'full' | 'rail'
 export type ToastTone = 'error' | 'warn' | 'info' | 'success'
-export type Toast = { id: number; tone: ToastTone; title: string; detail: string | null }
+export type Toast = { id: number; tone: ToastTone; title: string; detail: string | null; badge?: string }
 
 let toastSeq = 0
 
@@ -148,7 +148,7 @@ type AppStore = SearchFilters & {
   setCinema: (on: boolean) => void
   setOsFullscreen: (on: boolean) => void
   toggleWebFullscreen: () => void
-  pushToast: (tone: ToastTone, title: string, detail: string | null) => void
+  pushToast: (tone: ToastTone, title: string, detail: string | null, badge?: string) => void
   dismissToast: (id: number) => void
 }
 
@@ -324,9 +324,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       if (state.cinema === cinema && !state.osFullscreen) return state
       return { cinema, osFullscreen: false }
     }),
-  pushToast: (tone, title, detail) => {
+  pushToast: (tone, title, detail, badge) => {
     toastSeq += 1
-    const toast: Toast = { id: toastSeq, tone, title, detail }
+    const toast: Toast = badge ? { id: toastSeq, tone, title, detail, badge } : { id: toastSeq, tone, title, detail }
     set((state) => ({ toasts: [...state.toasts, toast].slice(-4) }))
   },
   dismissToast: (id) =>

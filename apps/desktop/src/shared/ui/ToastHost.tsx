@@ -64,9 +64,20 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
         }
       }}
     >
-      <span className={`mt-[2px] shrink-0 ${tone.tint}`}>
-        <Icon name={tone.icon} size={15} />
-      </span>
+      {toast.badge ? (
+        <img
+          src={toast.badge}
+          alt=""
+          width={28}
+          height={28}
+          draggable={false}
+          className="mt-0.5 h-7 w-7 shrink-0 rounded-[6px] object-contain"
+        />
+      ) : (
+        <span className={`mt-[2px] shrink-0 ${tone.tint}`}>
+          <Icon name={tone.icon} size={15} />
+        </span>
+      )}
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium leading-snug text-[var(--text-1)]">{toast.title}</div>
         {toast.detail ? <div className="mt-0.5 break-words text-[12.5px] leading-snug text-[var(--text-2)]">{toast.detail}</div> : null}
@@ -75,6 +86,7 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
         type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label="关闭提示"
+        title="关闭提示"
         className="t press -mr-1 -mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-2)] hover:text-[var(--text-1)]"
       >
         <Icon name="close" size={13} />
@@ -90,6 +102,8 @@ export function ToastHost() {
 
   return createPortal(
     <div
+      aria-live="polite"
+      aria-relevant="additions text"
       className={`pointer-events-none fixed left-1/2 z-50 flex w-[min(320px,calc(100vw-32px))] -translate-x-1/2 flex-col gap-2 ${
         osFullscreen ? 'top-4' : 'top-[56px]'
       }`}

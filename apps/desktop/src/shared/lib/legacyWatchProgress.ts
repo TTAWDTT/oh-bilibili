@@ -14,15 +14,29 @@ function storageKeys(): string[] {
   }
 }
 
+function safeGetItem(name: string): string | null {
+  try {
+    return localStorage.getItem(name)
+  } catch {
+    return null
+  }
+}
+
 export function readLegacyWatchProgress(): { records: Record<string, WatchProgress>; keys: string[] } {
   const records = new Map<string, { lastPage: number | null; parts: Map<number, WatchPart> }>()
   const keys: string[] = []
   for (const name of storageKeys()) {
     const part = partKey.exec(name)
     if (!part && !name.startsWith(pageKey)) continue
+    let raw: string | null
+    try {
+      raw = localStorage.getItem(name)
+    } catch {
+      continue
+    }
     keys.push(name)
     const key = part?.[2] ?? name.slice(pageKey.length)
-    const value = Number(localStorage.getItem(name))
+    const value = Number(raw)
     const page = part ? Number(part[3]) : value
     if (!key || !Number.isInteger(page) || page < 1 || page > 0xffff_ffff) continue
     const record = records.get(key) ?? { lastPage: null, parts: new Map<number, WatchPart>() }
@@ -81,7 +95,7 @@ function isQuotaError(error: unknown): boolean {
 function orderEvictionCandidates(prefix: string, keys: string[]): string[] {
   if (prefix !== recentPositionKey) return keys
   return keys
-    .map((entry) => ({ entry, at: entryTimestamp(localStorage.getItem(entry)) }))
+    .map((entry) => ({ entry, at: entryTimestamp(safeGetItem(entry)) }))
     .sort((left, right) => left.at - right.at)
     .map(({ entry }) => entry)
 }

@@ -1,10 +1,21 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ComponentType,
+  Suspense,
+  createElement,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { AuthModal } from '../features/auth/AuthModal'
 import { NowPlayingRail } from '../features/player/NowPlayingRail'
 import { StageView } from '../features/player/StageView'
 import { PlayerBar } from '../features/player/PlayerBar'
 import { useHasSession, useIsListening, usePlayerStore } from '../features/player/playerStore'
 import { ToastHost } from '../shared/ui/ToastHost'
+import { Icon } from '../shared/ui/Icon'
 import { ImageViewer } from '../shared/ui/ImageViewer'
 import { ContextMenu } from '../shared/ui/ContextMenu'
 import type { RailTab, View } from './appStore'
@@ -28,21 +39,96 @@ import { FavoritesPage } from '../features/library/HighlightsView'
 import { MessagesView } from '../features/messages/MessagesView'
 import { HOT_CHANNELS } from '../shared/lib/biliChannels'
 
-const DownloadsView = lazy(() => import('../features/downloads/DownloadsView').then((m) => ({ default: m.DownloadsView })))
-const AuthorView = lazy(() => import('../features/library/AuthorView').then((m) => ({ default: m.AuthorView })))
-const HistoryView = lazy(() => import('../features/library/HistoryView').then((m) => ({ default: m.HistoryView })))
-const LibraryView = lazy(() => import('../features/library/LibraryView').then((m) => ({ default: m.LibraryView })))
-const LikedView = lazy(() => import('../features/library/LikedView').then((m) => ({ default: m.LikedView })))
-const PlaylistView = lazy(() => import('../features/library/PlaylistView').then((m) => ({ default: m.PlaylistView })))
-const SearchPanel = lazy(() => import('../features/search/SearchPanel').then((m) => ({ default: m.SearchPanel })))
-const ProfileView = lazy(() => import('../features/profile/ProfileView').then((m) => ({ default: m.ProfileView })))
-const HotHubView = lazy(() => import('../features/home/HotHubView').then((m) => ({ default: m.HotHubView })))
-const LiveView = lazy(() => import('../features/home/LiveView').then((m) => ({ default: m.LiveView })))
-const BangumiView = lazy(() => import('../features/home/BangumiView').then((m) => ({ default: m.BangumiView })))
-const WatchLaterView = lazy(() => import('../features/library/WatchLaterView').then((m) => ({ default: m.WatchLaterView })))
-const FollowingView = lazy(() => import('../features/library/FollowingView').then((m) => ({ default: m.FollowingView })))
-const SeasonFollowsView = lazy(() => import('../features/seasons/SeasonFollowsView').then((m) => ({ default: m.SeasonFollowsView })))
-const SeasonFollowDetailView = lazy(() => import('../features/seasons/SeasonFollowDetailView').then((m) => ({ default: m.SeasonFollowDetailView })))
+const failedLazyResetters = new Set<() => void>()
+
+function retryableLazy<M, P extends object = Record<string, never>>(
+  load: () => Promise<M>,
+  pick: (mod: M) => ComponentType<P>,
+): ComponentType<P> {
+  const create = () =>
+    lazy(() => {
+      try {
+        return load()
+          .then((mod) => ({ default: pick(mod) }))
+          .catch((error: unknown) => {
+            failedLazyResetters.add(reset)
+            throw error
+          })
+      } catch (error) {
+        failedLazyResetters.add(reset)
+        return Promise.reject(error)
+      }
+    })
+  let Current = create()
+  const reset = (): void => {
+    Current = create()
+  }
+  return function RetryableLazy(props: P) {
+    return createElement(Current, props)
+  }
+}
+
+function resetFailedLazyRoutes(): void {
+  for (const reset of failedLazyResetters) reset()
+  failedLazyResetters.clear()
+}
+
+const DownloadsView = retryableLazy(() => import('../features/downloads/DownloadsView'), (m) => m.DownloadsView)
+const AuthorView = retryableLazy(() => import('../features/library/AuthorView'), (m) => m.AuthorView)
+const HistoryView = retryableLazy(() => import('../features/library/HistoryView'), (m) => m.HistoryView)
+const LibraryView = retryableLazy(() => import('../features/library/LibraryView'), (m) => m.LibraryView)
+const LikedView = retryableLazy(() => import('../features/library/LikedView'), (m) => m.LikedView)
+const PlaylistView = retryableLazy(() => import('../features/library/PlaylistView'), (m) => m.PlaylistView)
+const SearchPanel = retryableLazy(() => import('../features/search/SearchPanel'), (m) => m.SearchPanel)
+const ProfileView = retryableLazy(() => import('../features/profile/ProfileView'), (m) => m.ProfileView)
+const HotHubView = retryableLazy(() => import('../features/home/HotHubView'), (m) => m.HotHubView)
+const LiveView = retryableLazy(() => import('../features/home/LiveView'), (m) => m.LiveView)
+const BangumiView = retryableLazy(() => import('../features/home/BangumiView'), (m) => m.BangumiView)
+const WatchLaterView = retryableLazy(() => import('../features/library/WatchLaterView'), (m) => m.WatchLaterView)
+const FollowingView = retryableLazy(() => import('../features/library/FollowingView'), (m) => m.FollowingView)
+const SeasonFollowsView = retryableLazy(() => import('../features/seasons/SeasonFollowsView'), (m) => m.SeasonFollowsView)
+const SeasonFollowDetailView = retryableLazy(() => import('../features/seasons/SeasonFollowDetailView'), (m) => m.SeasonFollowDetailView)
+
+function OfflineStrip({ onDismiss }: { onDismiss: () => void }) {
+  const navigate = useAppStore((state) => state.navigate)
+  return (
+    <div
+      role="status"
+      data-offline-banner
+      className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[var(--line)] bg-[var(--panel)] px-4 py-1.5 text-[12.5px] leading-[18px] text-[var(--text-2)]"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon name="alert" size={14} className="shrink-0 text-[var(--warn)]" />
+        <span className="truncate">当前处于离线状态，可继续访问本地内容</span>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={() => navigate({ kind: 'downloads' })}
+          className="t press rounded-[4px] border border-[var(--line)] bg-[var(--panel-raised)] px-2 py-0.5 text-[12px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+        >
+          已下载
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ kind: 'library' })}
+          className="t press rounded-[4px] border border-[var(--line)] bg-[var(--panel-raised)] px-2 py-0.5 text-[12px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+        >
+          曲库
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="关闭离线提示"
+          title="关闭离线提示"
+          className="t press flex h-6 w-6 items-center justify-center rounded-[4px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+        >
+          <Icon name="close" size={13} />
+        </button>
+      </div>
+    </div>
+  )
+}
 
 function RouteFallback() {
   return (
@@ -306,6 +392,32 @@ export default function App() {
   const track = usePlayerStore((state) => state.snapshot?.track ?? null)
   const queued = usePlayerStore((state) => state.queue?.items.length ?? 0)
   const clearUndo = usePlayerStore((state) => state.clearUndo)
+  const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false)
+  const [offlineDismissed, setOfflineDismissed] = useState(false)
+
+  useEffect(() => {
+    const onOffline = (): void => {
+      setOffline(true)
+      setOfflineDismissed(false)
+    }
+    const onOnline = (): void => {
+      setOffline(false)
+      setOfflineDismissed(false)
+    }
+    window.addEventListener('offline', onOffline)
+    window.addEventListener('online', onOnline)
+    return () => {
+      window.removeEventListener('offline', onOffline)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [])
+
+  const handleCrashGoHome = useCallback((): void => {
+    const app = useAppStore.getState()
+    app.setCinema(false)
+    app.setOsFullscreen(false)
+    app.navigate({ kind: 'home' })
+  }, [])
 
   // 右栏是「听」才需要的东西（歌词与队列）。
   // 判据不能只是「有曲目或队列」：队列会在启动时恢复，于是刷视频、看视频时
@@ -382,6 +494,9 @@ export default function App() {
         跳到主要内容
       </a>
       {osFullscreen ? null : <TitleBar />}
+      {!osFullscreen && offline && !offlineDismissed ? (
+        <OfflineStrip onDismiss={() => setOfflineDismissed(true)} />
+      ) : null}
 
       <div className="relative z-10 flex min-h-0 flex-1">
         <div className="bili-workspace flex min-w-0 flex-1 overflow-clip">
@@ -399,8 +514,16 @@ export default function App() {
             {/* 必须是 flex 列：多数视图根节点用 min-h-0 flex-1 overflow-y-auto，
                   父级不是 flex 时 flex-1 不生效、高度变成 auto，页面就滚不动了。 */}
             <div key={pageKey} className="bili-page flex h-full flex-col">
-              {view.kind !== 'home' && view.kind !== 'settings' && <h1 className="sr-only">{viewTitle(view)}</h1>}
-              <CrashNote resetKey={viewResetKey(view)}>
+              {view.kind !== 'home' && view.kind !== 'settings' && (
+                <h1 className="sr-only" aria-hidden={view.kind === 'watch' && !cinema ? true : undefined}>
+                  {viewTitle(view)}
+                </h1>
+              )}
+              <CrashNote
+                resetKey={viewResetKey(view)}
+                onRetry={resetFailedLazyRoutes}
+                onGoHome={handleCrashGoHome}
+              >
                 <Suspense fallback={<RouteFallback />}>
                   <CurrentView view={view} />
                 </Suspense>
