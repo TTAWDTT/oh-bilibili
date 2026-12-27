@@ -2,8 +2,10 @@ import { useEffect, useRef } from 'react'
 import { formatCount, formatTime } from '../../shared/lib/format'
 import { BiliCoin, BiliStar, BiliThumb } from '../../shared/ui/BiliTri'
 import { Icon } from '../../shared/ui/Icon'
+import { useBiliCulture } from '../culture/biliPreferences'
 import { formatPeakBadge, type HighEnergyPeak } from '../culture/highEnergy'
 import type { NextUp } from './WatchPlayer'
+import './watch-details.css'
 
 export interface WatchEndOverlayProps {
   nextUp: NextUp | null
@@ -45,6 +47,7 @@ export function WatchEndOverlay({
   onCoin,
   onFav,
 }: WatchEndOverlayProps) {
+  const cultureEnabled = useBiliCulture((s) => s.enabled)
   const hoveredRef = useRef(false)
   const focusedRef = useRef(false)
   const onHoverChangeRef = useRef(onHoverChange)
@@ -106,7 +109,7 @@ export function WatchEndOverlay({
                       strokeDashoffset={100 - (countdown / 5) * 100}
                     />
                   </svg>
-                  <span className="num text-[10px] text-white/80">{countdown}</span>
+                  <span className="num text-[11px] text-white/80">{countdown}</span>
                 </span>
               </span>
             ) : null}
@@ -131,12 +134,12 @@ export function WatchEndOverlay({
                 </span>
               </span>
               {nextUp.durationMs ? (
-                <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/70 px-1 text-[10px] leading-4 text-white/85">
+                <span className="num absolute bottom-1 right-1 rounded-[2px] bg-black/70 px-1 text-[11px] leading-4 text-white/85">
                   {formatTime(nextUp.durationMs)}
                 </span>
               ) : null}
               {nextUp.page ? (
-                <span className="num absolute left-1 top-1 rounded-[2px] bg-black/70 px-1 text-[10px] leading-4 text-white/85">
+                <span className="num absolute left-1 top-1 rounded-[2px] bg-black/70 px-1 text-[11px] leading-4 text-white/85">
                   P{nextUp.page}
                 </span>
               ) : null}
@@ -163,12 +166,12 @@ export function WatchEndOverlay({
               自动连播
               <span
                 className={`relative flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-                  autoplay ? 'bg-[var(--accent)]' : 'bg-white/20'
+                  autoplay ? 'bg-[var(--accent-fill)]' : 'bg-white/20'
                 }`}
               >
                 <span
-                  className={`h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${
-                    autoplay ? 'translate-x-3' : 'translate-x-0'
+                  className={`h-3 w-3 rounded-full shadow-sm transition-transform ${
+                    autoplay ? 'translate-x-3 bg-[var(--accent-on-fill)]' : 'translate-x-0 bg-white'
                   }`}
                 />
               </span>
@@ -187,6 +190,22 @@ export function WatchEndOverlay({
       ) : (
         <div className="text-[13px] text-white/65">播完了</div>
       )}
+      {cultureEnabled && liked && coins > 0 && faved ? (
+        <div
+          data-watch-end-tripled
+          className="watch-end-tripled inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px]"
+        >
+          <img
+            src="/assets/2233-heart.png"
+            alt=""
+            width={24}
+            height={24}
+            draggable={false}
+            className="watch-culture-sticker h-6 w-6 shrink-0 rounded-full object-contain"
+          />
+          <span>已三连，干杯~</span>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-center gap-2">
         {[
           {

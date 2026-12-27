@@ -8,6 +8,7 @@ import type { QualityOption, Track, WatchView as WatchData } from '../../shared/
 import { clamp, formatCount, formatTime } from '../../shared/lib/format'
 import { readPlayhead } from '../../shared/lib/playhead'
 import { copyText } from '../../shared/lib/clipboard'
+import { readMigratedStorage } from '../../shared/lib/storage'
 import { watchUrl } from './watchUrl'
 import { canvasPng, recentQuotes, thumbnailOf } from './highlightFrame'
 import { HighlightCapture, type HighlightDraft } from './HighlightCapture'
@@ -28,6 +29,7 @@ import { VolumeControl } from '../player/VolumeControl'
 import { AudioEffectOptions } from '../player/AudioEffectsButton'
 import { PlaybackDiagnostics } from './PlaybackDiagnostics'
 import { Icon, type IconName } from '../../shared/ui/Icon'
+import { AnchoredPanel, buttonAnchor, type Anchor } from '../../shared/ui/AnchoredPanel'
 import { Modal } from '../../shared/ui/Modal'
 import { OVERLAY_SELECTOR, isTopOverlay } from '../../shared/ui/dialogStack'
 import { WatchDanmakuTools } from './WatchDanmakuTools'
@@ -36,7 +38,13 @@ import { useTimelineZoom } from './useTimelineZoom'
 import { WatchSeekPreview, type PreviewTile } from './WatchSeekPreview'
 import { useBiliCulture } from '../culture/biliPreferences'
 import { useActiveDanmaku } from '../culture/danmakuContext'
-import { detectHighEnergyPeaks, formatPeakBadge } from '../culture/highEnergy'
+import {
+  QUICK_DANMAKU_PHRASES,
+  detectHighEnergyPeaks,
+  extractDanmakuHotWords,
+  formatAirdropArrival,
+  formatPeakBadge,
+} from '../culture/highEnergy'
 import { SubtitleSearchModal } from './SubtitleSearchModal'
 import { WatchEndOverlay } from './WatchEndOverlay'
 import { useWatchSubtitles } from './useWatchSubtitles'
@@ -192,23 +200,7 @@ const MemoWatchEndOverlay = memo(WatchEndOverlay)
 const MemoWatchDanmakuTools = memo(WatchDanmakuTools)
 
 function readQualityStorage(key: string): string | null {
-  try {
-    const current = localStorage.getItem(key)
-    if (current !== null) return current
-    const legacyKey = LEGACY_QUALITY_KEYS[key]
-    if (!legacyKey) return null
-    const legacy = localStorage.getItem(legacyKey)
-    if (legacy === null) return null
-    try {
-      localStorage.setItem(key, legacy)
-      localStorage.removeItem(legacyKey)
-    } catch {
-      // 隐私模式或存储已满时保留旧值，确保这次会话不丢画质偏好
-    }
-    return legacy
-  } catch {
-    return null
-  }
+  return readMigratedStorage(key, LEGACY_QUALITY_KEYS[key] ?? key)
 }
 
 function writeQualityStorage(key: string, value: string): void {
@@ -274,6 +266,8 @@ function DanmakuComposer({
   onSend,
   sending,
   inputClass = '',
+  inputRef,
+  quickTrigger,
 }: {
   tone: 'dark' | 'light'
   signedIn: boolean
@@ -283,6 +277,8 @@ function DanmakuComposer({
   onSend: () => void
   sending: boolean
   inputClass?: string
+  inputRef?: React.Ref<HTMLInputElement>
+  quickTrigger?: React.ReactNode
 }) {
   if (!signedIn) {
     return (
@@ -301,6 +297,7 @@ function DanmakuComposer({
   return (
     <>
       <input
+        ref={inputRef}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
@@ -314,6 +311,7 @@ function DanmakuComposer({
             : 'border-[var(--line)] bg-[var(--panel)] text-[var(--text-1)] placeholder-[var(--text-3)] hover:border-[var(--accent)] focus:border-[var(--accent)]'
         } ${inputClass}`}
       />
+      {quickTrigger}
       <button
         type="button"
         onClick={onSend}
@@ -444,6 +442,9 @@ export function WatchPlayer({
   const pipSupported = typeof document !== 'undefined' && document.pictureInPictureEnabled
   const [now, setNow] = useState(data.resume_ms)
   const [draft, setDraft] = useState('')
+  const draftInputRef = useRef<HTMLInputElement | null>(null)
+  const [quickAnchor, setQuickAnchor] = useState<Anchor | null>(null)
+  const [quickAtMs, setQuickAtMs] = useState(0)
   /** 发弹幕的位置；颜色跨视频沿用设置里的偏好。 */
   const [draftMode, setDraftMode] = useState(1)
   const [sending, setSending] = useState(false)
@@ -536,6 +537,10 @@ export function WatchPlayer({
   }, [cinema, menu])
 
   useEffect(() => {
+    if (!signedIn || !cultureEnabled || cinema) setQuickAnchor(null)
+  }, [signedIn, cultureEnabled, cinema])
+
+  useEffect(() => {
     if (!menu) return
     const frame = requestAnimationFrame(() => {
       const container = menuButton.current?.closest('[data-watch-menu]')
@@ -548,7 +553,7 @@ export function WatchPlayer({
       target.focus({ preventScroll: true })
     })
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || menu === 'danmaku') return
+      if (event.key !== 'Escape' || isImeComposing(event) || menu === 'danmaku') return
       const dialog = menuButton.current?.closest('[data-watch-menu]')?.querySelector<HTMLElement>('[role="dialog"]') ?? null
       if (dialog && !isTopOverlay(dialog)) return
       if (!dialog) {
@@ -571,12 +576,22 @@ export function WatchPlayer({
         setMenu(null)
       }
     }
+    const onFocusIn = (event: FocusEvent): void => {
+      if (menu === 'danmaku') return
+      const container = menuButton.current?.closest('[data-watch-menu]')
+      if (!container) return
+      if (event.target instanceof Node && !container.contains(event.target)) {
+        setMenu(null)
+      }
+    }
     document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('focusin', onFocusIn, true)
     return () => {
       cancelAnimationFrame(frame)
       document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('focusin', onFocusIn, true)
     }
   }, [menu])
 
@@ -902,6 +917,7 @@ export function WatchPlayer({
     audioAnchor.current = null
     audioLive.current = false
     setMenu(null)
+    setQuickAnchor(null)
     setNow(data.resume_ms)
     setResumeNotice(null)
   }, [data.manifest_url, data.resume_ms])
@@ -1400,7 +1416,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
       closeShotMenu(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || isImeComposing(event)) return
       if (shotMenuRef.current && !isTopOverlay(shotMenuRef.current)) return
       event.preventDefault()
       event.stopPropagation()
@@ -1468,6 +1484,19 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
     void copyText(watchUrl(track.key, currentPage)).then((ok) => {
       if (ok) toastDone('已复制视频链接')
       else toastFailure('复制链接', { class: 'internal', message: '剪贴板不可用' })
+    })
+  }
+
+  const copyAirdropLink = (): void => {
+    closeShotMenu(true)
+    const seconds = Math.max(0, Math.floor(localPlayhead() / 1000))
+    const link = `${watchUrl(track.key, currentPage)}${currentPage > 1 ? '&' : '?'}t=${seconds}`
+    void copyText(link).then((ok) => {
+      if (ok) {
+        toastDone(cultureEnabled ? '已复制空降链接' : '已复制带时间链接', formatTime(seconds * 1000))
+      } else {
+        toastFailure('复制链接', { class: 'internal', message: '剪贴板不可用' })
+      }
     })
   }
 
@@ -1703,13 +1732,48 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
     })
   }
   const jumpToDanmaku = useCallback((ms: number) => danmakuSeekRef.current(ms), [])
+  const fillDanmakuDraft = useCallback((text: string): void => {
+    const clean = text.trim()
+    if (!clean) return
+    setDraft(clean)
+    const input = draftInputRef.current
+    if (input?.isConnected) {
+      input.focus({ preventScroll: true })
+    }
+    requestAnimationFrame(() => {
+      const el = draftInputRef.current
+      if (!el?.isConnected) return
+      el.focus({ preventScroll: true })
+      el.setSelectionRange(clean.length, clean.length)
+    })
+  }, [])
+  const pickQuickPhrase = useCallback((phrase: string): void => {
+    fillDanmakuDraft(phrase)
+    setQuickAnchor(null)
+  }, [fillDanmakuDraft])
+  const toggleQuickDanmaku = useCallback((event: React.MouseEvent<HTMLButtonElement>): void => {
+    if (quickAnchor) {
+      setQuickAnchor(null)
+      return
+    }
+    setMenu(null)
+    setQuickAtMs(Math.round(localPlayhead()))
+    setQuickAnchor(buttonAnchor(event.currentTarget, 248))
+  }, [quickAnchor, localPlayhead])
+  const quickHotWords = useMemo(
+    () => (quickAnchor && cultureEnabled && visibleDanmaku.length > 0
+      ? extractDanmakuHotWords(visibleDanmaku, 3)
+      : []),
+    [quickAnchor, cultureEnabled, visibleDanmaku],
+  )
   useEffect(() => {
     useActiveDanmaku.getState().setActive(
       danmakuSeekOwner.current,
       visibleDanmaku,
       duration > 0 ? jumpToDanmaku : null,
+      signedIn ? fillDanmakuDraft : null,
     )
-  }, [visibleDanmaku, duration, jumpToDanmaku])
+  }, [visibleDanmaku, duration, jumpToDanmaku, signedIn, fillDanmakuDraft])
   useEffect(() => {
     const owner = danmakuSeekOwner.current
     return () => useActiveDanmaku.getState().clearActive(owner)
@@ -1743,7 +1807,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         event.preventDefault()
         const box = event.currentTarget.getBoundingClientRect()
         const menuWidth = 180
-        const menuHeight = 320
+        const menuHeight = 352
         const keyboard = event.clientX === 0 && event.clientY === 0
         const rawX = keyboard ? (box.width - menuWidth) / 2 : event.clientX - box.left
         const rawY = keyboard ? (box.height - menuHeight) / 2 : event.clientY - box.top
@@ -1844,9 +1908,9 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
         </div>
       ) : null}
       {error && !recovering && !forceEnded ? (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 px-6 text-center text-[13px] text-white">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/70 px-4 pb-[58px] pt-2 text-center text-[13px] text-white sm:gap-2 sm:px-6 sm:pb-[68px]">
           <span>{error}</span>
-          <div className="mt-1 flex gap-2">
+          <div className="mt-0.5 flex gap-2 sm:mt-1">
             <button type="button" onClick={() => recover(data.on_backup)}
               className="t press rounded-full border border-white/30 px-3 py-1 text-[12px] hover:border-white/70">
               从这里重试
@@ -1886,7 +1950,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
       ) : null}
 
       {sleep ? (
-        <div className="absolute right-3 top-3 z-30 flex items-center gap-2 rounded-[4px] bg-black/80 px-2.5 py-1 text-[12px] text-white">
+        <div role="status" className="absolute right-3 top-3 z-30 flex items-center gap-2 rounded-[4px] bg-black/80 px-2.5 py-1 text-[12px] text-white">
           <Icon name="moon" size={13} className="text-[var(--accent)]" />
           <span className="num">
             {sleep.kind === 'minutes' && sleepRemaining !== null
@@ -1904,7 +1968,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
       ) : null}
 
       {resumeNotice !== null ? (
-        <div className="absolute bottom-14 left-3 z-30 flex items-center gap-3 rounded-[4px] bg-black/80 px-3 py-1.5 text-[12px] text-white">
+        <div role="status" className="absolute bottom-14 left-3 z-30 flex items-center gap-3 rounded-[4px] bg-black/80 px-3 py-1.5 text-[12px] text-white">
           <span className="num">已为你定位至上次观看位置 {formatTime(resumeNotice)}</span>
           <button
             type="button"
@@ -1949,7 +2013,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             播放 / 暂停
-            <span className="text-[11px] text-white/35">{playKey}</span>
+            <span className="text-[11px] text-white/60">{playKey}</span>
           </button>
           <button
             type="button"
@@ -2018,7 +2082,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             className="t flex w-full items-center justify-between gap-6 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             视频截图
-            <span className="text-[11px] text-white/35" />
+            <span className="text-[11px] text-white/60" />
           </button>
           <button type="button" role="menuitem" onClick={captureHighlight} className="t flex w-full px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15">
             收藏名场面
@@ -2030,6 +2094,14 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             className="t flex w-full items-center px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             复制视频网址
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={copyAirdropLink}
+            className="t flex w-full items-center px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
+          >
+            {cultureEnabled ? '复制空降链接' : '复制带时间链接'}
           </button>
           <button
             type="button"
@@ -2063,7 +2135,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             className="t flex w-full items-center justify-between gap-6 border-t border-white/10 px-3 py-1.5 text-left text-[12px] text-white/90 hover:bg-white/15"
           >
             快捷键
-            <span className="text-[11px] text-white/35">右键</span>
+            <span className="text-[11px] text-white/60">右键</span>
           </button>
         </div>
       ) : null}
@@ -2272,6 +2344,7 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
                 onSend={handleSendDanmaku}
                 sending={sending}
                 inputClass="flex-1 lg:w-[150px] lg:flex-none"
+                inputRef={draftInputRef}
               />
             </div>
           ) : null}
@@ -2704,9 +2777,81 @@ const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role=
             onSend={handleSendDanmaku}
             sending={sending}
             inputClass="flex-1"
+            inputRef={draftInputRef}
+            quickTrigger={
+              signedIn && cultureEnabled ? (
+                <button
+                  type="button"
+                  data-quick-danmaku-trigger
+                  aria-label="快捷弹幕"
+                  title="快捷弹幕"
+                  aria-haspopup="dialog"
+                  aria-expanded={quickAnchor !== null}
+                  onClick={toggleQuickDanmaku}
+                  className="t press watch-quick-dm-trigger"
+                >
+                  <Icon name="battery" size={15} />
+                </button>
+              ) : undefined
+            }
           />
         </div>
       </div>
+    ) : null}
+    {!cinema && signedIn && cultureEnabled ? (
+      <AnchoredPanel anchor={quickAnchor} onClose={() => setQuickAnchor(null)} label="快捷弹幕" width={248}>
+        <div data-quick-danmaku-panel className="watch-quick-dm-panel">
+          <div className="watch-quick-dm-head">
+            <span>快捷弹幕</span>
+            <span className="text-[11px] text-[var(--text-3)]">填入后回车发送</span>
+          </div>
+          {quickHotWords.length > 0 ? (
+            <div className="watch-quick-dm-group">
+              <div className="watch-quick-dm-label">当前热词 +1</div>
+              <div className="watch-quick-dm-list">
+                {quickHotWords.map((entry) => (
+                  <button
+                    key={entry.word}
+                    type="button"
+                    data-quick-danmaku-chip
+                    onClick={() => pickQuickPhrase(entry.word)}
+                    className="t press watch-quick-dm-chip watch-quick-dm-chip-hot"
+                  >
+                    <span className="truncate">{entry.word}</span>
+                    <span className="num text-[11px]">+1</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          <div className="watch-quick-dm-group">
+            <div className="watch-quick-dm-label">常用短句</div>
+            <div className="watch-quick-dm-list">
+              {QUICK_DANMAKU_PHRASES.map((phrase) => (
+                <button
+                  key={phrase}
+                  type="button"
+                  data-quick-danmaku-chip
+                  onClick={() => pickQuickPhrase(phrase)}
+                  className="t press watch-quick-dm-chip"
+                >
+                  {phrase}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="watch-quick-dm-group">
+            <button
+              type="button"
+              data-quick-danmaku-chip
+              onClick={() => pickQuickPhrase(formatAirdropArrival(quickAtMs))}
+              className="t press watch-quick-dm-airdrop num"
+            >
+              {formatAirdropArrival(quickAtMs)}
+            </button>
+          </div>
+        </div>
+      </AnchoredPanel>
     ) : null}
     </>
   )

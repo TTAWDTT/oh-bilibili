@@ -55,7 +55,7 @@ export function SubtitleSearchModal({
       />
       {cues === null ? (
         failed ? (
-          <div className="mt-3 flex items-center gap-2 text-[12px] text-[var(--text-3)]">
+          <div role="status" className="mt-3 flex items-center gap-2 text-[12px] text-[var(--text-3)]">
             <span>字幕加载失败</span>
             {onRetry ? (
               <button type="button" onClick={onRetry} className="t text-[var(--accent)] hover:underline">
@@ -64,13 +64,13 @@ export function SubtitleSearchModal({
             ) : null}
           </div>
         ) : (
-          <p className="mt-3 text-[12px] text-[var(--text-3)]">正在取字幕</p>
+          <p role="status" className="mt-3 text-[12px] text-[var(--text-3)]">正在取字幕</p>
         )
       ) : cues.length === 0 ? (
-        <p className="mt-3 text-[12px] text-[var(--text-3)]">这条视频没有字幕</p>
+        <p role="status" className="mt-3 text-[12px] text-[var(--text-3)]">这条视频没有字幕</p>
       ) : (
         <>
-          <div data-subtitle-count className="num mt-3 px-2 text-[11px] text-[var(--text-3)]">
+          <div role="status" data-subtitle-count className="num mt-3 px-2 text-[11px] text-[var(--text-3)]">
             {results.length} 条结果
           </div>
           <ol className="mt-1 max-h-[50vh] overflow-y-auto pb-1">
