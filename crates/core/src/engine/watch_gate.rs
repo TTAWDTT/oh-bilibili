@@ -38,17 +38,12 @@ pub(super) struct WatchOpening<'a> {
 
 impl WatchOpening<'_> {
     pub(super) fn is_current(&self) -> bool {
-        lock(&self.gate.state).pending.as_ref()
-            .is_some_and(|open| open.generation == self.generation)
+        self.gate.is_pending(self.generation)
     }
 
+    #[cfg(test)]
     pub(super) fn commit<T>(&self, apply: impl FnOnce() -> Result<T, WireError>) -> Result<T, WireError> {
-        let mut state = lock(&self.gate.state);
-        let pending = state.pending.take_if(|open| open.generation == self.generation)
-            .ok_or_else(|| WireError::internal("打开已过期，用户已经切走"))?;
-        let value = apply()?;
-        state.active = Some(pending);
-        Ok(value)
+        self.gate.commit_generation(self.generation, apply)
     }
 }
 
@@ -67,6 +62,28 @@ impl WatchGate {
         WatchOpening { gate: self, generation }
     }
 
+    pub(super) fn is_pending(&self, generation: u64) -> bool {
+        lock(&self.state)
+            .pending
+            .as_ref()
+            .is_some_and(|open| open.generation == generation)
+    }
+
+    pub(super) fn commit_generation<T>(
+        &self,
+        generation: u64,
+        apply: impl FnOnce() -> Result<T, WireError>,
+    ) -> Result<T, WireError> {
+        let mut state = lock(&self.state);
+        let pending = state
+            .pending
+            .take_if(|open| open.generation == generation)
+            .ok_or_else(|| WireError::internal("打开已过期，用户已经切走"))?;
+        let value = apply()?;
+        state.active = Some(pending);
+        Ok(value)
+    }
+
     pub(super) fn is_key(&self, key: &str) -> bool {
         lock(&self.state).active.as_ref().is_some_and(|open| open.key == key)
     }
@@ -77,14 +94,28 @@ impl WatchGate {
             .map(|open| open.backup_line)
     }
 
-    pub(super) fn needs_audio_refresh(&self, playback: &PlayerState, now: std::time::Instant) -> bool {
-        let track = match playback {
-            PlayerState::Faulted { track, .. } => track,
+    /// 仅从播放器状态提取可能需要重取媒体的候选键，不持有 `watch_gate.state` 锁。
+    /// 调用方必须先释放 `Engine.state` 锁，再调用 [`Self::is_key`]，避免与
+    /// `watch_gate.state -> Engine.state` 的锁序构成 AB-BA 死锁。
+    pub(super) fn audio_refresh_candidate(
+        playback: &PlayerState,
+        now: std::time::Instant,
+    ) -> Option<TrackKey> {
+        match playback {
+            PlayerState::Faulted { track, .. } => Some(track.clone()),
             PlayerState::Paused { track, since, .. }
-                if now.duration_since(*since) >= WATCH_REFRESH_AFTER_PAUSE => track,
-            _ => return false,
-        };
-        self.is_key(track.as_opaque())
+                if now.duration_since(*since) >= WATCH_REFRESH_AFTER_PAUSE =>
+            {
+                Some(track.clone())
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn needs_audio_refresh(&self, playback: &PlayerState, now: std::time::Instant) -> bool {
+        Self::audio_refresh_candidate(playback, now)
+            .is_some_and(|track| self.is_key(track.as_opaque()))
     }
 
     pub(super) fn cancel(&self) {

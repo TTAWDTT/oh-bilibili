@@ -395,63 +395,81 @@ impl Engine {
 
         // 有缺的就后台补，补完再整体替换队列。
         let already = tracks.len();
-        if already < keys.len() {
+        if already < keys.len() && !self.stopped.load(Ordering::Acquire) {
             // 补全期间用户可能清空、重排、切歌或换了新队列。记下开始时的
             // 队列代数，回来时只要变过就不覆盖。
             let generation = lock(&self.queue).generation();
             let weak = Arc::downgrade(self);
-            std::thread::spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(rt) => rt,
-                    Err(_) => return,
-                };
-                let total = keys.len();
-                {
+            let mut stop_rx = self.stop_tx.subscribe();
+            let total = keys.len();
+            *lock(&self.restoring) = Some((already, total));
+            let spawned = self.spawn_bg(async move {
+                for (idx, key) in keys.iter().enumerate() {
                     let Some(engine) = weak.upgrade() else { return };
-                    *lock(&engine.restoring) = Some((already, total));
-                }
-                rt.block_on(async {
-                    for (idx, key) in keys.iter().enumerate() {
-                        let Some(engine) = weak.upgrade() else { return };
-                        if engine.stopped.load(std::sync::atomic::Ordering::Acquire) {
-                            *lock(&engine.restoring) = None;
+                    if engine.stopped.load(Ordering::Acquire) || *stop_rx.borrow() {
+                        *lock(&engine.restoring) = None;
+                        return;
+                    }
+                    let need_fetch = !lock(&engine.known).contains_key(key);
+                    let fetched = if need_fetch {
+                        let track_key = TrackKey::from_provider(key.clone());
+                        let detail_res = tokio::select! {
+                            biased;
+                            _ = stop_rx.wait_for(|&stopped| stopped) => {
+                                *lock(&engine.restoring) = None;
+                                return;
+                            }
+                            res = engine.source.detail(&track_key) => res,
+                        };
+                        if let Ok(detail) = detail_res {
+                            engine.remember(&detail.track);
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    let done = {
+                        let known = lock(&engine.known);
+                        keys.iter()
+                            .enumerate()
+                            .filter(|(i, k)| *i <= idx || known.contains_key(*k))
+                            .count()
+                    };
+                    *lock(&engine.restoring) = Some((done, total));
+                    if fetched {
+                        drop(engine);
+                        // 限速队列本身会排队，这里只需要给彼此留点间隔。
+                        if super::sleep_until_stopped(
+                            &mut stop_rx,
+                            std::time::Duration::from_millis(400),
+                        )
+                        .await
+                        {
+                            if let Some(engine) = weak.upgrade() {
+                                *lock(&engine.restoring) = None;
+                            }
                             return;
                         }
-                        let fetched = if !lock(&engine.known).contains_key(key) {
-                            let track_key = TrackKey::from_provider(key.clone());
-                            if let Ok(detail) = engine.source.detail(&track_key).await {
-                                engine.remember(&detail.track);
-                            }
-                            true
-                        } else {
-                            false
-                        };
-                        let done = {
-                            let known = lock(&engine.known);
-                            keys.iter()
-                                .enumerate()
-                                .filter(|(i, k)| *i <= idx || known.contains_key(*k))
-                                .count()
-                        };
-                        *lock(&engine.restoring) = Some((done, total));
-                        if fetched {
-                            drop(engine);
-                            // 限速队列本身会排队，这里只需要给彼此留点间隔。
-                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                        }
                     }
-                    let Some(engine) = weak.upgrade() else { return };
-                    let filled = engine.tracks_for(&keys);
-                    let mut q = lock(&engine.queue);
-                    if replace_queue_if_untouched(&mut q, generation, &filled, saved_index)
-                        && *lock(&engine.shuffle_pref)
-                    {
-                        q.set_shuffle(true);
-                    }
-                    drop(q);
+                }
+                let Some(engine) = weak.upgrade() else { return };
+                if engine.stopped.load(Ordering::Acquire) || *stop_rx.borrow() {
                     *lock(&engine.restoring) = None;
-                });
+                    return;
+                }
+                let filled = engine.tracks_for(&keys);
+                let mut q = lock(&engine.queue);
+                if replace_queue_if_untouched(&mut q, generation, &filled, saved_index)
+                    && *lock(&engine.shuffle_pref)
+                {
+                    q.set_shuffle(true);
+                }
+                drop(q);
+                *lock(&engine.restoring) = None;
             });
+            if !spawned {
+                *lock(&self.restoring) = None;
+            }
         }
     }
 

@@ -50,7 +50,7 @@ impl Engine {
         self.source.local_account_mid()
     }
 
-    fn record_pending_reaction(
+    async fn record_pending_reaction_async(
         &self,
         key: &TrackKey,
         kind: ReactionKind,
@@ -59,14 +59,25 @@ impl Engine {
         let Some(mid) = self.account_mid() else {
             return Ok(None);
         };
-        let Some(track) = self.find_track(key)? else {
-            return Ok(None);
-        };
-        let id = self.library.upsert_track(&track)?;
-        Ok(Some(self.library.set_reaction(id, mid, kind, want)?))
+        let cached = super::lock(&self.known).get(key.as_opaque()).cloned();
+        let library = Arc::clone(&self.library);
+        let key = key.clone();
+        tokio::task::spawn_blocking(move || {
+            let track = match cached {
+                Some(track) => Some(track),
+                None => library.track_by_key(&key)?,
+            };
+            let Some(track) = track else {
+                return Ok(None);
+            };
+            let id = library.upsert_track(&track)?;
+            Ok::<_, WireError>(Some(library.set_reaction(id, mid, kind, want)?))
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("记录待同步互动中断：{error}")))?
     }
 
-    fn settle_reaction(
+    async fn settle_reaction_async(
         &self,
         pending: Option<Reaction>,
         result: Result<(), bilimusic_bili::error::BiliError>,
@@ -75,7 +86,14 @@ impl Engine {
             Ok(()) => {
                 if let Some(reaction) = pending {
                     if reaction.state == ReactionState::Pending {
-                        self.library.mark_reaction(&reaction, ReactionState::Synced)?;
+                        let library = Arc::clone(&self.library);
+                        tokio::task::spawn_blocking(move || {
+                            library.mark_reaction(&reaction, ReactionState::Synced)
+                        })
+                        .await
+                        .map_err(|error| {
+                            WireError::internal(format!("更新互动状态中断：{error}"))
+                        })??;
                     }
                 }
                 Ok(())
@@ -86,8 +104,14 @@ impl Engine {
                     if reaction.state == ReactionState::Pending
                         && Self::reaction_failure_state(&wire) == ReactionState::Rejected
                     {
-                        self.library
-                            .mark_reaction(&reaction, ReactionState::Rejected)?;
+                        let library = Arc::clone(&self.library);
+                        tokio::task::spawn_blocking(move || {
+                            library.mark_reaction(&reaction, ReactionState::Rejected)
+                        })
+                        .await
+                        .map_err(|error| {
+                            WireError::internal(format!("更新互动状态中断：{error}"))
+                        })??;
                     }
                 }
                 Err(wire)
@@ -96,9 +120,11 @@ impl Engine {
     }
 
     pub async fn like_set(&self, key: &TrackKey, liked: bool) -> Result<(), WireError> {
-        let pending = self.record_pending_reaction(key, ReactionKind::Like, liked)?;
+        let pending = self
+            .record_pending_reaction_async(key, ReactionKind::Like, liked)
+            .await?;
         let result = self.source.set_like(key, liked).await;
-        self.settle_reaction(pending, result)
+        self.settle_reaction_async(pending, result).await
     }
 
     /// 批量读互动状态，用于把界面上的心/星点亮成账号里的真实状态。
@@ -124,7 +150,11 @@ impl Engine {
             }
             // 单条失败跳过，不拖垮整批，但记录日志便于排查
             Err(err) => {
-                eprintln!("读取互动状态失败（{}）：{err}", first_key.as_opaque());
+                eprintln!(
+                    "读取互动状态失败（{}）：{}",
+                    first_key.as_opaque(),
+                    crate::wire::redact_error_text(&err.to_string())
+                );
             }
         }
         let remaining = iter.len();
@@ -210,7 +240,11 @@ impl Engine {
                     out.push((track_key.as_opaque().to_owned(), liked, faved, coin));
                 }
                 Err(err) => {
-                    eprintln!("读取互动状态失败（{}）：{err}", track_key.as_opaque());
+                    eprintln!(
+                        "读取互动状态失败（{}）：{}",
+                        track_key.as_opaque(),
+                        crate::wire::redact_error_text(&err.to_string())
+                    );
                 }
             }
         }
@@ -231,7 +265,7 @@ impl Engine {
     /// 从某个收藏夹移出一条。
     pub async fn unfav_from(&self, key: &TrackKey, folder: i64) -> Result<(), WireError> {
         self.source.unfav_from(key, folder).await?;
-        self.mark_search_cloud_changed();
+        self.mark_search_cloud_changed_async().await;
         Ok(())
     }
 
@@ -272,7 +306,7 @@ impl Engine {
 
     pub async fn watch_later_set(&self, key: &TrackKey, on: bool) -> Result<(), WireError> {
         self.source.set_watch_later(key, on).await?;
-        self.mark_search_cloud_changed();
+        self.mark_search_cloud_changed_async().await;
         Ok(())
     }
 
@@ -297,15 +331,16 @@ impl Engine {
     ) -> Result<(), WireError> {
         // reactions 表只记录默认收藏夹意图；指定自定义收藏夹时不写入默认夹待办，避免离线恢复后错改默认夹。
         let pending = if folder.is_none() {
-            self.record_pending_reaction(key, ReactionKind::Fav, faved)?
+            self.record_pending_reaction_async(key, ReactionKind::Fav, faved)
+                .await?
         } else {
             None
         };
         let result = self.source.set_favorite(key, faved, folder).await;
         if result.is_ok() {
-            self.mark_search_cloud_changed();
+            self.mark_search_cloud_changed_async().await;
         }
-        self.settle_reaction(pending, result)
+        self.settle_reaction_async(pending, result).await
     }
 
     /// 网络、限流、登录态属于可重试，保留 pending；其余才是永久拒绝。
@@ -336,7 +371,7 @@ impl Engine {
                         .set_favorite(&track.key, reaction.want, None)
                         .await
                         .map_err(WireError::from)?;
-                    self.mark_search_cloud_changed();
+                    self.mark_search_cloud_changed_async().await;
                     Ok(())
                 }
             }
@@ -349,7 +384,7 @@ impl Engine {
 ///
 /// 待办在开始时就一次取全，暂时失败的条目仍留在 pending，但本次不再重试。
 async fn sync_pending<F, Fut>(
-    library: &Library,
+    library: &Arc<Library>,
     mid: u64,
     mut write: F,
 ) -> Result<SyncOutcome, WireError>
@@ -363,9 +398,22 @@ where
         rejected: 0,
         detail: None,
     };
-    for reaction in library.pending_reactions_all(mid)? {
-        let Some(track) = library.track_by_key_id(reaction.track_id)? else {
-            library.mark_reaction(&reaction, ReactionState::Rejected)?;
+    let lib = Arc::clone(library);
+    let pending = tokio::task::spawn_blocking(move || lib.pending_reactions_all(mid))
+        .await
+        .map_err(|error| WireError::internal(format!("读取待同步互动中断：{error}")))??;
+    for reaction in pending {
+        let lib = Arc::clone(library);
+        let track_id = reaction.track_id;
+        let track = tokio::task::spawn_blocking(move || lib.track_by_key_id(track_id))
+            .await
+            .map_err(|error| WireError::internal(format!("读取同步曲目中断：{error}")))??;
+        let Some(track) = track else {
+            let lib = Arc::clone(library);
+            let marked = reaction.clone();
+            tokio::task::spawn_blocking(move || lib.mark_reaction(&marked, ReactionState::Rejected))
+                .await
+                .map_err(|error| WireError::internal(format!("更新同步状态中断：{error}")))??;
             outcome.rejected += 1;
             outcome
                 .detail
@@ -374,12 +422,22 @@ where
         };
         match write(track, reaction.clone()).await {
             Ok(()) => {
-                library.mark_reaction(&reaction, ReactionState::Synced)?;
+                let lib = Arc::clone(library);
+                let marked = reaction.clone();
+                tokio::task::spawn_blocking(move || {
+                    lib.mark_reaction(&marked, ReactionState::Synced)
+                })
+                .await
+                .map_err(|error| WireError::internal(format!("更新同步状态中断：{error}")))??;
                 outcome.synced += 1;
             }
             Err(err) => {
                 let state = Engine::reaction_failure_state(&err);
-                library.mark_reaction(&reaction, state)?;
+                let lib = Arc::clone(library);
+                let marked = reaction.clone();
+                tokio::task::spawn_blocking(move || lib.mark_reaction(&marked, state))
+                    .await
+                    .map_err(|error| WireError::internal(format!("更新同步状态中断：{error}")))??;
                 if state == ReactionState::Rejected {
                     outcome.rejected += 1;
                 } else {
@@ -394,6 +452,8 @@ where
 
 #[cfg(test)]
 mod sync_state_tests {
+    use std::sync::Arc;
+
     use super::{sync_pending, Engine, ReactionState};
     use crate::wire::WireError;
     use bilimusic_model::{Millis, Track, TrackKey};
@@ -417,7 +477,7 @@ mod sync_state_tests {
         }
     }
 
-    fn library_with_pending(count: u32) -> Library {
+    fn library_with_pending(count: u32) -> Arc<Library> {
         let library = Library::open_in_memory().expect("内存库应该能开");
         for n in 0..count {
             let id = library.upsert_track(&track(n)).expect("存曲目");
@@ -425,7 +485,7 @@ mod sync_state_tests {
                 .set_reaction(id, 42, ReactionKind::Like, true)
                 .expect("记一条待办");
         }
-        library
+        Arc::new(library)
     }
 
     #[tokio::test]
@@ -451,7 +511,7 @@ mod sync_state_tests {
     async fn 同步中改了意图会留给下一轮() {
         let library = library_with_pending(1);
         sync_pending(&library, 42, |_, reaction| {
-            let library = &library;
+            let library = Arc::clone(&library);
             async move {
                 assert!(reaction.want);
                 library.set_reaction(reaction.track_id, 42, ReactionKind::Like, false)?;

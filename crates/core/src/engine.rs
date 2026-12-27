@@ -475,11 +475,11 @@ impl LyricsCache {
 pub struct Engine {
     /// 登录 cookie 的落盘位置。凭据只在本机，不上传任何地方。
     cookie_file: std::path::PathBuf,
-    cookie_file_gate: Mutex<()>,
+    cookie_file_gate: Arc<Mutex<()>>,
     /// 下载目录，允许测试注入独立目录以隔离宿主机文件系统。
     downloads_dir: PathBuf,
-    source: Source,
-    library: Library,
+    source: Arc<Source>,
+    library: Arc<Library>,
     database_backup: Option<PathBuf>,
     player: Mutex<Player>,
     queue: Mutex<Queue>,
@@ -514,8 +514,8 @@ pub struct Engine {
     season_follow_gate: tokio::sync::Mutex<()>,
     sync_gate: tokio::sync::Mutex<()>,
     rename_gate: Mutex<()>,
-    auth_epoch: AtomicU64,
-    last_logout_epoch: AtomicU64,
+    auth_epoch: Arc<AtomicU64>,
+    last_logout_epoch: Arc<AtomicU64>,
     season_downloads: Mutex<HashSet<u64>>,
     /// 会话当前的渲染目标。看与听共用位置，只有画面这一项不同。
     mode: Mutex<crate::wire::PlayMode>,
@@ -537,14 +537,34 @@ pub struct Engine {
     #[cfg(test)]
     queue_persist_writes: AtomicU64,
     preloaded_page: Mutex<Option<next_page::PreloadedPage>>,
+    watch_load_gate: Mutex<()>,
     watch_gate: WatchGate,
     history_gate: Mutex<()>,
     history_seq: AtomicU64,
     stopped: AtomicBool,
+    stop_tx: tokio::sync::watch::Sender<bool>,
+    bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    bg_runtime: Mutex<Option<tokio::runtime::Runtime>>,
+}
+
+pub(super) async fn sleep_until_stopped(
+    stop_rx: &mut tokio::sync::watch::Receiver<bool>,
+    duration: std::time::Duration,
+) -> bool {
+    if *stop_rx.borrow() {
+        return true;
+    }
+    let timed_out = tokio::select! {
+        biased;
+        _ = stop_rx.wait_for(|&stopped| stopped) => false,
+        _ = tokio::time::sleep(duration) => true,
+    };
+    !timed_out || *stop_rx.borrow()
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        self.stop_background_tasks();
         self.flush_queue_persist_if_dirty();
     }
 }
@@ -636,12 +656,14 @@ impl Engine {
             .build()
             .map_err(|error| WireError::internal(error.to_string()))?;
 
+        let (stop_tx, _) = tokio::sync::watch::channel(false);
+
         Ok(Arc::new(Engine {
             cookie_file,
-            cookie_file_gate: Mutex::new(()),
+            cookie_file_gate: Arc::new(Mutex::new(())),
             downloads_dir,
-            source,
-            library,
+            source: Arc::new(source),
+            library: Arc::new(library),
             database_backup,
             player: Mutex::new(Player::default()),
             queue: Mutex::new(Queue::default()),
@@ -678,8 +700,8 @@ impl Engine {
             season_follow_gate: tokio::sync::Mutex::new(()),
             sync_gate: tokio::sync::Mutex::new(()),
             rename_gate: Mutex::new(()),
-            auth_epoch: AtomicU64::new(0),
-            last_logout_epoch: AtomicU64::new(u64::MAX),
+            auth_epoch: Arc::new(AtomicU64::new(0)),
+            last_logout_epoch: Arc::new(AtomicU64::new(u64::MAX)),
             season_downloads: Mutex::new(HashSet::new()),
             restoring: Mutex::new(None),
             cleared_queue: Mutex::new(None),
@@ -694,11 +716,73 @@ impl Engine {
             playback_started: Mutex::default(),
             last_transport_at: Mutex::new(std::time::Instant::now()),
             preloaded_page: Mutex::new(None),
+            watch_load_gate: Mutex::new(()),
             watch_gate: WatchGate::default(),
             history_gate: Mutex::new(()),
             history_seq: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
+            stop_tx,
+            bg_tasks: Mutex::new(Vec::new()),
+            bg_runtime: Mutex::new(None),
         }))
+    }
+
+    fn stop_background_tasks(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let _ = self.stop_tx.send(true);
+        let handles = std::mem::take(&mut *lock(&self.bg_tasks));
+        for handle in handles {
+            handle.abort();
+        }
+        if let Some(rt) = lock(&self.bg_runtime).take() {
+            rt.shutdown_background();
+        }
+    }
+
+    fn bg_handle(&self) -> Option<tokio::runtime::Handle> {
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            return Some(handle);
+        }
+        let mut runtime = lock(&self.bg_runtime);
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        if runtime.is_none() {
+            match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("bilimusic-bg")
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => *runtime = Some(rt),
+                Err(error) => {
+                    eprintln!("初始化后台异步运行时失败：{error}");
+                    return None;
+                }
+            }
+        }
+        runtime.as_ref().map(|rt| rt.handle().clone())
+    }
+
+    pub(super) fn spawn_bg(
+        &self,
+        fut: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        let Some(handle) = self.bg_handle() else {
+            return false;
+        };
+        let task = handle.spawn(fut);
+        let mut tasks = lock(&self.bg_tasks);
+        tasks.retain(|existing| !existing.is_finished());
+        if self.stopped.load(Ordering::Acquire) {
+            task.abort();
+            return false;
+        }
+        tasks.push(task);
+        true
     }
 
     /// 启动后异步补一次设备指纹与登录态。
@@ -708,20 +792,22 @@ impl Engine {
     /// 或用户手动刷新。
     fn start_session_refresh(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        std::thread::Builder::new()
-            .name("bilimusic-session".into())
-            .spawn(move || {
-                let Some(engine) = weak.upgrade() else { return };
-                if engine.stopped.load(Ordering::Acquire) {
-                    return;
-                }
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                else {
-                    return;
-                };
-                let _ = rt.block_on(engine.refresh_session());
-            })
-            .ok();
+        let mut stop_rx = self.stop_tx.subscribe();
+        self.spawn_bg(async move {
+            if *stop_rx.borrow() {
+                return;
+            }
+            let Some(engine) = weak.upgrade() else { return };
+            if engine.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let fut = engine.refresh_session();
+            tokio::select! {
+                biased;
+                _ = stop_rx.wait_for(|&stopped| stopped) => {}
+                _ = fut => {}
+            }
+        });
     }
 
     /// 进度心跳。只在真的在播时发，UI 不用自己算时间。
@@ -1024,8 +1110,15 @@ impl Engine {
     async fn play_queue_track(
         self: &Arc<Self>, key: &TrackKey, resume: Option<HistoryResume>,
     ) -> Result<PlayerSnapshot, WireError> {
-        let track = self.track_of(key)?;
-        self.persist_history_progress();
+        let prep_engine = Arc::clone(self);
+        let prep_key = key.clone();
+        let track = tokio::task::spawn_blocking(move || {
+            let track = prep_engine.track_of(&prep_key)?;
+            prep_engine.persist_history_progress();
+            Ok::<_, WireError>(track)
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("准备播放曲目中断：{error}")))??;
         self.watch_gate.cancel();
         *lock(&self.mode) = crate::wire::PlayMode::Listen;
         self.restore_queue_bookmark();
@@ -1044,10 +1137,16 @@ impl Engine {
         };
         if is_offline {
             let resume_ms = self.offline_queue_resume_ms(key, resume);
-            let snapshot = self.start_local_inner(key, false, resume_ms)?;
-            *lock(&self.pending_resume) = None;
-            self.persist_queue();
-            return Ok(snapshot);
+            let local_engine = Arc::clone(self);
+            let local_key = key.clone();
+            return tokio::task::spawn_blocking(move || {
+                let snapshot = local_engine.start_local_inner(&local_key, false, resume_ms)?;
+                *lock(&local_engine.pending_resume) = None;
+                local_engine.persist_queue();
+                Ok::<_, WireError>(snapshot)
+            })
+            .await
+            .map_err(|error| WireError::internal(format!("启动本地播放中断：{error}")))?;
         }
         self.start_playback(&track, None, resume, false).await
     }
@@ -1067,7 +1166,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| WireError::input("index", "队列位置无效"))?;
         let snapshot = self.play_queue_track(&key, None).await?;
-        self.persist_queue();
+        let engine = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || engine.persist_queue()).await;
         Ok(snapshot)
     }
 
@@ -1184,10 +1284,23 @@ impl Engine {
     }
 
     fn announce_playback(self: &Arc<Self>, track: &Track) {
-        let engine = self.clone();
+        let weak = Arc::downgrade(self);
         let key = track.key.clone();
-        tokio::spawn(async move {
-            let _ = engine.lyrics_get(&key).await;
+        let mut stop_rx = self.stop_tx.subscribe();
+        self.spawn_bg(async move {
+            if *stop_rx.borrow() {
+                return;
+            }
+            let Some(engine) = weak.upgrade() else { return };
+            if engine.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let fut = engine.lyrics_get(&key);
+            tokio::select! {
+                biased;
+                _ = stop_rx.wait_for(|&stopped| stopped) => {}
+                _ = fut => {}
+            }
         });
         self.emit(AppEvent::NowPlaying {
             track: track.clone(),
@@ -1352,15 +1465,27 @@ impl Engine {
         if !opening.is_current() {
             return Err(WireError::internal("打开已过期，用户已经切走"));
         }
-        self.persist_history_progress();
-        let saved = self.watch_progress(&[key.as_opaque().to_owned()])?
-            .remove(key.as_opaque())
-            .unwrap_or_default();
+        let prep_engine = Arc::clone(self);
+        let prep_key = key.as_opaque().to_owned();
+        let (saved, history_resume) = tokio::task::spawn_blocking(move || {
+            prep_engine.persist_history_progress();
+            let saved = prep_engine
+                .watch_progress(std::slice::from_ref(&prep_key))?
+                .remove(&prep_key)
+                .unwrap_or_default();
+            let history_resume = prep_engine.library.history_resume(&prep_key)?;
+            Ok::<_, WireError>((saved, history_resume))
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("读取观看进度中断：{error}")))??;
+        if !opening.is_current() {
+            return Err(WireError::internal("打开已过期，用户已经切走"));
+        }
         let (current, at) = watch_start(
             &detail.pages,
             page,
             resume_at_ms,
-            self.library.history_resume(key.as_opaque())?,
+            history_resume,
             &saved,
         );
         let cid = current.map_or(detail.cid, |page| page.cid);
@@ -1417,101 +1542,175 @@ impl Engine {
         };
 
         let resume_ms = prepared.as_ref().map_or(resume_ms, |(audio, _)| audio.position_ms());
-        let origin = proxy_origin.trim_end_matches('/');
-        let mut save_profiles = false;
-        let mut paused_history: Option<(TrackKey, u64, Option<(u32, u64)>, LoadToken, u64)> = None;
-        let (manifest_url, audio_quality) = opening.commit(|| {
-            let bookmark = options.preserve_listen_queue.then(|| self.listen_queue_bookmark());
-            let mut state = lock(&self.state);
-            let (audio, audio_quality) = if let Some((audio, prepared)) = prepared {
-                // 保持 audio_profiles 锁跨过应用、加载与回滚，避免并发调速在间隙被旧档案覆盖。
-                let mut profiles = lock(&self.audio_profiles);
-                let prev_profile = profiles.current();
-                let next_profile = profiles.profile_for(
-                    detail.track.key.as_opaque(),
-                    detail.pages.len(),
-                    detail.season.as_ref(),
-                );
-                let player = lock(&self.player);
-                next_profile.apply(&player);
-                if let Err(error) = player.load_prepared(audio, options.paused) {
-                    prev_profile.apply(&player);
-                    return Err(WireError::internal(error.to_string()));
-                }
-                drop(player);
-                let key_str = detail.track.key.as_opaque();
-                save_profiles = profiles.remember_series(key_str, detail.pages.len(), detail.season.as_ref());
-                profiles.select(key_str);
-                let kbps = Some(prepared.quality.kbps());
-                (Some(prepared), kbps)
-            } else {
-                if state.token() != continuing
-                    || !matches!(*state, PlayerState::Loading { .. } | PlayerState::Playing { .. } | PlayerState::Paused { .. })
-                {
-                    return Err(WireError::internal("原音轨已停止，请重试"));
-                }
-                let kbps = state
-                    .prepared()
-                    .filter(|_| lock(&self.local_track).is_none())
-                    .map(|p| p.quality.kbps());
-                save_profiles = self.select_online_audio_in_memory(&detail);
-                (None, kbps)
-            };
-            if options.refresh_media {
-                self.discard_preloaded_page(key, cid);
-            }
-            if let Some(bookmark) = bookmark {
-                lock(&self.listen_bookmark).get_or_insert(bookmark);
-            } else {
-                self.restore_queue_bookmark();
-                self.select_listen_track(&detail.track);
-            }
-            self.remember(&detail.track);
-            *lock(&self.mode) = crate::wire::PlayMode::Watch;
-            *lock(&self.page) = current.map(|page| (key.clone(), page.clone()));
-            if let Some(prepared) = audio {
-                *lock(&self.last_transport_at) = std::time::Instant::now();
-                *lock(&self.pending_resume) = (!options.paused).then(|| (key.clone(), resume_ms));
-                let token = self.begin_playback_state(&mut state, &detail.track, false);
-                if options.paused {
-                    self.start_paused_state(&mut state, token, prepared);
-                    let seq = self.history_seq.load(Ordering::Acquire);
-                    paused_history = Some((
-                        key.clone(),
-                        resume_ms,
-                        current.map(|p| (p.no, p.duration_ms)),
-                        token,
-                        seq,
-                    ));
-                } else {
-                    *lock(&self.pending_prepared) = Some((token, prepared));
-                    self.emit(AppEvent::Buffering { track: detail.track.clone(), position_ms: resume_ms });
-                }
-                self.announce_playback(&detail.track);
-            }
+        let origin = proxy_origin.trim_end_matches('/').to_owned();
+        let current_page = current.cloned();
+        let generation = opening.generation;
+        let commit_engine = Arc::clone(self);
+        let commit_key = key.clone();
+        let paused = options.paused;
+        let preserve_listen_queue = options.preserve_listen_queue;
+        let refresh_media = options.refresh_media;
+        let (detail, video, manifest_url, audio_quality, did_load_audio) =
+            tokio::task::spawn_blocking(move || {
+                let mut save_profiles = false;
+                let mut paused_history: Option<(TrackKey, u64, Option<(u32, u64)>, LoadToken, u64)> =
+                    None;
+                let mut did_load_audio = false;
 
-            let local = |payload| format!("{origin}/m/{}", self.tickets.mint_payload(payload, Some(opening.generation)));
-            let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
-                local(crate::tickets::Payload::Url(url.to_owned()))
-            });
-            Ok((local(crate::tickets::Payload::Doc(mpd)), audio_quality))
-        })?;
-        if save_profiles || paused_history.is_some() {
-            let engine = Arc::clone(self);
-            let _ = tokio::task::spawn_blocking(move || {
+                let _watch_load = prepared.as_ref().map(|_| lock(&commit_engine.watch_load_gate));
+                let loaded_audio = if let Some((audio, prepared_meta)) = prepared {
+                    if !commit_engine.watch_gate.is_pending(generation) {
+                        return Err(WireError::internal("打开已过期，用户已经切走"));
+                    }
+                    let prev_token = lock(&commit_engine.state).token();
+                    // 阻塞式 `load_prepared` 在 blocking 线程且不持有 `watch_gate.state` / `Engine.state`
+                    // 时执行，避免阻塞 Tokio 异步工作线程以及并发的 watch 开关/代理兑票。
+                    let prev_profile = {
+                        let profiles = lock(&commit_engine.audio_profiles);
+                        let prev_profile = profiles.current();
+                        let next_profile = profiles.profile_for(
+                            detail.track.key.as_opaque(),
+                            detail.pages.len(),
+                            detail.season.as_ref(),
+                        );
+                        let player = lock(&commit_engine.player);
+                        next_profile.apply(&player);
+                        if let Err(error) = player.load_prepared(audio, paused) {
+                            prev_profile.apply(&player);
+                            return Err(WireError::internal(error.to_string()));
+                        }
+                        prev_profile
+                    };
+                    Some((prepared_meta, prev_profile, prev_token))
+                } else {
+                    None
+                };
+
+                let rollback_info = loaded_audio
+                    .as_ref()
+                    .map(|(_, prev_profile, prev_token)| (*prev_profile, *prev_token));
+                let committed = commit_engine.watch_gate.commit_generation(generation, || {
+                    let bookmark = preserve_listen_queue
+                        .then(|| commit_engine.listen_queue_bookmark());
+                    let mut state = lock(&commit_engine.state);
+                    let (audio_meta, audio_quality) = if let Some((prepared_meta, _, _)) = loaded_audio {
+                        save_profiles = commit_engine.select_online_audio_in_memory(&detail);
+                        let kbps = Some(prepared_meta.quality.kbps());
+                        (Some(prepared_meta), kbps)
+                    } else {
+                        if state.token() != continuing
+                            || !matches!(
+                                *state,
+                                PlayerState::Loading { .. }
+                                    | PlayerState::Playing { .. }
+                                    | PlayerState::Paused { .. }
+                            )
+                        {
+                            return Err(WireError::internal("原音轨已停止，请重试"));
+                        }
+                        let kbps = state
+                            .prepared()
+                            .filter(|_| lock(&commit_engine.local_track).is_none())
+                            .map(|p| p.quality.kbps());
+                        save_profiles = commit_engine.select_online_audio_in_memory(&detail);
+                        (None, kbps)
+                    };
+                    if refresh_media {
+                        commit_engine.discard_preloaded_page(&commit_key, cid);
+                    }
+                    if let Some(bookmark) = bookmark {
+                        lock(&commit_engine.listen_bookmark).get_or_insert(bookmark);
+                    } else {
+                        commit_engine.restore_queue_bookmark();
+                        commit_engine.select_listen_track(&detail.track);
+                    }
+                    commit_engine.remember(&detail.track);
+                    *lock(&commit_engine.mode) = crate::wire::PlayMode::Watch;
+                    *lock(&commit_engine.page) =
+                        current_page.as_ref().map(|page| (commit_key.clone(), page.clone()));
+                    if let Some(prepared_meta) = audio_meta {
+                        *lock(&commit_engine.last_transport_at) = std::time::Instant::now();
+                        *lock(&commit_engine.pending_resume) =
+                            (!paused).then(|| (commit_key.clone(), resume_ms));
+                        let token =
+                            commit_engine.begin_playback_state(&mut state, &detail.track, false);
+                        if paused {
+                            commit_engine.start_paused_state(&mut state, token, prepared_meta);
+                            let seq = commit_engine.history_seq.load(Ordering::Acquire);
+                            paused_history = Some((
+                                commit_key.clone(),
+                                resume_ms,
+                                current_page.as_ref().map(|p| (p.no, p.duration_ms)),
+                                token,
+                                seq,
+                            ));
+                        } else {
+                            *lock(&commit_engine.pending_prepared) = Some((token, prepared_meta));
+                            commit_engine.emit(AppEvent::Buffering {
+                                track: detail.track.clone(),
+                                position_ms: resume_ms,
+                            });
+                        }
+                        did_load_audio = true;
+                    }
+                    let local = |payload| {
+                        format!(
+                            "{origin}/m/{}",
+                            commit_engine.tickets.mint_payload(payload, Some(generation))
+                        )
+                    };
+                    let mpd = crate::dash_bridge::video_mpd(&video, duration.0, |url| {
+                        local(crate::tickets::Payload::Url(url.to_owned()))
+                    });
+                    Ok((local(crate::tickets::Payload::Doc(mpd)), audio_quality))
+                });
+
+                let (manifest_url, audio_quality) = match committed {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if let Some((prev_profile, prev_token)) = rollback_info {
+                            // `load_prepared` 期间页面被关闭、停止或取消：只要没有更新的播放接管，
+                            // 就立刻停掉刚送入声卡的旧音轨，避免残留出声。
+                            let state = lock(&commit_engine.state);
+                            let same_or_inactive = state.token() == prev_token
+                                || matches!(
+                                    *state,
+                                    PlayerState::Idle
+                                        | PlayerState::Stopped { .. }
+                                        | PlayerState::Faulted { .. }
+                                        | PlayerState::Ended { .. }
+                                );
+                            if same_or_inactive {
+                                let _profiles = lock(&commit_engine.audio_profiles);
+                                let player = lock(&commit_engine.player);
+                                if state.token() == prev_token {
+                                    prev_profile.apply(&player);
+                                }
+                                player.stop();
+                            }
+                        }
+                        return Err(error);
+                    }
+                };
+
                 if save_profiles {
-                    engine.persist_audio_profiles();
+                    commit_engine.persist_audio_profiles();
                 }
                 if let Some((history_key, at, page, token, seq)) = paused_history {
-                    let _history_guard = lock(&engine.history_gate);
-                    let still_current = engine.history_seq.load(Ordering::Acquire) == seq
-                        && lock(&engine.state).token() == Some(token);
+                    let _history_guard = lock(&commit_engine.history_gate);
+                    let still_current = commit_engine.history_seq.load(Ordering::Acquire) == seq
+                        && lock(&commit_engine.state).token() == Some(token);
                     if still_current {
-                        engine.record_history_start_with_page(&history_key, at, page);
+                        commit_engine.record_history_start_with_page(&history_key, at, page);
                     }
                 }
+                Ok::<_, WireError>((detail, video, manifest_url, audio_quality, did_load_audio))
             })
-            .await;
+            .await
+            .map_err(|error| WireError::internal(format!("提交观看播放中断：{error}")))??;
+
+        if did_load_audio {
+            self.announce_playback(&detail.track);
         }
 
         self.emit_state();
@@ -1648,16 +1847,23 @@ impl Engine {
 
         let watch_handoff = continuation.is_some();
         if let Some(key) = key {
-            self.select_listen_track(&self.track_of(key)?);
-            *lock(&self.listen_bookmark) = None;
-            if let Some(context) = continuation {
-                let following = context.following.as_deref();
-                if let Some(tracks) = following {
-                    self.remember_persisted_many(tracks);
+            let engine = Arc::clone(self);
+            let key = key.clone();
+            tokio::task::spawn_blocking(move || {
+                engine.select_listen_track(&engine.track_of(&key)?);
+                *lock(&engine.listen_bookmark) = None;
+                if let Some(context) = continuation {
+                    let following = context.following.as_deref();
+                    if let Some(tracks) = following {
+                        engine.remember_persisted_many(tracks);
+                    }
+                    lock(&engine.queue).continue_watching(following, context.autoplay);
+                    engine.persist_queue();
                 }
-                lock(&self.queue).continue_watching(following, context.autoplay);
-                self.persist_queue();
-            }
+                Ok::<_, WireError>(())
+            })
+            .await
+            .map_err(|error| WireError::internal(format!("切换听歌模式中断：{error}")))??;
         }
         {
             let mut gate = lock(&self.watch_gate.state);
@@ -1847,7 +2053,7 @@ impl Engine {
         if text.trim().is_empty() {
             return Err(WireError::input("text", "请输入消息内容"));
         }
-        let device = self.direct_device(owner)?;
+        let device = self.direct_device_async(owner).await?;
         Ok(self
             .source
             .send_direct_text(owner, mid, text, &device)
@@ -1861,7 +2067,7 @@ impl Engine {
         encoded: String,
     ) -> Result<crate::wire::DirectMessage, WireError> {
         let owner = self.direct_participant(mid)?;
-        let device = self.direct_device(owner)?;
+        let device = self.direct_device_async(owner).await?;
         Ok(self
             .source
             .send_direct_image(owner, mid, &mime, encoded, &device)
@@ -1885,17 +2091,22 @@ impl Engine {
         Ok(owner)
     }
 
-    fn direct_device(&self, owner: u64) -> Result<String, WireError> {
-        let key = format!("im.device.{owner}");
-        if let Some(device) = self.library.get_setting(&key)? {
-            return Ok(device);
-        }
-        let device = uuid::Uuid::new_v4()
-            .hyphenated()
-            .to_string()
-            .to_ascii_uppercase();
-        self.library.set_setting(&key, &device)?;
-        Ok(device)
+    async fn direct_device_async(&self, owner: u64) -> Result<String, WireError> {
+        let library = Arc::clone(&self.library);
+        tokio::task::spawn_blocking(move || {
+            let key = format!("im.device.{owner}");
+            if let Some(device) = library.get_setting(&key)? {
+                return Ok::<_, WireError>(device);
+            }
+            let device = uuid::Uuid::new_v4()
+                .hyphenated()
+                .to_string()
+                .to_ascii_uppercase();
+            library.set_setting(&key, &device)?;
+            Ok(device)
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("读取私信设备标识中断：{error}")))?
     }
 
     /// 稍后再看列表。
@@ -2080,35 +2291,46 @@ impl Engine {
     ) -> Result<Prepared, WireError> {
         let quality = stream.quality;
         let media = self.open_online_audio(stream, prefix, backup_line).await?;
-        let save_profiles = {
-            let state = lock(&self.state);
-            if state.token() != Some(token) {
-                return Err(WireError::internal("加载已过期，用户点了别的"));
-            }
-            let mut profiles = lock(&self.audio_profiles);
-            let prev_profile = profiles.current();
-            let next_profile = detail.map_or(prev_profile, |d| {
-                profiles.profile_for(d.track.key.as_opaque(), d.pages.len(), d.season.as_ref())
-            });
-            {
-                let player = lock(&self.player);
-                next_profile.apply(&player);
-                if let Err(error) = player.load(media) {
-                    prev_profile.apply(&player);
-                    return Err(WireError::internal(error.to_string()));
+        let series_meta = detail.map(|d| {
+            (
+                d.track.key.as_opaque().to_owned(),
+                d.pages.len(),
+                d.season.clone(),
+            )
+        });
+        let engine = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let save_profiles = {
+                let state = lock(&engine.state);
+                if state.token() != Some(token) {
+                    return Err(WireError::internal("加载已过期，用户点了别的"));
                 }
+                let mut profiles = lock(&engine.audio_profiles);
+                let prev_profile = profiles.current();
+                let next_profile = series_meta.as_ref().map_or(prev_profile, |(key, pages, season)| {
+                    profiles.profile_for(key, *pages, season.as_ref())
+                });
+                {
+                    let player = lock(&engine.player);
+                    next_profile.apply(&player);
+                    if let Err(error) = player.load(media) {
+                        prev_profile.apply(&player);
+                        return Err(WireError::internal(error.to_string()));
+                    }
+                }
+                series_meta.as_ref().is_some_and(|(key, pages, season)| {
+                    let changed = profiles.remember_series(key, *pages, season.as_ref());
+                    profiles.select(key);
+                    changed
+                })
+            };
+            if save_profiles {
+                engine.persist_audio_profiles();
             }
-            detail.is_some_and(|d| {
-                let key = d.track.key.as_opaque();
-                let changed = profiles.remember_series(key, d.pages.len(), d.season.as_ref());
-                profiles.select(key);
-                changed
-            })
-        };
-        if save_profiles {
-            let engine = Arc::clone(self);
-            let _ = tokio::task::spawn_blocking(move || engine.persist_audio_profiles()).await;
-        }
+            Ok::<_, WireError>(())
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("加载在线音轨中断：{error}")))??;
         Ok(Prepared { quality, duration })
     }
 
@@ -2217,19 +2439,26 @@ impl Engine {
         index: usize,
         resume: Option<HistoryResume>,
     ) -> Result<PlayerSnapshot, WireError> {
-        let (tracks, start) = self.resolve_context_tracks(keys, index)?;
-        if tracks.is_empty() {
-            return Err(WireError::input("keys", "队列是空的"));
-        }
-        let key = tracks[start].key.clone();
-        {
-            let mut q = lock(&self.queue);
-            q.replace_from_tracks(&tracks, start);
-            if *lock(&self.shuffle_pref) {
-                q.set_shuffle(true);
+        let engine = Arc::clone(self);
+        let keys = keys.to_vec();
+        let key = tokio::task::spawn_blocking(move || {
+            let (tracks, start) = engine.resolve_context_tracks(&keys, index)?;
+            if tracks.is_empty() {
+                return Err(WireError::input("keys", "队列是空的"));
             }
-        }
-        self.persist_queue();
+            let key = tracks[start].key.clone();
+            {
+                let mut q = lock(&engine.queue);
+                q.replace_from_tracks(&tracks, start);
+                if *lock(&engine.shuffle_pref) {
+                    q.set_shuffle(true);
+                }
+            }
+            engine.persist_queue();
+            Ok::<_, WireError>(key)
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("准备播放队列中断：{error}")))??;
         self.play_queue_track(&key, resume).await
     }
 
@@ -2239,20 +2468,27 @@ impl Engine {
         keys: &[String],
         index: usize,
     ) -> Result<PlayerSnapshot, WireError> {
-        let (tracks, start) = self.resolve_context_tracks(keys, index)?;
-        if tracks.is_empty() {
-            return Err(WireError::input("keys", "离线队列是空的"));
-        }
-        let key = tracks[start].key.clone();
-        {
-            let mut queue = lock(&self.queue);
-            queue.replace_from_tracks(&tracks, start);
-            if *lock(&self.shuffle_pref) {
-                queue.set_shuffle(true);
+        let engine = Arc::clone(self);
+        let keys = keys.to_vec();
+        let key = tokio::task::spawn_blocking(move || {
+            let (tracks, start) = engine.resolve_context_tracks(&keys, index)?;
+            if tracks.is_empty() {
+                return Err(WireError::input("keys", "离线队列是空的"));
             }
-            queue.set_offline(true);
-        }
-        self.persist_queue();
+            let key = tracks[start].key.clone();
+            {
+                let mut queue = lock(&engine.queue);
+                queue.replace_from_tracks(&tracks, start);
+                if *lock(&engine.shuffle_pref) {
+                    queue.set_shuffle(true);
+                }
+                queue.set_offline(true);
+            }
+            engine.persist_queue();
+            Ok::<_, WireError>(key)
+        })
+        .await
+        .map_err(|error| WireError::internal(format!("准备离线队列中断：{error}")))??;
         self.play_queue_track(&key, None).await
     }
 
@@ -2274,15 +2510,24 @@ impl Engine {
         play_only: bool,
     ) -> Result<PlayerSnapshot, WireError> {
         let watching = *lock(&self.mode) == crate::wire::PlayMode::Watch;
-        let (phase, failed, refresh_watch) = {
+        let now = std::time::Instant::now();
+        let (phase, failed, refresh_candidate) = {
             let state = lock(&self.state);
             let failed = match &*state {
                 PlayerState::Faulted { track, .. } => Some(track.clone()),
                 _ => None,
             };
-            let refresh_watch = watching && self.watch_gate.needs_audio_refresh(&state, std::time::Instant::now());
-            (state.phase(), failed, refresh_watch)
+            let refresh_candidate = if watching {
+                WatchGate::audio_refresh_candidate(&state, now)
+            } else {
+                None
+            };
+            (state.phase(), failed, refresh_candidate)
         };
+        // 必须先释放 `self.state` 锁再查 `watch_gate`，维持全局锁序 `watch_gate.state -> state`。
+        let refresh_watch = refresh_candidate
+            .as_ref()
+            .is_some_and(|key| self.watch_gate.is_key(key.as_opaque()));
         if refresh_watch {
             return self.refresh_online_audio(self.snapshot(), None).await;
         }
@@ -2293,16 +2538,27 @@ impl Engine {
             let snapshot = self.snapshot();
             if let Some(track) = snapshot.track.as_ref() {
                 if snapshot.local {
-                    return self.start_local(&track.key, true);
+                    let engine = Arc::clone(self);
+                    let key = track.key.clone();
+                    return tokio::task::spawn_blocking(move || engine.start_local(&key, true))
+                        .await
+                        .map_err(|error| WireError::internal(format!("启动本地播放中断：{error}")))?;
                 }
                 return self.refresh_online_audio(snapshot, None).await;
             }
         }
         if let Some(key) = failed {
             if self.is_local_track(&key) {
-                return self.start_local(&key, true);
+                let engine = Arc::clone(self);
+                return tokio::task::spawn_blocking(move || engine.start_local(&key, true))
+                    .await
+                    .map_err(|error| WireError::internal(format!("启动本地播放中断：{error}")))?;
             }
-            let track = self.track_of(&key)?;
+            let engine = Arc::clone(self);
+            let lookup_key = key.clone();
+            let track = tokio::task::spawn_blocking(move || engine.track_of(&lookup_key))
+                .await
+                .map_err(|error| WireError::internal(format!("读取曲目信息中断：{error}")))??;
             return self.start_playback(&track, None, None, false).await;
         }
         // 先取出 key 再 await：MutexGuard 不能跨 await 存活。
@@ -2617,19 +2873,24 @@ impl Engine {
         }
         let local = lock(&self.local_track).clone();
         if let Some(key) = local {
-            return self.start_local(&key, false);
+            let engine = Arc::clone(self);
+            return tokio::task::spawn_blocking(move || engine.start_local(&key, false))
+                .await
+                .map_err(|error| WireError::internal(format!("重播本地音轨中断：{error}")))?;
         }
         let track = self.snapshot().track;
         let Some(track) = track else { return Ok(self.snapshot()) };
         *lock(&self.pending_resume) = None;
         let snapshot = self.start_playback(&track, None, None, false).await?;
-        if let Err(error) = self.library.set_history_position(
-            track.key.as_opaque(),
-            0,
-            self.active_page(&track.key).map(|p| (p.no, p.duration_ms)),
-        ) {
-            log_db_error("set_history_position", &error);
-        }
+        let library = Arc::clone(&self.library);
+        let key_str = track.key.as_opaque().to_owned();
+        let page_meta = self.active_page(&track.key).map(|p| (p.no, p.duration_ms));
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(error) = library.set_history_position(&key_str, 0, page_meta) {
+                log_db_error("set_history_position", &error);
+            }
+        })
+        .await;
         Ok(snapshot)
     }
 
@@ -2946,16 +3207,21 @@ impl Engine {
     /// 播放中每 5 秒把进度写一次。放退出事件里存是不够的——窗口被强杀就没有退出事件。
     fn start_progress_persist(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            let Some(engine) = weak.upgrade() else {
-                break;
-            };
-            if engine.stopped.load(Ordering::Acquire) {
-                break;
-            }
-            if matches!(*lock(&engine.state), PlayerState::Playing { .. }) {
-                engine.persist_queue();
+        let mut stop_rx = self.stop_tx.subscribe();
+        self.spawn_bg(async move {
+            loop {
+                if sleep_until_stopped(&mut stop_rx, std::time::Duration::from_secs(5)).await {
+                    break;
+                }
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                if engine.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                if matches!(*lock(&engine.state), PlayerState::Playing { .. }) {
+                    let _ = tokio::task::spawn_blocking(move || engine.persist_queue()).await;
+                }
             }
         });
     }
@@ -2966,29 +3232,30 @@ impl Engine {
     /// 这不是核心功能，失败也不该影响本地播放。
     fn start_progress_report(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-            return;
-        };
-        std::thread::Builder::new()
-            .name("bilimusic-progress-report".into())
-            .spawn(move || {
-                let mut last = None;
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(20));
-                    let Some(engine) = weak.upgrade() else {
-                        break;
-                    };
-                    if engine.stopped.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if rt.block_on(engine.report_playback_progress(&mut last)).is_err()
-                        && std::env::var_os("BILIMUSIC_AUDIO_TRACE").is_some()
-                    {
-                        eprintln!("[progress] 上报失败（不影响播放）");
-                    }
+        let mut stop_rx = self.stop_tx.subscribe();
+        self.spawn_bg(async move {
+            let mut last = None;
+            loop {
+                if sleep_until_stopped(&mut stop_rx, std::time::Duration::from_secs(20)).await {
+                    break;
                 }
-            })
-            .ok();
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                if engine.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let report = engine.report_playback_progress(&mut last);
+                let result = tokio::select! {
+                    biased;
+                    _ = stop_rx.wait_for(|&stopped| stopped) => break,
+                    res = report => res,
+                };
+                if result.is_err() && std::env::var_os("BILIMUSIC_AUDIO_TRACE").is_some() {
+                    eprintln!("[progress] 上报失败（不影响播放）");
+                }
+            }
+        });
     }
 
     async fn report_playback_progress(
@@ -3025,15 +3292,20 @@ impl Engine {
     /// 重启后拿旧 cookie 被判未登录——用户看到的就是「怎么又要重新登录」。
     fn start_cookie_persist(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(10));
-            let Some(engine) = weak.upgrade() else {
-                break;
-            };
-            if engine.stopped.load(Ordering::Acquire) {
-                break;
+        let mut stop_rx = self.stop_tx.subscribe();
+        self.spawn_bg(async move {
+            loop {
+                if sleep_until_stopped(&mut stop_rx, std::time::Duration::from_secs(10)).await {
+                    break;
+                }
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                if engine.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let _ = tokio::task::spawn_blocking(move || engine.persist_cookies(true)).await;
             }
-            engine.persist_cookies(true);
         });
     }
 
@@ -3043,77 +3315,96 @@ impl Engine {
     /// 也不切歌。一个音乐播放器不能这样，所以这里补一个结束看门狗。
     fn start_track_end_watch(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        let spawned = std::thread::Builder::new()
-            .name("bilimusic-track-end".into())
-            .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                else {
-                    return;
+        let mut stop_rx = self.stop_tx.subscribe();
+        self.spawn_bg(async move {
+            // 卡住的计数：连续几次发现「在播但时钟停了」才动手，避免误判
+            let mut stalled = 0u32;
+            let mut stalled_token: Option<LoadToken> = None;
+            // 每 5 秒把当前位置写回历史，卡片上的进度条才不会永远停在起点。
+            let mut ticks = 0u32;
+            loop {
+                if sleep_until_stopped(&mut stop_rx, std::time::Duration::from_millis(400)).await {
+                    break;
+                }
+                let Some(engine) = weak.upgrade() else {
+                    break;
                 };
-                // 卡住的计数：连续几次发现「在播但时钟停了」才动手，避免误判
-                let mut stalled = 0u32;
-                let mut stalled_token: Option<LoadToken> = None;
-                // 每 5 秒把当前位置写回历史，卡片上的进度条才不会永远停在起点。
-                let mut ticks = 0u32;
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                    let Some(engine) = weak.upgrade() else {
-                        break;
-                    };
-                    if engine.stopped.load(Ordering::Acquire) {
-                        break;
+                if engine.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                ticks += 1;
+                if ticks >= 12 {
+                    ticks = 0;
+                    // seek 刚发出时时钟还在 0，这时候回写会清掉续播点。
+                    if matches!(
+                        *lock(&engine.state),
+                        PlayerState::Playing { .. } | PlayerState::Paused { .. }
+                    ) && lock(&engine.last_transport_at).elapsed()
+                        >= std::time::Duration::from_secs(5)
+                    {
+                        let persist_engine = Arc::clone(&engine);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            persist_engine.persist_history_progress()
+                        })
+                        .await;
                     }
-                    ticks += 1;
-                    if ticks >= 12 {
-                        ticks = 0;
-                        // seek 刚发出时时钟还在 0，这时候回写会清掉续播点。
-                        if matches!(
-                            *lock(&engine.state),
-                            PlayerState::Playing { .. } | PlayerState::Paused { .. }
-                        ) && lock(&engine.last_transport_at).elapsed()
-                            >= std::time::Duration::from_secs(5)
-                        {
-                            engine.persist_history_progress();
-                        }
-                    }
-                    if engine.promote_loading() {
+                }
+                if matches!(*lock(&engine.state), PlayerState::Loading { .. }) {
+                    let promote_engine = Arc::clone(&engine);
+                    let promoted = tokio::task::spawn_blocking(move || {
+                        promote_engine.promote_loading()
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if promoted {
                         continue;
                     }
-                    if engine.reached_track_end() {
-                        rt.block_on(engine.finish_track());
-                        stalled = 0;
-                        stalled_token = None;
-                        continue;
-                    }
-                    // 没到末尾却停了，说明是卡住（网络断、解码出错）。
-                    // 从当前位置原地续播，而不是当成播完跳下一首。
-                    let Some(token) = engine.stalled_midway().filter(|_| lock(&engine.local_track).is_none()) else {
-                        stalled = 0;
-                        stalled_token = None;
-                        continue;
-                    };
-                    if lock(&engine.last_transport_at).elapsed() < std::time::Duration::from_secs(5) {
-                        stalled = 0;
-                        stalled_token = None;
-                        continue;
-                    }
-                    if stalled_token != Some(token) {
-                        stalled_token = Some(token);
-                        stalled = 1;
-                        continue;
-                    }
-                    stalled += 1;
-                    if stalled < 3 {
-                        continue;
+                }
+                if engine.reached_track_end() {
+                    let finish = engine.finish_track();
+                    tokio::select! {
+                        biased;
+                        _ = stop_rx.wait_for(|&stopped| stopped) => break,
+                        _ = finish => {}
                     }
                     stalled = 0;
                     stalled_token = None;
-                    let _ = rt.block_on(engine.refresh_online_audio(engine.snapshot(), Some(token)));
+                    continue;
                 }
-            });
-        if let Err(e) = spawned {
-            eprintln!("结束检测线程起不来: {e}");
-        }
+                // 没到末尾却停了，说明是卡住（网络断、解码出错）。
+                // 从当前位置原地续播，而不是当成播完跳下一首。
+                let Some(token) = engine
+                    .stalled_midway()
+                    .filter(|_| lock(&engine.local_track).is_none())
+                else {
+                    stalled = 0;
+                    stalled_token = None;
+                    continue;
+                };
+                if lock(&engine.last_transport_at).elapsed() < std::time::Duration::from_secs(5) {
+                    stalled = 0;
+                    stalled_token = None;
+                    continue;
+                }
+                if stalled_token != Some(token) {
+                    stalled_token = Some(token);
+                    stalled = 1;
+                    continue;
+                }
+                stalled += 1;
+                if stalled < 3 {
+                    continue;
+                }
+                stalled = 0;
+                stalled_token = None;
+                let recover = engine.refresh_online_audio(engine.snapshot(), Some(token));
+                tokio::select! {
+                    biased;
+                    _ = stop_rx.wait_for(|&stopped| stopped) => break,
+                    _ = recover => {}
+                }
+            }
+        });
     }
 
     async fn refresh_online_audio(
@@ -3210,15 +3501,26 @@ impl Engine {
     }
 
     async fn finish_track(self: &Arc<Self>) {
-        self.persist_history_progress();
         let snapshot = self.snapshot();
-        if snapshot.mode == crate::wire::PlayMode::Watch {
-            if let Some((track, page)) = snapshot.track.as_ref().zip(snapshot.page.as_ref()) {
-                if let Err(error) = self.library.finish_watch_part(track.key.as_opaque(), page.no) {
+        let finish_watch = if snapshot.mode == crate::wire::PlayMode::Watch {
+            snapshot
+                .track
+                .as_ref()
+                .zip(snapshot.page.as_ref())
+                .map(|(track, page)| (track.key.as_opaque().to_owned(), page.no))
+        } else {
+            None
+        };
+        let engine = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            engine.persist_history_progress();
+            if let Some((key, page_no)) = finish_watch {
+                if let Err(error) = engine.library.finish_watch_part(&key, page_no) {
                     log_db_error("finish_watch_part", &error);
                 }
             }
-        }
+        })
+        .await;
         // 「播完当前」排在单集循环和自动连播之前：这条播完就停，不再重播也不切下一首。
         if *lock(&self.sleep) == Some(SleepTimer::EndOfTrack) {
             *lock(&self.sleep) = None;
@@ -3233,8 +3535,16 @@ impl Engine {
         let local = lock(&self.local_track).clone();
         let repeat_one = *lock(&self.repeat) == "one";
         if let Some(key) = local.as_ref() {
-            if repeat_one && self.start_local(key, false).is_ok() {
-                return;
+            if repeat_one {
+                let engine = Arc::clone(self);
+                let key = key.clone();
+                let restarted = tokio::task::spawn_blocking(move || engine.start_local(&key, false))
+                    .await
+                    .ok()
+                    .is_some_and(|res| res.is_ok());
+                if restarted {
+                    return;
+                }
             }
         }
         let offline = snapshot.track.as_ref().is_some_and(|track| {
@@ -3505,7 +3815,7 @@ impl Engine {
     }
 
     pub fn shutdown(&self) {
-        self.stopped.store(true, Ordering::Release);
+        self.stop_background_tasks();
         self.persist_history_progress();
         self.persist_queue();
         self.persist_cookies(true);
@@ -3578,6 +3888,7 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(test)]
     fn mark_search_cloud_changed(&self) {
         if let Some(mid) = self.source.local_account_mid() {
             if let Err(error) = self
@@ -3587,6 +3898,19 @@ impl Engine {
                 log_db_error("set_setting(local_search_dirty)", &error);
             }
         }
+    }
+
+    pub(super) async fn mark_search_cloud_changed_async(&self) {
+        let Some(mid) = self.source.local_account_mid() else {
+            return;
+        };
+        let library = Arc::clone(&self.library);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(error) = library.set_setting(&format!("local_search_dirty_{mid}"), "1") {
+                log_db_error("set_setting(local_search_dirty)", &error);
+            }
+        })
+        .await;
     }
 
     /// 带播放时间的历史，用于按日期分组。
@@ -4121,6 +4445,7 @@ impl Engine {
         Ok(bilimusic_bili::auth::qr_svg(text)?)
     }
 
+    #[cfg(test)]
     fn finish_auth_poll(
         &self,
         epoch: u64,
@@ -4130,41 +4455,57 @@ impl Engine {
         let label = match status {
             QrStatus::Waiting => "waiting",
             QrStatus::Scanned => "scanned",
-            QrStatus::Confirmed => "confirmed",
-            QrStatus::Expired => "expired",
-        };
-        if status == QrStatus::Confirmed {
-            let guard = lock(&self.cookie_file_gate);
-            let current = self.auth_epoch.load(Ordering::Acquire);
-            if current != epoch {
-                // 只有在最后一次变更仍是退出登录时才清内存凭据，避免误伤之后的新登录。
-                if self.last_logout_epoch.load(Ordering::Acquire) == current {
-                    self.source.clear_cookies_sync();
-                }
-                drop(guard);
+            QrStatus::Confirmed => {
+                let resolved = commit_auth_poll_confirmed(
+                    &self.source,
+                    &self.cookie_file,
+                    &self.cookie_file_gate,
+                    &self.auth_epoch,
+                    &self.last_logout_epoch,
+                    epoch,
+                );
                 let auth = self.auth();
                 self.emit(AppEvent::AuthChanged { auth: auth.clone() });
-                return ("expired".to_string(), auth);
+                return (resolved.to_string(), auth);
             }
-            if let Err(error) = self
-                .source
-                .save_session(false, |session| self.write_cookies(session))
-            {
-                eprintln!("保存登录状态失败：{error}");
-            }
-            self.auth_epoch.fetch_add(1, Ordering::AcqRel);
-            drop(guard);
-            let auth = self.auth();
-            self.emit(AppEvent::AuthChanged { auth: auth.clone() });
-            return (label.to_string(), auth);
-        }
+            QrStatus::Expired => "expired",
+        };
         (label.to_string(), self.auth())
     }
 
     pub async fn auth_poll(&self, key: &str) -> Result<(String, AuthSnapshot), WireError> {
+        use bilimusic_bili::auth::QrStatus;
         let epoch = self.auth_epoch.load(Ordering::Acquire);
         let status = self.source.poll_qr(key).await?;
-        Ok(self.finish_auth_poll(epoch, status))
+        if status == QrStatus::Confirmed {
+            let source = Arc::clone(&self.source);
+            let cookie_file = self.cookie_file.clone();
+            let cookie_file_gate = Arc::clone(&self.cookie_file_gate);
+            let auth_epoch = Arc::clone(&self.auth_epoch);
+            let last_logout_epoch = Arc::clone(&self.last_logout_epoch);
+            let label = tokio::task::spawn_blocking(move || {
+                commit_auth_poll_confirmed(
+                    &source,
+                    &cookie_file,
+                    &cookie_file_gate,
+                    &auth_epoch,
+                    &last_logout_epoch,
+                    epoch,
+                )
+            })
+            .await
+            .map_err(|error| WireError::internal(format!("保存登录状态任务中断：{error}")))?;
+            let auth = self.auth();
+            self.emit(AppEvent::AuthChanged { auth: auth.clone() });
+            return Ok((label.to_string(), auth));
+        }
+        let label = match status {
+            QrStatus::Waiting => "waiting",
+            QrStatus::Scanned => "scanned",
+            QrStatus::Confirmed => "confirmed",
+            QrStatus::Expired => "expired",
+        };
+        Ok((label.to_string(), self.auth()))
     }
 
     pub async fn auth_logout(self: &Arc<Self>) -> AuthSnapshot {
@@ -4223,6 +4564,31 @@ impl Engine {
             .await?;
         Ok(())
     }
+}
+
+fn commit_auth_poll_confirmed(
+    source: &Source,
+    cookie_file: &Path,
+    cookie_file_gate: &Mutex<()>,
+    auth_epoch: &AtomicU64,
+    last_logout_epoch: &AtomicU64,
+    epoch: u64,
+) -> &'static str {
+    let _guard = lock(cookie_file_gate);
+    let current = auth_epoch.load(Ordering::Acquire);
+    if current != epoch {
+        // 只有在最后一次变更仍是退出登录时才清内存凭据，避免误伤之后的新登录。
+        if last_logout_epoch.load(Ordering::Acquire) == current {
+            source.clear_cookies_sync();
+        }
+        return "expired";
+    }
+    if let Err(error) = source.save_session(false, |session| write_cookies_to(cookie_file, session))
+    {
+        eprintln!("保存登录状态失败：{error}");
+    }
+    auth_epoch.fetch_add(1, Ordering::AcqRel);
+    "confirmed"
 }
 
 fn bangumi_view(item: bilimusic_bili::sync::BangumiItem) -> crate::wire::BangumiView {
@@ -4497,6 +4863,53 @@ mod saved_session_tests {
             .any(|(k, v)| k == "SESSDATA" && v == "fresh"));
         let saved = std::fs::read_to_string(&cookie_file).unwrap();
         assert!(saved.contains("fresh"), "旧 poll 不得覆盖新登录文件：{saved}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auth_poll_确认登录时在阻塞池安全落盘() {
+        let (source, _) = bilimusic_bili::Source::local_fixture(|path, _, _| {
+            if path.starts_with("/x/passport-login/web/qrcode/poll?") {
+                return (
+                    200,
+                    vec![
+                        "Set-Cookie: SESSDATA=poll_sess_ok; Path=/",
+                        "Set-Cookie: bili_jct=poll_csrf_ok; Path=/",
+                    ],
+                    serde_json::json!({
+                        "code": 0,
+                        "data": { "code": 0, "refresh_token": "poll_rt_ok" }
+                    })
+                    .to_string(),
+                );
+            }
+            if path == "/x/web-interface/nav" {
+                return (
+                    200,
+                    vec![],
+                    serde_json::json!({
+                        "code": 0,
+                        "data": { "isLogin": true, "mid": 7788, "uname": "扫码用户" }
+                    })
+                    .to_string(),
+                );
+            }
+            (200, vec![], serde_json::json!({"code": 0, "data": {"b_3": "fp"}}).to_string())
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let cookie_file = dir.path().join("cookies.json");
+        let engine = Engine::open_with_source(&db, source).unwrap();
+
+        let (status, auth) = engine.auth_poll("qk_test_123").await.unwrap();
+        assert_eq!(status, "confirmed");
+        assert!(auth.logged_in);
+        assert_eq!(auth.user.as_ref().map(|u| u.mid), Some(7788));
+        let saved = std::fs::read_to_string(&cookie_file).unwrap();
+        assert!(saved.contains("poll_sess_ok"));
+        assert!(saved.contains("poll_rt_ok"));
+        engine.shutdown();
     }
 }
 
@@ -4929,5 +5342,201 @@ mod offline_boot_tests {
         assert!(export_dir.join(&second).is_file());
         assert_eq!(std::fs::read(export_dir.join(&first)).unwrap(), first_bytes);
         engine.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn toggle_or_load_与_watch_gate_并发访问不构成_abba_死锁() {
+        use crate::state::{Fault, LoadToken, PlayerState, Prepared};
+        use crate::wire::PlayMode;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let engine = Engine::open_offline(&db, dir.path().to_owned()).unwrap();
+        let key = TrackKey::from_provider("BV1LOCKORDER");
+        // 不把 key 写入 known/queue：这样 refresh_online_audio / failed 分支在验证完
+        // state + watch_gate 锁序后立即返回，无需真实声卡与 400ms 网络限速闸门。
+        *lock(&engine.mode) = PlayMode::Watch;
+
+        // 1. 确定性 AB-BA 检验：持住 watch_gate.state 期间，toggle_or_load 在查询 watch_gate 前
+        //    必须先释放 Engine.state，因此持有 watch_gate.state 的线程仍可无死锁获取 Engine.state。
+        for faulted_case in [true, false] {
+            let opening = engine
+                .watch_gate
+                .begin(key.as_opaque(), false, Some("s-order".into()));
+            opening.commit(|| Ok(())).unwrap();
+            if faulted_case {
+                *lock(&engine.state) = PlayerState::Idle
+                    .begin_load(LoadToken(1), key.clone())
+                    .fail(Fault::Network("地址过期".into()));
+            } else {
+                *lock(&engine.state) = PlayerState::Paused {
+                    token: LoadToken(2),
+                    track: key.clone(),
+                    prepared: Prepared {
+                        quality: bilimusic_model::Quality::BEST,
+                        duration: Millis(60_000),
+                    },
+                    since: Instant::now() - Duration::from_secs(31 * 60),
+                };
+            }
+
+            let gate_guard = lock(&engine.watch_gate.state);
+            let toggle_engine = Arc::clone(&engine);
+            let toggle_task = tokio::spawn(async move { toggle_engine.toggle_or_load().await });
+            // 让 toggle_or_load 推进到 watch_gate.is_key 处阻塞等待 gate_guard。
+            std::thread::sleep(Duration::from_millis(50));
+            // 若 toggle_or_load 仍持有 Engine.state，这里会确定性死锁。
+            let state_guard = lock(&engine.state);
+            assert!(
+                matches!(
+                    *state_guard,
+                    PlayerState::Faulted { .. } | PlayerState::Paused { .. }
+                ),
+                "应能立即获取 Engine.state"
+            );
+            drop(state_guard);
+            drop(gate_guard);
+            let _ = tokio::time::timeout(Duration::from_secs(4), toggle_task)
+                .await
+                .expect("toggle_or_load 在释放 watch_gate 后不得卡死")
+                .expect("toggle_or_load 任务不应 panic");
+        }
+
+        // 2. 并发压力检验：toggle_or_load 与 close_watch / stop / watch_gate.commit 并发交替执行。
+        let stress_done = tokio::time::timeout(Duration::from_secs(5), async {
+            let e1 = Arc::clone(&engine);
+            let e2 = Arc::clone(&engine);
+            let k1 = key.clone();
+            let k2 = key.clone();
+            let t1 = tokio::spawn(async move {
+                for i in 0..200 {
+                    *lock(&e1.mode) = PlayMode::Watch;
+                    if i % 2 == 0 {
+                        *lock(&e1.state) = PlayerState::Idle
+                            .begin_load(LoadToken(9), k1.clone())
+                            .fail(Fault::Network("expired".into()));
+                    } else {
+                        *lock(&e1.state) = PlayerState::Paused {
+                            token: LoadToken(10),
+                            track: k1.clone(),
+                            prepared: Prepared {
+                                quality: bilimusic_model::Quality::BEST,
+                                duration: Millis(60_000),
+                            },
+                            since: Instant::now() - Duration::from_secs(31 * 60),
+                        };
+                    }
+                    let _ = e1.toggle_or_load().await;
+                }
+            });
+            let t2 = tokio::spawn(async move {
+                for i in 0..200 {
+                    let opening = e2
+                        .watch_gate
+                        .begin(k2.as_opaque(), false, Some(format!("s-{i}")));
+                    let _ = opening.commit(|| Ok(()));
+                    if i % 2 == 0 {
+                        let _ = e2.close_watch(Some(&k2));
+                    } else {
+                        let _ = e2.stop();
+                    }
+                    tokio::task::yield_now().await;
+                }
+            });
+            t1.await.unwrap();
+            t2.await.unwrap();
+        })
+        .await;
+        assert!(stress_done.is_ok(), "并发 toggle_or_load + watch_gate 压力测试不应死锁");
+        engine.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn 后台任务复用活跃_tokio_运行时并在_shutdown_与_drop_时立即取消不泄漏引擎() {
+        use std::sync::Arc;
+
+        // 场景 A：在活跃的多线程 Tokio 运行时内构建 Engine，复用当前运行时，shutdown 立即终止全部后台任务。
+        let dir_a = tempfile::tempdir().unwrap();
+        let db_a = dir_a.path().join("library.sqlite");
+        let engine_a =
+            Engine::new_with_source(&db_a, bilimusic_bili::Source::unreachable_fixture()).unwrap();
+        assert!(
+            lock(&engine_a.bg_runtime).is_none(),
+            "存在活跃 Tokio 运行时时不应创建额外私有运行时"
+        );
+        assert!(
+            !lock(&engine_a.bg_tasks).is_empty(),
+            "后台循环任务应注册在 bg_tasks 中"
+        );
+        let weak_a = Arc::downgrade(&engine_a);
+        let stop_rx_a = engine_a.stop_tx.subscribe();
+        engine_a.shutdown();
+        assert!(*stop_rx_a.borrow(), "shutdown 必须触发 stop_tx 取消信号");
+        assert!(lock(&engine_a.bg_tasks).is_empty());
+        drop(engine_a);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while weak_a.upgrade().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("shutdown 后后台任务不得持有或泄漏 Arc<Engine>");
+
+        // 场景 B：未显式调用 shutdown，直接 drop(engine) 也必须触发取消且不泄漏 Arc<Engine>。
+        let dir_b = tempfile::tempdir().unwrap();
+        let db_b = dir_b.path().join("library.sqlite");
+        let engine_b =
+            Engine::new_with_source(&db_b, bilimusic_bili::Source::unreachable_fixture()).unwrap();
+        let weak_b = Arc::downgrade(&engine_b);
+        let mut stop_rx_b = engine_b.stop_tx.subscribe();
+        // 等待后台会话刷新在不可达源上快速失败并释放临时强引用。
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while Arc::strong_count(&engine_b) > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("后台任务在空闲等待期只能持有 Weak<Engine>");
+        drop(engine_b);
+        let _ = stop_rx_b.changed().await;
+        assert!(weak_b.upgrade().is_none(), "Drop 后 Engine 应立即释放");
+
+        // 场景 C：旧格式队列补全使用活跃运行时，shutdown 时立即取消并清理 restoring 进度。
+        let dir_c = tempfile::tempdir().unwrap();
+        let db_c = dir_c.path().join("library.sqlite");
+        bilimusic_store::Library::open(&db_c)
+            .unwrap()
+            .save_queue(r#"["BV1MISSING01","BV1MISSING02"]"#)
+            .unwrap();
+        let engine_c =
+            Engine::new_with_source(&db_c, bilimusic_bili::Source::unreachable_fixture()).unwrap();
+        assert!(lock(&engine_c.bg_runtime).is_none());
+        engine_c.shutdown();
+        let weak_c = Arc::downgrade(&engine_c);
+        drop(engine_c);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while weak_c.upgrade().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("restore_queue 后台补全任务在 shutdown 后应退出");
+
+        // 场景 D：在无 Tokio 上下文的同步线程创建的 Engine（持有后备多线程运行时），
+        //        即使在 Tokio 异步任务里被 Drop 也绝不能因 Runtime::drop panic。
+        let dir_d = tempfile::tempdir().unwrap();
+        let db_d = dir_d.path().join("library.sqlite");
+        let engine_d = std::thread::spawn(move || {
+            Engine::new_with_source(&db_d, bilimusic_bili::Source::unreachable_fixture()).unwrap()
+        })
+        .join()
+        .unwrap();
+        assert!(
+            lock(&engine_d.bg_runtime).is_some(),
+            "无 Tokio 上下文时应回退到引擎自持的活跃多线程运行时"
+        );
+        engine_d.shutdown();
+        drop(engine_d);
     }
 }
