@@ -567,6 +567,7 @@ pub(super) fn open_download_file_in(path: Option<&str>, downloads_dir: &Path) ->
     open_regular_nonblock_file(&canonical)
 }
 
+#[cfg(test)]
 pub(super) fn open_download_file(path: Option<&str>) -> Option<File> {
     open_regular_nonblock_file(Path::new(path?))
 }
