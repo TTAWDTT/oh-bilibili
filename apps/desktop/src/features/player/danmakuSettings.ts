@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { readMigratedStorage } from '../../shared/lib/storage.ts'
 
 export type DanmakuBlockType = 'roll' | 'top' | 'bottom'
 
@@ -45,7 +46,8 @@ type Stored = Pick<
 >
 
 const DEFAULT_AREA = 0.25
-const KEY = ['bilimusic', 'danmaku'].join('.')
+const KEY = 'oh-bilibili:danmaku'
+const LEGACY_KEY = 'bilimusic.danmaku'
 
 function finiteInRange(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
@@ -54,29 +56,32 @@ function finiteInRange(value: unknown, min: number, max: number, fallback: numbe
 
 function load(): Stored {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = readMigratedStorage(KEY, LEGACY_KEY)
     if (raw) {
-      const v = JSON.parse(raw) as Partial<DanmakuSettings>
-      return {
-        enabled: typeof v.enabled === 'boolean' ? v.enabled : true,
-        opacity: finiteInRange(v.opacity, 0.2, 1, 0.9),
-        size: finiteInRange(v.size, 11, 22, 13),
-        speed: finiteInRange(v.speed, 0.5, 2.5, 1),
-        area: v.area === 0.5 || v.area === 1 ? v.area : DEFAULT_AREA,
-        blockWords: Array.isArray(v.blockWords)
-          ? v.blockWords.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
-          : [],
-        blockTypes: Array.isArray(v.blockTypes)
-          ? v.blockTypes.filter(
-              (t): t is DanmakuBlockType => t === 'roll' || t === 'top' || t === 'bottom',
-            )
-          : [],
-        sendColor:
-          typeof v.sendColor === 'number' && v.sendColor >= 0 && v.sendColor <= 0xffffff
-            ? v.sendColor
-            : 0xffffff,
-        mergeSame: v.mergeSame === true,
-        preferDanmaku: v.preferDanmaku === true,
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        const v = parsed as Partial<DanmakuSettings>
+        return {
+          enabled: typeof v.enabled === 'boolean' ? v.enabled : true,
+          opacity: finiteInRange(v.opacity, 0.2, 1, 0.9),
+          size: finiteInRange(v.size, 11, 22, 13),
+          speed: finiteInRange(v.speed, 0.5, 2.5, 1),
+          area: v.area === 0.5 || v.area === 1 ? v.area : DEFAULT_AREA,
+          blockWords: Array.isArray(v.blockWords)
+            ? v.blockWords.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+            : [],
+          blockTypes: Array.isArray(v.blockTypes)
+            ? v.blockTypes.filter(
+                (t): t is DanmakuBlockType => t === 'roll' || t === 'top' || t === 'bottom',
+              )
+            : [],
+          sendColor:
+            typeof v.sendColor === 'number' && v.sendColor >= 0 && v.sendColor <= 0xffffff
+              ? v.sendColor
+              : 0xffffff,
+          mergeSame: v.mergeSame === true,
+          preferDanmaku: v.preferDanmaku === true,
+        }
       }
     }
   } catch {

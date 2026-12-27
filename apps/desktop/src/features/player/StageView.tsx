@@ -7,6 +7,7 @@ import { useSwipe } from '../../shared/lib/useSwipe'
 import type { Track } from '../../shared/lib/contract'
 import type { LyricDoc } from '../../shared/lib/contract'
 import { isMacOS, isTauri } from '../../shared/lib/runtime'
+import { isImeComposing } from '../../shared/lib/ime'
 import { isTopOverlay } from '../../shared/ui/dialogStack'
 import { Cover } from '../../shared/ui/Cover'
 import { Icon } from '../../shared/ui/Icon'
@@ -38,6 +39,14 @@ import './stage.css'
  * 歌词只留当前一句和下一句。列表页负责找歌，这里负责听歌。
  */
 const EMPTY_TIMES: number[] = []
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+function queryFocusable(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    (element) => element.tabIndex >= 0 && element.getClientRects().length > 0,
+  )
+}
 
 export function StageView() {
   const open = useAppStore((state) => state.stage)
@@ -147,16 +156,66 @@ export function StageView() {
     const frame = requestAnimationFrame(() => {
       stageRef.current?.querySelector<HTMLButtonElement>('button[aria-label="退出舞台"]')?.focus()
     })
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && isTopOverlay(stageRef.current)) {
-        e.preventDefault()
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isImeComposing(event) || (event.key !== 'Escape' && event.key !== 'Tab')) return
+      const stage = stageRef.current
+      if (!stage) return
+      if (event.key === 'Escape') {
+        if (!isTopOverlay(stage)) return
+        event.preventDefault()
         requestClose()
+        return
+      }
+      // 舞台内弹出的浮层（倍速、声音设置、睡眠定时、弹幕设置）挂在 document.body 上，
+      // 焦点落在浮层里时先把它困在浮层内，防止 Tab 穿回舞台或背后的页面。
+      const activeEl = document.activeElement
+      const floatingPanel =
+        activeEl instanceof HTMLElement ? activeEl.closest<HTMLElement>('.floating-panel[role="dialog"]') : null
+      if (floatingPanel && !stage.contains(floatingPanel) && isTopOverlay(floatingPanel)) {
+        const focusable = queryFocusable(floatingPanel)
+        const first = focusable[0]
+        const last = focusable.at(-1)
+        if (!first || !last) {
+          event.preventDefault()
+          floatingPanel.focus()
+          return
+        }
+        if (event.shiftKey && (activeEl === first || activeEl === floatingPanel)) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && activeEl === last) {
+          event.preventDefault()
+          first.focus()
+        }
+        return
+      }
+      if (!isTopOverlay(stage)) return
+      const focusable = queryFocusable(stage)
+      if (focusable.length === 0) {
+        event.preventDefault()
+        stage.focus()
+        return
+      }
+      const first = focusable[0]!
+      const last = focusable[focusable.length - 1]!
+      const inside = activeEl instanceof Node && stage.contains(activeEl)
+      if (!inside) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+        return
+      }
+      if (event.shiftKey && (activeEl === first || activeEl === stage)) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && activeEl === last) {
+        event.preventDefault()
+        first.focus()
       }
     }
-    window.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey)
     return () => {
       cancelAnimationFrame(frame)
-      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey)
       if (navigatingAway.current) {
         navigatingAway.current = false
         return
@@ -201,36 +260,6 @@ export function StageView() {
     setQuoteIndex(0)
   }, [trackKey, cid])
 
-  // 舞台内弹出的浮层（倍速、声音设置、睡眠定时）挂在 document.body 上，
-  // 焦点落在浮层里时也要拦截 Tab，防止穿回舞台背后的页面。
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Tab') return
-      const activeEl = document.activeElement
-      if (!(activeEl instanceof HTMLElement)) return
-      const panel = activeEl.closest<HTMLElement>('.floating-panel[role="dialog"]')
-      if (!panel || stageRef.current?.contains(panel)) return
-      const focusable = [
-        ...panel.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
-      const first = focusable[0]
-      const last = focusable.at(-1)
-      if (!first || !last) return
-      if (event.shiftKey && activeEl === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && activeEl === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open])
-
   if (!open || !track) return null
 
   const subtitle = playbackSubtitle(track, snapshot?.page)
@@ -244,28 +273,11 @@ export function StageView() {
     <div
       ref={stageRef}
       {...swipe}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="听歌舞台"
-      onKeyDown={(event) => {
-        if (event.key !== 'Tab' || !stageRef.current) return
-        const focusable = [
-          ...stageRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        ].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
-        const first = focusable[0]
-        const last = focusable.at(-1)
-        if (!first || !last) return
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault()
-          last.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault()
-          first.focus()
-        }
-      }}
-      className="stage fixed inset-0 z-40 flex flex-col items-center justify-center overflow-hidden"
+      className="stage fixed inset-0 z-40 flex flex-col items-center justify-center overflow-hidden outline-none focus-visible:outline-none"
       style={{ background: 'var(--ga0)' }}
     >
       {/* 背景：同一张封面铺满并重度模糊，画面颜色全部来自这张图 */}
@@ -388,6 +400,7 @@ export function StageView() {
                       <button
                         type="button"
                         aria-label="切换下一条高能弹幕"
+                        title="切换下一条高能弹幕"
                         onClick={() => setQuoteIndex((current) => (current + 1) % stagePeaks.length)}
                         className="t press num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full border-l border-[var(--color-hairline)] pl-2 pr-1.5 text-[11.5px] text-[var(--text-2)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]"
                       >
@@ -455,12 +468,14 @@ export function StageView() {
 
         <div className="mt-3 flex shrink-0 items-center justify-center gap-1 sm:gap-3">
           <Transport stage />
-          <span className="hidden items-center gap-1 sm:inline-flex">
+          <span className="inline-flex items-center gap-1">
             <SpeedButton />
-            <AudioEffectsButton />
-            <SleepTimerButton />
+            <span className="hidden items-center gap-1 sm:inline-flex">
+              <AudioEffectsButton />
+              <SleepTimerButton />
+            </span>
           </span>
-          <span className="stage-volume ml-1 sm:ml-3">
+          <span className="stage-volume ml-0.5 sm:ml-3">
             <VolumeControl compact />
           </span>
         </div>

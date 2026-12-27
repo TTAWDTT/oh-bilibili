@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { isReadableDanmakuColor, type DanmakuItem } from './DanmakuField'
 import { formatTime } from '../../shared/lib/format'
 import { useBiliCulture } from '../culture/biliPreferences'
@@ -54,17 +54,15 @@ const BeatsBars = memo(function BeatsBars({
   cultureEnabled,
   interactive,
   active,
-  onPin,
 }: {
   bars: BarBucket[]
   peakByBucket: Map<number, HighEnergyPeak>
   cultureEnabled: boolean
   interactive: boolean
   active: number | null
-  onPin: (index: number) => void
 }) {
   return (
-    <div aria-hidden className="flex h-full items-end gap-px">
+    <div aria-hidden="true" className="flex h-full items-end gap-px">
       {bars.map((bar, i) => {
         const isPeak = cultureEnabled && peakByBucket.has(i)
         return (
@@ -72,14 +70,6 @@ const BeatsBars = memo(function BeatsBars({
             key={i}
             data-bucket={i}
             data-high-energy={isPeak ? 'true' : undefined}
-            onClick={
-              interactive && bar.count > 0
-                ? (event) => {
-                    event.stopPropagation()
-                    onPin(i)
-                  }
-                : undefined
-            }
             className={`flex-1 rounded-[1px]${isPeak ? ' beat-bar-peak' : ''}`}
             style={{
               height: isPeak ? Math.max(bar.height, 4) : bar.height,
@@ -212,13 +202,13 @@ export const DanmakuBeats = memo(function DanmakuBeats({
     return () => document.removeEventListener('pointerdown', onDown)
   }, [pinned])
 
-  const handlePin = useCallback((index: number) => {
+  const pinBucket = (index: number): void => {
     // 固定预览后焦点留在热度条上，Esc 才有落点。
     stripRef.current?.focus()
     setHoverTarget(null)
     setActive(index)
     setPinned(true)
-  }, [])
+  }
 
   if (!bars) return null
 
@@ -269,7 +259,15 @@ export const DanmakuBeats = memo(function DanmakuBeats({
       onPointerDown={(event) => event.stopPropagation()}
       onPointerUp={(event) => event.stopPropagation()}
       onPointerCancel={(event) => event.stopPropagation()}
-      onClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (!interactive) return
+        const target = event.target as HTMLElement
+        if (target.closest('[data-danmaku-preview]')) return
+        const index = target.dataset.bucket === undefined ? bucketAt(event.clientX) : Number(target.dataset.bucket)
+        if (index === null || !Number.isInteger(index) || !bars[index]?.count) return
+        pinBucket(index)
+      }}
       onPointerMove={(event) => {
         // 下方进度条用 pointerup 定位、pointermove 出缩略图；热度条的按下/松开/移动
         // 都不能漏给它，否则读一条弹幕就把播放位置带走了。
@@ -332,7 +330,6 @@ export const DanmakuBeats = memo(function DanmakuBeats({
         cultureEnabled={cultureEnabled}
         interactive={interactive}
         active={active}
-        onPin={handlePin}
       />
       {shown && shown.samples.length > 0 ? (
         <div

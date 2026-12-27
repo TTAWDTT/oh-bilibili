@@ -327,9 +327,7 @@ export const usePlayerStore = create<PlayerStore>()((set, get) => {
                   }
                 }
               }
-              if (Number.isFinite(parsedSpeed) && parsedSpeed > 0) {
-                localStorage.removeItem(SPEED_KEY)
-              }
+              localStorage.removeItem(SPEED_KEY)
             }
           } catch {
             // 旧设置暂时不可读时，仍要恢复音量并启动播放器。

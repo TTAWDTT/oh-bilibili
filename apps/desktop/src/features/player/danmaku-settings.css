@@ -18,6 +18,13 @@
 }
 
 .danmaku-settings-portal[data-cinema="true"] {
+  color-scheme: dark;
+  --accent: #49c4f5;
+  --accent-strong: #49c4f5;
+  --accent-fill: #26b7ee;
+  --accent-fill-hover: #63ccf5;
+  --accent-on-fill: #0d1419;
+  --focus-ring: #49c4f5;
   --dm-text: white;
   --dm-secondary: rgb(255 255 255 / 80%);
   --dm-surface: #202226;
