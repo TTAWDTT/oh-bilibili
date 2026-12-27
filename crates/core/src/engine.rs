@@ -38,7 +38,7 @@ mod watch_gate;
 pub use downloads::downloads_dir;
 pub use next_page::VideoHint;
 pub use output_route::OutputRoute;
-use downloads::{download_part, open_download_file};
+use downloads::{download_part, open_download_file_in};
 use queue_persist::QueueBookmark;
 use seasons::season_view;
 use watch_gate::{WatchGate, WatchSession};
@@ -1349,7 +1349,7 @@ impl Engine {
             .find(|d| d.key == key.as_opaque() && matches!(d.state.as_str(), "done" | "missing"))
             .map(|d| d.path.clone())
             .ok_or_else(|| WireError::input("key", "这条记录还没有下载完成"))?;
-        let file = open_download_file(download_path.as_deref())
+        let file = open_download_file_in(download_path.as_deref(), &self.downloads_dir)
             .ok_or_else(|| WireError::input("key", "本地音频无法读取，请重试下载"))?;
         let track = self.track_of(key)?;
         self.remember(&track);

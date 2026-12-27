@@ -710,8 +710,10 @@ struct UpstreamClients {
 
 impl UpstreamClients {
     fn new(read_timeout: Duration) -> io::Result<Self> {
+        let dns_resolver = Arc::new(bilimusic_core::SafeMediaDnsResolver::new());
         let (streaming, preloaded) = std::thread::scope(|scope| {
-            let preloaded_task = scope.spawn(|| {
+            let preloaded_dns = Arc::clone(&dns_resolver);
+            let preloaded_task = scope.spawn(move || {
                 reqwest::blocking::Client::builder()
                     .connect_timeout(Duration::from_secs(5))
                     // 阻塞客户端给等待响应头和每次读取分别计时。
@@ -719,6 +721,7 @@ impl UpstreamClients {
                     .pool_max_idle_per_host(16)
                     .tcp_nodelay(true)
                     .no_gzip()
+                    .dns_resolver(preloaded_dns)
                     .redirect(bilimusic_core::safe_media_redirect_policy())
                     .build()
                     .map_err(io::Error::other)
@@ -729,6 +732,7 @@ impl UpstreamClients {
                 .pool_max_idle_per_host(16)
                 .tcp_nodelay(true)
                 .no_gzip()
+                .dns_resolver(dns_resolver)
                 .redirect(bilimusic_core::safe_media_redirect_policy())
                 .build()
                 .map_err(io::Error::other);
