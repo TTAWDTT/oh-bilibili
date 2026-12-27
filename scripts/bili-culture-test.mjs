@@ -10,11 +10,21 @@ import {
   computeActivityScore,
   countNoteMoments,
   formatListeningCard,
+  formatListeningDuration,
   greetingForHour,
   listenerRank,
   listeningHabitFromHistory,
   pickTopArtist,
+  topArtists,
+  totalListeningMs,
 } from '../apps/desktop/src/features/culture/biliCulture.ts'
+import {
+  MAX_AID,
+  avToBv,
+  bvToAv,
+  formatJumpClock,
+  parseBiliJumpTarget,
+} from '../apps/desktop/src/features/culture/biliId.ts'
 import {
   filterDanmaku,
   isLowSignalDanmaku,
@@ -327,5 +337,180 @@ const habitCardText = formatListeningCard({
 })
 assert.ok(habitCardText.includes('常听时段：深夜党（75%）'))
 assert.ok(!cardText.includes('常听时段：'), '无时段数据时不应输出伪造时段')
+
+// 13. 离线 AV/BV 互转：官方向量、BigInt 边界与非法/溢出拒绝
+const AV_BV_VECTORS = [
+  [2, 'BV1xx411c7mD'],
+  [170001, 'BV17x411w7KC'],
+  [455017605, 'BV1Q541167Qg'],
+]
+for (const [aid, bvid] of AV_BV_VECTORS) {
+  assert.equal(avToBv(aid), bvid, `av${aid} 应转换为 ${bvid}`)
+  assert.equal(avToBv(BigInt(aid)), bvid, `BigInt av${aid} 应转换为 ${bvid}`)
+  assert.equal(bvToAv(bvid), aid, `${bvid} 应还原为 av${aid}`)
+}
+{
+  const maxValidAid = MAX_AID - 1n
+  const maxBv = avToBv(maxValidAid)
+  assert.ok(maxBv && maxBv.startsWith('BV1') && maxBv.length === 12)
+  assert.equal(bvToAv(maxBv), Number(maxValidAid))
+}
+for (const badAid of [0, -1, -170001, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER, 0n, -5n, MAX_AID, MAX_AID + 1n]) {
+  assert.equal(avToBv(badAid), null, `非法/溢出 aid 应返回 null: ${String(badAid)}`)
+}
+for (const badBv of ['', 'BV1xx411c7m', 'BV1xx411c7mDD', 'BV2xx411c7mD', 'bv1xx411c7mD', 'BV1Mk4y11000', 'BV1000000000', 'BV1IIIIIIIII', 'BV1FFFFFFFFF', 'BV1fffffffff']) {
+  assert.equal(bvToAv(badBv), null, `非法 BV 应返回 null: ${JSON.stringify(badBv)}`)
+}
+
+// 14. formatJumpClock 与 parseBiliJumpTarget：裸 ID、P2 01:23、分享文案与恶意域名拦截
+assert.equal(formatJumpClock(0), '00:00')
+assert.equal(formatJumpClock(15_000), '00:15')
+assert.equal(formatJumpClock(83_000), '01:23')
+assert.equal(formatJumpClock(3_723_000), '1:02:03')
+assert.equal(formatJumpClock(-100), '00:00')
+assert.equal(formatJumpClock(Number.NaN), '00:00')
+
+assert.deepEqual(parseBiliJumpTarget('BV1xx411c7mD'), { bvid: 'BV1xx411c7mD', aid: 2 })
+assert.deepEqual(parseBiliJumpTarget('av2'), { bvid: 'BV1xx411c7mD', aid: 2, fromAv: true })
+assert.deepEqual(parseBiliJumpTarget('AV170001'), { bvid: 'BV17x411w7KC', aid: 170001, fromAv: true })
+assert.deepEqual(parseBiliJumpTarget('av2 0:15'), { bvid: 'BV1xx411c7mD', aid: 2, fromAv: true, atMs: 15_000 })
+assert.deepEqual(parseBiliJumpTarget('av170001 P2 01:23'), {
+  bvid: 'BV17x411w7KC',
+  aid: 170001,
+  fromAv: true,
+  page: 2,
+  atMs: 83_000,
+})
+assert.deepEqual(parseBiliJumpTarget('BV17x411w7KC 1:02:03 p3'), {
+  bvid: 'BV17x411w7KC',
+  aid: 170001,
+  page: 3,
+  atMs: 3_723_000,
+})
+assert.deepEqual(parseBiliJumpTarget('av170001?p=2&t=83'), {
+  bvid: 'BV17x411w7KC',
+  aid: 170001,
+  fromAv: true,
+  page: 2,
+  atMs: 83_000,
+})
+assert.deepEqual(parseBiliJumpTarget('av2 1：23'), {
+  bvid: 'BV1xx411c7mD',
+  aid: 2,
+  fromAv: true,
+  atMs: 83_000,
+})
+assert.deepEqual(parseBiliJumpTarget('https://www.bilibili.com/video/av170001/?p=2&t=83&spm_id_from=333.337'), {
+  bvid: 'BV17x411w7KC',
+  aid: 170001,
+  fromAv: true,
+  page: 2,
+  atMs: 83_000,
+})
+assert.deepEqual(parseBiliJumpTarget('bilibili.com/video/BV1Q541167Qg?t=12.5'), {
+  bvid: 'BV1Q541167Qg',
+  aid: 455017605,
+  atMs: 12_500,
+})
+assert.deepEqual(
+  parseBiliJumpTarget('【经典现场】 https://m.bilibili.com/video/BV1Q541167Qg?p=2&t=83&vd_source=test'),
+  { bvid: 'BV1Q541167Qg', aid: 455017605, page: 2, atMs: 83_000 },
+)
+assert.deepEqual(
+  parseBiliJumpTarget('《晴天》 P2 01:23 https://www.bilibili.com/video/BV17x411w7KC?p=2&t=83'),
+  { bvid: 'BV17x411w7KC', aid: 170001, page: 2, atMs: 83_000 },
+)
+assert.deepEqual(parseBiliJumpTarget('https://www.bilibili.com/video/BV1Mk4y11000?p=2&t=77'), {
+  bvid: 'BV1Mk4y11000',
+  page: 2,
+  atMs: 77_000,
+})
+
+for (const rejected of [
+  '',
+  '   ',
+  '晴天',
+  'av0',
+  'av999999999999999999',
+  'av2 P0',
+  'av2 1:65',
+  'av170001 鬼畜全明星',
+  'BV1xx411c7mD 原曲',
+  'https://evil.bilibili.com/video/BV1xx411c7mD',
+  'https://bilibili.com.evil.com/video/BV1xx411c7mD',
+  'https://example.org/video/av170001',
+  '【标题】 https://evil.bilibili.com/video/BV1xx411c7mD?t=83',
+  'https://evil.com/redirect?url=https://www.bilibili.com/video/BV1xx411c7mD',
+  'https://evil.com https://www.bilibili.com/video/BV1xx411c7mD',
+  'https://user:pass@www.bilibili.com/video/BV1xx411c7mD',
+  'javascript:alert("https://www.bilibili.com/video/BV1xx411c7mD")',
+  'ftp://www.bilibili.com/video/BV1xx411c7mD',
+]) {
+  assert.equal(parseBiliJumpTarget(rejected), null, `应拒绝非法或恶意输入: ${JSON.stringify(rejected)}`)
+}
+
+// 15. totalListeningMs、formatListeningDuration 与 topArtists
+assert.equal(totalListeningMs([]), 0)
+assert.equal(formatListeningDuration(0), null)
+assert.equal(formatListeningDuration(59_999), null)
+assert.equal(formatListeningDuration(60_000), '已陪伴 1 分钟')
+assert.equal(formatListeningDuration(3_600_000), '已陪伴 1 小时')
+assert.equal(formatListeningDuration(5_400_000), '已陪伴 1 小时 30 分')
+assert.equal(formatListeningDuration(Number.NaN), null)
+
+{
+  const ms = totalListeningMs([
+    { position_ms: 120_000, page_duration_ms: 90_000, track: { duration_ms: 300_000 } }, // 按分 P 夹紧到 90s
+    { position_ms: 500_000, page_duration_ms: null, track: { duration_ms: 180_000 } }, // 按稿件夹紧到 180s
+    { position_ms: 30_000, track: { duration_ms: null } }, // 无时长时直接计 30s
+    { position_ms: -5000, track: { duration_ms: 100_000 } }, // 负数忽略
+    { position_ms: Number.NaN, track: { duration_ms: 100_000 } }, // NaN 忽略
+    { position_ms: Number.POSITIVE_INFINITY, track: { duration_ms: 100_000 } }, // Infinity 忽略
+    { position_ms: 0, track: { duration_ms: 100_000 } },
+  ])
+  assert.equal(ms, 300_000)
+  assert.equal(formatListeningDuration(ms), '已陪伴 5 分钟')
+
+  // 无有效时长但 position_ms 损坏极大时夹紧到 24 小时上限
+  assert.equal(totalListeningMs([{ position_ms: 9_999_999_999_999 }]), 24 * 60 * 60 * 1000)
+
+  const durationCard = formatListeningCard({
+    historyCount: 3,
+    playlistCount: 1,
+    momentCount: 0,
+    noteCount: 0,
+    topArtist: null,
+    rank: listenerRank(6),
+    listeningMs: 5_400_000,
+  })
+  assert.ok(durationCard.includes('已陪伴 1 小时 30 分'))
+  assert.ok(!cardText.includes('已陪伴 '), '未传 listeningMs 时不应输出陪伴时长')
+}
+
+{
+  const ranked = topArtists(
+    [
+      { track: { artist: '未知', up_mid: 1 } },
+      { track: { artist: '未知 UP 主', up_mid: 2 } },
+      { track: { artist: '  ', up_mid: 3 } },
+      { track: { artist: '周杰伦', up_mid: null } },
+      { track: { artist: '周深', up_mid: 202 } },
+      { track: { artist: '陈奕迅', up_mid: 303 } },
+      { track: { artist: '周杰伦', up_mid: 101 } }, // 后续条目补回合法 up_mid
+      { track: { artist: '周深', up_mid: 202 } },
+      { track: { artist: '林俊杰', up_mid: 0 } }, // 非法 mid=0 应规范为 null
+    ],
+    3,
+  )
+  assert.deepEqual(ranked, [
+    { name: '周杰伦', mid: 101, count: 2 },
+    { name: '周深', mid: 202, count: 2 },
+    { name: '陈奕迅', mid: 303, count: 1 },
+  ])
+  assert.deepEqual(topArtists([{ artist: '林俊杰', up_mid: -5 }], 3), [
+    { name: '林俊杰', mid: null, count: 1 },
+  ])
+  assert.deepEqual(topArtists([{ artist: '周杰伦', up_mid: 1 }], 0), [])
+}
 
 console.log('bili culture ok')

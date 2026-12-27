@@ -18,7 +18,9 @@ import { AnchoredPanel } from '../shared/ui/AnchoredPanel'
 import type { Anchor } from '../shared/ui/AnchoredPanel'
 import { LevelBadge } from '../shared/ui/LevelBadge'
 import { seekCurrentWatch } from '../features/watch/watchActions'
-import { parseWatchUrl } from '../features/watch/watchUrl'
+import { formatJumpClock, parseBiliJumpTarget } from '../features/culture/biliId'
+import { useBiliCulture } from '../features/culture/biliPreferences'
+import '../features/culture/culture.css'
 
 const overlayTitleBar = isTauri && isMacOS
 const windowsCaption = isTauri && navigator.platform.startsWith('Win')
@@ -311,9 +313,10 @@ export function TitleBar() {
   const unread = useAppStore((state) => state.messageUnread)
   const setUnread = useAppStore((state) => state.setMessageUnread)
   const currentQuery = useAppStore((state) => state.currentQuery)
+  const cultureEnabled = useBiliCulture((state) => state.enabled)
   const [text, setText] = useState(currentQuery)
   const local = useAppStore((state) => state.view.kind === 'search' && !!state.view.local)
-  const target = useMemo(() => (local ? null : parseWatchUrl(text.trim())), [local, text])
+  const target = useMemo(() => (local ? null : parseBiliJumpTarget(text)), [local, text])
   const [opening, setOpening] = useState('')
   const [focused, setFocused] = useState(false)
   const [account, setAccount] = useState<Anchor | null>(null)
@@ -379,7 +382,7 @@ export function TitleBar() {
     const seq = ++openSeq.current
     setFocused(false)
     inputRef.current?.blur()
-    const link = localRef.current ? null : parseWatchUrl(word)
+    const link = localRef.current ? null : parseBiliJumpTarget(word)
     textRef.current = word
     setText(word)
     if (!link) {
@@ -596,7 +599,7 @@ export function TitleBar() {
             <button
               type="button"
               aria-label="清空搜索"
-              title="清空"
+              title="清空搜索"
               onClick={() => {
                 openSeq.current += 1
                 setOpening('')
@@ -635,6 +638,28 @@ export function TitleBar() {
             onScope={handleSuggestScope}
           />
         ) : null}
+        {cultureEnabled && target && (target.fromAv || target.atMs !== undefined) ? (
+          <div
+            data-bili-jump-hint
+            role="status"
+            className="bili-jump-hint pointer-events-none absolute left-0 right-0 top-[calc(100%+4px)] z-30 flex items-center gap-1.5 truncate rounded-[6px] border px-2.5 py-1 text-[11.5px] leading-[16px] text-[var(--text-2)] shadow-[var(--shadow-panel)]"
+          >
+            {target.atMs !== undefined ? (
+              <span className="bili-jump-tag shrink-0 rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium leading-none">
+                空降
+              </span>
+            ) : null}
+            <span className="num truncate">
+              {[
+                target.fromAv && target.aid !== undefined ? `av${target.aid} -> ${target.bvid}` : null,
+                target.page !== undefined ? `P${target.page}` : null,
+                target.atMs !== undefined ? formatJumpClock(target.atMs) : null,
+              ]
+                .filter((part): part is string => part !== null)
+                .join(' · ')}
+            </span>
+          </div>
+        ) : null}
       </div>
 
       <div className="pointer-events-none ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2 [&>*]:pointer-events-auto">
@@ -647,7 +672,7 @@ export function TitleBar() {
         >
           <Icon name="msgEnvelope" size={20} />
           {unread && unread.total > 0 ? (
-            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--danger)] px-1 text-[10px] leading-4 text-[var(--status-on-fill)]">
+            <span className="num absolute -right-1 -top-0.5 min-w-4 rounded-full bg-[var(--danger)] px-1 text-[11px] leading-4 text-[var(--status-on-fill)]">
               {unread.total > 99 ? '99+' : unread.total}
             </span>
           ) : null}

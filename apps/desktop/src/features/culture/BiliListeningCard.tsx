@@ -1,53 +1,92 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as ipc from '../../shared/lib/ipc'
+import type { HistoryEntry } from '../../shared/lib/ipc'
 import { copyText } from '../../shared/lib/clipboard'
-import { toastFailure } from '../../app/notice'
+import { isTauri } from '../../shared/lib/runtime'
+import { useAppStore } from '../../app/appStore'
+import { toastDone, toastFailure } from '../../app/notice'
 import { BiliTvMark } from '../../shared/ui/BiliTvMark'
 import { Icon } from '../../shared/ui/Icon'
 import { useLibraryStore } from '../library/libraryStore'
+import { listHighlights } from '../watch/highlightStore'
 import { savedVideoNotes, useVideoNoteStore } from '../watch/videoNoteStore'
 import { useBiliCulture } from './biliPreferences'
 import {
   computeActivityScore,
   countNoteMoments,
   formatListeningCard,
+  formatListeningDuration,
   listenerRank,
   listeningHabitFromHistory,
-  pickTopArtist,
+  topArtists,
+  totalListeningMs,
+  type TopArtist,
 } from './biliCulture'
+import { renderListeningCardPng } from './listeningCardCanvas'
 import './culture.css'
 
 const HISTORY_LIMIT = 100
+const EXPORT_NAME = 'oh-bilibili-listening-card'
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 /**
  * 我的小电视听歌名片。
- * 100% 读取本地真实历史、自建歌单与视频笔记/时间书签；未登录访客也可生成并复制。
+ * 100% 读取本地真实历史、自建歌单、名场面收藏与视频笔记/时间书签；未登录访客也可生成、复制或导出图片。
  */
 export function BiliListeningCard() {
   const cultureEnabled = useBiliCulture((state) => state.enabled)
   const storePlaylists = useLibraryStore((state) => state.playlists)
   const storeNotes = useVideoNoteStore((state) => state.notes)
-  const [historyItems, setHistoryItems] = useState<Array<{ artist?: string | null; played_at?: number | null }>>([])
+  const navigate = useAppStore((state) => state.navigate)
+  const setHeroQuery = useAppStore((state) => state.setHeroQuery)
+
+  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([])
   const [historyCount, setHistoryCount] = useState(0)
   const [historyHasMore, setHistoryHasMore] = useState(false)
   const [fallbackPlaylists, setFallbackPlaylists] = useState<number>(0)
+  const [highlightCount, setHighlightCount] = useState(0)
   const [copied, setCopied] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [loaded, setLoaded] = useState(false)
+
+  const mountedRef = useRef(true)
+  const exportingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!cultureEnabled) return
     let alive = true
     const loadHistory = ipc.libraryHistoryTimed(HISTORY_LIMIT).catch(() => null)
     const loadPlaylists = storePlaylists === null ? ipc.libraryPlaylists().catch(() => null) : Promise.resolve(null)
-    void Promise.all([loadHistory, loadPlaylists]).then(([history, playlists]) => {
+    const loadHighlights = listHighlights().catch(() => null)
+    void Promise.all([loadHistory, loadPlaylists, loadHighlights]).then(([history, playlists, highlights]) => {
       if (!alive) return
       if (history) {
         setHistoryCount(history.length)
         setHistoryHasMore(history.length >= HISTORY_LIMIT)
-        setHistoryItems(history.map((entry) => ({ artist: entry.track.artist, played_at: entry.played_at })))
+        setHistoryEntries(history)
       }
       if (playlists) {
         setFallbackPlaylists(playlists.length)
+      }
+      if (highlights) {
+        setHighlightCount(highlights.length)
       }
       setLoaded(true)
     })
@@ -67,25 +106,35 @@ export function BiliListeningCard() {
     const merged = { ...savedVideoNotes(), ...storeNotes }
     return countNoteMoments(merged)
   }, [storeNotes])
-  const topArtist = useMemo(() => pickTopArtist(historyItems), [historyItems])
-  const habit = useMemo(() => listeningHabitFromHistory(historyItems), [historyItems])
-  const activityScore = computeActivityScore({ historyCount, playlistCount, momentCount, noteCount })
+  const listeningMs = useMemo(() => totalListeningMs(historyEntries), [historyEntries])
+  const listeningLabel = useMemo(() => formatListeningDuration(listeningMs), [listeningMs])
+  const topUps = useMemo(() => topArtists(historyEntries, 3), [historyEntries])
+  const topArtist = topUps[0]?.name ?? null
+  const habit = useMemo(() => listeningHabitFromHistory(historyEntries), [historyEntries])
+  const totalMoments = highlightCount + momentCount
+  const activityScore = computeActivityScore({
+    historyCount,
+    playlistCount,
+    momentCount: totalMoments,
+    noteCount,
+  })
   const rank = listenerRank(activityScore)
   const cardStats = {
     historyCount,
     historyHasMore,
     playlistCount,
-    momentCount,
+    momentCount: totalMoments,
     noteCount,
     topArtist,
     rank,
     habit,
+    listeningMs,
   }
 
   if (!cultureEnabled) return null
 
-  const momentLabel = momentCount > 0 ? '名场面书签' : noteCount > 0 ? '视频笔记' : '名场面书签'
-  const momentValue = momentCount > 0 ? momentCount : noteCount
+  const momentLabel = highlightCount > 0 ? '名场面' : momentCount > 0 ? '名场面书签' : noteCount > 0 ? '视频笔记' : '名场面'
+  const momentValue = highlightCount > 0 ? highlightCount : momentCount > 0 ? momentCount : noteCount
   const historyDisplay = historyHasMore ? `${historyCount}+` : String(historyCount)
 
   const handleCopy = async (): Promise<void> => {
@@ -94,13 +143,53 @@ export function BiliListeningCard() {
     else toastFailure('复制名片', { class: 'internal', message: '无法写入剪贴板，请重试。' })
   }
 
+  const handleExportImage = async (): Promise<void> => {
+    if (exportingRef.current) return
+    exportingRef.current = true
+    setExporting(true)
+    try {
+      const blob = await renderListeningCardPng({
+        rank,
+        activityScore,
+        habit,
+        listeningLabel,
+        historyDisplay,
+        playlistCount,
+        momentLabel,
+        momentValue,
+        topArtists: topUps,
+      })
+      if (isTauri) {
+        const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()))
+        const path = await ipc.saveScreenshot(bytes, EXPORT_NAME)
+        toastDone('听歌名片已保存', path)
+      } else {
+        downloadBlob(blob, `${EXPORT_NAME}.png`)
+        toastDone('听歌名片已导出', `${EXPORT_NAME}.png`)
+      }
+    } catch (cause) {
+      toastFailure('保存听歌名片', cause)
+    } finally {
+      exportingRef.current = false
+      if (mountedRef.current) setExporting(false)
+    }
+  }
+
+  const openArtist = (artist: TopArtist): void => {
+    if (artist.mid !== null) {
+      navigate({ kind: 'author', name: artist.name, mid: artist.mid })
+    } else {
+      setHeroQuery(artist.name, false)
+    }
+  }
+
   return (
     <section
       data-profile-listening-card
       aria-label="我的小电视听歌名片"
       className="bili-listening-card rounded-[8px] border border-[var(--line)] px-5 py-4 shadow-[var(--shadow-panel)]"
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <BiliTvMark size={15} className="shrink-0 text-[var(--bili-pink)]" />
@@ -118,17 +207,50 @@ export function BiliListeningCard() {
                 {habit.label}
               </span>
             ) : null}
+            {listeningLabel ? (
+              <span
+                data-listening-duration
+                className="bili-duration-pill num inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium"
+              >
+                <Icon name="clock" size={11} className="shrink-0" />
+                {listeningLabel}
+              </span>
+            ) : null}
           </div>
-          <p className="mt-1 text-[12px] text-[var(--text-2)]">
-            {activityScore === 0 && loaded
-              ? '戴好耳机，第一首歌随时开始。'
-              : topArtist
-                ? `最近常听 UP 主：${topArtist}`
+
+          {topUps.length > 0 ? (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[12px] text-[var(--text-3)]">常听 UP 主</span>
+              {topUps.map((artist) => (
+                <button
+                  key={artist.name}
+                  type="button"
+                  data-listening-up-chip
+                  title={
+                    artist.mid !== null
+                      ? `前往 ${artist.name} 的空间（最近记录 ${artist.count} 条）`
+                      : `搜索 ${artist.name}（最近记录 ${artist.count} 条）`
+                  }
+                  onClick={() => openArtist(artist)}
+                  className="bili-up-chip t press inline-flex max-w-[180px] items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px]"
+                >
+                  <span className="truncate">{artist.name}</span>
+                  {artist.count > 1 ? (
+                    <span className="num shrink-0 text-[11px] text-[var(--text-3)]">×{artist.count}</span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-1 text-[12px] text-[var(--text-2)]">
+              {activityScore === 0 && loaded
+                ? '戴好耳机，第一首歌随时开始。'
                 : '仅基于本机记录统计，不会上传。'}
-          </p>
+            </p>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <img
             src="/assets/2233-cheer.png"
             alt=""
@@ -145,6 +267,16 @@ export function BiliListeningCard() {
           >
             <Icon name={copied ? 'check' : 'copy'} size={13} />
             {copied ? '已复制' : '复制名片'}
+          </button>
+          <button
+            type="button"
+            data-export-listening-card
+            disabled={exporting}
+            onClick={() => void handleExportImage()}
+            className="t press inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-[var(--line)] bg-[var(--panel)]/85 px-3 text-[12.5px] text-[var(--text-1)] hover:border-[var(--accent)] hover:text-[var(--accent-strong)] disabled:cursor-default disabled:opacity-50"
+          >
+            <Icon name="download" size={13} />
+            {exporting ? '导出中…' : '保存图片'}
           </button>
         </div>
       </div>
@@ -165,7 +297,24 @@ export function BiliListeningCard() {
         <div className="min-w-0">
           <dt className="text-[12px] text-[var(--text-3)]">{momentLabel}</dt>
           <dd className="num mt-0.5 text-[20px] font-semibold leading-7 text-[var(--text-1)]">
-            {momentValue}
+            {highlightCount > 0 ? (
+              <button
+                type="button"
+                data-listening-moments-link
+                onClick={() => navigate({ kind: 'favs', moments: true })}
+                title={
+                  momentCount > 0
+                    ? `查看 ${highlightCount} 个已收藏名场面（另有 ${momentCount} 条时间书签）`
+                    : '前往名场面'
+                }
+                className="t press inline-flex items-center gap-0.5 rounded-[4px] text-[var(--text-1)] hover:text-[var(--accent-strong)]"
+              >
+                <span>{momentValue}</span>
+                <Icon name="chevronRight" size={14} className="text-[var(--text-3)]" />
+              </button>
+            ) : (
+              momentValue
+            )}
           </dd>
         </div>
       </dl>
