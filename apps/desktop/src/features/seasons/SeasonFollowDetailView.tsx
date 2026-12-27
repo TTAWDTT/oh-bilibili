@@ -79,7 +79,10 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
   const startingRef = useRef(false)
   useEffect(() => {
     let alive = true
+    let inFlight = false
     const check = async (): Promise<void> => {
+      if (inFlight) return
+      inFlight = true
       try {
         const active = await ipc.seasonFollowDownloadActive(id)
         if (!alive || startingRef.current) return
@@ -89,6 +92,8 @@ export function SeasonFollowDetailView({ id }: { id: number }) {
         }
       } catch {
         if (alive && !startingRef.current) setDownloading(false)
+      } finally {
+        inFlight = false
       }
     }
     void check()

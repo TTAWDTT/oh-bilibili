@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import { isImeComposing } from '../../shared/lib/ime'
 import { formatSpan } from '../../shared/lib/format'
@@ -8,6 +8,7 @@ import { useAppStore } from '../../app/appStore'
 import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon } from '../../shared/ui/Icon'
 import { Modal } from '../../shared/ui/Modal'
+import { PageError } from '../../shared/ui/PageError'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
 import { usePlayerStore } from '../player/playerStore'
 import { useLibraryStore } from '../library/libraryStore'
@@ -21,7 +22,7 @@ type PlaylistViewProps = {
 
 export function PlaylistView({ id, name }: PlaylistViewProps) {
   const [tracks, setTracks] = useState<Track[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [nonce, setNonce] = useState(0)
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState(name)
@@ -84,7 +85,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
       })
       .catch((cause: unknown) => {
         if (cancelled) return
-        setError(toWireError(cause).message)
+        setError(toWireError(cause))
       })
     return () => {
       cancelled = true
@@ -226,16 +227,12 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
 
           {error ? (
             <div className="pt-6">
-              <EmptyState
-                icon="alert"
-                title={error}
-                detail="歌单读取失败了，稍后再试一次。"
-                action={{
-                  label: '重试',
-                  onClick: () => {
-                    setTracks(null)
-                    setNonce((current) => current + 1)
-                  },
+              <PageError
+                error={error}
+                title="歌单没取到"
+                retry={() => {
+                  setTracks(null)
+                  setNonce((current) => current + 1)
                 }}
               />
             </div>
@@ -269,6 +266,7 @@ export function PlaylistView({ id, name }: PlaylistViewProps) {
                     <button
                       type="button"
                       aria-label="清除歌单筛选"
+                      title="清除歌单筛选"
                       onClick={() => setFilter('')}
                       className="t absolute right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-[var(--text-3)] hover:bg-[var(--hover)] hover:text-[var(--text-1)]"
                     >

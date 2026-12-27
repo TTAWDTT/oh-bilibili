@@ -84,6 +84,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const tracksRef = useRef<Track[] | null>(tracks)
   tracksRef.current = tracks
   const removedByFolder = useRef(new Map<number, Set<string>>())
+  const removingRef = useRef(new Set<string>())
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -294,6 +295,9 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
   const removeOne = async (track: Track): Promise<void> => {
     if (!picked) return
     const folderId = picked.id
+    const removeKey = `${folderId}:${track.key}`
+    if (removingRef.current.has(removeKey) || removedByFolder.current.get(folderId)?.has(track.key)) return
+    removingRef.current.add(removeKey)
     try {
       await ipc.unfavFrom(track.key, folderId)
       let removed = removedByFolder.current.get(folderId)
@@ -333,6 +337,8 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
       toastDone('已移出收藏夹')
     } catch (e) {
       if (mountedRef.current) reportActionError('移出收藏夹', e)
+    } finally {
+      removingRef.current.delete(removeKey)
     }
   }
 
@@ -481,6 +487,7 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
               <button
                 type="button"
                 aria-label="清除搜索"
+                title="清除搜索"
                 onClick={() => setQuery('')}
                 className="t flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-3)] hover:text-[var(--text-1)]"
               >
@@ -550,7 +557,13 @@ function FavFoldersContent({ accountKey }: { accountKey: number | 'guest' }) {
           mascot="hug"
           icon="biliTv"
           title={exhausted ? (picked.count > 0 ? '没有可播放的视频' : '这个收藏夹是空的') : '本页没有可播放的视频'}
-          action={exhausted ? null : { label: '加载下一页', onClick: () => void loadMore(true) }}
+          action={
+            exhausted
+              ? picked.count > 0
+                ? { label: '刷新', onClick: () => void startFirstPage(picked.id) }
+                : { label: '去发现', onClick: () => navigate({ kind: 'home' }) }
+              : { label: '加载下一页', onClick: () => void loadMore(true) }
+          }
         />
       ) : visible.length === 0 ? (
         <div className="flex items-center justify-center gap-3 py-10 text-[13px] text-[var(--text-3)]">

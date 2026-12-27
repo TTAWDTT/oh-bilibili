@@ -534,12 +534,12 @@ export function DownloadsView() {
                     className={[
                       't press flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px]',
                       on
-                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-strong-hover)]'
                         : 'text-[var(--text-2)] hover:bg-[var(--panel-hover)] hover:text-[var(--text-1)]',
                     ].join(' ')}
                   >
                     {tab.label}
-                    <span className="num text-[11.5px] opacity-70">{counts[tab.id]}</span>
+                    <span className={`num text-[11.5px] ${on ? 'text-[var(--accent-strong-hover)]' : 'text-[var(--text-2)]'}`}>{counts[tab.id]}</span>
                   </button>
                 )
               })}
