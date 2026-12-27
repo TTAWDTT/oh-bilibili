@@ -163,7 +163,12 @@ impl Library {
             if version < 0 {
                 return Err(StoreError::Invalid(format!("数据库版本异常: {version}")));
             }
-            if version >= SCHEMA_VERSION {
+            if version > SCHEMA_VERSION {
+                return Err(StoreError::Invalid(format!(
+                    "数据库版本过新: {version}（当前支持最高版本 {SCHEMA_VERSION}）"
+                )));
+            }
+            if version == SCHEMA_VERSION {
                 return Ok(());
             }
 
@@ -213,14 +218,84 @@ impl Library {
             Ok(())
         })?;
         // Windows 下 FlushFileBuffers 需要写权限，只读句柄会返回 ERROR_ACCESS_DENIED。
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&staged)?
-            .sync_all()?;
-        std::fs::hard_link(&staged, dest)?;
+        let file = std::fs::OpenOptions::new().write(true).open(&staged)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.sync_all()?;
+        drop(file);
+        publish_backup_file(&staged, dest, |src, dst| std::fs::hard_link(src, dst))?;
         Ok(())
     }
+}
 
+fn publish_backup_file(
+    staged: &Path,
+    dest: &Path,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    match link(staged, dest) {
+        Ok(()) => Ok(()),
+        Err(err) if is_hard_link_unsupported(&err) => {
+            if dest.symlink_metadata().is_ok() {
+                return Err(StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "备份目标文件已存在",
+                )));
+            }
+            std::fs::rename(staged, dest)?;
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_INVALID_FUNCTION (1), ERROR_NOT_SUPPORTED (50), ERROR_INVALID_PARAMETER (87)
+        return matches!(err.raw_os_error(), Some(1 | 50 | 87));
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        return matches!(err.raw_os_error(), Some(1 | 22 | 95));
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        return matches!(err.raw_os_error(), Some(1 | 22 | 45));
+    }
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )))]
+    {
+        false
+    }
+}
+
+impl Library {
     /// 将 WAL 中已提交的页刷回主库并尽量截断 `-wal` 文件。
     pub fn checkpoint_wal(&self) -> Result<()> {
         let (busy, log, checkpointed): (i64, i64, i64) = self.with(|conn| {
@@ -2714,6 +2789,41 @@ mod tests {
     }
 
     #[test]
+    fn 未来版本号数据库在迁移时明确报错且不被恢复覆盖() {
+        let dir = temp_dir("future-version");
+        let path = dir.join("library.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        conn.execute("CREATE TABLE future_sentinel (id INTEGER PRIMARY KEY)", [])
+            .unwrap();
+        drop(conn);
+
+        let err = match Library::open(&path) {
+            Ok(_) => panic!("高于当前 SCHEMA_VERSION 的数据库不应静默打开"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, StoreError::Invalid(ref msg) if msg.contains("版本过新")),
+            "{err:?}"
+        );
+
+        let recover_err = match Library::open_recovering(&path) {
+            Ok(_) => panic!("open_recovering 不得把高版本数据库当损坏库重建"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(recover_err, StoreError::Invalid(ref msg) if msg.contains("版本过新")),
+            "{recover_err:?}"
+        );
+        // 确认原库文件未被搬走或清空。
+        let check = Connection::open(&path).unwrap();
+        let ver: i64 = check.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(ver, SCHEMA_VERSION + 1);
+        drop(check);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn 迁移旧下载扫描期间不持有连接锁() {
         let dir = temp_dir("migrate-unlocked");
         let path = dir.join("library.db");
@@ -2948,6 +3058,12 @@ mod tests {
         lib.add_to_playlist(playlist.id, id)?;
 
         lib.backup_to(&backup)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "导出备份文件权限应为 0600，实际 {mode:o}");
+        }
         let reopened = Library::open(&backup)?;
         assert_eq!(reopened.playlists()?.len(), 1);
         assert_eq!(reopened.playlists()?[0].name, "备份歌单");
@@ -2959,6 +3075,55 @@ mod tests {
         let err = lib.backup_to(&backup).expect_err("应拒绝覆盖已存在的备份文件");
         assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists), "{err:?}");
         assert_eq!(std::fs::read(&backup)?, before_overwrite);
+
+        // 模拟不支持 hard_link 的文件系统（FAT32/exFAT/SMB），验证 rename 回退与防覆盖检查。
+        let staged = dir.path().join("staged-fallback.sqlite");
+        let fallback_dest = dir.path().join("fallback.sqlite");
+        std::fs::write(&staged, b"fallback-payload")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))?;
+        }
+        publish_backup_file(&staged, &fallback_dest, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "hard links unsupported",
+            ))
+        })?;
+        assert_eq!(std::fs::read(&fallback_dest)?, b"fallback-payload");
+        assert!(!staged.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&fallback_dest)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let staged2 = dir.path().join("staged-fallback-2.sqlite");
+        std::fs::write(&staged2, b"must-not-overwrite")?;
+        let exists_err = publish_backup_file(&staged2, &fallback_dest, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "hard links unsupported",
+            ))
+        })
+        .expect_err("回退 rename 前目标已存在必须拒绝覆盖");
+        assert!(matches!(exists_err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(&fallback_dest)?, b"fallback-payload");
+
+        assert!(is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "unsupported",
+        )));
+        assert!(is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )));
+        #[cfg(windows)]
+        for code in [1, 50, 87] {
+            assert!(is_hard_link_unsupported(&std::io::Error::from_raw_os_error(code)));
+        }
 
         #[cfg(unix)]
         {

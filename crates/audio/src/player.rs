@@ -30,9 +30,19 @@ use symphonia::core::units::{Time, TimeBase};
 use crate::effects::{LEVEL, VOICE};
 use crate::indexed_mp4::{IndexedMp4, SegmentIndex};
 use crate::output::{Output, OutputControls};
-use crate::stretch::TimeStretch;
+use crate::stretch::{TimeStretch, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use crate::AudioError;
 use crate::{Clock, Media, PlaybackSpeed, SharedClock};
+
+fn validate_sample_rate(rate: u32) -> Result<u32, AudioError> {
+    if (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&rate) {
+        Ok(rate)
+    } else {
+        Err(AudioError::Decode(format!(
+            "不支持的采样率：{rate} Hz（允许范围 {MIN_SAMPLE_RATE}..={MAX_SAMPLE_RATE} Hz）"
+        )))
+    }
+}
 
 #[derive(Clone, Copy)]
 enum StartPosition {
@@ -514,21 +524,21 @@ impl Session {
         Ok(packet)
     }
 
-    fn read_pcm(&mut self) -> symphonia::core::errors::Result<Option<PcmChunk>> {
+    fn read_pcm(&mut self) -> Result<Option<PcmChunk>, AudioError> {
         self.read_pcm_into(None)
     }
 
     fn read_pcm_into(
         &mut self,
         mut reusable: Option<SampleBuffer<f32>>,
-    ) -> symphonia::core::errors::Result<Option<PcmChunk>> {
+    ) -> Result<Option<PcmChunk>, AudioError> {
         loop {
             let packet = match self.next_packet() {
                 Ok(packet) => packet,
                 Err(Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
                     return Ok(None);
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(AudioError::Decode(error.to_string())),
             };
             if packet.track_id() != self.track_id {
                 continue;
@@ -536,6 +546,7 @@ impl Session {
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
                     let spec = *decoded.spec();
+                    let sample_rate = validate_sample_rate(spec.rate)?;
                     let channels = spec.channels.count();
                     let required = decoded.frames().saturating_mul(channels);
                     let mut samples = match reusable.take() {
@@ -546,17 +557,17 @@ impl Session {
                     return Ok(Some(PcmChunk {
                         samples,
                         channels,
-                        sample_rate: spec.rate,
+                        sample_rate,
                     }));
                 }
                 Err(Error::DecodeError(_)) => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(AudioError::Decode(error.to_string())),
             }
         }
     }
 
     fn first_pcm(&mut self) -> Result<Option<PcmChunk>, AudioError> {
-        while let Some(chunk) = self.read_pcm().map_err(|error| AudioError::Decode(error.to_string()))? {
+        while let Some(chunk) = self.read_pcm()? {
             if !chunk.samples.samples().is_empty() {
                 return Ok(Some(chunk));
             }
@@ -676,7 +687,10 @@ fn open_decoder_with_rewind(
         .ok_or(AudioError::NoTrack)?;
     let track_id = track.id;
     let params = &track.codec_params;
-    let sample_rate = params.sample_rate.filter(|&r| r > 0).unwrap_or(48_000);
+    let sample_rate = match params.sample_rate {
+        Some(rate) => validate_sample_rate(rate)?,
+        None => 48_000,
+    };
     let time_base = params
         .time_base
         .filter(|tb| tb.numer > 0 && tb.denom > 0)
@@ -755,9 +769,7 @@ impl PreparedAudio {
             }
             None => return Err(AudioError::NoTrack),
         };
-        if first.sample_rate > 0 {
-            session.sample_rate = first.sample_rate;
-        }
+        session.sample_rate = validate_sample_rate(first.sample_rate)?;
         Ok(Self { session, first, position_ms, cancelled })
     }
 
@@ -909,10 +921,7 @@ fn run_decoder(
             DecodeCommand::Read => {
                 advanced = true;
                 let reusable = recycled.try_recv().ok();
-                session
-                    .read_pcm_into(reusable)
-                    .map(DecodeEvent::Pcm)
-                    .map_err(|error| AudioError::Decode(error.to_string()))
+                session.read_pcm_into(reusable).map(DecodeEvent::Pcm)
             }
             DecodeCommand::Seek(position_ms) => {
                 advanced = true;
@@ -1101,7 +1110,7 @@ impl Track {
                             sample_rate,
                             clock.position_ns(),
                             speed,
-                        ) {
+                        )? {
                             if let Some(output) = &mut output {
                                 output.resampler.set_source_rate(playback.sample_rate as f64);
                             }
@@ -1313,8 +1322,13 @@ fn run_engine(
                         })
                         .and_then(|output| {
                             let PreparedAudio { session, first, position_ms, cancelled } = audio;
-                            let sample_rate = session.sample_rate;
+                            let sample_rate = validate_sample_rate(session.sample_rate)?;
+                            let _ = validate_sample_rate(first.sample_rate)?;
                             let duration_ms = session.duration_ms;
+                            let mut playback = Playback::new(sample_rate, speed);
+                            let start_ns = position_ms.saturating_mul(1_000_000);
+                            playback.reset(start_ns, speed);
+                            playback.append(first, start_ns, speed)?;
                             let mut replacement = Track::spawn(DecoderInput::Ready(session), cancelled)?;
                             if !flushed {
                                 output.flush();
@@ -1327,12 +1341,7 @@ fn run_engine(
                             lifecycle.set_paused(paused);
                             lifecycle.duration_ms.store(duration_ms, Ordering::Release);
                             clock.seek_to_ms(position_ms);
-                            output.resampler.set_source_rate(sample_rate as f64);
-                            let mut playback = Playback::new(sample_rate, speed);
-                            playback.reset(clock.position_ns(), speed);
-                            if playback.append(first, clock.position_ns(), speed) {
-                                output.resampler.set_source_rate(playback.sample_rate as f64);
-                            }
+                            output.resampler.set_source_rate(playback.sample_rate as f64);
                             replacement.playback = Some(playback);
                             track = Some(replacement);
                             lifecycle.arm();
@@ -1634,7 +1643,7 @@ impl Playback {
         self.origin_ns.saturating_add(duration_ns)
     }
 
-    fn append(&mut self, chunk: PcmChunk, position_ns: u64, speed: PlaybackSpeed) -> bool {
+    fn append(&mut self, chunk: PcmChunk, position_ns: u64, speed: PlaybackSpeed) -> Result<bool, AudioError> {
         self.append_samples(
             chunk.samples.samples(),
             chunk.channels,
@@ -1651,22 +1660,16 @@ impl Playback {
         sample_rate: u32,
         position_ns: u64,
         speed: PlaybackSpeed,
-    ) -> bool {
+    ) -> Result<bool, AudioError> {
+        let target_rate = validate_sample_rate(sample_rate)?;
         if channels == 0 {
-            return false;
+            return Ok(false);
         }
-        let target_rate = if sample_rate > 0 {
-            sample_rate
-        } else {
-            self.queued
-                .back()
-                .map_or(self.sample_rate, |segment| segment.sample_rate)
-        };
         if !self.queued.is_empty() {
             if let Some(tail) = self.queued.back_mut() {
                 if tail.sample_rate == target_rate && tail.channels == channels {
                     tail.samples.extend_from_slice(incoming);
-                    return false;
+                    return Ok(false);
                 }
             }
             let origin_ns = self.decoded_end_ns();
@@ -1677,7 +1680,7 @@ impl Playback {
                 first_frame: 0,
                 origin_ns,
             });
-            return false;
+            return Ok(false);
         }
         let rate_changed = target_rate != self.sample_rate;
         let channels_changed = self.channels > 0 && channels != self.channels;
@@ -1691,7 +1694,7 @@ impl Playback {
                     first_frame: 0,
                     origin_ns: decoded_ns,
                 });
-                return false;
+                return Ok(false);
             }
             if rate_changed {
                 self.sample_rate = target_rate;
@@ -1710,7 +1713,7 @@ impl Playback {
             self.samples.drain(..frames * self.channels);
             self.first_frame += frames;
         }
-        rate_changed
+        Ok(rate_changed)
     }
 }
 
@@ -1762,7 +1765,13 @@ impl LinearResampler {
         source_channels: usize,
         producer: &mut impl Producer<Item = f32>,
     ) {
-        if self.source_rate <= 0.0 || self.device_channels == 0 {
+        let valid_range = f64::from(MIN_SAMPLE_RATE)..=f64::from(MAX_SAMPLE_RATE);
+        if !self.source_rate.is_finite()
+            || !self.device_rate.is_finite()
+            || !valid_range.contains(&self.source_rate)
+            || !valid_range.contains(&self.device_rate)
+            || self.device_channels == 0
+        {
             return;
         }
         let input = if source_channels == self.device_channels {
@@ -2537,7 +2546,7 @@ mod lifecycle_tests {
             channels: 2,
             sample_rate: 44_100,
         };
-        assert!(playback.append(chunk, 0, PlaybackSpeed::new(1.0)));
+        assert!(playback.append(chunk, 0, PlaybackSpeed::new(1.0)).unwrap());
         assert_eq!(playback.sample_rate, 44_100);
     }
 
@@ -2552,15 +2561,17 @@ mod lifecycle_tests {
         mono_samples.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
             std::borrow::Cow::Owned(mono_audio),
         ));
-        assert!(!playback.append(
-            PcmChunk {
-                samples: mono_samples,
-                channels: 1,
-                sample_rate: 48_000,
-            },
-            0,
-            PlaybackSpeed::new(1.0),
-        ));
+        assert!(!playback
+            .append(
+                PcmChunk {
+                    samples: mono_samples,
+                    channels: 1,
+                    sample_rate: 48_000,
+                },
+                0,
+                PlaybackSpeed::new(1.0),
+            )
+            .unwrap());
         assert_eq!(playback.samples.len(), 480);
 
         let stereo_spec = SignalSpec::new(48_000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
@@ -2570,15 +2581,17 @@ mod lifecycle_tests {
         stereo_samples.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
             std::borrow::Cow::Owned(stereo_audio),
         ));
-        assert!(!playback.append(
-            PcmChunk {
-                samples: stereo_samples,
-                channels: 2,
-                sample_rate: 48_000,
-            },
-            0,
-            PlaybackSpeed::new(1.0),
-        ));
+        assert!(!playback
+            .append(
+                PcmChunk {
+                    samples: stereo_samples,
+                    channels: 2,
+                    sample_rate: 48_000,
+                },
+                0,
+                PlaybackSpeed::new(1.0),
+            )
+            .unwrap());
         assert_eq!(playback.channels, 1);
         assert_eq!(playback.samples.len(), 480);
         assert_eq!(playback.queued.len(), 1);
@@ -2638,15 +2651,17 @@ mod lifecycle_tests {
         samples48.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
             std::borrow::Cow::Owned(audio48),
         ));
-        assert!(!playback.append(
-            PcmChunk {
-                samples: samples48,
-                channels: 2,
-                sample_rate: 48_000,
-            },
-            0,
-            PlaybackSpeed::new(1.0),
-        ));
+        assert!(!playback
+            .append(
+                PcmChunk {
+                    samples: samples48,
+                    channels: 2,
+                    sample_rate: 48_000,
+                },
+                0,
+                PlaybackSpeed::new(1.0),
+            )
+            .unwrap());
 
         let spec44 = SignalSpec::new(44_100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
         let mut audio44 = AudioBuffer::<f32>::new(128, spec44);
@@ -2655,15 +2670,17 @@ mod lifecycle_tests {
         samples44.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
             std::borrow::Cow::Owned(audio44),
         ));
-        assert!(!playback.append(
-            PcmChunk {
-                samples: samples44,
-                channels: 2,
-                sample_rate: 44_100,
-            },
-            0,
-            PlaybackSpeed::new(1.0),
-        ));
+        assert!(!playback
+            .append(
+                PcmChunk {
+                    samples: samples44,
+                    channels: 2,
+                    sample_rate: 44_100,
+                },
+                0,
+                PlaybackSpeed::new(1.0),
+            )
+            .unwrap());
         assert_eq!(playback.sample_rate, 48_000);
         assert_eq!(playback.queued.len(), 1);
         assert_eq!(playback.queued[0].sample_rate, 44_100);
@@ -2763,5 +2780,129 @@ mod lifecycle_tests {
         assert!(rx1.try_recv().unwrap().is_ok());
         assert!(rx2.try_recv().unwrap().is_ok());
         assert!(rx3.try_recv().unwrap().is_ok());
+    }
+
+    fn wav_with_sample_rate(sample_rate: u32, frames: u32) -> Vec<u8> {
+        let channels: u16 = 1;
+        let bits_per_sample: u16 = 16;
+        let block_align = channels * (bits_per_sample / 8);
+        let byte_rate = sample_rate.saturating_mul(u32::from(block_align));
+        let data_size = frames.saturating_mul(u32::from(block_align));
+        let riff_size = 36u32.saturating_add(data_size);
+        let mut buf = Vec::with_capacity(44 + data_size as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&channels.to_le_bytes());
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&byte_rate.to_le_bytes());
+        buf.extend_from_slice(&block_align.to_le_bytes());
+        buf.extend_from_slice(&bits_per_sample.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_size.to_le_bytes());
+        buf.resize(44 + data_size as usize, 0);
+        buf
+    }
+
+    #[test]
+    fn 异常采样率音频头在打开和探测时返回解码错误() {
+        use std::io::Cursor;
+
+        for bad_rate in [1, 7_999, 384_001, u32::MAX] {
+            let wav = wav_with_sample_rate(bad_rate, 64);
+            let err = super::open_decoder(super::Media::new(Cursor::new(wav.clone())), false)
+                .err()
+                .expect("越界采样率必须被拒绝");
+            assert!(
+                matches!(err, super::AudioError::Decode(_)),
+                "rate={bad_rate} 应返回 AudioError::Decode，实际 {err:?}"
+            );
+            let probe_err = super::probe_audio(super::Media::new(Cursor::new(wav.clone())))
+                .expect_err("probe_audio 应拒绝越界采样率");
+            assert!(matches!(probe_err, super::AudioError::Decode(_)));
+            let prepared_err = super::PreparedAudio::open(super::Media::new(Cursor::new(wav)), 0)
+                .err()
+                .expect("PreparedAudio 应拒绝越界采样率");
+            assert!(matches!(prepared_err, super::AudioError::Decode(_)));
+        }
+
+        for good_rate in [super::MIN_SAMPLE_RATE, 48_000, super::MAX_SAMPLE_RATE] {
+            let wav = wav_with_sample_rate(good_rate, 64);
+            let session = super::open_decoder(super::Media::new(Cursor::new(wav)), false)
+                .unwrap_or_else(|e| panic!("合法边界采样率 {good_rate} Hz 应允许打开: {e}"));
+            assert_eq!(session.sample_rate, good_rate);
+        }
+    }
+
+    #[test]
+    fn 中途采样率越界切流返回解码错误且不污染播放状态() {
+        use super::*;
+        use symphonia::core::audio::{AudioBuffer, Channels, SignalSpec};
+
+        let mut playback = Playback::new(48_000, PlaybackSpeed::new(1.0));
+        for bad_rate in [0, 1, 7_999, 384_001, u32::MAX] {
+            let err = playback
+                .append_samples(&[0.0; 128], 2, bad_rate, 0, PlaybackSpeed::new(1.0))
+                .expect_err("越界采样率应返回错误");
+            assert!(matches!(err, AudioError::Decode(_)), "rate={bad_rate}: {err:?}");
+            assert_eq!(playback.sample_rate, 48_000);
+            assert!(playback.queued.is_empty());
+        }
+
+        // 通过 Track::receive 验证收到异常采样率 PCM 块时也返回 AudioError::Decode。
+        let controls = OutputControls {
+            clock: Arc::default(),
+            volume: Arc::new(AtomicU32::new(0.7f32.to_bits())),
+            effects: Arc::default(),
+            lifecycle: Arc::default(),
+        };
+        let (commands, _requests) = channel();
+        let (events, received) = sync_channel(2);
+        let (recycle, _recycled) = sync_channel(2);
+        let mut track = Track {
+            commands,
+            events: received,
+            recycle,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            playback: Some(Playback::new(48_000, PlaybackSpeed::new(1.0))),
+            reading: true,
+            in_flight_seek: None,
+            queued_seek: None,
+        };
+        let spec = SignalSpec::new(48_000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut audio = AudioBuffer::<f32>::new(64, spec);
+        audio.render_silence(Some(64));
+        let mut samples = SampleBuffer::<f32>::new(64, spec);
+        samples.copy_interleaved_ref(symphonia::core::audio::AudioBufferRef::F32(
+            std::borrow::Cow::Owned(audio),
+        ));
+        events
+            .send(Ok(DecodeEvent::Pcm(Some(PcmChunk {
+                samples,
+                channels: 2,
+                sample_rate: 1,
+            }))))
+            .unwrap();
+        let err = track
+            .receive(None, &controls, PlaybackSpeed::new(1.0))
+            .expect_err("Track::receive 应拦截异常采样率");
+        assert!(matches!(err, AudioError::Decode(_)), "{err:?}");
+    }
+
+    #[test]
+    fn 重采样器拦截极端采样率不触发巨额预分配() {
+        let (mut producer, mut consumer) = super::Split::split(super::HeapRb::<f32>::new(1024));
+        let mut resampler = super::LinearResampler::new(48_000.0, 2);
+        let input = vec![0.25f32; 8192];
+        for bad_rate in [0.0, 1.0, 7_999.0, 384_001.0, f64::from(u32::MAX), f64::NAN, f64::INFINITY] {
+            resampler.set_source_rate(bad_rate);
+            resampler.push(&input, 2, &mut producer);
+            assert_eq!(resampler.out.capacity(), 0, "rate={bad_rate} 不得预分配重采样输出");
+            let mut sink = [0.0f32; 64];
+            assert_eq!(super::Consumer::pop_slice(&mut consumer, &mut sink), 0);
+        }
     }
 }

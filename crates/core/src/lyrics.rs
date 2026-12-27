@@ -382,21 +382,48 @@ fn open_nonblock_read_with_limit(
         .ok()
 }
 
+#[cfg(test)]
 fn read_lrc_file(path: &std::path::Path) -> Option<LyricDoc> {
+    read_lrc_file_checked(path, None)
+}
+
+fn read_lrc_file_in(path: &std::path::Path, allowed_root: &std::path::Path) -> Option<LyricDoc> {
+    read_lrc_file_checked(path, Some(allowed_root))
+}
+
+fn read_lrc_file_checked(
+    path: &std::path::Path,
+    allowed_root: Option<&std::path::Path>,
+) -> Option<LyricDoc> {
     use std::io::Read;
-    #[cfg(unix)]
-    let file = open_nonblock_read_with_limit(path, Some(MAX_LRC_BYTES))?;
-    #[cfg(not(unix))]
-    let file = {
-        let pre_meta = std::fs::metadata(path).ok()?;
-        if !pre_meta.is_file() || pre_meta.len() > MAX_LRC_BYTES {
+    let lmeta = std::fs::symlink_metadata(path).ok()?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() || lmeta.len() > MAX_LRC_BYTES {
+        return None;
+    }
+    let open_path = if let Some(root) = allowed_root {
+        let canonical_root = std::fs::canonicalize(root).ok()?;
+        let canonical_path = std::fs::canonicalize(path).ok()?;
+        if canonical_path == canonical_root || !canonical_path.starts_with(&canonical_root) {
             return None;
         }
-        std::fs::File::open(path).ok()?
+        std::borrow::Cow::Owned(canonical_path)
+    } else {
+        std::borrow::Cow::Borrowed(path)
     };
+    #[cfg(unix)]
+    let file = open_nonblock_read_with_limit(open_path.as_ref(), Some(MAX_LRC_BYTES))?;
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(open_path.as_ref()).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_LRC_BYTES {
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != lmeta.dev() || meta.ino() != lmeta.ino() {
+            return None;
+        }
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_LRC_BYTES + 1).read_to_end(&mut bytes).ok()?;
@@ -418,7 +445,7 @@ pub fn from_local_in(
     if let Some(audio_path) = download_path {
         let sidecar = audio_path.with_extension("lrc");
         if sidecar != audio_path {
-            if let Some(doc) = read_lrc_file(&sidecar) {
+            if let Some(doc) = read_lrc_file_in(&sidecar, dir) {
                 return Some(doc);
             }
             checked_sidecar = Some(sidecar);
@@ -432,7 +459,7 @@ pub fn from_local_in(
     if path.parent() != Some(dir) || checked_sidecar.as_ref() == Some(&path) {
         return None;
     }
-    read_lrc_file(&path)
+    read_lrc_file_in(&path, dir)
 }
 
 /// 本地 lrc：和下载目录同名放一份 `.lrc` 就能用。
@@ -1376,6 +1403,57 @@ mod tests {
 
         let from_title = from_local_in(&track, None, dir.path()).unwrap();
         assert_eq!(from_title.lines[0].text, "标题歌词");
+    }
+
+    #[test]
+    fn from_local_in_rejects_outside_sidecars_and_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let dl_dir = root.path().join("downloads");
+        let outside_dir = root.path().join("outside");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_audio = outside_dir.join("secret.m4a");
+        let outside_lrc = outside_dir.join("secret.lrc");
+        std::fs::write(&outside_audio, b"m4a").unwrap();
+        std::fs::write(&outside_lrc, "[00:01.00]外部歌词\n").unwrap();
+
+        let track = sample_track("不存在标题", "歌手", None);
+        assert!(
+            from_local_in(&track, Some(&outside_audio), &dl_dir).is_none(),
+            "下载目录之外的伴随 .lrc 必须被拒绝"
+        );
+
+        #[cfg(unix)]
+        {
+            let inside_real_lrc = dl_dir.join("real.lrc");
+            std::fs::write(&inside_real_lrc, "[00:01.00]内部真歌词\n").unwrap();
+
+            // 1. 指向目录外部的伴随 .lrc 符号链接
+            let audio_ext = dl_dir.join("ext.m4a");
+            let link_ext = dl_dir.join("ext.lrc");
+            std::fs::write(&audio_ext, b"m4a").unwrap();
+            std::os::unix::fs::symlink(&outside_lrc, &link_ext).unwrap();
+            assert!(from_local_in(&track, Some(&audio_ext), &dl_dir).is_none());
+
+            // 2. 指向目录内部的伴随 .lrc 符号链接同样拒绝
+            let audio_int = dl_dir.join("int.m4a");
+            let link_int = dl_dir.join("int.lrc");
+            std::fs::write(&audio_int, b"m4a").unwrap();
+            std::os::unix::fs::symlink(&inside_real_lrc, &link_int).unwrap();
+            assert!(from_local_in(&track, Some(&audio_int), &dl_dir).is_none());
+
+            // 3. 标题回退 {clean_title}.lrc 为符号链接时拒绝
+            let title_link = dl_dir.join("不存在标题.lrc");
+            std::os::unix::fs::symlink(&outside_lrc, &title_link).unwrap();
+            assert!(from_local_in(&track, None, &dl_dir).is_none());
+
+            // 4. 通过符号链接子目录越界到外部目录时拒绝
+            let sub_link = dl_dir.join("escape_dir");
+            std::os::unix::fs::symlink(&outside_dir, &sub_link).unwrap();
+            let escaped_audio = sub_link.join("secret.m4a");
+            assert!(from_local_in(&track, Some(&escaped_audio), &dl_dir).is_none());
+        }
     }
 
     #[test]

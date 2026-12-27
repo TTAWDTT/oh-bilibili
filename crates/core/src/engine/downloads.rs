@@ -75,7 +75,7 @@ impl Engine {
                 .downloads()?
                 .into_iter()
                 .find(|record| record.key.as_opaque() == key)
-                .and_then(|record| record.path);
+                .and_then(|record| sanitize_stored_path(record.path.as_deref(), &self.downloads_dir));
             if let Some(path) = retry_path {
                 self.library
                     .update_download(key, Some(&path), "failed", Some("下载已取消"))?;
@@ -130,11 +130,30 @@ impl Engine {
                         drop(list);
                         drop(cancelled);
                         if let Some(ref p) = current_path {
-                            match std::fs::remove_file(p) {
-                                Ok(()) => {}
+                            let candidate = Path::new(p);
+                            match std::fs::symlink_metadata(candidate) {
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                                 Err(e) => {
                                     return Err(WireError::internal(format!("删不掉文件：{e}")));
+                                }
+                                Ok(_) => {
+                                    let Some(target) =
+                                        contained_download_path(candidate, &self.downloads_dir)
+                                    else {
+                                        return Err(WireError::input(
+                                            "path",
+                                            "下载文件路径超出下载目录范围",
+                                        ));
+                                    };
+                                    match std::fs::remove_file(&target) {
+                                        Ok(()) => {}
+                                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                        Err(e) => {
+                                            return Err(WireError::internal(format!(
+                                                "删不掉文件：{e}"
+                                            )));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -153,15 +172,16 @@ impl Engine {
     }
 
     pub fn download_path(&self, key: &str) -> Option<String> {
-        lock(&self.downloads).iter()
+        lock(&self.downloads)
+            .iter()
             .find(|download| download.key == key)
-            .and_then(|download| download.path.clone())
+            .and_then(|download| sanitize_stored_path(download.path.as_deref(), &self.downloads_dir))
     }
 
     pub fn downloads(&self) -> Vec<DownloadView> {
         let mut views = lock(&self.downloads).clone();
         for view in &mut views {
-            view.refresh_file_state();
+            view.refresh_file_state_in(&self.downloads_dir);
         }
         views
     }
@@ -195,7 +215,7 @@ impl Engine {
                     eprintln!("更新下载记录失败：{err}");
                 }
             }
-            views.push(restored_download(record));
+            views.push(restored_download_in(record, dir));
         }
         *lock(&self.downloads) = views;
     }
@@ -271,7 +291,7 @@ impl Engine {
             let existing = existing_idx.map(|idx| &list[idx]);
             if let Some(existing) = existing {
                 let mut current = existing.clone();
-                current.refresh_file_state();
+                current.refresh_file_state_in(&dir);
                 if matches!(current.state.as_str(), "queued" | "running" | "done") {
                     return Ok(current);
                 }
@@ -310,7 +330,8 @@ impl Engine {
         tokio::task::spawn_blocking(move || engine.download_jobs.run_job(view_key.clone(), job_id, || {
             let staged = crate::download::prepare_staging(&dir);
             let result = if let Some(path) = retry_path.as_deref().filter(|path| {
-                open_download_file(Some(path)).is_some_and(|file| probe_audio(Media::new(file)).is_ok())
+                open_download_file_in(Some(path), &dir)
+                    .is_some_and(|file| probe_audio(Media::new(file)).is_ok())
             }) {
                 Ok((PathBuf::from(path), false))
             } else {
@@ -391,7 +412,7 @@ impl Engine {
             drop(list);
             drop(staged);
             if let Some(mut snapshot) = snapshot {
-                snapshot.refresh_file_state();
+                snapshot.refresh_file_state_in(&dir);
                 engine.emit(AppEvent::Download { view: snapshot });
             }
         }));
@@ -433,9 +454,56 @@ impl Engine {
     }
 }
 
+/// 校验已有下载文件路径严格位于 `downloads_dir` 内部且不是符号链接，返回规范路径。
+pub(super) fn contained_download_path(path: &Path, downloads_dir: &Path) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let canonical_root = std::fs::canonicalize(downloads_dir).ok()?;
+    let canonical_path = std::fs::canonicalize(path).ok()?;
+    if canonical_path == canonical_root || !canonical_path.starts_with(&canonical_root) {
+        return None;
+    }
+    Some(canonical_path)
+}
+
+/// 校验存储路径归属于 `downloads_dir`：文件存在时必须通过规范包含与非符号链接校验；
+/// 文件暂缺时要求无 `..` 且已存在的最近祖先位于 `downloads_dir` 之内（以便文件放回后自动恢复）。
+fn sanitize_stored_path(path: Option<&str>, downloads_dir: &Path) -> Option<String> {
+    let raw = path?;
+    let candidate = Path::new(raw);
+    match std::fs::symlink_metadata(candidate) {
+        Ok(_) => contained_download_path(candidate, downloads_dir).map(|_| raw.to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if candidate
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return None;
+            }
+            let parent = candidate.parent()?;
+            if let Ok(canonical_root) = std::fs::canonicalize(downloads_dir) {
+                let mut ancestor = parent;
+                loop {
+                    if let Ok(canonical_ancestor) = std::fs::canonicalize(ancestor) {
+                        return canonical_ancestor
+                            .starts_with(&canonical_root)
+                            .then(|| raw.to_string());
+                    }
+                    ancestor = ancestor.parent()?;
+                }
+            }
+            (candidate != downloads_dir && candidate.starts_with(downloads_dir))
+                .then(|| raw.to_string())
+        }
+        Err(_) => None,
+    }
+}
+
 /// 把一条落盘记录还原成界面状态。`missing` 只活在内存里：文件回来时
 /// 下次启动会自动恢复成 done，不必把磁盘的暂时状态写进库。
-fn restored_download(record: &StoredDownload) -> DownloadView {
+fn restored_download_in(record: &StoredDownload, downloads_dir: &Path) -> DownloadView {
     let (state, error) = match record.state.as_str() {
         state @ ("done" | "failed") => (state, record.error.clone()),
         _ => ("failed", Some("上次下载被中断".to_string())),
@@ -446,17 +514,17 @@ fn restored_download(record: &StoredDownload) -> DownloadView {
         cover: record.cover.clone(),
         state: state.into(),
         progress: 0.0,
-        path: record.path.clone(),
+        path: sanitize_stored_path(record.path.as_deref(), downloads_dir),
         error,
     };
-    view.refresh_file_state();
+    view.refresh_file_state_in(downloads_dir);
     view
 }
 
 impl DownloadView {
-    fn refresh_file_state(&mut self) {
+    fn refresh_file_state_in(&mut self, downloads_dir: &Path) {
         if matches!(self.state.as_str(), "done" | "missing") {
-            let readable = is_download_file_readable(self.path.as_deref());
+            let readable = is_download_file_readable_in(self.path.as_deref(), downloads_dir);
             let next_state = if readable { "done" } else { "missing" };
             if self.state != next_state {
                 self.state.clear();
@@ -467,32 +535,40 @@ impl DownloadView {
     }
 }
 
-fn is_download_file_readable(path: Option<&str>) -> bool {
-    let Some(path) = path else {
-        return false;
-    };
-    let path = Path::new(path);
+fn is_download_file_readable_in(path: Option<&str>, downloads_dir: &Path) -> bool {
+    open_download_file_in(path, downloads_dir).is_some()
+}
+
+fn open_regular_nonblock_file(path: &Path) -> Option<File> {
+    let lmeta = std::fs::symlink_metadata(path).ok()?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    let file = crate::lyrics::open_nonblock_read(path)?;
+    #[cfg(not(unix))]
+    let file = File::open(path).ok()?;
+    let fmeta = file.metadata().ok()?;
+    if !fmeta.is_file() {
+        return None;
+    }
     #[cfg(unix)]
     {
-        crate::lyrics::open_nonblock_read(path)
-            .and_then(|file| file.metadata().ok())
-            .is_some_and(|meta| meta.is_file())
-    }
-    #[cfg(not(unix))]
-    {
-        if !path.is_file() {
-            return false;
+        use std::os::unix::fs::MetadataExt;
+        if fmeta.dev() != lmeta.dev() || fmeta.ino() != lmeta.ino() {
+            return None;
         }
-        File::open(path).is_ok()
     }
+    Some(file)
+}
+
+pub(super) fn open_download_file_in(path: Option<&str>, downloads_dir: &Path) -> Option<File> {
+    let canonical = contained_download_path(Path::new(path?), downloads_dir)?;
+    open_regular_nonblock_file(&canonical)
 }
 
 pub(super) fn open_download_file(path: Option<&str>) -> Option<File> {
-    let path = Path::new(path?);
-    if !path.is_file() {
-        return None;
-    }
-    File::open(path).ok()
+    open_regular_nonblock_file(Path::new(path?))
 }
 
 fn same_existing_path_with_canonical(a: &Path, b: &Path, canonical_b: Option<&Path>) -> bool {
@@ -547,23 +623,18 @@ fn legacy_downloads(dir: &Path) -> std::io::Result<Vec<(TrackKey, String, String
             continue;
         };
         let file_type = entry.file_type()?;
-        let is_regular = file_type.is_file();
-        if !is_regular && !file_type.is_symlink() {
+        if !file_type.is_file() {
             continue;
         }
-        candidates.push((path, key, title, is_regular));
+        candidates.push((path, key, title));
     }
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
     let mut known = HashSet::with_capacity(candidates.len());
     let mut downloads = Vec::new();
-    for (path, key, title, is_regular) in candidates {
-        if known.contains(&key) {
+    for (path, key, title) in candidates {
+        if !known.insert(key.clone()) {
             continue;
         }
-        if !is_regular && !path.is_file() {
-            continue;
-        }
-        known.insert(key.clone());
         downloads.push((
             TrackKey::from_provider(key),
             title,
@@ -621,7 +692,7 @@ fn resolve_downloads_dir(
 #[cfg(test)]
 mod download_restore_tests {
     include!("download_space_tests.rs");
-    use super::{download_key_of, lock, restored_download, Engine};
+    use super::{download_key_of, lock, restored_download_in, Engine};
     use std::time::{Duration, Instant};
     use bilimusic_model::{Track, TrackKey};
     use bilimusic_store::Library;
@@ -843,7 +914,7 @@ mod download_restore_tests {
             .downloads()
             .unwrap()
             .iter()
-            .map(restored_download)
+            .map(|record| restored_download_in(record, dir.path()))
             .collect();
         assert_eq!(views.len(), 3);
         assert_eq!(views[0].state, "done");
@@ -1787,12 +1858,20 @@ printf '"%s"\n' "$file"
         std::fs::write(dir.path().join("notes.txt"), b"txt").unwrap();
         #[cfg(unix)]
         {
+            let outside_dir = temp_dir("legacy-symlink-outside");
+            let outside_file = outside_dir.path().join("secret.m4a");
+            std::fs::write(&outside_file, b"outside").unwrap();
             let target = temp_dir("legacy-symlink-target").path().join("ok.m4a");
             let keep = dir.path().join("target.bin");
             std::fs::write(&keep, b"linked").unwrap();
             std::os::unix::fs::symlink(
                 &keep,
                 dir.path().join("链 [BV1LINK00001].m4a"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                &outside_file,
+                dir.path().join("外链 [BV1OUTL00001].m4a"),
             )
             .unwrap();
             std::os::unix::fs::symlink(
@@ -1803,9 +1882,6 @@ printf '"%s"\n' "$file"
         }
         let found = super::legacy_downloads(dir.path()).unwrap();
         let keys: Vec<&str> = found.iter().map(|(k, _, _)| k.as_opaque()).collect();
-        #[cfg(unix)]
-        assert_eq!(keys, vec!["BV1REAL00001", "BV1LINK00001"]);
-        #[cfg(not(unix))]
         assert_eq!(keys, vec!["BV1REAL00001"]);
     }
 
@@ -2305,10 +2381,12 @@ printf '"%s"\n' "$file"
     #[test]
     fn 重试期间删除音频会清理数据库保留的旧文件() {
         let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dir.path().join("dl"))
+        let dl_dir = dir.path().join("dl");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dl_dir.clone())
             .unwrap();
         let item = track("BV1RETRYDEL");
-        let old_audio = dir.path().join("old.m4a");
+        let old_audio = dl_dir.join("old.m4a");
         std::fs::write(&old_audio, b"old-audio").unwrap();
         engine
             .library
@@ -2327,5 +2405,82 @@ printf '"%s"\n' "$file"
         assert!(remaining.is_empty());
         assert!(!old_audio.exists(), "重试期间内存 path 为空也必须删除数据库保留的旧文件");
         assert!(engine.library.downloads().unwrap().is_empty());
+    }
+
+    #[test]
+    fn 下载删除与读取严格限制在下载目录内并拒绝符号链接与管道() {
+        let dir = tempfile::tempdir().unwrap();
+        let dl_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let outside = dir.path().join("outside-secret.m4a");
+        std::fs::write(&outside, b"do-not-touch").unwrap();
+        let inside = dl_dir.join("valid.m4a");
+        std::fs::write(&inside, audio_fixture()).unwrap();
+
+        let db = dir.path().join("library.sqlite");
+        let outside_item = track("BV1OUTSIDE01");
+        let traversal_item = track("BV1TRAVERS01");
+        let inside_item = track("BV1INSIDE001");
+        {
+            let library = Library::open(&db).unwrap();
+            library
+                .save_download(&outside_item, outside.to_str(), "done", None)
+                .unwrap();
+            let traversal = dl_dir.join("..").join("outside-secret.m4a");
+            library
+                .save_download(&traversal_item, traversal.to_str(), "done", None)
+                .unwrap();
+            library
+                .save_download(&inside_item, inside.to_str(), "done", None)
+                .unwrap();
+        }
+
+        let engine = Engine::open_offline(&db, dl_dir.clone()).unwrap();
+        let views = engine.downloads();
+        let out_view = views.iter().find(|v| v.key == "BV1OUTSIDE01").unwrap();
+        assert_eq!(out_view.state, "missing");
+        assert_eq!(out_view.path, None);
+        assert_eq!(engine.download_path("BV1OUTSIDE01"), None);
+        assert!(engine.play_local(&outside_item.key).is_err());
+
+        assert!(engine.download_delete_audio("BV1OUTSIDE01").is_err());
+        assert!(engine.download_delete_audio("BV1TRAVERS01").is_err());
+        assert_eq!(
+            std::fs::read(&outside).unwrap(),
+            b"do-not-touch",
+            "下载目录外文件绝不能被删除"
+        );
+        // 仅删记录不碰磁盘仍允许清理异常条目。
+        engine.download_remove_record("BV1OUTSIDE01").unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"do-not-touch");
+
+        assert!(super::open_download_file_in(outside.to_str(), &dl_dir).is_none());
+        assert!(super::open_download_file_in(inside.to_str(), &dl_dir).is_some());
+
+        #[cfg(unix)]
+        {
+            let link = dl_dir.join("escape.m4a");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(super::open_download_file_in(link.to_str(), &dl_dir).is_none());
+            assert!(super::open_download_file(link.to_str()).is_none());
+            let link_item = track("BV1SYMLINK01");
+            engine
+                .library
+                .save_download(&link_item, link.to_str(), "done", None)
+                .unwrap();
+            engine.restore_downloads();
+            assert!(engine.download_delete_audio("BV1SYMLINK01").is_err());
+            assert!(std::fs::symlink_metadata(&link).is_ok());
+            assert_eq!(std::fs::read(&outside).unwrap(), b"do-not-touch");
+
+            let fifo = dl_dir.join("pipe.m4a");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo");
+            assert!(status.success());
+            assert!(super::open_download_file_in(fifo.to_str(), &dl_dir).is_none());
+            assert!(super::open_download_file(fifo.to_str()).is_none());
+        }
     }
 }

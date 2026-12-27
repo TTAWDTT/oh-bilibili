@@ -3,6 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const SETTING: &str = "download_space";
+const MAX_RENAME_STEM_BYTES: usize = 200;
+
+fn is_bidi_override(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 pub struct DownloadPolicy {
@@ -22,9 +27,8 @@ fn sizes(items: &[DownloadView], exclude_key: Option<&str>) -> BTreeMap<String, 
         .iter()
         .filter(|item| exclude_key.is_none_or(|key| item.key != key))
         .filter_map(|item| {
-            let metadata = std::fs::metadata(item.path.as_ref()?).ok()?;
-            metadata
-                .is_file()
+            let metadata = std::fs::symlink_metadata(item.path.as_ref()?).ok()?;
+            (!metadata.file_type().is_symlink() && metadata.is_file())
                 .then(|| (item.key.clone(), metadata.len()))
         })
         .collect()
@@ -188,7 +192,14 @@ impl Engine {
     }
 
     pub fn rename_download(&self, key: &str, name: &str) -> Result<(), WireError> {
-        let name = name.trim();
+        let cleaned: String = name
+            .chars()
+            .filter(|&c| c != '\x7f' && !is_bidi_override(c))
+            .collect();
+        let name = cleaned.trim();
+        if name.len() > MAX_RENAME_STEM_BYTES {
+            return Err(WireError::input("name", "文件名过长，请控制在 200 字节以内"));
+        }
         if name.is_empty()
             || name.ends_with('.')
             || windows_device_name(name)
@@ -211,12 +222,22 @@ impl Engine {
                 .ok_or_else(|| WireError::input("key", "没有音频文件"))?;
             (PathBuf::from(path), path.to_owned())
         };
+        let Some(canonical_old) =
+            super::downloads::contained_download_path(&old, &self.downloads_dir)
+        else {
+            return Err(WireError::input("key", "下载文件路径超出下载目录范围"));
+        };
         let mut filename = std::ffi::OsString::from(name);
         if let Some(ext) = old.extension() {
             filename.push(".");
             filename.push(ext);
         }
         let new = old.with_file_name(filename);
+        if new.parent().and_then(|p| std::fs::canonicalize(p).ok()).as_deref()
+            != canonical_old.parent()
+        {
+            return Err(WireError::input("key", "下载文件路径超出下载目录范围"));
+        }
         if new == old {
             return Ok(());
         }
@@ -318,6 +339,11 @@ fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
     ) {
         return true;
     }
+    #[cfg(windows)]
+    {
+        // ERROR_INVALID_FUNCTION (1), ERROR_NOT_SUPPORTED (50), ERROR_INVALID_PARAMETER (87)
+        return matches!(err.raw_os_error(), Some(1 | 50 | 87));
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         return matches!(err.raw_os_error(), Some(1 | 22 | 95));
@@ -334,6 +360,7 @@ fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
         return matches!(err.raw_os_error(), Some(1 | 22 | 45));
     }
     #[cfg(not(any(
+        windows,
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
@@ -389,12 +416,17 @@ pub(super) fn accept_download(
         }
     }
     if let Some(old) = retry_path.filter(|old| *old != target) {
-        match std::fs::remove_file(old) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                // 新文件已落盘到目标路径，绝不能退回即将销毁的 staging 临时目录。
-                eprintln!("清理旧下载文件失败（{}）：{error}", old.display());
+        if let Some(safe_old) = target
+            .parent()
+            .and_then(|dir| super::downloads::contained_download_path(old, dir))
+        {
+            match std::fs::remove_file(&safe_old) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    // 新文件已落盘到目标路径，绝不能退回即将销毁的 staging 临时目录。
+                    eprintln!("清理旧下载文件失败（{}）：{error}", old.display());
+                }
             }
         }
     }
@@ -544,6 +576,112 @@ mod tests {
             std::fs::write(&staged, b"new").unwrap();
             assert!(accept_download(&staged, dangling.clone(), "BV1OTHER0001", None, None).is_err());
             assert!(std::fs::symlink_metadata(&dangling).is_ok());
+        }
+    }
+
+    #[test]
+    fn rename_download_限制字节长度清洗特殊控制符并拦截目录越界() {
+        let dir = tempfile::Builder::new()
+            .prefix("bilimusic-rename-sec-")
+            .tempdir()
+            .unwrap();
+        let dl_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let engine = Engine::open_offline(&dir.path().join("library.sqlite"), dl_dir.clone())
+            .expect("offline engine");
+
+        let file = dl_dir.join("origin.m4a");
+        std::fs::write(&file, b"audio").unwrap();
+        let track = Track {
+            key: TrackKey::from_provider("BV1RSEC00001"),
+            title: "origin".into(),
+            artist: "artist".into(),
+            duration: None,
+            cover: None,
+            accent: None,
+            views: None,
+            danmaku: None,
+            up_avatar: None,
+            up_mid: None,
+            tname: None,
+            typeid: None,
+            pages: None,
+        };
+        engine
+            .library
+            .save_download(&track, Some(file.to_str().unwrap()), "done", None)
+            .unwrap();
+        engine.restore_downloads();
+
+        // 超过 200 UTF-8 字节必须被拒绝（含 ASCII 与多字节中文）。
+        let too_long_ascii = "a".repeat(201);
+        assert!(engine.rename_download("BV1RSEC00001", &too_long_ascii).is_err());
+        let too_long_cjk = "歌".repeat(67); // 201 UTF-8 bytes
+        assert!(engine.rename_download("BV1RSEC00001", &too_long_cjk).is_err());
+
+        // 恰好 200 字节应允许。
+        let max_ascii = "b".repeat(200);
+        engine
+            .rename_download("BV1RSEC00001", &max_ascii)
+            .expect("200 字节文件名应允许");
+        assert!(dl_dir.join(format!("{max_ascii}.m4a")).is_file());
+
+        // \x7f 与 BiDi 控制字符应被剥离，剥离后变空或成非法名时拒绝。
+        assert!(engine.rename_download("BV1RSEC00001", "\x7f\u{202E}\u{2066}   ").is_err());
+        assert!(engine.rename_download("BV1RSEC00001", "CON\u{202E}").is_err());
+        engine
+            .rename_download("BV1RSEC00001", "clean\x7f\u{202A}\u{202E}\u{2066}\u{2069}name")
+            .expect("剥离 \\x7f 和 BiDi 字符后应成功改名");
+        let sanitized = dl_dir.join("cleanname.m4a");
+        assert!(sanitized.is_file());
+        let current = engine
+            .downloads()
+            .into_iter()
+            .find(|item| item.key == "BV1RSEC00001")
+            .unwrap();
+        assert_eq!(current.path.as_deref(), sanitized.to_str());
+
+        // 指向下载目录外部的存储路径必须被拒绝改名。
+        let outside = dir.path().join("outside.m4a");
+        std::fs::write(&outside, b"secret").unwrap();
+        lock(&engine.downloads).push(DownloadView {
+            key: "BV1OUTRN0001".into(),
+            title: "out".into(),
+            cover: None,
+            state: "done".into(),
+            progress: 1.0,
+            path: Some(outside.to_string_lossy().into_owned()),
+            error: None,
+        });
+        assert!(engine.rename_download("BV1OUTRN0001", "renamed").is_err());
+        assert!(outside.is_file());
+        assert!(!dir.path().join("renamed.m4a").exists());
+
+        #[cfg(unix)]
+        {
+            let symlink_old = dl_dir.join("sym.m4a");
+            std::os::unix::fs::symlink(&outside, &symlink_old).unwrap();
+            lock(&engine.downloads).push(DownloadView {
+                key: "BV1SYMRN0001".into(),
+                title: "sym".into(),
+                cover: None,
+                state: "done".into(),
+                progress: 1.0,
+                path: Some(symlink_old.to_string_lossy().into_owned()),
+                error: None,
+            });
+            assert!(engine.rename_download("BV1SYMRN0001", "sym-renamed").is_err());
+            assert!(std::fs::symlink_metadata(&symlink_old).is_ok());
+            assert!(!dl_dir.join("sym-renamed.m4a").exists());
+        }
+
+        assert!(is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "unsupported",
+        )));
+        #[cfg(windows)]
+        for code in [1, 50, 87] {
+            assert!(is_hard_link_unsupported(&std::io::Error::from_raw_os_error(code)));
         }
     }
 }

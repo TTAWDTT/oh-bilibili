@@ -1,3 +1,6 @@
+pub(crate) const MIN_SAMPLE_RATE: u32 = 8_000;
+pub(crate) const MAX_SAMPLE_RATE: u32 = 384_000;
+
 pub(crate) struct TimeStretch {
     start: usize,
     emitted: usize,
@@ -10,6 +13,12 @@ pub(crate) struct TimeStretch {
 
 impl TimeStretch {
     pub(crate) fn new(start: usize, speed: f64, rate: u32) -> Self {
+        let rate = rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE);
+        let speed = if speed.is_finite() {
+            speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
         Self {
             start,
             emitted: 0,
@@ -180,5 +189,28 @@ mod tests {
         let mut normal = TimeStretch::new(0, 1.0, 48_000);
         let chunk = normal.next(&buf, 2000, 2, false);
         assert!(chunk.is_some_and(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn 异常采样率与异常倍速被夹紧不会内存溢出() {
+        let zero = TimeStretch::new(0, 1.5, 0);
+        assert_eq!(zero.hop, super::MIN_SAMPLE_RATE as usize / 100);
+        assert_eq!(zero.search, super::MIN_SAMPLE_RATE as usize / 200);
+
+        let tiny = TimeStretch::new(0, 0.0, 1);
+        assert_eq!(tiny.hop, super::MIN_SAMPLE_RATE as usize / 100);
+        assert_eq!(tiny.speed, 0.5);
+
+        let mut huge = TimeStretch::new(0, f64::NAN, u32::MAX);
+        assert_eq!(huge.hop, super::MAX_SAMPLE_RATE as usize / 100);
+        assert_eq!(huge.search, super::MAX_SAMPLE_RATE as usize / 200);
+        assert_eq!(huge.speed, 1.0);
+        let buf = vec![0.1f32; 8192];
+        assert!(huge.next(&buf, 0, 2, true).is_some());
+
+        let mut huge_stretched = TimeStretch::new(0, 1.5, u32::MAX);
+        let grain = huge_stretched.next(&buf, 0, 2, true);
+        assert!(grain.is_some());
+        assert!(huge_stretched.overlap.len() <= (super::MAX_SAMPLE_RATE as usize / 100) * 2);
     }
 }
