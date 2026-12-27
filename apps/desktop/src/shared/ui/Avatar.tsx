@@ -43,12 +43,12 @@ export function Avatar({
           className="h-full w-full object-cover"
           onError={() => setFailedSrc(src)}
         />
-      ) : alt && alt !== '未登录' ? (
-        <span className="text-[var(--text-2)]" style={{ fontSize: Math.round(size * 0.46) }}>
+      ) : size >= 20 && alt && alt !== '未登录' ? (
+        <span className="text-[var(--text-2)]" style={{ fontSize: Math.max(11, Math.round(size * 0.46)) }}>
           {Array.from(alt)[0]}
         </span>
       ) : (
-        <Icon name="user" size={Math.round(size * 0.55)} />
+        <Icon name="user" size={size < 20 ? Math.max(10, Math.round(size * 0.65)) : Math.round(size * 0.55)} />
       )}
     </span>
   )

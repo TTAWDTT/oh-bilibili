@@ -146,7 +146,7 @@ export function SeasonList({
                       {isNew ? (
                         <span
                           data-season-new-mark
-                          className="mr-1 rounded-[3px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[14px] text-[var(--accent)]"
+                          className="mr-1 rounded-[3px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent)]"
                         >
                           新
                         </span>
@@ -209,7 +209,7 @@ function SeasonFollowButton({ season, followKey }: { season: SeasonView; followK
       <Icon name={following ? 'bookmarkFilled' : 'bookmark'} size={11} />
       {following ? '已追更' : '追更'}
       {summary && summary.new_count > 0 ? (
-        <span className="num rounded-full bg-[var(--accent-fill)] px-1 text-[10px] leading-4 text-[var(--accent-on-fill)]">
+        <span className="num rounded-full bg-[var(--accent-fill)] px-1 text-[11px] leading-4 text-[var(--accent-on-fill)]">
           {summary.new_count}
         </span>
       ) : null}

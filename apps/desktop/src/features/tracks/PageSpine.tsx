@@ -34,7 +34,7 @@ export function PageSpine({
       data-season-spine={season ? season.id : undefined}
       aria-label={spoken}
       title={spoken}
-      className="num pointer-events-none absolute left-0 top-1/2 -translate-y-1/2 rounded-r-[3px] bg-black/65 px-1 py-0.5 text-[10px] leading-[13px] text-white"
+      className="num pointer-events-none absolute left-0 top-1/2 -translate-y-1/2 rounded-r-[3px] bg-black/65 px-1 py-0.5 text-[11px] leading-[15px] text-white"
     >
       {label}
     </span>

@@ -51,8 +51,8 @@
 
   --accent: var(--accent-strong);
   --accent-soft: rgb(0 122 159 / 0.1);
-  --accent-strong: #006e91;
-  --accent-strong-hover: #005e7c;
+  --accent-strong: #006687;
+  --accent-strong-hover: #005672;
   --accent-fill: #007a9f;
   --accent-fill-hover: #006e91;
   --accent-on-fill: #ffffff;

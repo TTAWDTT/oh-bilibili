@@ -1,5 +1,5 @@
 import type { DownloadView, QrStatus, Track, WatchContinuation, WatchProgress, WireError } from './contract'
-import type { HistoryEntry, LocalSearchCatalog, SearchGroup } from './ipc'
+import type { DownloadPolicy, HistoryEntry, LocalSearchCatalog, SearchGroup } from './ipc'
 import { DISCOVERY_REGIONS } from './discoveryRegions'
 import { CATALOG, avatarArt, buildLyrics, findTrack, registerTrack, trackByTitle } from './mockCatalog'
 import { bool, num, sleep, str } from './mockArgs'
@@ -19,6 +19,36 @@ import {
 } from './mockSeasonFollow'
 
 export { mockSubscribe } from './mockEngine'
+
+const DEFAULT_DOWNLOAD_POLICY: DownloadPolicy = { limit_mib: 0, keep_recent: 0 }
+let listenAwakeFallback = false
+let downloadPolicyFallback: DownloadPolicy = { ...DEFAULT_DOWNLOAD_POLICY }
+
+function parseMockDownloadPolicy(value: unknown): DownloadPolicy {
+  if (!value || typeof value !== 'object') return { ...DEFAULT_DOWNLOAD_POLICY }
+  const limit = 'limit_mib' in value && typeof value.limit_mib === 'number' && Number.isFinite(value.limit_mib)
+    ? value.limit_mib
+    : 0
+  const keep = 'keep_recent' in value && typeof value.keep_recent === 'number' && Number.isFinite(value.keep_recent)
+    ? value.keep_recent
+    : 0
+  return { limit_mib: limit, keep_recent: keep }
+}
+
+function readMockDownloadPolicy(): DownloadPolicy {
+  let stored: string | null
+  try {
+    stored = localStorage.getItem('preview.downloadPolicy')
+  } catch {
+    return { ...downloadPolicyFallback }
+  }
+  if (stored === null) return { ...DEFAULT_DOWNLOAD_POLICY }
+  try {
+    return parseMockDownloadPolicy(JSON.parse(stored))
+  } catch {
+    return { ...DEFAULT_DOWNLOAD_POLICY }
+  }
+}
 
 const COMMENT_SEEDS: { author: string; mid: number; text: string; level: number; medal: string | null }[] = [
   { author: 'UP主本人', mid: 90000, text: '置顶：这条在预览模式里用来验置顶标记。', level: 6, medal: null },
@@ -1333,14 +1363,14 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
           state.index = at
         }
       }
+      const wasWatch = state.mode === 'watch'
       state.mode = 'watch'
       setDuration(part.duration_ms)
       if (highlightMedia) {
         state.position = resume
         state.phase = args.paused ? 'paused' : 'playing'
         emit({ type: 'state', snapshot: snapshot() })
-      } else if (args.continue_audio) {
-        state.mode = 'watch'
+      } else if (args.continue_audio || !wasWatch) {
         emit({ type: 'state', snapshot: snapshot() })
       }
       return {
@@ -1687,9 +1717,21 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return args.mode
     case 'show_main_window':
       return
-    case 'listen_awake':
-      if (typeof args.enabled === 'boolean') localStorage.setItem('preview.listenAwake', String(args.enabled))
-      return localStorage.getItem('preview.listenAwake') === 'true'
+    case 'listen_awake': {
+      if (typeof args.enabled === 'boolean') {
+        listenAwakeFallback = args.enabled
+        try {
+          localStorage.setItem('preview.listenAwake', String(args.enabled))
+        } catch {
+          // 受限存储环境回退到内存态
+        }
+      }
+      try {
+        return localStorage.getItem('preview.listenAwake') === 'true'
+      } catch {
+        return listenAwakeFallback
+      }
+    }
     case 'video_brief': {
       const key = str(args, 'key')
       const found = CATALOG.find((track) => track.key === key)
@@ -2099,12 +2141,19 @@ export async function mockInvoke(command: string, args: Record<string, unknown>)
       return {
         sizes: Object.fromEntries(done.map((item, i) => [item.key, (i + 1) * 3700000])),
         heard: done.filter(item => (state.historyPositions.get(item.key) ?? 0) > 0).map(item => item.key),
-        policy: JSON.parse(localStorage.getItem('preview.downloadPolicy') ?? '{"limit_mib":0,"keep_recent":0}'),
+        policy: readMockDownloadPolicy(),
       }
     }
-    case 'download_set_policy':
-      localStorage.setItem('preview.downloadPolicy', JSON.stringify(args.policy))
+    case 'download_set_policy': {
+      const policy = parseMockDownloadPolicy(args.policy)
+      downloadPolicyFallback = policy
+      try {
+        localStorage.setItem('preview.downloadPolicy', JSON.stringify(policy))
+      } catch {
+        // 受限存储环境回退到内存态
+      }
       return null
+    }
     case 'download_rename': {
       const item = state.downloads.find(item => item.key === str(args, 'key'))
       if (item?.path) item.path = item.path.replace(/[^/]+(\.[^.]+)$/, str(args, 'name') + '$1')

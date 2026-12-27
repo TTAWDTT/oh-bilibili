@@ -98,6 +98,7 @@ export function MobileRailSheet({ tab }: { tab: 'lyrics' | 'queue' }) {
           <button
             type="button"
             aria-label="关闭详情"
+            title="关闭详情"
             onClick={closeRail}
             className="t flex h-7 w-7 items-center justify-center rounded-[4px] text-[var(--text-3)] hover:text-[var(--text-1)]"
           >

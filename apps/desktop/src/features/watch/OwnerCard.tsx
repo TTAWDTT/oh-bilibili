@@ -170,7 +170,7 @@ export function OwnerCard({
             </button>
             {card ? <LevelBadge level={card.level} /> : null}
             {card?.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent-strong)]">
                 大会员
               </span>
             ) : null}
