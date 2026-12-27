@@ -19,13 +19,17 @@ mod windows {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     pub fn open(target: &OsStr) -> io::Result<()> {
+        if target.is_empty() || target.encode_wide().any(|u| u == 0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "打开目标无效"));
+        }
+        let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
         let target: Vec<u16> = target.encode_wide().chain([0]).collect();
         with_com(move || {
-            // The NUL-terminated UTF-16 target stays alive for the Shell call.
+            // The NUL-terminated UTF-16 verb and target stay alive for the Shell call.
             let status = unsafe {
                 ShellExecuteW(
                     null_mut(),
-                    null(),
+                    verb.as_ptr(),
                     target.as_ptr(),
                     null(),
                     null(),
@@ -77,14 +81,63 @@ mod windows {
     }
 }
 
+#[cfg(not(windows))]
+fn normalize_launcher_path(path: &std::path::Path) -> std::io::Result<std::borrow::Cow<'_, std::path::Path>> {
+    if path.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "路径不能为空",
+        ));
+    }
+    if path.is_absolute() {
+        return Ok(std::borrow::Cow::Borrowed(path));
+    }
+    if let Ok(abs) = std::fs::canonicalize(path) {
+        return Ok(std::borrow::Cow::Owned(abs));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        return Ok(std::borrow::Cow::Owned(cwd.join(path)));
+    }
+    Ok(std::borrow::Cow::Owned(std::path::Path::new(".").join(path)))
+}
+
+#[cfg(not(windows))]
+fn normalize_launcher_target(
+    target: &std::ffi::OsStr,
+) -> std::io::Result<std::borrow::Cow<'_, std::ffi::OsStr>> {
+    if target.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "打开目标不能为空",
+        ));
+    }
+    if let Some(text) = target.to_str() {
+        if text.starts_with("http://") || text.starts_with("https://") {
+            return Ok(std::borrow::Cow::Borrowed(target));
+        }
+    }
+    Ok(match normalize_launcher_path(std::path::Path::new(target))? {
+        std::borrow::Cow::Borrowed(p) => std::borrow::Cow::Borrowed(p.as_os_str()),
+        std::borrow::Cow::Owned(p) => std::borrow::Cow::Owned(p.into_os_string()),
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
-    wait_for_launcher(std::process::Command::new("open").arg(target))
+    let target = normalize_launcher_target(target)?;
+    wait_for_launcher(
+        std::process::Command::new("/usr/bin/open")
+            .arg("--")
+            .arg(&*target),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
-    let mut child = std::process::Command::new("xdg-open").arg(target).spawn()?;
+    let target = normalize_launcher_target(target)?;
+    let mut child = std::process::Command::new("xdg-open")
+        .arg(&*target)
+        .spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -93,7 +146,13 @@ pub fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
-    wait_for_launcher(std::process::Command::new("open").arg("-R").arg(path))
+    let path = normalize_launcher_path(path)?;
+    wait_for_launcher(
+        std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg("--")
+            .arg(&*path),
+    )
 }
 
 #[cfg(any(all(test, target_os = "macos"), not(any(windows, target_os = "macos"))))]
@@ -146,7 +205,31 @@ mod tests {
 
         for result in [open(missing.as_os_str()), reveal(&missing)] {
             let error = result.expect_err("open 应报告找不到文件");
-            assert_eq!(error.to_string(), "open 返回失败状态（exit status: 1）");
+            assert_eq!(
+                error.to_string(),
+                "/usr/bin/open 返回失败状态（exit status: 1）"
+            );
+        }
+    }
+
+    #[test]
+    fn 破折号开头的相对路径不会被当作启动器参数() {
+        let dash = std::ffi::OsStr::new("-h");
+        let normalized = normalize_launcher_target(dash).unwrap();
+        let rendered = normalized.to_string_lossy();
+        assert!(!rendered.starts_with('-'), "归一化后不应以破折号开头：{rendered}");
+        assert!(rendered.ends_with("/-h"), "应保留原文件名：{rendered}");
+
+        let url = std::ffi::OsStr::new("https://www.bilibili.com/video/BV1xx411c7mD");
+        assert_eq!(&*normalize_launcher_target(url).unwrap(), url);
+        assert!(normalize_launcher_target(std::ffi::OsStr::new("")).is_err());
+
+        for result in [open(dash), reveal(std::path::Path::new("-h"))] {
+            let error = result.expect_err("-h 应被当作不存在的路径而不是帮助选项");
+            assert_eq!(
+                error.to_string(),
+                "/usr/bin/open 返回失败状态（exit status: 1）"
+            );
         }
     }
 }

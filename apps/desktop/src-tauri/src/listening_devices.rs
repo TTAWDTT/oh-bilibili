@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use bilimusic_core::engine::{Engine, OutputRoute};
 use bilimusic_core::wire::{PlayMode, PlayerSnapshot, WireError};
@@ -140,6 +140,19 @@ pub fn watch_output(engine: Arc<Engine>) {
 }
 
 #[derive(Default)]
+struct SyncWorker {
+    pending: Mutex<SyncPending>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct SyncPending {
+    dirty: bool,
+    stopped: bool,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
 pub struct ListenPower {
     pref_lock: Mutex<()>,
     enabled: AtomicBool,
@@ -147,7 +160,17 @@ pub struct ListenPower {
     state: Mutex<PowerState>,
     // Held separately so IOKit power-assertion IPC never runs under `state`.
     // Lock order: `pref_lock` -> `state` (released) -> `assertion` -> `state`.
+    // `worker.pending` is never acquired while holding `state` or `assertion`.
     assertion: Mutex<u32>,
+    worker: Arc<SyncWorker>,
+    #[cfg(test)]
+    test_sync: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+}
+
+impl Drop for ListenPower {
+    fn drop(&mut self) {
+        self.stop_worker();
+    }
 }
 
 #[derive(Default)]
@@ -174,6 +197,9 @@ impl ListenPower {
                 ..PowerState::default()
             }),
             assertion: Mutex::new(0),
+            worker: Arc::new(SyncWorker::default()),
+            #[cfg(test)]
+            test_sync: None,
         }
     }
 
@@ -205,7 +231,9 @@ impl ListenPower {
         Ok(saved)
     }
 
-    pub fn update(&self, snapshot: &PlayerSnapshot) {
+    /// 记录最新快照状态，并在需要切换系统电源断言时通知单后台线程合并执行，
+    /// 避免在 Tokio 异步事件转发任务中直接阻塞于 macOS IOKit Mach IPC。
+    pub fn update(self: &Arc<Self>, snapshot: &PlayerSnapshot) {
         let needs_sync = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let prev_active = state.desired_active();
@@ -217,7 +245,78 @@ impl ListenPower {
             state.desired_active() != prev_active
         };
         if needs_sync {
-            self.sync_assertion();
+            self.schedule_sync();
+        }
+    }
+
+    fn schedule_sync(self: &Arc<Self>) {
+        let mut pending = self
+            .worker
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if pending.stopped {
+            return;
+        }
+        pending.dirty = true;
+        if pending.handle.is_none() {
+            let worker = Arc::clone(&self.worker);
+            let power: Weak<Self> = Arc::downgrade(self);
+            match std::thread::Builder::new()
+                .name("bilimusic-listen-power".into())
+                .spawn(move || Self::worker_loop(worker, power))
+            {
+                Ok(handle) => pending.handle = Some(handle),
+                Err(error) => {
+                    eprintln!("启动电源断言同步线程失败：{error}");
+                    pending.dirty = false;
+                }
+            }
+        }
+        self.worker.wake.notify_one();
+    }
+
+    fn worker_loop(worker: Arc<SyncWorker>, power: Weak<Self>) {
+        loop {
+            {
+                let mut pending = worker
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                while !pending.dirty && !pending.stopped {
+                    pending = worker
+                        .wake
+                        .wait(pending)
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                if pending.stopped {
+                    break;
+                }
+                pending.dirty = false;
+            }
+            let Some(power) = power.upgrade() else {
+                break;
+            };
+            power.sync_assertion();
+        }
+    }
+
+    fn stop_worker(&self) {
+        let handle = {
+            let mut pending = self
+                .worker
+                .pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            pending.stopped = true;
+            pending.dirty = false;
+            self.worker.wake.notify_all();
+            pending.handle.take()
+        };
+        if let Some(handle) = handle {
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -226,6 +325,7 @@ impl ListenPower {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.closing = true;
         }
+        self.stop_worker();
         self.sync_assertion();
     }
 
@@ -236,6 +336,11 @@ impl ListenPower {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .desired_active();
+        #[cfg(test)]
+        if let Some(hook) = &self.test_sync {
+            hook(active);
+            return;
+        }
         set_active(&mut assertion, active);
     }
 }
@@ -351,6 +456,85 @@ mod tests {
         }
         .update(&mut lost_initial));
         assert_eq!(lost_initial.current, None);
+    }
+
+    #[test]
+    fn 电源断言更新在后台合并最新状态且不阻塞调用线程() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let observed_hook = Arc::clone(&observed);
+        let first_blocked = AtomicBool::new(false);
+
+        let power = Arc::new(ListenPower {
+            pref_lock: Mutex::default(),
+            enabled: AtomicBool::new(true),
+            seen_snapshot: AtomicBool::new(false),
+            state: Mutex::new(PowerState {
+                enabled: true,
+                ..PowerState::default()
+            }),
+            assertion: Mutex::new(0),
+            worker: Arc::new(SyncWorker::default()),
+            test_sync: Some(Arc::new(move |active| {
+                observed_hook.lock().unwrap().push(active);
+                if !first_blocked.swap(true, Ordering::SeqCst) {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                }
+            })),
+        });
+
+        let make_snapshot = |playing: bool| PlayerSnapshot {
+            page: None,
+            phase: if playing { "playing" } else { "paused" }.into(),
+            track: None,
+            local: false,
+            position_ms: 0,
+            duration_ms: 0,
+            volume: 1.0,
+            speed: 1.0,
+            normalize: false,
+            voice: false,
+            repeat: "off".into(),
+            shuffle: false,
+            quality_kbps: None,
+            mode: PlayMode::Listen,
+            sleep: None,
+        };
+
+        let playing = make_snapshot(true);
+        let paused = make_snapshot(false);
+
+        // 首次触发进入后台线程并阻塞在 mock IOKit 调用上。
+        power.update(&playing);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("后台电源同步线程未启动");
+
+        // 在后台同步被阻塞期间连续推入大量状态切换，update 必须立即返回并合并。
+        for i in 0..40 {
+            power.update(if i % 2 == 0 { &paused } else { &playing });
+        }
+        // 最终停在 paused（desired_active = false）。
+        power.update(&paused);
+
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while observed.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let calls = observed.lock().unwrap().clone();
+        assert_eq!(calls, vec![true, false], "40 次连续变化应合并为一次最新状态同步");
+
+        power.shutdown();
+        let after_shutdown = observed.lock().unwrap().clone();
+        assert_eq!(after_shutdown.last().copied(), Some(false));
     }
 
     #[cfg(target_os = "macos")]
