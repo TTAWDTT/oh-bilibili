@@ -50,7 +50,7 @@ async fn read_bounded(mut response: reqwest::Response, max_bytes: usize) -> Resu
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("读取图片失败：{e}"))?
+        .map_err(|e| format!("读取图片失败：{}", e.without_url()))?
     {
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
             return Err("图片体积超过上限".into());
@@ -202,7 +202,7 @@ impl Engine {
             .send()
             .await
             .and_then(|response| response.error_for_status())
-            .map_err(|e| WireError::internal(format!("下载原图失败：{e}")))?;
+            .map_err(|e| WireError::internal(format!("下载原图失败：{}", e.without_url())))?;
         let bytes = read_bounded(response, MAX_ORIGINAL_IMAGE_BYTES)
             .await
             .map_err(WireError::internal)?;
@@ -478,5 +478,53 @@ mod media_cover_tests {
             &reqwest::Url::parse("https://biliimg.com/a.png").unwrap(),
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn 原图下载错误剥离_url_避免泄漏查询参数() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("library.sqlite")).unwrap();
+        let save_dir = dir.path().join("saved");
+
+        // 1) 非 2xx 状态（error_for_status 边界）
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        });
+        let status_url = format!("http://{addr}/cover.png?auth_key=SECRET_IMG_KEY&w_rid=SECRET_IMG_SIG");
+        let err = engine
+            .save_original_image(&status_url, &save_dir)
+            .await
+            .unwrap_err();
+        let msg = err.message();
+        assert!(!msg.contains("SECRET_IMG_KEY"), "不应泄漏 auth_key：{msg}");
+        assert!(!msg.contains("SECRET_IMG_SIG"), "不应泄漏 w_rid：{msg}");
+        assert!(!msg.contains(&addr.to_string()), "不应泄漏地址：{msg}");
+
+        // 2) 响应体截断（read_bounded chunk 边界）
+        let listener2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener2.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nshort"
+            );
+        });
+        let chunk_url = format!("http://{addr2}/cover.png?qrcode_key=SECRET_CHUNK_IMG");
+        let err2 = engine
+            .save_original_image(&chunk_url, &save_dir)
+            .await
+            .unwrap_err();
+        let msg2 = err2.message();
+        assert!(!msg2.contains("SECRET_CHUNK_IMG"), "不应泄漏 qrcode_key：{msg2}");
+        assert!(!msg2.contains(&addr2.to_string()), "不应泄漏地址：{msg2}");
     }
 }

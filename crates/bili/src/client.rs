@@ -3,6 +3,7 @@
 //! 这些策略全部藏在 `bili` 内部，调用方只需要一个意图级方法。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -195,12 +196,15 @@ fn build_cookie_header(entries: &HashMap<String, String>) -> CachedCookieHeader 
     }
 }
 
+const DEVICE_FINGERPRINT_COOKIES: [&str; 4] = ["buvid3", "buvid4", "b_nut", "buvid_fp"];
+
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct InflightKey {
     url: String,
     allow_guest: bool,
     relation: bool,
     ignore_cooldown: bool,
+    auth_epoch: Option<u64>,
 }
 
 type InflightResult = Result<Value, BiliError>;
@@ -303,6 +307,8 @@ pub struct Client {
     space_cooldown: tokio::sync::Mutex<Option<CooldownState>>,
     /// 相同只读 GET 的并发去重（singleflight）；仅共享结果给并发等待者，无竞争时不克隆 Value。
     inflight: std::sync::Mutex<InflightMap>,
+    /// 会话/鉴权代次：登录、登出、导入或修改非指纹 Cookie 时递增，避免跨会话复用在途请求。
+    auth_epoch: AtomicU64,
     nav: RwLock<NavState>,
     #[cfg(any(test, feature = "test-fixtures"))]
     test_origin: Option<String>,
@@ -342,12 +348,12 @@ impl Client {
         }
         if let Some(proxy_url) = fixed_proxy {
             let proxy = reqwest::Proxy::all(proxy_url)
-                .map_err(|e| BiliError::Network(e.to_string()))?;
+                .map_err(|e| BiliError::Network(e.without_url().to_string()))?;
             builder = builder.proxy(proxy);
         }
         let http = builder
             .build()
-            .map_err(|e| BiliError::Network(e.to_string()))?;
+            .map_err(|e| BiliError::Network(e.without_url().to_string()))?;
         Ok(Client {
             http,
             jar: RwLock::new(CookieJar::default()),
@@ -361,10 +367,19 @@ impl Client {
             cooldown: tokio::sync::Mutex::new(None),
             space_cooldown: tokio::sync::Mutex::new(None),
             inflight: std::sync::Mutex::new(HashMap::new()),
+            auth_epoch: AtomicU64::new(0),
             nav: RwLock::new(NavState::default()),
             #[cfg(any(test, feature = "test-fixtures"))]
             test_origin: None,
         })
+    }
+
+    fn auth_epoch(&self) -> u64 {
+        self.auth_epoch.load(AtomicOrdering::Acquire)
+    }
+
+    pub(crate) fn bump_auth_epoch(&self) {
+        self.auth_epoch.fetch_add(1, AtomicOrdering::AcqRel);
     }
 
     pub fn is_logged_in(&self) -> bool {
@@ -444,7 +459,7 @@ impl Client {
         const LIMIT: Duration = Duration::from_secs(20);
         match tokio::time::timeout(LIMIT, req.send()).await {
             Ok(Ok(resp)) => Ok(resp),
-            Ok(Err(e)) => Err(BiliError::Network(e.to_string())),
+            Ok(Err(e)) => Err(BiliError::Network(e.without_url().to_string())),
             Err(_) => Err(BiliError::Network("请求超时，检查网络后重试".into())),
         }
     }
@@ -486,6 +501,7 @@ impl Client {
         jar.refresh_token = session.refresh_token;
         jar.cached_header = None;
         jar.mark_dirty();
+        self.bump_auth_epoch();
     }
 
     pub(crate) fn refresh_token(&self) -> Option<String> {
@@ -501,6 +517,7 @@ impl Client {
         if jar.refresh_token != token {
             jar.refresh_token = token;
             jar.mark_dirty();
+            self.bump_auth_epoch();
         }
     }
 
@@ -512,6 +529,7 @@ impl Client {
         }
         jar.cached_header = None;
         jar.version = jar.version.wrapping_add(1);
+        self.bump_auth_epoch();
     }
 
     pub fn clear_cookies(&self) {
@@ -519,9 +537,9 @@ impl Client {
             let mut jar = self.jar.write().unwrap_or_else(|e| e.into_inner());
             // 只清登录态。buvid3/buvid4/b_nut 是设备指纹，属于这台机器而不是账号，
             // 退出登录后保留它们——否则本会话内所有需要指纹的接口都会变成 -412。
-            let keep = ["buvid3", "buvid4", "b_nut", "buvid_fp"];
             let before = jar.entries.len();
-            jar.entries.retain(|k, _| keep.contains(&k.as_str()));
+            jar.entries
+                .retain(|k, _| DEVICE_FINGERPRINT_COOKIES.contains(&k.as_str()));
             let entries_changed = jar.entries.len() != before;
             if entries_changed {
                 jar.cached_header = None;
@@ -530,7 +548,12 @@ impl Client {
             if entries_changed || cleared_token {
                 jar.mark_dirty();
             }
+            self.bump_auth_epoch();
         }
+        self.inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         *self.nav.write().unwrap_or_else(|e| e.into_inner()) = NavState::default();
     }
 
@@ -786,6 +809,7 @@ impl Client {
                 allow_guest,
                 relation,
                 ignore_cooldown,
+                auth_epoch: accepts_cookies.then(|| self.auth_epoch()),
             };
             let slot = {
                 let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
@@ -1022,7 +1046,7 @@ impl Client {
         while let Some(chunk) = resp
             .chunk()
             .await
-            .map_err(|e| BiliError::Network(e.to_string()))?
+            .map_err(|e| BiliError::Network(e.without_url().to_string()))?
         {
             if out.len().saturating_add(chunk.len()) > max_bytes {
                 return Err(BiliError::Parse("响应数据超过体积限制".into()));
@@ -1163,20 +1187,30 @@ impl Client {
     /// 把响应里的 Set-Cookie 收进罐里。登录靠的就是这一步。
     fn absorb_cookies(&self, headers: &reqwest::header::HeaderMap) {
         let mut changed = false;
+        let mut auth_changed = false;
         let mut jar = self.jar.write().unwrap_or_else(|e| e.into_inner());
         for (name, value, expired) in Self::response_cookie_updates(headers) {
-            if expired || value.is_empty() {
-                if jar.entries.remove(name).is_some() {
-                    changed = true;
-                }
+            let entry_changed = if expired || value.is_empty() {
+                jar.entries.remove(name).is_some()
             } else if jar.entries.get(name).map(String::as_str) != Some(value) {
                 jar.entries.insert(name.to_owned(), value.to_owned());
+                true
+            } else {
+                false
+            };
+            if entry_changed {
                 changed = true;
+                if !DEVICE_FINGERPRINT_COOKIES.contains(&name) {
+                    auth_changed = true;
+                }
             }
         }
         if changed {
             jar.cached_header = None;
             jar.mark_dirty();
+            if auth_changed {
+                self.bump_auth_epoch();
+            }
         }
     }
 
@@ -1294,6 +1328,7 @@ impl Client {
             jar.dirty = false;
         }
         jar.version = jar.version.wrapping_add(1);
+        self.bump_auth_epoch();
         true
     }
 
@@ -1305,6 +1340,9 @@ impl Client {
         jar.entries.insert(name.to_string(), value.to_string());
         jar.cached_header = None;
         jar.mark_dirty();
+        if !DEVICE_FINGERPRINT_COOKIES.contains(&name) {
+            self.bump_auth_epoch();
+        }
     }
 
     /// 取走「变脏」标记：返回 true 就说明该落盘了。
@@ -1732,6 +1770,163 @@ pub(crate) mod http_tests {
             client.get_bytes(&endpoint("/blocked"), Duration::ZERO).await,
             Err(BiliError::RateLimited { message, .. }) if message.contains("412"),
         ));
+    }
+
+    #[tokio::test]
+    async fn 登录与登出不复用旧会话的在途请求() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Client::build(true, None).unwrap();
+        client.test_origin = Some(format!("http://{}", listener.local_addr().unwrap()));
+
+        let first_started = Arc::new(tokio::sync::Notify::new());
+        let first_release = Arc::new(tokio::sync::Notify::new());
+        let second_started = Arc::new(tokio::sync::Notify::new());
+        let second_release = Arc::new(tokio::sync::Notify::new());
+        let hits = Arc::new(AtomicUsize::new(0));
+
+        let (s1, r1, s2, r2, seen) = (
+            first_started.clone(),
+            first_release.clone(),
+            second_started.clone(),
+            second_release.clone(),
+            hits.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (s1, r1, s2, r2, seen) =
+                    (s1.clone(), r1.clone(), s2.clone(), r2.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut request = String::new();
+                    if reader.read_line(&mut request).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        if reader.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    let logged_in = headers.contains("SESSDATA=user-token");
+                    let body = if path == "/profile" {
+                        let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            s1.notify_one();
+                            r1.notified().await;
+                        } else if n == 2 {
+                            s2.notify_one();
+                            r2.notified().await;
+                        }
+                        format!(r#"{{"code":0,"data":{{"auth":{logged_in},"hit":{n}}}}}"#)
+                    } else {
+                        r#"{"code":0,"data":{}}"#.to_owned()
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = reader.get_mut().write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        client.set_cookie("buvid3", "local-fixture");
+        let url = client.endpoint(API, "/profile");
+        let client = Arc::new(client);
+
+        // 1) 未登录请求在途时执行登录（import_cookies），登录后的请求不能合并到旧领队。
+        let pre_login = {
+            let client = client.clone();
+            let url = url.clone();
+            tokio::spawn(async move { client.get_json(&url, Duration::ZERO).await })
+        };
+        tokio::time::timeout(Duration::from_secs(2), first_started.notified())
+            .await
+            .unwrap();
+
+        client.import_cookies(&[("SESSDATA".into(), "user-token".into())]);
+        let post_login = {
+            let client = client.clone();
+            let url = url.clone();
+            tokio::spawn(async move { client.get_json(&url, Duration::ZERO).await })
+        };
+        tokio::time::timeout(Duration::from_secs(2), second_started.notified())
+            .await
+            .unwrap();
+
+        // 2) 已登录请求在途时执行登出（clear_cookies），inflight 被清空且登出后请求独立发出。
+        client.clear_cookies();
+        assert!(
+            client.inflight.lock().unwrap().is_empty(),
+            "clear_cookies 必须清空 inflight 映射"
+        );
+        let post_logout = client.get_json(&url, Duration::ZERO).await.unwrap();
+        assert_eq!(post_logout["data"]["auth"], false);
+        assert_eq!(post_logout["data"]["hit"], 3);
+
+        first_release.notify_one();
+        second_release.notify_one();
+        let pre_res = pre_login.await.unwrap().unwrap();
+        let post_res = post_login.await.unwrap().unwrap();
+        assert_eq!(pre_res["data"]["auth"], false);
+        assert_eq!(pre_res["data"]["hit"], 1);
+        assert_eq!(post_res["data"]["auth"], true);
+        assert_eq!(post_res["data"]["hit"], 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn 网络错误剥离_url_避免泄漏_qrcode_key_与_wbi_签名() {
+        // 1) 连接阶段失败（send 边界）
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+
+        let mut client = Client::build(true, None).unwrap();
+        client.test_origin = Some(format!("http://{dead_addr}"));
+        client.set_cookie("buvid3", "local-fixture");
+        let secret_url = format!(
+            "http://{dead_addr}/x/passport-login/web/qrcode/poll?qrcode_key=SECRET_QR_123&w_rid=SECRET_WRID_456"
+        );
+        let err = client
+            .get_json(&secret_url, Duration::ZERO)
+            .await
+            .unwrap_err();
+        let rendered = err.to_string();
+        assert!(matches!(err, BiliError::Network(_)), "{err:?}");
+        assert!(!rendered.contains("SECRET_QR_123"), "不应泄漏 qrcode_key：{rendered}");
+        assert!(!rendered.contains("SECRET_WRID_456"), "不应泄漏 w_rid：{rendered}");
+        assert!(!rendered.contains("qrcode_key"), "不应泄漏查询参数：{rendered}");
+
+        // 2) 响应体读取中途断开（read_bytes_bounded 边界）
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = stream.read(&mut req).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial")
+                .await;
+        });
+        let mut chunk_client = Client::build(true, None).unwrap();
+        chunk_client.test_origin = Some(format!("http://{addr}"));
+        chunk_client.set_cookie("buvid3", "local-fixture");
+        let chunk_url = format!(
+            "http://{addr}/x/web-interface/wbi/view?bvid=BV1xx&w_rid=SECRET_CHUNK_SIG&qrcode_key=SECRET_CHUNK_QR"
+        );
+        let chunk_err = chunk_client
+            .get_json(&chunk_url, Duration::ZERO)
+            .await
+            .unwrap_err();
+        let chunk_rendered = chunk_err.to_string();
+        assert!(matches!(chunk_err, BiliError::Network(_)), "{chunk_err:?}");
+        assert!(!chunk_rendered.contains("SECRET_CHUNK_SIG"), "{chunk_rendered}");
+        assert!(!chunk_rendered.contains("SECRET_CHUNK_QR"), "{chunk_rendered}");
     }
 }
 

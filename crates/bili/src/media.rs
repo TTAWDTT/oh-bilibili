@@ -52,8 +52,9 @@ impl MediaPrefix {
         if limit == 0 {
             return None;
         }
+        let parsed = validate_media_url(url).ok()?;
         let mut request = client
-            .get(url)
+            .get(parsed)
             .timeout(Duration::from_secs(6))
             .header("Accept-Encoding", "identity");
         for (key, value) in headers {
@@ -111,7 +112,24 @@ impl MediaPrefix {
     }
 }
 
+const ALLOW_TEST_LOOPBACK: bool = cfg!(any(test, feature = "test-fixtures"));
+
+fn is_tun_fake_ip_v4(v4: std::net::Ipv4Addr) -> bool {
+    matches!(v4.octets(), [198, 18..=19, _, _])
+}
+
+fn is_test_loopback_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4 == std::net::Ipv4Addr::LOCALHOST,
+        std::net::IpAddr::V6(v6) => v6 == std::net::Ipv6Addr::LOCALHOST,
+    }
+}
+
 fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
+    if is_tun_fake_ip_v4(v4) {
+        // 显式放行 Clash/Surge/sing-box 等 TUN 代理使用的 198.18.0.0/15 Fake-IP。
+        return false;
+    }
     let octets = v4.octets();
     v4.is_loopback()
         || v4.is_unspecified()
@@ -122,10 +140,7 @@ fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
         || v4.is_documentation()
         || octets[0] == 0
         || octets[0] >= 240
-        || matches!(
-            octets,
-            [100, 64..=127, _, _] | [192, 0, 0, _] | [198, 18..=19, _, _]
-        )
+        || matches!(octets, [100, 64..=127, _, _] | [192, 0, 0, _])
 }
 
 fn is_non_public_v6(v6: std::net::Ipv6Addr) -> bool {
@@ -163,38 +178,177 @@ fn is_non_public_v6(v6: std::net::Ipv6Addr) -> bool {
         || v6.to_ipv4().is_some_and(is_non_public_v4)
 }
 
-fn is_local_or_link_local_host(url: &reqwest::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return true;
-    };
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") {
+fn is_allowed_media_ip_with_loopback(ip: std::net::IpAddr, allow_loopback: bool) -> bool {
+    if allow_loopback && is_test_loopback_ip(ip) {
         return true;
     }
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => is_non_public_v4(v4),
-            std::net::IpAddr::V6(v6) => is_non_public_v6(v6),
-        };
+    match ip {
+        std::net::IpAddr::V4(v4) => !is_non_public_v4(v4),
+        std::net::IpAddr::V6(v6) => !is_non_public_v6(v6),
     }
-    false
 }
 
-/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网地址跳往本机、内网或保留地址字面量。
-/// 不在 DNS 解析阶段拦截私网 IP，以免误伤 Clash/Surge 等 TUN 代理使用的 198.18.0.0/15 Fake-IP。
-pub fn is_allowed_media_redirect(origin: &reqwest::Url, next: &reqwest::Url) -> bool {
-    if !matches!(next.scheme(), "http" | "https")
-        || !next.username().is_empty()
-        || next.password().is_some()
-        || next.host_str().is_none()
+pub fn is_allowed_media_ip(ip: std::net::IpAddr) -> bool {
+    is_allowed_media_ip_with_loopback(ip, ALLOW_TEST_LOOPBACK)
+}
+
+fn is_loopback_url_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" {
+        return true;
+    }
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(is_test_loopback_ip)
+}
+
+fn validate_parsed_media_url(url: &reqwest::Url, allow_loopback: bool) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("媒体地址仅支持 HTTP(S) 协议".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("媒体地址不允许包含凭据".into());
+    }
+    let Some(host) = url.host_str() else {
+        return Err("媒体地址缺少主机名".into());
+    };
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() {
+        return Err("媒体地址缺少主机名".into());
+    }
+    if lower == "localhost" {
+        if !allow_loopback {
+            return Err("媒体地址指向受限主机".into());
+        }
+        return Ok(());
+    }
+    if lower.ends_with(".localhost") {
+        return Err("媒体地址指向受限主机".into());
+    }
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if !is_allowed_media_ip_with_loopback(ip, allow_loopback) {
+            return Err("媒体地址指向受限网络地址".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_media_url_with_loopback(
+    raw: &str,
+    allow_loopback: bool,
+) -> Result<reqwest::Url, String> {
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return Err("媒体地址无效".into());
+    }
+    let parsed = reqwest::Url::parse(raw).map_err(|_| "媒体地址无效".to_string())?;
+    validate_parsed_media_url(&parsed, allow_loopback)?;
+    Ok(parsed)
+}
+
+/// 校验媒体流地址：仅允许无凭据的 HTTP(S) 公网地址，拦截环回、链路本地、私网及保留字面量，
+/// 显式放行 TUN Fake-IP（`198.18.0.0/15`）；仅测试/夹具构建放行 `127.0.0.1`/`::1`/`localhost`。
+pub fn validate_media_url(raw: &str) -> Result<reqwest::Url, String> {
+    validate_media_url_with_loopback(raw, ALLOW_TEST_LOOPBACK)
+}
+
+fn filter_resolved_media_addrs(
+    addrs: Vec<std::net::SocketAddr>,
+    allow_loopback: bool,
+) -> Result<Vec<std::net::SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    if addrs.is_empty() {
+        return Err(Box::new(io::Error::new(
+            io::ErrorKind::NotFound,
+            "未解析到可用的媒体服务器地址",
+        )));
+    }
+    if addrs
+        .iter()
+        .any(|addr| !is_allowed_media_ip_with_loopback(addr.ip(), allow_loopback))
     {
-        return false;
+        return Err(Box::new(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "媒体域名解析到了受限网络地址",
+        )));
     }
-    if !is_local_or_link_local_host(origin) && is_local_or_link_local_host(next) {
-        return false;
+    Ok(addrs)
+}
+
+/// 媒体客户端专用 DNS 解析器：拒绝解析到环回、链路本地、RFC1918、ULA 与未指定地址，
+/// 显式放行 `198.18.0.0/15` TUN Fake-IP（测试/夹具构建放行本机环回）。
+#[derive(Debug, Clone, Copy)]
+pub struct SafeMediaDnsResolver {
+    allow_loopback: bool,
+}
+
+impl Default for SafeMediaDnsResolver {
+    fn default() -> Self {
+        Self::new()
     }
-    true
+}
+
+impl SafeMediaDnsResolver {
+    pub const fn new() -> Self {
+        Self {
+            allow_loopback: ALLOW_TEST_LOOPBACK,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_loopback(allow_loopback: bool) -> Self {
+        Self { allow_loopback }
+    }
+}
+
+impl reqwest::dns::Resolve for SafeMediaDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        let allow_loopback = self.allow_loopback;
+        Box::pin(async move {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if lower.is_empty()
+                || (lower == "localhost" && !allow_loopback)
+                || lower.ends_with(".localhost")
+            {
+                return Err(Box::new(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "媒体地址指向受限主机",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0u16))
+                    .await
+                    .map_err(|err| Box::new(err) as Box<dyn std::error::Error + Send + Sync>)?
+                    .collect();
+            let filtered = filter_resolved_media_addrs(addrs, allow_loopback)?;
+            Ok(Box::new(filtered.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn is_allowed_media_redirect_with_loopback(
+    origin: &reqwest::Url,
+    next: &reqwest::Url,
+    allow_test_loopback: bool,
+) -> bool {
+    let allow_loopback = allow_test_loopback && is_loopback_url_host(origin);
+    validate_parsed_media_url(origin, allow_loopback).is_ok()
+        && validate_parsed_media_url(next, allow_loopback).is_ok()
+}
+
+/// 校验媒体上游重定向目标：仅允许 HTTP(S) 且不含凭据，禁止公网或非公网初始地址跳往内网、本机或保留地址，
+/// 显式放行 `198.18.0.0/15` TUN Fake-IP（测试/夹具构建仅在源地址本身为本机环回时放行环回跳转）。
+pub fn is_allowed_media_redirect(origin: &reqwest::Url, next: &reqwest::Url) -> bool {
+    is_allowed_media_redirect_with_loopback(origin, next, ALLOW_TEST_LOOPBACK)
 }
 
 pub fn safe_media_redirect_policy() -> reqwest::redirect::Policy {
@@ -203,18 +357,29 @@ pub fn safe_media_redirect_policy() -> reqwest::redirect::Policy {
             return attempt.error("重定向次数过多");
         }
         let next = attempt.url();
-        let saw_public = attempt
-            .previous()
+        let previous = attempt.previous();
+        let all_loopback_prev = ALLOW_TEST_LOOPBACK
+            && !previous.is_empty()
+            && previous.iter().all(is_loopback_url_host);
+        let valid_prev = previous
             .iter()
-            .any(|hop| !is_local_or_link_local_host(hop));
-        let origin = attempt.previous().first().unwrap_or(next);
-        if !is_allowed_media_redirect(origin, next)
-            || (saw_public && is_local_or_link_local_host(next))
-        {
+            .all(|hop| validate_parsed_media_url(hop, all_loopback_prev).is_ok());
+        if !valid_prev || validate_parsed_media_url(next, all_loopback_prev).is_err() {
             return attempt.error("上游重定向目标不被允许");
         }
         attempt.follow()
     })
+}
+
+pub fn build_async_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12))
+        .no_gzip()
+        .redirect(safe_media_redirect_policy())
+        .dns_resolver(Arc::new(SafeMediaDnsResolver::new()))
+        .build()
+        .map_err(|e| e.without_url().to_string())
 }
 
 fn is_permanent_media_error(err: &io::Error) -> bool {
@@ -238,8 +403,9 @@ impl RemoteMedia {
             .tcp_keepalive(Duration::from_secs(30))
             .no_gzip()
             .redirect(safe_media_redirect_policy())
+            .dns_resolver(Arc::new(SafeMediaDnsResolver::new()))
             .build()
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.without_url().to_string())
     }
 
     pub fn open(
@@ -254,6 +420,7 @@ impl RemoteMedia {
         headers: Vec<(String, String)>,
         prefix: Option<MediaPrefix>,
     ) -> Result<RemoteMedia, String> {
+        validate_media_url(&url)?;
         let client = Self::build_client()?;
         Self::open_with_client(client, url, headers, prefix)
     }
@@ -264,6 +431,7 @@ impl RemoteMedia {
         headers: Vec<(String, String)>,
         prefix: Option<MediaPrefix>,
     ) -> Result<RemoteMedia, String> {
+        validate_media_url(&url)?;
         if let Some(prefix) = prefix {
             return Ok(Self::from_prefix(client, url, headers, prefix));
         }
@@ -313,6 +481,8 @@ impl RemoteMedia {
     }
 
     fn open_response(&mut self) -> io::Result<RangeResponse> {
+        validate_media_url(&self.url)
+            .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
         let mut req = self.client.get(&self.url);
         for (k, v) in &self.headers {
             req = req.header(k.as_str(), v.as_str());
@@ -723,7 +893,6 @@ mod reconnect_tests {
             "http://100.64.0.1/cgnat",
             "http://0.1.2.3/this-net",
             "http://192.0.0.1/ietf",
-            "http://198.18.0.1/benchmark",
             "http://240.0.0.1/reserved",
             "http://[::ffff:127.0.0.1]/secret",
             "http://[::ffff:0:127.0.0.1]/translated",
@@ -748,6 +917,10 @@ mod reconnect_tests {
         assert!(is_allowed_media_redirect(&public, &cdn));
         assert!(is_allowed_media_redirect(
             &public,
+            &reqwest::Url::parse("http://198.18.0.1/fake-ip").unwrap()
+        ));
+        assert!(is_allowed_media_redirect(
+            &public,
             &reqwest::Url::parse("http://[64:ff9b::1.1.1.1]/public-nat64").unwrap()
         ));
         for target in blocked {
@@ -755,6 +928,130 @@ mod reconnect_tests {
             assert!(!is_allowed_media_redirect(&public, &parsed), "应拦截重定向：{target}");
         }
         assert!(is_allowed_media_redirect(&local_origin, &local_next));
+        assert!(!is_allowed_media_redirect_with_loopback(&local_origin, &local_next, false));
+        // 非公网初始地址不能跳往任何内网或元数据地址。
+        let internal_origin = reqwest::Url::parse("http://10.0.0.1/start").unwrap();
+        let meta = reqwest::Url::parse("http://169.254.169.254/latest/meta-data").unwrap();
+        let internal_next = reqwest::Url::parse("http://10.0.0.2/next").unwrap();
+        assert!(!is_allowed_media_redirect(&internal_origin, &meta));
+        assert!(!is_allowed_media_redirect(&internal_origin, &internal_next));
+        assert!(!is_allowed_media_redirect(&internal_origin, &local_next));
+        assert!(!is_allowed_media_redirect(&local_origin, &meta));
+        assert!(!is_allowed_media_redirect(&local_origin, &internal_next));
+    }
+
+    #[test]
+    fn 校验媒体_url_放行_tun_假地址并拦截私网与凭据() {
+        assert!(validate_media_url_with_loopback("https://upos-sz-mirror.bilivideo.com/a.m4s", false).is_ok());
+        assert!(validate_media_url_with_loopback("http://198.18.0.1/a.m4s", false).is_ok());
+        assert!(validate_media_url_with_loopback("https://198.19.255.254:443/a.m4s", false).is_ok());
+
+        for bad in [
+            "",
+            "   ",
+            "https://cdn.example.com/a b.m4s",
+            "file:///etc/passwd",
+            "ftp://cdn.example.com/a.m4s",
+            "https://user:pass@cdn.example.com/a.m4s",
+            "https://user@cdn.example.com/a.m4s",
+            "http://169.254.169.254/latest/meta-data",
+            "http://2852039166/latest/meta-data",
+            "http://10.0.0.1/internal",
+            "http://172.16.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://0.0.0.0/zero",
+            "http://[::]/zero6",
+            "http://[fe80::1]/link-local",
+            "http://[fc00::1]/ula",
+            "http://[fd12:3456::1]/ula2",
+            "http://sub.localhost/secret",
+            "http://127.0.0.1:8080/loopback",
+            "http://[::1]:8080/loopback6",
+            "http://localhost:8080/loopback-name",
+            "http://2130706433/decimal-loopback",
+        ] {
+            assert!(
+                validate_media_url_with_loopback(bad, false).is_err(),
+                "生产策略必须拦截：{bad}"
+            );
+        }
+
+        // 测试/夹具模式下仅放行 127.0.0.1 / ::1 / localhost，仍拦截元数据、私网与 *.localhost。
+        assert!(validate_media_url_with_loopback("http://127.0.0.1:8080/a.m4s", true).is_ok());
+        assert!(validate_media_url_with_loopback("http://[::1]:8080/a.m4s", true).is_ok());
+        assert!(validate_media_url_with_loopback("http://localhost:8080/a.m4s", true).is_ok());
+        assert!(validate_media_url_with_loopback("http://169.254.169.254/latest/meta-data", true).is_err());
+        assert!(validate_media_url_with_loopback("http://10.0.0.1/a.m4s", true).is_err());
+        assert!(validate_media_url_with_loopback("http://sub.localhost/a.m4s", true).is_err());
+        assert!(validate_media_url_with_loopback("http://[::ffff:127.0.0.1]/a.m4s", true).is_err());
+
+        // RemoteMedia::open 必须直接拒绝受限初始 URL，不发起网络请求。
+        assert!(RemoteMedia::open("http://169.254.169.254/latest/meta-data", Vec::new()).is_err());
+        assert!(RemoteMedia::open("file:///etc/passwd", Vec::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn dns_解析器放行_198_18_并拦截内网与重绑定地址() {
+        use reqwest::dns::Resolve;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+        let addr = |ip: IpAddr| SocketAddr::new(ip, 443);
+        assert!(filter_resolved_media_addrs(vec![addr(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)))], false).is_ok());
+        assert!(filter_resolved_media_addrs(vec![addr(IpAddr::V4(Ipv4Addr::new(198, 19, 10, 2)))], false).is_ok());
+        assert!(filter_resolved_media_addrs(vec![addr(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)))], false).is_ok());
+
+        for blocked_ip in [
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+            IpAddr::V6("fc00::1".parse().unwrap()),
+            IpAddr::V6("fd00::1".parse().unwrap()),
+        ] {
+            assert!(
+                filter_resolved_media_addrs(vec![addr(blocked_ip)], false).is_err(),
+                "DNS 解析器必须拦截 {blocked_ip}"
+            );
+        }
+        // 混合公网 + 链路本地的 DNS 响应也必须整组拒绝。
+        assert!(filter_resolved_media_addrs(
+            vec![
+                addr(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))),
+                addr(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))),
+            ],
+            false
+        )
+        .is_err());
+        assert!(filter_resolved_media_addrs(Vec::new(), false).is_err());
+
+        // 测试模式放行环回，生产模式拒绝 localhost。
+        let strict = SafeMediaDnsResolver::with_loopback(false);
+        let test_resolver = SafeMediaDnsResolver::with_loopback(true);
+        assert!(strict.resolve("localhost".parse().unwrap()).await.is_err());
+        assert!(test_resolver.resolve("sub.localhost".parse().unwrap()).await.is_err());
+        let resolved: Vec<_> = test_resolver
+            .resolve("localhost".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert!(!resolved.is_empty());
+        assert!(resolved.iter().all(|s| is_test_loopback_ip(s.ip())));
+        assert!(strict.resolve("169.254.169.254".parse().unwrap()).await.is_err());
+        let fake_ip: Vec<_> = strict
+            .resolve("198.18.0.1".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(fake_ip[0].ip(), IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)));
+
+        // MediaPrefix::fetch 必须在发请求前拒绝受限地址。
+        let client = build_async_client().unwrap();
+        assert!(MediaPrefix::fetch(&client, "http://169.254.169.254/latest/meta-data", &[], 64).await.is_none());
     }
 
     #[test]

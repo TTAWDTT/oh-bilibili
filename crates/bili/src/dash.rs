@@ -48,11 +48,23 @@ impl From<RawVideo> for VideoStream {
     fn from(r: RawVideo) -> VideoStream {
         let url = r
             .base_url_camel
-            .filter(|s| !s.is_empty())
-            .or_else(|| r.base_url.filter(|s| !s.is_empty()))
+            .filter(|s| crate::media::validate_media_url(s).is_ok())
+            .or_else(|| {
+                r.base_url
+                    .filter(|s| crate::media::validate_media_url(s).is_ok())
+            })
             .unwrap_or_default();
-        let backup = r.backup_url_camel.into_iter().chain(r.backup_url).flatten()
-            .find(|candidate| !candidate.is_empty() && candidate != &url);
+        let backup = if url.is_empty() {
+            None
+        } else {
+            r.backup_url_camel
+                .into_iter()
+                .chain(r.backup_url)
+                .flatten()
+                .find(|candidate| {
+                    candidate != &url && crate::media::validate_media_url(candidate).is_ok()
+                })
+        };
         VideoStream {
             id: r.id,
             url,
@@ -79,16 +91,29 @@ pub struct SegmentBase {
 
 /// 有 AVC 时优先使用它，一些 WebView 无法解码 HEVC 或 AV1。
 pub fn playable_tracks(video: &[VideoStream]) -> Vec<&VideoStream> {
-    let avc: Vec<_> = video.iter().filter(|v| v.codecs.starts_with("avc1")).collect();
-    if avc.is_empty() { video.iter().collect() } else { avc }
+    let valid: Vec<_> = video
+        .iter()
+        .filter(|v| crate::media::validate_media_url(&v.url).is_ok())
+        .collect();
+    let avc: Vec<_> = valid
+        .iter()
+        .copied()
+        .filter(|v| v.codecs.starts_with("avc1"))
+        .collect();
+    if avc.is_empty() { valid } else { avc }
 }
 
 pub fn backup_tracks(video: &[VideoStream]) -> Vec<VideoStream> {
-    playable_tracks(video).into_iter().filter_map(|track| {
-        let mut stream = track.clone();
-        stream.url = stream.backup.take()?;
-        Some(stream)
-    }).collect()
+    playable_tracks(video)
+        .into_iter()
+        .filter_map(|track| {
+            let mut stream = track.clone();
+            let backup = stream.backup.take()?;
+            crate::media::validate_media_url(&backup).ok()?;
+            stream.url = backup;
+            Some(stream)
+        })
+        .collect()
 }
 
 fn xml_escape(input: &str) -> String {
@@ -271,5 +296,61 @@ mod tests {
         let mpd = to_video_mpd(&[stream, second], 10_000, |_| "http://127.0.0.1:9/v".into());
         assert!(mpd.contains("id=\"v80\""), "{mpd}");
         assert!(mpd.contains("id=\"v80-1\""), "{mpd}");
+    }
+
+    #[test]
+    fn dash_跳过非法和内网媒体地址而不签发票据() {
+        let raw_bad: RawVideo = serde_json::from_value(serde_json::json!({
+            "id": 80,
+            "baseUrl": "http://169.254.169.254/latest/meta-data",
+            "base_url": "https://cdn.example/valid.m4s",
+            "backupUrl": [
+                "file:///etc/passwd",
+                "http://10.0.0.1/internal.m4s",
+                "https://user:pass@cdn.example/secret.m4s",
+                "https://backup.example/valid-backup.m4s"
+            ],
+            "bandwidth": 1200,
+            "codecs": "avc1.640028",
+            "width": 1920,
+            "height": 1080,
+            "SegmentBase": { "Initialization": "0-10", "indexRange": "11-20" }
+        }))
+        .unwrap();
+        let stream: VideoStream = raw_bad.into();
+        assert_eq!(stream.url, "https://cdn.example/valid.m4s");
+        assert_eq!(
+            stream.backup.as_deref(),
+            Some("https://backup.example/valid-backup.m4s")
+        );
+
+        let all_bad: RawVideo = serde_json::from_value(serde_json::json!({
+            "id": 64,
+            "baseUrl": "http://169.254.169.254/meta",
+            "backupUrl": ["http://192.168.1.1/a.m4s"],
+            "bandwidth": 800,
+            "codecs": "avc1.640028",
+            "width": 1280,
+            "height": 720,
+            "SegmentBase": { "Initialization": "0-10", "indexRange": "11-20" }
+        }))
+        .unwrap();
+        let bad_stream: VideoStream = all_bad.into();
+        assert!(bad_stream.url.is_empty());
+        assert!(bad_stream.backup.is_none());
+
+        // 手工构造含非法地址的 VideoStream 也会被 playable_tracks / backup_tracks / to_video_mpd 过滤。
+        let mut forged = stream.clone();
+        forged.url = "http://169.254.169.254/forged".into();
+        forged.backup = Some("http://10.0.0.1/forged-backup".into());
+        let mut bad_backup_only = stream.clone();
+        bad_backup_only.backup = Some("http://169.254.169.254/bad-backup".into());
+        assert_eq!(playable_tracks(&[forged.clone(), stream.clone()]).len(), 1);
+        assert!(backup_tracks(&[bad_backup_only]).is_empty());
+        let mpd = to_video_mpd(&[forged, stream], 10_000, |u| {
+            assert!(!u.contains("169.254.169.254"));
+            "http://127.0.0.1:9/ok".into()
+        });
+        assert_eq!(mpd.matches("<Representation").count(), 1);
     }
 }
