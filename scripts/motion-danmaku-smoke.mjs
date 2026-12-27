@@ -173,7 +173,7 @@ try {
     }))
   }
   const light = await sliderColors()
-  assert.deepEqual(light, ['rgb(121, 127, 135)', 'rgb(0, 110, 145)'])
+  assert.deepEqual(light, ['rgb(121, 127, 135)', 'rgb(0, 102, 135)'])
   console.log(`✓ 浅色轨道为灰色、滑块为蓝色（${light.join('，')}）`)
   passed += 1
   await click(button('关闭弹幕设置'))

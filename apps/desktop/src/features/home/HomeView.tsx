@@ -257,10 +257,12 @@ export function HomeView() {
     feedMemory.top = 0
     feedMemory.index = 0
     exhausted.current = false
+    ipc.invalidateReads('home_feed')
     void load(next)
   }
 
   const retrySlow = (): void => {
+    ipc.invalidateReads('home_feed')
     void load(attempt.current.next, attempt.current.append)
   }
 
@@ -293,7 +295,7 @@ export function HomeView() {
           memory.index = Math.round((el.scrollTop / max) * (rendered - 1))
         }
       }}
-      className="browse-page discovery-page min-h-0 flex-1 overflow-y-auto pb-10"
+      className="browse-page discovery-page min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] pb-10"
     >
       <header className="browse-bar discovery-bar">
         <h1 className="sr-only">发现</h1>

@@ -2148,6 +2148,7 @@ function sampleSidebarMotion(page, selector, reverseAt = null) {
     toggle.click()
     const start = performance.now()
     let turned = false
+    let settled = 0
     do {
       // WebKit 在 rAF 之后才用 ResizeObserver 校正滚动位置，采已完成布局的画面。
       await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
@@ -2157,7 +2158,8 @@ function sampleSidebarMotion(page, selector, reverseAt = null) {
         toggle.click()
         turned = true
       }
-    } while (performance.now() - start < 600)
+      settled = frame.sliding ? 0 : settled + 1
+    } while (performance.now() - start < 600 || (settled < 2 && performance.now() - start < 2000))
     return { frames, turned, expanded: toggle.getAttribute('aria-expanded') }
   })()`)
 }
@@ -2217,16 +2219,17 @@ async function checkSidebarMotion(page) {
     const nav = `document.querySelector('nav[aria-label="主导航"]')`
     await pollUntil(
       page,
-      `matchMedia('(prefers-reduced-motion: reduce)').matches && !(${nav}?.getAnimations().some((a) => a.playState === 'running'))`,
+      `matchMedia('(prefers-reduced-motion: reduce)').matches && getComputedStyle(${nav}).transitionDuration === '0s' && !(${nav}?.getAnimations().some((a) => a.playState === 'running'))`,
       2000,
       30,
     )
     await page.evaluate(`${nav}.querySelector('[aria-label="展开侧边栏"]')?.click()`)
     const reduced = await sampleSidebarMotion(page, cover)
-    check('减少动态效果时侧栏与推荐封面均直接切换宽度', reduced.expanded === 'false' &&
+    const reducedOk = reduced.expanded === 'false' &&
       reduced.frames.at(-1).edge === close.frames.at(-1).edge &&
       reduced.frames.every(f => (f.edge === close.frames[0].edge && f.itemWidth === close.frames[0].itemWidth) ||
-        (f.edge === close.frames.at(-1).edge && f.itemWidth === close.frames.at(-1).itemWidth)))
+        (f.edge === close.frames.at(-1).edge && f.itemWidth === close.frames.at(-1).itemWidth))
+    check('减少动态效果时侧栏与推荐封面均直接切换宽度', reducedOk)
     await page.evaluate(`${nav}.querySelector('[aria-label="展开侧边栏"]').click()`)
   } finally {
     await page.emulateMedia([])
