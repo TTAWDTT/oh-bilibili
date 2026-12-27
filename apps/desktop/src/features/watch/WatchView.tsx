@@ -10,6 +10,7 @@ import type { DanmakuItem } from '../player/DanmakuField'
 import { useReactionStore } from '../reactions/reactionStore'
 import { useAuthStore } from '../auth/authStore'
 import { toastDone, toastWarn } from '../../app/notice'
+import { useBiliCulture } from '../culture/biliPreferences'
 import { Icon } from '../../shared/ui/Icon'
 import { CommentsPanel } from './CommentsPanel'
 import { takeWatchScroll } from './watchScroll'
@@ -517,7 +518,11 @@ export function WatchView({
         done.length > 0 ? `已确认：${done.join('、')}` : '这次没有动作确认成功',
       )
     } else {
-      toastDone('一键三连', '点赞、投币、收藏都已确认')
+      toastDone(
+        '一键三连',
+        '点赞、投币、收藏都已确认',
+        useBiliCulture.getState().enabled ? '/assets/2233-cheer.png' : undefined,
+      )
     }
   }
 

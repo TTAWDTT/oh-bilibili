@@ -32,6 +32,8 @@ const SUITES = [
   { name: 'test:danmaku-filter', args: ['scripts/danmaku-filter-test.mjs'] },
   { name: 'test:watch-helpers', args: ['scripts/watch-helpers-test.mjs'] },
   { name: 'test:bili-culture', args: ['scripts/bili-culture-test.mjs'] },
+  { name: 'test:comment-airdrop', args: ['scripts/comment-airdrop-test.mjs'] },
+  { name: 'test:danmaku-airdrop', args: ['scripts/danmaku-airdrop-test.mjs'] },
   { name: 'test:storage-migration', args: ['scripts/storage-migration-test.mjs'] },
   { name: 'test:virtual-window', args: ['scripts/virtual-window-test.mjs'] },
 ]

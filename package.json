@@ -18,6 +18,8 @@
     "test:unit": "node scripts/run-unit-tests.mjs",
     "smoke:all": "node scripts/run-all-smokes.mjs",
     "test:bili-culture": "node scripts/bili-culture-test.mjs",
+    "test:comment-airdrop": "node scripts/comment-airdrop-test.mjs",
+    "test:danmaku-airdrop": "node scripts/danmaku-airdrop-test.mjs",
     "test:virtual-window": "node scripts/virtual-window-test.mjs",
     "test:storage-migration": "node scripts/storage-migration-test.mjs",
     "test:ui-audit": "node scripts/ui-audit-test.mjs",

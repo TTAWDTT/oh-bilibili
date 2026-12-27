@@ -41,8 +41,8 @@ export function toastFailure(op: string, cause: unknown): void {
   toastWire(toWireError(cause), op)
 }
 
-export function toastDone(title: string, detail: string | null = null): void {
-  useAppStore.getState().pushToast('success', title, detail)
+export function toastDone(title: string, detail: string | null = null, badge?: string): void {
+  useAppStore.getState().pushToast('success', title, detail, badge)
 }
 
 export function toastWarn(title: string, detail: string): void {
