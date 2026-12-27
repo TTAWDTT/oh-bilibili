@@ -33,16 +33,193 @@ pub enum WireError {
     },
 }
 
+const SENSITIVE_KEYS: [&str; 9] = [
+    "dedeuserid__ckmd5",
+    "refresh_token",
+    "qrcode_key",
+    "dedeuserid",
+    "access_key",
+    "sessdata",
+    "bili_jct",
+    "w_rid",
+    "csrf",
+];
+
+fn starts_with_ascii_ci(haystack: &str, needle: &str) -> bool {
+    haystack
+        .as_bytes()
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn is_url_stop(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            ')' | ']' | '}' | '>' | '"' | '\'' | ',' | ';' | '，' | '。' | '）' | '】' | '；'
+        )
+}
+
+fn is_kv_value_stop(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '&' | ';' | ',' | ')' | ']' | '}' | '>' | '"' | '\'' | '|' | '，' | '。' | '）' | '】' | '；'
+        )
+}
+
+fn strip_urls(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &raw[i..];
+        if starts_with_ascii_ci(rest, " for url (") {
+            let after_open = i + " for url (".len();
+            let inside = &raw[after_open..];
+            if starts_with_ascii_ci(inside, "http://") || starts_with_ascii_ci(inside, "https://")
+            {
+                let mut end = after_open;
+                let mut closed = false;
+                for (offset, ch) in inside.char_indices() {
+                    if ch == ')' {
+                        end = after_open + offset + 1;
+                        closed = true;
+                        break;
+                    }
+                    if ch.is_whitespace() {
+                        end = after_open + offset;
+                        break;
+                    }
+                    end = after_open + offset + ch.len_utf8();
+                }
+                if closed {
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        if starts_with_ascii_ci(rest, "http://") || starts_with_ascii_ci(rest, "https://") {
+            out.push_str("[redacted-url]");
+            let mut end = i;
+            for (offset, ch) in rest.char_indices() {
+                if is_url_stop(ch) {
+                    break;
+                }
+                end = i + offset + ch.len_utf8();
+            }
+            i = end;
+            continue;
+        }
+        let ch = rest.chars().next().expect("i < bytes.len()");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_sensitive_pairs(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_is_ident =
+            i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !prev_is_ident {
+            let rest = &raw[i..];
+            if let Some(key) = SENSITIVE_KEYS
+                .iter()
+                .copied()
+                .find(|key| starts_with_ascii_ci(rest, key))
+            {
+                let after_key = i + key.len();
+                if bytes.get(after_key) == Some(&b'=') {
+                    out.push_str(&raw[i..=after_key]);
+                    out.push_str("[redacted]");
+                    let val_start = after_key + 1;
+                    let mut end = val_start;
+                    for (offset, ch) in raw[val_start..].char_indices() {
+                        if is_kv_value_stop(ch) {
+                            break;
+                        }
+                        end = val_start + offset + ch.len_utf8();
+                    }
+                    i = end;
+                    continue;
+                }
+                if i > 0 && bytes[i - 1] == b'"' && bytes.get(after_key) == Some(&b'"') {
+                    let mut p = after_key + 1;
+                    while bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
+                        p += 1;
+                    }
+                    if bytes.get(p) == Some(&b':') {
+                        p += 1;
+                        while bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
+                            p += 1;
+                        }
+                        if bytes.get(p) == Some(&b'"') {
+                            out.push_str(&raw[i..=p]);
+                            out.push_str("[redacted]");
+                            p += 1;
+                            let mut escaped = false;
+                            while p < bytes.len() {
+                                let ch = raw[p..].chars().next().expect("p < bytes.len()");
+                                if escaped {
+                                    escaped = false;
+                                    p += ch.len_utf8();
+                                } else if ch == '\\' {
+                                    escaped = true;
+                                    p += 1;
+                                } else if ch == '"' {
+                                    break;
+                                } else {
+                                    p += ch.len_utf8();
+                                }
+                            }
+                            i = p;
+                            continue;
+                        } else if p < bytes.len() {
+                            out.push_str(&raw[i..p]);
+                            out.push_str("[redacted]");
+                            let mut end = p;
+                            for (offset, ch) in raw[p..].char_indices() {
+                                if is_kv_value_stop(ch) {
+                                    break;
+                                }
+                                end = p + offset + ch.len_utf8();
+                            }
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = raw[i..].chars().next().expect("i < bytes.len()");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 剥离错误消息里的远端 URL 与敏感凭据参数，作为向日志与 IPC 出口的纵深防御。
+pub(crate) fn redact_error_text(raw: &str) -> String {
+    let stripped = strip_urls(raw);
+    redact_sensitive_pairs(&stripped)
+}
+
 impl WireError {
     pub fn input(field: &str, message: impl Into<String>) -> WireError {
+        let message = message.into();
         WireError::Input {
-            message: message.into(),
+            message: redact_error_text(&message),
             field: Some(field.to_string()),
         }
     }
     pub fn internal(message: impl Into<String>) -> WireError {
+        let message = message.into();
         WireError::Internal {
-            message: message.into(),
+            message: redact_error_text(&message),
         }
     }
     pub fn message(&self) -> &str {
@@ -56,8 +233,9 @@ impl WireError {
     }
 
     pub fn needs_login(message: impl Into<String>) -> WireError {
+        let message = message.into();
         WireError::NeedsLogin {
-            message: message.into(),
+            message: redact_error_text(&message),
         }
     }
 }
@@ -86,15 +264,15 @@ impl From<bilimusic_bili::error::BiliError> for WireError {
         use bilimusic_bili::error::BiliError as B;
         match e {
             B::Network(m) => WireError::Retryable {
-                message: m,
+                message: redact_error_text(&m),
                 retry_after_ms: None,
             },
             B::Blocked { status, head } => WireError::Retryable {
-                message: format!("B 站返回了拦截页（HTTP {status}）：{head}"),
+                message: redact_error_text(&format!("B 站返回了拦截页（HTTP {status}）：{head}")),
                 retry_after_ms: Some(60_000),
             },
             B::Api { code, message } => {
-                let text = format!("接口错误 {code}：{message}");
+                let text = redact_error_text(&format!("接口错误 {code}：{message}"));
                 if matches!(code, -500 | -504 | -509) {
                     WireError::Retryable {
                         message: text,
@@ -108,11 +286,15 @@ impl From<bilimusic_bili::error::BiliError> for WireError {
                 retry_after,
                 message,
             } => WireError::RateLimited {
-                message,
+                message: redact_error_text(&message),
                 retry_after_ms: retry_after.as_millis() as u64,
             },
-            B::NeedsLogin(m) => WireError::NeedsLogin { message: m },
-            B::Parse(m) => WireError::Internal { message: m },
+            B::NeedsLogin(m) => WireError::NeedsLogin {
+                message: redact_error_text(&m),
+            },
+            B::Parse(m) => WireError::Internal {
+                message: redact_error_text(&m),
+            },
         }
     }
 }
@@ -120,7 +302,7 @@ impl From<bilimusic_bili::error::BiliError> for WireError {
 impl From<bilimusic_store::StoreError> for WireError {
     fn from(e: bilimusic_store::StoreError) -> WireError {
         WireError::Internal {
-            message: e.to_string(),
+            message: redact_error_text(&e.to_string()),
         }
     }
 }
@@ -484,7 +666,7 @@ pub enum AppEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::WireError;
+    use super::{redact_error_text, WireError};
     use bilimusic_bili::error::BiliError;
 
     #[test]
@@ -503,5 +685,55 @@ mod tests {
             });
             assert!(matches!(permanent, WireError::Internal { .. }), "code={code}");
         }
+    }
+
+    #[test]
+    fn wire_error_剥离_reqwest_url_与敏感凭据参数() {
+        let qr_err = WireError::from(BiliError::Network(
+            "error sending request for url (https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=qk_secret_123&source=main): connection reset".into(),
+        ));
+        assert_eq!(qr_err.message(), "error sending request: connection reset");
+        assert!(!qr_err.message().contains("qk_secret_123"));
+        assert!(!qr_err.message().contains("passport.bilibili.com"));
+
+        let wbi_err = WireError::from(BiliError::Network(
+            "请求 https://api.bilibili.com/x/web-interface/wbi/view?bvid=BV1xx&w_rid=deadbeef99&wts=1700000 失败".into(),
+        ));
+        assert_eq!(wbi_err.message(), "请求 [redacted-url] 失败");
+        assert!(!wbi_err.message().contains("deadbeef99"));
+
+        let cookie_err = WireError::internal(
+            "cookie header SESSDATA=sess_secret%2C1; bili_jct=csrf_secret_2; refresh_token=rt_secret_3; qrcode_key=qk_4; w_rid=wbi_5",
+        );
+        assert_eq!(
+            cookie_err.message(),
+            "cookie header SESSDATA=[redacted]; bili_jct=[redacted]; refresh_token=[redacted]; qrcode_key=[redacted]; w_rid=[redacted]"
+        );
+
+        let json_err = WireError::from(BiliError::Parse(
+            r#"bad payload {"qrcode_key":"qk_json","refresh_token": "rt_\"escaped\"", "SESSDATA":"sess_json", "bili_jct":"jct_json", "w_rid":"rid_json"}"#.into(),
+        ));
+        for secret in ["qk_json", "rt_", "escaped", "sess_json", "jct_json", "rid_json"] {
+            assert!(
+                !json_err.message().contains(secret),
+                "leaked {secret} in {}",
+                json_err.message()
+            );
+        }
+        assert!(json_err.message().contains("\"qrcode_key\":\"[redacted]\""));
+
+        let blocked = WireError::from(BiliError::Blocked {
+            status: 412,
+            head: "redirect http://internal.local/?SESSDATA=leak，请重试".into(),
+        });
+        assert!(!blocked.message().contains("leak"));
+        assert!(!blocked.message().contains("internal.local"));
+        assert!(blocked.message().contains("请重试"));
+
+        // 普通中文与 UTF-8 标点不受影响。
+        let plain = "网络超时，请检查代理设置后重试（错误码 504）";
+        assert_eq!(redact_error_text(plain), plain);
+        assert_eq!(WireError::input("query", plain).message(), plain);
+        assert_eq!(WireError::needs_login(plain).message(), plain);
     }
 }
