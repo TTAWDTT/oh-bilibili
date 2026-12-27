@@ -264,13 +264,22 @@ export function RankingView({ initialRid: rid = 0 }: { initialRid?: number }) {
         <PageError error={error} title="榜单没取到" retry={() => setNonce((n) => n + 1)} />
       ) : tracks === null ? (
         <div data-rank-skeleton aria-busy="true" className="cover-skeleton-shimmer flex flex-col gap-5 pb-6">
-          <span className="sr-only">正在取榜单…</span>
+          <span role="status" className="sr-only">正在取榜单…</span>
           {[1, 2, 3, 4, 5, 6].map((rank) => (
             <RankSkeletonRow key={rank} rank={rank} />
           ))}
         </div>
       ) : tracks.length === 0 ? (
-        <EmptyState mascot="missYou" icon="biliTv" title="这个分区今天没有榜单" action={null} />
+        <EmptyState
+          mascot="missYou"
+          icon="biliTv"
+          title="这个分区今天没有榜单"
+          action={
+            rid !== 0
+              ? { label: '切回全站', onClick: () => replace({ kind: 'ranking', rid: 0 }) }
+              : { label: '重试', onClick: () => setNonce((n) => n + 1) }
+          }
+        />
       ) : (
         /* 单列纵排：名次是独立一列，纵向扫读第 37 名时不用在两列之间找。 */
         <div className="flex flex-col gap-5 pb-6">

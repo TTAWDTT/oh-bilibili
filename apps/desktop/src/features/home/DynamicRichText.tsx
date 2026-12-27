@@ -26,6 +26,7 @@ export function DiscussionLink({ item }: { item: ipc.DynamicItem }) {
     <a
       href={discussionUrl(item.id)}
       onClick={(event) => { event.preventDefault(); openDiscussion(item.id) }}
+      onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); openDiscussion(item.id) } }}
       aria-label={`在浏览器查看${item.author}的动态讨论`}
       className="t inline-flex items-center gap-1 text-[12px] text-[var(--text-2)] hover:text-[var(--accent-strong-hover)]"
     >
@@ -60,7 +61,8 @@ export function DynamicRichText({ text, nodes, body, discuss }: {
       case 'topic': return <button key={index} type="button" className={linkClass}
         onClick={() => setHeroQuery(node.text.replace(/^#|#$/g, ''))}>{node.text}</button>
       case 'link': return <a key={index} className={linkClass} href={node.url}
-        onClick={(event) => { event.preventDefault(); void ipc.openExternal(node.url).catch(cause => toastFailure('打开链接', cause)) }}>
+        onClick={(event) => { event.preventDefault(); void ipc.openExternal(node.url).catch(cause => toastFailure('打开链接', cause)) }}
+        onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); void ipc.openExternal(node.url).catch(cause => toastFailure('打开链接', cause)) } }}>
         {node.text}<Icon name="external" size={10} className="inline" />
       </a>
     }
@@ -73,6 +75,12 @@ export function DynamicRichText({ text, nodes, body, discuss }: {
           onClick={(event) => {
             event.preventDefault()
             void ipc.openExternal(part).catch((cause) => toastFailure('打开链接', cause))
+          }}
+          onAuxClick={(event) => {
+            if (event.button === 1) {
+              event.preventDefault()
+              void ipc.openExternal(part).catch((cause) => toastFailure('打开链接', cause))
+            }
           }}
           className="t break-all text-[var(--accent)] hover:underline"
         >
@@ -110,11 +118,20 @@ export function DynamicRichText({ text, nodes, body, discuss }: {
     <div className="mb-3">
       <p
         ref={textRef}
+        role={discuss ? 'button' : undefined}
+        tabIndex={discuss ? 0 : undefined}
         onClick={discuss ? (event) => {
-          if ((event.target as HTMLElement).closest('button,a') || window.getSelection()?.toString()) return
+          const interactive = event.target instanceof Element ? event.target.closest('button,a') : null
+          if ((interactive && event.currentTarget.contains(interactive)) || window.getSelection()?.toString()) return
           openDiscussion(discuss)
         } : undefined}
-        className={`select-text whitespace-pre-wrap break-words text-reading-body text-[var(--text-1)] ${expanded ? '' : 'line-clamp-6'}`}
+        onKeyDown={discuss ? (event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          openDiscussion(discuss)
+        } : undefined}
+        className={`select-text whitespace-pre-wrap break-words text-reading-body text-[var(--text-1)] ${discuss ? 'cursor-pointer rounded-[4px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]' : ''} ${expanded ? '' : 'line-clamp-6'}`}
       >
         {bodyNodes}
       </p>

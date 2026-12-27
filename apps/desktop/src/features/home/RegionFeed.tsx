@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { DiscoveryRegion } from '../../shared/lib/discoveryRegions'
-import type { Track } from '../../shared/lib/contract'
+import type { Track, WireError } from '../../shared/lib/contract'
 import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
+import { EmptyState } from '../../shared/ui/EmptyState'
 import { Icon, type IconName } from '../../shared/ui/Icon'
+import { PageError } from '../../shared/ui/PageError'
 import { ContentGrid } from '../tracks/ContentGrid'
 import { FeedMoreButton } from './FeedMoreButton'
 import { discoveryTabKey } from './discoveryTabs'
@@ -37,10 +39,23 @@ export function RegionFeed({ tab, activeKey, playing }: {
   const key = discoveryTabKey(tab)
   const [result, setResult] = useState(() => regionMemory.get(key))
   const [requested, setRequested] = useState(result ? 0 : 1)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<WireError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const { rid, name } = tab
   const icon = regionIcons[name]
+
+  const retry = () => {
+    setError(null)
+    setAttempt((n) => n + 1)
+  }
+
+  const reloadEmpty = () => {
+    regionMemory.delete(key)
+    setResult(undefined)
+    setError(null)
+    setRequested(1)
+    setAttempt((n) => n + 1)
+  }
 
   useEffect(() => {
     if (!requested) return
@@ -60,7 +75,7 @@ export function RegionFeed({ tab, activeKey, playing }: {
       setResult(next)
       setRequested(0)
     }).catch((cause) => {
-      if (active) setError(toWireError(cause).message)
+      if (active) setError(toWireError(cause))
     })
     return () => { active = false }
   }, [key, rid, requested, attempt])
@@ -77,27 +92,23 @@ export function RegionFeed({ tab, activeKey, playing }: {
         <ContentGrid tracks={result.tracks} activeKey={activeKey} playing={playing} initialIndex={result.index} />
       )}
       {error ? (
-        <div className="flex flex-col items-center gap-2 py-6">
-          <p className="text-center text-[12.5px] text-[var(--text-3)]">{error}</p>
-          <button
-            type="button"
-            onClick={() => {
-              setError(null)
-              setAttempt((n) => n + 1)
-            }}
-            className="t press rounded-[6px] border border-[var(--line)] px-3 py-1 text-[12.5px]"
-          >
-            重试
-          </button>
-        </div>
+        <PageError
+          error={error}
+          title={result?.tracks.length ? '更多投稿没取到' : `${name}分区没取到`}
+          compact={!!result?.tracks.length}
+          retry={retry}
+        />
       ) : requested > 0 ? (
         <BiliLoader compact={!!result} label={result ? '正在加载更多…' : '正在加载视频…'} />
       ) : result?.hasMore ? (
         <FeedMoreButton onMore={() => setRequested(result.page + 1)} />
       ) : result?.tracks.length === 0 ? (
-        <p className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
-          这个分区暂时没有投稿。
-        </p>
+        <EmptyState
+          mascot="peek"
+          icon="biliTv"
+          title="这个分区暂时没有投稿"
+          action={{ label: '重试', onClick: reloadEmpty }}
+        />
       ) : null}
     </section>
   )

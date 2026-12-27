@@ -302,7 +302,24 @@ export function WeeklyView() {
           ) : null}
         </div>
       ) : (
-        <EmptyState mascot="missYou" icon="biliTv" title="这一期暂时是空的" action={null} />
+        <EmptyState
+          mascot="missYou"
+          icon="biliTv"
+          title="这一期暂时是空的"
+          action={
+            older !== null
+              ? { label: '查看上一期', onClick: () => choose(older) }
+              : newer !== null
+                ? { label: '查看下一期', onClick: () => choose(newer) }
+                : {
+                    label: '重试',
+                    onClick: () => {
+                      if (number !== null) setPeriodNonce((n) => n + 1)
+                      else setNonce((n) => n + 1)
+                    },
+                  }
+          }
+        />
       )}
       </div>
     </div>
