@@ -1,7 +1,7 @@
 use super::{lock, Engine};
 use crate::wire::{PlayMode, WireError};
 use bilimusic_bili::dash::{playable_tracks, VideoStream};
-use bilimusic_bili::media::{MediaPrefix, RemoteMedia};
+use bilimusic_bili::media::{build_async_client, validate_media_url, MediaPrefix, RemoteMedia};
 use bilimusic_bili::AudioStream;
 use bilimusic_model::TrackKey;
 use std::collections::HashMap;
@@ -50,6 +50,9 @@ impl PreloadedPage {
             None => Vec::new(),
         };
         for (index, track) in playable.into_iter().take(8).enumerate() {
+            if validate_media_url(&track.url).is_err() {
+                continue;
+            }
             let limit = if index == 0 {
                 2 * 1024 * 1024
             } else {
@@ -61,7 +64,11 @@ impl PreloadedPage {
                 Some((url, prefix))
             });
         }
-        let audio_prefix = MediaPrefix::fetch(client, &audio.url, headers, 256 * 1024).await;
+        let audio_prefix = if validate_media_url(&audio.url).is_ok() {
+            MediaPrefix::fetch(client, &audio.url, headers, 256 * 1024).await
+        } else {
+            None
+        };
         let mut video_prefixes = HashMap::new();
         while let Some(result) = tasks.join_next().await {
             if let Ok(Some((url, prefix))) = result {
@@ -123,12 +130,13 @@ impl Engine {
         }
         let (video, audio) = self.source.page_streams(key, next.cid).await?;
         let headers = self.source.stream_headers();
+        let media_client = build_async_client().unwrap_or_else(|_| self.http.clone());
         let page = PreloadedPage::prepare(
             key.clone(),
             next.cid,
             video,
             audio,
-            &self.http,
+            &media_client,
             &headers,
             hint,
         )
@@ -188,6 +196,7 @@ fn prefix_reader(
     prefix: MediaPrefix,
     range: &str,
 ) -> Option<(u64, u64, u64, impl Read)> {
+    validate_media_url(url).ok()?;
     let (start, end, total) = prefix.range(range)?;
     let mut media = RemoteMedia::from_prefix(client.clone(), url.to_owned(), headers, prefix);
     media.seek(SeekFrom::Start(start)).ok()?;
@@ -421,5 +430,56 @@ mod tests {
                 .is_none(),
             "达到 300 秒的预加载分片必须失效"
         );
+    }
+
+    #[tokio::test]
+    async fn 预加载跳过非法与内网媒体地址() {
+        let mut video: Vec<VideoStream> = serde_json::from_value(
+            serde_json::from_str::<serde_json::Value>(include_str!(
+                "../../../bili/tests/fixtures/dash.json"
+            ))
+            .unwrap()["video"]
+                .clone(),
+        )
+        .unwrap();
+        video.truncate(1);
+        video[0].url = "http://169.254.169.254/latest/meta-data".into();
+        let audio = AudioStream {
+            url: "file:///etc/passwd".into(),
+            quality: Quality::K132,
+            backup: None,
+            bandwidth: 132_000,
+        };
+        let client = build_async_client().unwrap();
+        let page = PreloadedPage::prepare(
+            TrackKey::from_provider("BV1SSRF00001"),
+            99,
+            video,
+            audio,
+            &client,
+            &[],
+            Some(VideoHint {
+                height: 1080,
+                bandwidth: 2_000_000,
+            }),
+        )
+        .await;
+        assert!(page.audio_prefix.is_none());
+        assert!(page.video_prefixes.is_empty());
+
+        tokio::task::spawn_blocking(move || {
+            let blocking = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+            let prefix = MediaPrefix::from_bytes_for_test(vec![1u8; 32], 32);
+            assert!(prefix_reader(
+                &blocking,
+                "http://169.254.169.254/latest/meta-data",
+                vec![],
+                prefix,
+                "bytes=0-15",
+            )
+            .is_none());
+        })
+        .await
+        .unwrap();
     }
 }

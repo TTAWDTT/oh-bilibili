@@ -19,6 +19,8 @@ pub mod error;
 pub mod search;
 pub mod wbi;
 
+pub use media::{validate_media_url, SafeMediaDnsResolver};
+
 use bilimusic_model::{Millis, Quality, SearchQuery, Track, TrackKey};
 use serde::{Deserialize, Serialize};
 
@@ -714,6 +716,7 @@ impl Source {
     pub async fn poll_qr(&self, key: &str) -> Result<auth::QrStatus, BiliError> {
         let status = self.client.qrcode_poll(key).await?;
         if status == auth::QrStatus::Confirmed {
+            self.client.bump_auth_epoch();
             // 登录已经成功，nav 刷新失败不该把这次扫码判成失败；
             // 下一次业务请求还会按需补指纹与登录态。
             let _ = self.client.refresh_nav().await;
@@ -1470,7 +1473,7 @@ impl Source {
         let mut tracks: Vec<crate::dash::VideoStream> =
             serde_json::from_value(serde_json::Value::Array(video.clone()))
                 .map_err(|error| BiliError::Parse(format!("视频轨解析失败：{error}")))?;
-        tracks.retain(|track| !track.url.is_empty());
+        tracks.retain(|track| crate::media::validate_media_url(&track.url).is_ok());
         if tracks.is_empty() {
             return Err(BiliError::Parse("这条内容没有 DASH 视频轨".into()));
         }
@@ -1499,6 +1502,7 @@ impl Source {
             .await?;
         value["data"]["durl"][0]["url"]
             .as_str()
+            .filter(|url| crate::media::validate_media_url(url).is_ok())
             .map(|s| s.to_string())
             .ok_or_else(|| BiliError::Parse("这条视频没有可播放的 mp4".into()))
     }
@@ -1934,10 +1938,25 @@ mod wire {
     }
 
     fn audio_backup(track: &serde_json::Value, primary: &str) -> Option<String> {
-        ["backupUrl", "backup_url"].iter()
-            .filter_map(|field| track[field].as_array()).flatten()
+        ["backupUrl", "backup_url"]
+            .iter()
+            .filter_map(|field| track[field].as_array())
+            .flatten()
             .filter_map(serde_json::Value::as_str)
-            .find(|url| !url.is_empty() && *url != primary).map(str::to_string)
+            .find(|url| *url != primary && crate::media::validate_media_url(url).is_ok())
+            .map(str::to_string)
+    }
+
+    fn valid_stream_url(track: &serde_json::Value) -> Option<String> {
+        track["baseUrl"]
+            .as_str()
+            .filter(|s| crate::media::validate_media_url(s).is_ok())
+            .or_else(|| {
+                track["base_url"]
+                    .as_str()
+                    .filter(|s| crate::media::validate_media_url(s).is_ok())
+            })
+            .map(str::to_string)
     }
 
     pub fn audio_streams(value: &serde_json::Value) -> Result<Vec<AudioStream>, BiliError> {
@@ -1950,11 +1969,7 @@ mod wire {
             .filter_map(|a| {
                 let id = a["id"].as_u64()? as u32;
                 let quality = Quality::from_bili_id(id)?;
-                let url = a["baseUrl"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| a["base_url"].as_str().filter(|s| !s.is_empty()))?
-                    .to_string();
+                let url = valid_stream_url(a)?;
                 Some(AudioStream {
                     backup: audio_backup(a, &url),
                     quality,
@@ -1968,18 +1983,10 @@ mod wire {
         if out.is_empty() {
             // 全部是未知 id（B 站以后加新档位时会这样）：退到第一档，不要直接失败。
             // 界面显示的码率会按实际带宽算，不会撒谎。
-            let first = audio
+            let (first, url) = audio
                 .iter()
-                .find(|item| {
-                    item["baseUrl"].as_str().is_some_and(|s| !s.is_empty())
-                        || item["base_url"].as_str().is_some_and(|s| !s.is_empty())
-                })
+                .find_map(|item| valid_stream_url(item).map(|url| (item, url)))
                 .ok_or_else(|| BiliError::Parse("没有可用音轨".into()))?;
-            let url = first["baseUrl"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| first["base_url"].as_str().filter(|s| !s.is_empty()))
-                .ok_or_else(|| BiliError::Parse("音轨没有 url".into()))?;
             // 按实测带宽推断档位，而不是硬写一个可能错的标签。
             let bandwidth = first["bandwidth"].as_u64().unwrap_or(0);
             let quality = match bandwidth {
@@ -1988,9 +1995,9 @@ mod wire {
                 _ => Quality::K192,
             };
             return Ok(vec![AudioStream {
-                backup: audio_backup(first, url),
+                backup: audio_backup(first, &url),
                 quality,
-                url: url.to_string(),
+                url,
                 bandwidth,
             }]);
         }
@@ -2021,6 +2028,83 @@ mod tests {
         }]}}});
         let audio = wire::audio_streams(&data).unwrap();
         assert_eq!(audio[0].backup.as_deref(), Some("https://backup.test/a"));
+    }
+
+    #[test]
+    fn 音视频流过滤非法与内网地址并保留_tun_假地址() {
+        let data = serde_json::json!({
+            "data": {
+                "dash": {
+                    "audio": [
+                        {
+                            "id": 30280,
+                            "baseUrl": "http://169.254.169.254/latest/meta-data",
+                            "backupUrl": ["http://10.0.0.1/a.m4s"],
+                            "bandwidth": 300000
+                        },
+                        {
+                            "id": 30232,
+                            "baseUrl": "http://198.18.0.1/audio.m4s",
+                            "backupUrl": [
+                                "file:///etc/passwd",
+                                "http://169.254.169.254/meta",
+                                "https://cdn.example/backup.m4s"
+                            ],
+                            "bandwidth": 128000
+                        }
+                    ],
+                    "video": [
+                        {
+                            "id": 80,
+                            "baseUrl": "http://169.254.169.254/video.m4s",
+                            "bandwidth": 2000000,
+                            "codecs": "avc1.640028",
+                            "width": 1920,
+                            "height": 1080,
+                            "SegmentBase": { "Initialization": "0-10", "indexRange": "11-20" }
+                        },
+                        {
+                            "id": 64,
+                            "baseUrl": "https://cdn.example/video.m4s",
+                            "backupUrl": ["http://10.0.0.1/bad.m4s", "https://backup.example/video.m4s"],
+                            "bandwidth": 1000000,
+                            "codecs": "avc1.640028",
+                            "width": 1280,
+                            "height": 720,
+                            "SegmentBase": { "Initialization": "0-10", "indexRange": "11-20" }
+                        }
+                    ]
+                }
+            }
+        });
+        let audio = wire::audio_streams(&data).unwrap();
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].url, "http://198.18.0.1/audio.m4s");
+        assert_eq!(audio[0].backup.as_deref(), Some("https://cdn.example/backup.m4s"));
+
+        let video = Source::video_tracks(&data).unwrap();
+        assert_eq!(video.len(), 1);
+        assert_eq!(video[0].url, "https://cdn.example/video.m4s");
+        assert_eq!(video[0].backup.as_deref(), Some("https://backup.example/video.m4s"));
+
+        let all_blocked = serde_json::json!({
+            "data": {
+                "dash": {
+                    "audio": [{ "id": 30280, "baseUrl": "http://169.254.169.254/a.m4s" }],
+                    "video": [{
+                        "id": 80,
+                        "baseUrl": "http://10.0.0.1/v.m4s",
+                        "bandwidth": 1000,
+                        "codecs": "avc1.640028",
+                        "width": 1280,
+                        "height": 720,
+                        "SegmentBase": { "Initialization": "0-10", "indexRange": "11-20" }
+                    }]
+                }
+            }
+        });
+        assert!(wire::audio_streams(&all_blocked).is_err());
+        assert!(Source::video_tracks(&all_blocked).is_err());
     }
 
     #[test]
