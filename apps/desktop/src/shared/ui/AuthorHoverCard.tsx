@@ -1,24 +1,89 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { Followed } from '../lib/contract'
+import type { AuthSnapshot, Followed } from '../lib/contract'
 import { formatCount } from '../lib/format'
 import * as ipc from '../lib/ipc'
 import type { AuthorCard } from '../lib/ipc'
+import { useAuthStore } from '../../features/auth/authStore'
 import { Avatar } from './Avatar'
 import { Icon } from './Icon'
 import { LevelBadge } from './LevelBadge'
 import { shouldDismissOnScroll } from './popoverDismiss'
 
-const cards = new Map<number, Promise<AuthorCard>>()
+const MAX_HOVER_CARDS = 100
+const HOVER_CARD_TTL_MS = 5 * 60 * 1000
+
+type CachedCard = {
+  promise: Promise<AuthorCard>
+  value?: AuthorCard
+  expiresAt: number
+}
+
+const cards = new Map<number, CachedCard>()
+let cardsGeneration = 0
+
+function authAccountKey(auth: AuthSnapshot | null): number | null {
+  return auth?.logged_in ? (auth.user?.mid ?? -1) : null
+}
+
+useAuthStore.subscribe((next, previous) => {
+  if (authAccountKey(next.auth) !== authAccountKey(previous.auth)) {
+    cardsGeneration += 1
+    cards.clear()
+  }
+})
+
+function peekAuthorCard(mid: number): AuthorCard | undefined {
+  const existing = cards.get(mid)
+  if (!existing) return undefined
+  if (existing.expiresAt <= Date.now()) {
+    cards.delete(mid)
+    return undefined
+  }
+  return existing.value
+}
+
+function evictExpiredCards(now: number): void {
+  for (const [mid, entry] of cards) {
+    if (entry.expiresAt <= now) cards.delete(mid)
+  }
+}
 
 function authorCardOf(mid: number): Promise<AuthorCard> {
-  let card = cards.get(mid)
-  if (!card) {
-    card = ipc.authorCard(mid)
-    cards.set(mid, card)
-    card.catch(() => cards.delete(mid))
+  const now = Date.now()
+  const existing = cards.get(mid)
+  if (existing && existing.expiresAt > now) {
+    cards.delete(mid)
+    cards.set(mid, existing)
+    return existing.promise
   }
-  return card
+  if (existing) cards.delete(mid)
+  evictExpiredCards(now)
+
+  const generation = cardsGeneration
+  let entry!: CachedCard
+  const promise = ipc.authorCard(mid).then(
+    (value) => {
+      if (cardsGeneration === generation && cards.get(mid) === entry) {
+        entry.value = value
+      }
+      return value
+    },
+    (cause) => {
+      if (cardsGeneration === generation && cards.get(mid) === entry) {
+        cards.delete(mid)
+      }
+      throw cause
+    },
+  )
+  entry = { promise, expiresAt: now + HOVER_CARD_TTL_MS }
+  cards.set(mid, entry)
+  while (cards.size > MAX_HOVER_CARDS) {
+    const oldest = cards.keys().next().value
+    if (oldest === undefined) break
+    cards.delete(oldest)
+  }
+  return promise
 }
 
 export type AuthorHover = {
@@ -51,17 +116,18 @@ export function useAuthorHover(): {
   keep: () => void
 } {
   const [hover, setHover] = useState<AuthorHover | null>(null)
-  const [loaded, setLoaded] = useState<Record<number, AuthorCard>>({})
+  const [, setCardVersion] = useState(0)
   const timerRef = useRef<number | null>(null)
+  const accountKey = useAuthStore((state) => authAccountKey(state.auth))
 
   const mid = hover?.user.mid
 
   useEffect(() => {
-    if (!mid || loaded[mid]) return
+    if (!mid) return
     let alive = true
     void authorCardOf(mid)
-      .then((card) => {
-        if (alive) setLoaded((prev) => ({ ...prev, [mid]: card }))
+      .then(() => {
+        if (alive) setCardVersion((v) => v + 1)
       })
       .catch(() => {
         // 名片取不到就只显示列表里已有的头像、昵称与签名
@@ -69,7 +135,7 @@ export function useAuthorHover(): {
     return () => {
       alive = false
     }
-  }, [mid, loaded])
+  }, [mid, accountKey])
 
   useEffect(() => {
     return () => {
@@ -105,7 +171,7 @@ export function useAuthorHover(): {
     timerRef.current = null
   }
 
-  return { hover, card: hover ? loaded[hover.user.mid] : undefined, show, hide, keep }
+  return { hover, card: mid ? peekAuthorCard(mid) : undefined, show, hide, keep }
 }
 
 export function AuthorHoverCard({
@@ -210,12 +276,12 @@ export function AuthorHoverCard({
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5">
             {card ? <LevelBadge level={card.level} /> : null}
             {hover.user.vip ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent-strong)]">
                 大会员
               </span>
             ) : null}
             {hover.user.mutual ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--panel-raised)] px-1 text-[10px] leading-[15px] text-[var(--text-3)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--panel-raised)] px-1 text-[11px] leading-[15px] text-[var(--text-3)]">
                 互关
               </span>
             ) : null}

@@ -81,7 +81,15 @@ export function AuthorCollections({ view, mid }: { view: AuthorRoute; mid: numbe
           )}
         </div>
       ) : !directory ? <BiliLoader label="正在取目录…" /> : !directory.entries.length ? (
-        <p className="py-6 text-[14px] text-[var(--text-3)]">{shelf ? '没有公开作品' : '还没有公开的合集或系列'}</p>
+        <EmptyState
+          compact
+          icon="biliTv"
+          title={shelf ? '没有公开作品' : '还没有公开的合集或系列'}
+          detail={shelf ? '这个合集或系列里暂时没有公开视频。' : '可以去看看 TA 的全部投稿。'}
+          action={shelf
+            ? { label: '返回合集和系列', onClick: goBack }
+            : { label: '查看投稿', onClick: () => replace({ kind: 'author', name: view.name, mid, section: 'videos' }) }}
+        />
       ) : directory.kind === 'collections' ? (
         <div className={grid}>
           {directory.entries.map(item => {

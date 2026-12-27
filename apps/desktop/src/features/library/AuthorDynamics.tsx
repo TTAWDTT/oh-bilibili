@@ -61,19 +61,54 @@ export function AuthorDynamics({ mid, view }: { mid: number; view: AuthorRoute }
 
   return <section aria-label="作者动态" className="mx-auto grid w-full max-w-[700px] gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <label className="flex min-w-0 items-center gap-1.5 rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2.5">
-        <Icon name="search" size={14} className="text-[var(--text-3)]" />
-        <input type="search" aria-label="搜索已加载的动态" placeholder="搜索已加载的动态"
-          className="h-8 w-36 min-w-0 bg-transparent text-[13px] outline-none" value={query} onChange={event => replace({ ...view, dynamicQuery: event.target.value })} />
-      </label>
-      <a href={site} onClick={(event) => {
-        event.preventDefault()
-        void openExternal(site).catch(cause => toastFailure('打开作者动态', cause))
-      }} className="t ml-auto inline-flex items-center gap-1 text-[13px] text-[var(--accent)] hover:underline">
+      <div className="flex min-w-0 items-center gap-1.5 rounded-[6px] border border-[var(--line)] bg-[var(--panel)] px-2.5 focus-within:border-[var(--accent)]">
+        <Icon name="search" size={14} className="shrink-0 text-[var(--text-3)]" />
+        <input
+          type="search"
+          aria-label="搜索已加载的动态"
+          placeholder="搜索已加载的动态"
+          className="h-8 w-36 min-w-0 bg-transparent text-[13px] outline-none [&::-webkit-search-cancel-button]:appearance-none"
+          value={query}
+          onChange={event => replace({ ...view, dynamicQuery: event.target.value })}
+        />
+        {query ? (
+          <button
+            type="button"
+            aria-label="清除搜索"
+            title="清除搜索"
+            onClick={() => replace({ ...view, dynamicQuery: '' })}
+            className="t press grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--text-3)] hover:text-[var(--text-1)]"
+          >
+            <Icon name="close" size={12} />
+          </button>
+        ) : null}
+      </div>
+      <a
+        href={site}
+        rel="noopener noreferrer"
+        onClick={(event) => {
+          event.preventDefault()
+          void openExternal(site).catch(cause => toastFailure('打开作者动态', cause))
+        }}
+        onAuxClick={(event) => {
+          if (event.button !== 1) return
+          event.preventDefault()
+          void openExternal(site).catch(cause => toastFailure('打开作者动态', cause))
+        }}
+        className="t ml-auto inline-flex items-center gap-1 text-[13px] text-[var(--accent)] hover:underline"
+      >
         在 B 站查看作者动态 <Icon name="external" size={12} />
       </a>
     </div>
-    {keyword && items.length > 0 && !shown.length && <p className="py-4 text-center text-[14px] text-[var(--text-2)]">已加载的动态里没有找到「{query.trim()}」</p>}
+    {keyword && items.length > 0 && !shown.length && (
+      <EmptyState
+        compact
+        icon="search"
+        title={`已加载的动态里没有找到「${query.trim()}」`}
+        detail={next ? '可以清除搜索条件，或继续加载更多动态。' : '试试换一个关键词，或清除搜索条件。'}
+        action={{ label: '清除搜索', onClick: () => replace({ ...view, dynamicQuery: '' }) }}
+      />
+    )}
     {shown.map(item => <FeedCard key={item.id} item={item} />)}
     {busy ? <BiliLoader compact label="正在取作者动态…" /> : failure ? (
       <div role="status" className="flex flex-col items-center">
@@ -92,6 +127,17 @@ export function AuthorDynamics({ mid, view }: { mid: number; view: AuthorRoute }
     ) : next ? (
       <button type="button" onClick={() => replace({ ...view, dynamicPages: pages + 1 })}
         className="t mx-auto py-3 text-[14px] text-[var(--accent)] hover:underline">更多动态</button>
-    ) : !items.length && <p className="py-8 text-center text-[14px] text-[var(--text-2)]">还没有公开动态</p>}
+    ) : !items.length && (
+      <EmptyState
+        compact
+        icon="biliTv"
+        title="还没有公开动态"
+        detail="可以去看看 TA 的投稿，或在 B 站查看空间动态。"
+        action={{
+          label: '查看投稿',
+          onClick: () => replace({ kind: 'author', name: view.name, mid, section: 'videos' }),
+        }}
+      />
+    )}
   </section>
 }

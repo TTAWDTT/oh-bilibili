@@ -8,6 +8,7 @@ import { toWireError } from '../../shared/lib/errors'
 import * as ipc from '../../shared/lib/ipc'
 import { formatCount } from '../../shared/lib/format'
 import { EmptyState } from '../../shared/ui/EmptyState'
+import { PageError } from '../../shared/ui/PageError'
 import { Icon } from '../../shared/ui/Icon'
 import { Avatar } from '../../shared/ui/Avatar'
 import { BiliLoader } from '../../shared/ui/BiliLoader'
@@ -78,7 +79,7 @@ const SearchUserCard = memo(function SearchUserCard({
           </span>
           <span className="num mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
             {user.live ? (
-              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[10px] leading-[15px] text-[var(--accent-strong)]">
+              <span className="shrink-0 rounded-[2px] bg-[var(--accent-soft)] px-1 text-[11px] leading-[15px] text-[var(--accent-strong)]">
                 直播中
               </span>
             ) : null}
@@ -168,7 +169,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   const [usersEnded, setUsersEnded] = useState(restored?.usersEnded ?? false)
   const [usersLoading, setUsersLoading] = useState(false)
   const [usersMoreError, setUsersMoreError] = useState(false)
-  const [usersError, setUsersError] = useState(false)
+  const [usersError, setUsersError] = useState<WireError | null>(null)
   const [requestStatus, setRequestStatus] = useState<Status>(videosRestored ? 'ready' : 'loading')
   const loadedPage = useRef(videosRestored ? restored.page : 0)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
@@ -248,8 +249,11 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
   const topUsers = useMemo(() => users.slice(0, 2), [users])
   const pushHistory = useSearchHistory((s) => s.push)
   const setHeroQuery = useAppStore((state) => state.setHeroQuery)
+  const focusSearch = useAppStore((state) => state.focusSearch)
   const setSearchFilters = useAppStore((state) => state.setSearchFilters)
   const goBack = useAppStore((state) => state.goBack)
+  const retryVideos = useCallback(() => setNonce((current) => current + 1), [])
+  const retryUsers = useCallback(() => setUsersNonce((current) => current + 1), [])
   const [error, setError] = useState<WireError | null>(null)
   const seq = useRef(0)
   const usersSeq = useRef(0)
@@ -359,7 +363,7 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
     setUsersEnded(false)
     setUsersLoading(false)
     setUsersMoreError(false)
-    setUsersError(false)
+    setUsersError(null)
     if (trimmed.length === 0) return
     void ipc
       .searchUsers(trimmed, 1)
@@ -369,16 +373,16 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
         setUsersScope(userScope)
         setUsersPage(1)
         setUsersEnded(list.length === 0)
-        setUsersError(false)
+        setUsersError(null)
         loadFollowed(list)
       })
-      .catch(() => {
+      .catch((cause: unknown) => {
         if (usersSeq.current !== ticket) return
         setUsers([])
         setUsersScope(userScope)
         setUsersPage(1)
         setUsersEnded(false)
-        setUsersError(true)
+        setUsersError(toWireError(cause))
       })
     return () => {
       usersSeq.current += 1
@@ -582,8 +586,29 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
         )}
       </div>
       {trimmed.length === 0 ? (
-        <div className="flex min-h-[320px] items-center justify-center text-[13px] text-[var(--text-3)]">
-          在顶部搜索栏输入关键词
+        <div className="flex min-h-[320px] flex-col items-center justify-center gap-1">
+          <EmptyState
+            icon="search"
+            mascot="peek"
+            title={local ? '在顶部搜索栏输入关键词，搜索本地资料' : '在顶部搜索栏输入关键词'}
+            detail={local ? '可搜索历史记录、下载、收藏、稍后再看和视频笔记。' : '支持搜视频、UP 主，或按 ⌘K / Ctrl+K 快速聚焦搜索栏。'}
+            action={{ label: '去搜索', onClick: focusSearch }}
+          />
+          {!local && suggestedWords.length > 0 ? (
+            <div className="-mt-8 flex flex-wrap items-center justify-center gap-1.5">
+              <span className="text-[12px] text-[var(--text-3)]">试试：</span>
+              {suggestedWords.map((item) => (
+                <button
+                  key={item.keyword}
+                  type="button"
+                  onClick={() => setHeroQuery(item.keyword)}
+                  className="rounded-[3px] bg-[var(--panel-raised)] px-2 py-1 text-[12.5px] text-[var(--text-2)] hover:text-[var(--accent)]"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : local ? (
         <LocalSearchResults key={accountKey} query={trimmed} />
@@ -608,19 +633,39 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
               <BiliLoader label="正在找 UP 主…" />
             ) : null}
             {tab === 'user' && usersReady && usersError ? (
-              <div className="py-16 text-center text-[13px] text-[var(--text-3)]">
-                UP 主没取到
-                <button
-                  type="button"
-                  onClick={() => setUsersNonce((current) => current + 1)}
-                  className="t press ml-2 text-[var(--accent)] hover:underline"
-                >
-                  重试
-                </button>
+              <div className="flex min-h-[320px] items-center justify-center">
+                <PageError
+                  title="UP 主没取到"
+                  error={usersError}
+                  retry={retryUsers}
+                />
               </div>
             ) : null}
             {tab === 'user' && usersReady && !usersError && users.length === 0 ? (
-              <p className="py-16 text-center text-[13px] text-[var(--text-3)]">没有找到相关 UP 主</p>
+              <div className="flex min-h-[320px] flex-col items-center justify-center gap-1">
+                <EmptyState
+                  mascot="missYou"
+                  icon="search"
+                  title="没有找到相关 UP 主"
+                  detail={`试试查看「${trimmed}」的相关视频，或换个关键词。`}
+                  action={{ label: '查看相关视频', onClick: () => selectTab('video') }}
+                />
+                {suggestedWords.length > 0 ? (
+                  <div className="-mt-8 flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="text-[12px] text-[var(--text-3)]">试试：</span>
+                    {suggestedWords.map((item) => (
+                      <button
+                        key={item.keyword}
+                        type="button"
+                        onClick={() => setHeroQuery(item.keyword)}
+                        className="rounded-[3px] bg-[var(--panel-raised)] px-2 py-1 text-[12.5px] text-[var(--text-2)] hover:text-[var(--accent)]"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             ) : null}
             {tab === 'user' && usersReady && !usersError && users.length > 0 && !usersEnded ? (
               <div className="mt-4 flex flex-col items-center gap-2">
@@ -726,11 +771,10 @@ export function SearchPanel({ query, local = false, initialTab }: { query: strin
 
             {status === 'error' && error ? (
               <div className="flex min-h-[320px] items-center justify-center">
-                <EmptyState
-                  icon="alert"
-                  title={error.message}
-                  detail="检查网络或登录状态后再试一次。"
-                  action={{ label: '重试', onClick: () => setNonce((current) => current + 1) }}
+                <PageError
+                  title="搜索结果没取到"
+                  error={error}
+                  retry={retryVideos}
                 />
               </div>
             ) : null}
